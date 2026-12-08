@@ -1,0 +1,432 @@
+# 03 — Diseño detallado
+
+## 1. Tipos del dominio (`woffices-core`)
+
+```rust
+use std::path::PathBuf;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+/// Identidad estable de un documento. No cambia si el archivo se mueve.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DocumentId(pub Uuid); // UUID v7: ordenable por tiempo
+
+/// BLAKE3 del contenido del archivo.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ContentHash(pub [u8; 32]);
+
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub id: DocumentId,
+    pub path: PathBuf,            // ruta canónica
+    pub hash: ContentHash,
+    pub title: String,
+    pub author: Option<String>,
+    pub page_count: u32,
+    pub size_bytes: u64,
+    pub file_mtime: OffsetDateTime,
+    pub added_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub last_opened_at: Option<OffsetDateTime>,
+    pub status: DocumentStatus,
+    pub pages_done: u32,
+    pub favorite: bool,
+    pub duplicate_of: Option<DocumentId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DocumentStatus {
+    Pending,
+    Extracting,
+    Ready,
+    Failed,
+    Missing,
+    Stale,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadingState {
+    pub page: u32,
+    pub scroll_offset: f32,
+    pub zoom: f32,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub id: TagId,
+    pub name: String,             // 1..=32 caracteres, único sin distinguir mayúsculas
+    pub color: TagColor,          // #RRGGBB validado
+}
+```
+
+**Decisiones de representación**
+
+- **UUID v7** como `TEXT` en SQLite: ordenable, sin coordinación y estable ante movimientos.
+- **Tiempo** con `time` + `serde` + `formatting`; en SQLite se guarda RFC 3339 UTC (`2026-12-06T10:15:30Z`).
+- **Rutas** canónicas (`std::fs::canonicalize`) en `path`; la ruta original se conserva solo para mostrar.
+- **`ContentHash`** se serializa como hex de 64 caracteres.
+- Ningún tipo de `core` depende de egui, SQLite ni PDFium.
+
+## 2. Máquina de estados del documento
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: descubierto
+    Pending --> Extracting: worker toma el trabajo
+    Pending --> Ready: duplicado (hereda metadatos)
+    Extracting --> Ready: texto + índice OK
+    Extracting --> Failed: error de PDFium / IO
+    Failed --> Pending: reintento manual
+    Ready --> Stale: mtime/size cambió
+    Stale --> Extracting: re-extracción
+    Ready --> Missing: archivo borrado
+    Stale --> Missing: archivo borrado
+    Missing --> Ready: reencuentro por hash
+    Missing --> [*]: purga manual
+    Ready --> [*]: eliminado del catálogo
+```
+
+Invariantes:
+
+- `Ready` implica `page_count > 0`, `pages_done == page_count`, documento indexado **o** `duplicate_of` apuntando a un primario `Ready` indexado, y texto persistido en `texts.db` (o re-extraíble si `store_text = false`).
+- `Extracting` implica trabajo encolado o en curso; `pages_done` es reanudable.
+- `Missing` conserva etiquetas, favorito y progreso.
+- `Failed` guarda un `FailureKind` legible; no se reintenta automáticamente más de una vez por sesión.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    Unreadable,      // IO / permisos
+    CorruptPdf,      // PDFium no puede abrir
+    Encrypted,       // requiere contraseña (no soportado en MVP)
+    TooLarge,        // > 2 GB o > 10 000 páginas
+    IndexRejected,   // Tantivy rechazó el documento
+}
+```
+
+## 3. Puertos (hexagonal)
+
+```rust
+pub trait CatalogPort: Send + Sync {
+    fn upsert(&self, doc: &Document) -> Result<(), StoreError>;
+    fn update_status(&self, id: DocumentId, status: DocumentStatus, pages_done: u32) -> Result<(), StoreError>;
+    fn get(&self, id: DocumentId) -> Result<Option<Document>, StoreError>;
+    fn by_path(&self, path: &std::path::Path) -> Result<Option<Document>, StoreError>;
+    fn by_hash(&self, hash: &ContentHash) -> Result<Vec<Document>, StoreError>;
+    fn mark_missing(&self, ids: &[DocumentId]) -> Result<(), StoreError>;
+    fn reattach(&self, id: DocumentId, new_path: &std::path::Path) -> Result<(), StoreError>;
+    fn save_reading_state(&self, id: DocumentId, state: &ReadingState) -> Result<(), StoreError>;
+    fn set_favorite(&self, id: DocumentId, value: bool) -> Result<(), StoreError>;
+    fn tags_for(&self, id: DocumentId) -> Result<Vec<Tag>, StoreError>;
+    fn set_tags(&self, id: DocumentId, add: &[TagId], remove: &[TagId]) -> Result<(), StoreError>;
+}
+
+pub struct PageText {
+    pub page: u32,
+    pub text: String,
+}
+
+pub trait TextStorePort: Send + Sync {
+    fn clear_document(&self, id: DocumentId) -> Result<(), StoreError>;
+    fn put_page(&self, id: DocumentId, page: u32, text: &str) -> Result<(), StoreError>;
+    fn get_page(&self, id: DocumentId, page: u32) -> Result<Option<String>, StoreError>;
+    fn for_each_page(&self, id: DocumentId, f: &mut dyn FnMut(PageText)) -> Result<(), StoreError>;
+}
+
+pub struct SearchHit {
+    pub doc_id: DocumentId,
+    pub page: u32,
+    pub score: f32,
+    pub matched_terms: Vec<String>,
+}
+
+pub trait SearchPort: Send + Sync {
+    /// Indexa una entrada por página; `pages` se consume en streaming.
+    fn index_document(&self, doc: &Document,
+                      pages: &mut dyn Iterator<Item = PageText>) -> Result<(), SearchError>;
+    fn remove_document(&self, id: DocumentId) -> Result<(), SearchError>;
+    fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>, SearchError>;
+    fn begin_rebuild(&self) -> Result<Box<dyn RebuildSession>, SearchError>;
+}
+
+pub trait RebuildSession: Send {
+    fn add(&mut self, doc: &Document,
+           pages: &mut dyn Iterator<Item = PageText>) -> Result<(), SearchError>;
+    fn finish(self: Box<Self>) -> Result<(), SearchError>;
+    fn cancel(self: Box<Self>);
+}
+
+pub trait PdfService: Send + Sync {
+    fn probe(&self, path: &std::path::Path) -> Result<PdfMetadata, PdfError>;
+    /// Bloquea el hilo llamante, no el worker: el worker intercala render entre páginas.
+    fn extract(&self, doc: DocumentId, path: &std::path::Path, cancel: &CancelToken,
+               on_page: &mut dyn FnMut(PageText)) -> Result<ExtractSummary, PdfError>;
+}
+```
+
+**Notas**
+
+- Los puertos son **síncronos**: se ejecutan en hilos dedicados, no en el hilo de UI.
+- `PdfService::extract` usa callbacks para no materializar un PDF entero en memoria; cada página se persiste en `TextStorePort` y se indexa en streaming.
+- `SearchPort::begin_rebuild` devuelve una sesión que escribe un índice temporal y lo intercambia al hacer `finish`, sin acoplar `search` a `store` ni a `pdf`.
+- En tests, `woffices-testkit` implementa `CatalogPort`/`SearchPort`/`TextStorePort`/`PdfService` en memoria o con fixtures.
+
+## 4. Protocolo UI ↔ servicios
+
+La UI solo conoce `Command` y `Event` (definidos en `core`).
+
+```rust
+pub enum Command {
+    ImportPaths(Vec<PathBuf>),
+    RescanLibrary,
+    ImportFolder(PathBuf),
+    Search { request_id: u64, query: SearchQuery },
+    OpenDocument(DocumentId),
+    SaveReadingState { id: DocumentId, state: ReadingState },
+    SetFavorite { id: DocumentId, value: bool },
+    SetTags { id: DocumentId, add: Vec<TagId>, remove: Vec<TagId> },
+    RebuildIndex,
+    Cancel { task: TaskId },
+    Shutdown,
+}
+
+pub struct SearchPage {
+    pub hits: Vec<SearchHit>,
+    pub total_estimate: usize,
+}
+
+pub enum Event {
+    ImportProgress { done: u32, total: u32, current: Option<String> },
+    ImportFinished { imported: u32, failed: u32, duplicates: u32 },
+    DocumentUpdated(DocumentId),
+    DocumentsRemoved(Vec<DocumentId>),
+    SearchResults { request_id: u64, page: SearchPage },
+    SearchFailed { request_id: u64, error: UserError },
+    TaskFinished { task: TaskId, outcome: TaskOutcome },
+    Toast(Toast),
+}
+```
+
+**Reglas**
+
+- La UI drena como máximo **200 eventos por frame** para no congelar el repintado; el resto queda para el siguiente.
+- Los resultados de búsqueda llevan `request_id`; se descartan si no coincide con el último emitido.
+- El progreso se **coalesce**: si hay varios `ImportProgress` pendientes, solo se aplica el último.
+- Los errores nunca se descartan.
+
+## 5. Máquinas de estado de ejecución
+
+### 5.1 Trabajo de importación
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued
+    Queued --> Hashing
+    Hashing --> Duplicate: hash ya existe
+    Hashing --> Probing: nuevo
+    Probing --> Extracting
+    Extracting --> Indexing
+    Indexing --> Done
+    Hashing --> Failed
+    Probing --> Failed
+    Extracting --> Failed
+    Indexing --> Failed
+    Queued --> Cancelled: cancelación
+    Duplicate --> [*]
+    Done --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+```
+
+Cada transición persiste el estado en SQLite antes de continuar, de modo que un cierre inesperado no pierde el trabajo ya hecho.
+
+### 5.2 Render del lector
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> FastInFlight: página visible (gen = g)
+    FastInFlight --> FastShown: raster rápido (g)
+    FastShown --> SharpInFlight: 160 ms sin interacción
+    SharpInFlight --> SharpShown: raster nítido (g)
+    FastInFlight --> Idle: gen cambia
+    SharpInFlight --> Idle: gen cambia
+    SharpShown --> Idle: scroll/zoom (gen = g+1)
+```
+
+Se reutiliza el comportamiento de VisorPDF: pasada rápida + pasada nítida, presupuesto de píxeles y cancelación por generación.
+
+### 5.3 Consulta de búsqueda
+
+| Estado | Entrada | Acción |
+| :--- | :--- | :--- |
+| `Idle` | texto cambia | programar debounce 120 ms |
+| `Debouncing` | nuevo texto | reiniciar temporizador |
+| `InFlight` | respuesta con `request_id` actual | mostrar resultados |
+| `InFlight` | respuesta obsoleta | descartar |
+| `Error` | reintento o nuevo texto | volver a `Debouncing` |
+
+## 6. Concurrencia y cancelación
+
+- **Generación de render:** `AtomicU64` en el estado de la UI. Cada petición lleva la generación; el worker compara y descarta respuestas viejas. No se intenta cancelar una rasterización en curso (PDFium no es interrumpible); se descarta el resultado.
+- **Cancelación de ingesta:** `CancelToken = Arc<AtomicBool>`. Se comprueba entre archivos y entre páginas de un mismo PDF.
+- **Prioridad del worker PDFium:** cola de prioridad con envejecimiento:
+
+| Prioridad | Trabajo | Envejecimiento |
+| :--- | :--- | :--- |
+| 0 | `Open`, `Close` | — |
+| 1 | `RenderPage` (visible) | +1 cada 500 ms en cola |
+| 2 | `Thumbnail` | +1 cada 2 s |
+| 3 | `Probe`, `ExtractPage` | +1 cada 5 s |
+
+Sin envejecimiento, una sesión de lectura intensa podría dejar la ingesta sin avanzar; el envejecimiento garantiza progreso.
+
+- **Backpressure:** la cola de importación admite 10 000 entradas; al llenarse, la UI muestra "en cola" y el watcher agrupa eventos por ruta (último gana).
+- **Escrituras:** el `StoreWriter` agrupa mutaciones en transacciones de hasta 200 filas o 250 ms.
+- **Commits de Tantivy:** cada 500 documentos o 2 s, lo que ocurra primero; commit final en apagado.
+
+## 7. Algoritmos
+
+### 7.1 Hash y deduplicación
+
+1. Validar extensión `.pdf` (case-insensitive) y tamaño ≤ 2 GB.
+2. Leer en bloques de 1 MiB y alimentar BLAKE3; abortar si se cancela.
+3. `by_hash(hash)`:
+   - Sin coincidencias → documento primario.
+   - Con coincidencias → insertar con `duplicate_of = primario` y **no** indexar el cuerpo (hereda la búsqueda del primario).
+4. Si el primario se elimina, se promueve el duplicado más antiguo y se indexa.
+
+### 7.2 Reconciliación
+
+```text
+para cada raíz configurada:
+    recorrer con walkdir aplicando excludes
+    para cada PDF:
+        stat(size, mtime)
+        fila = catalog.by_path(canonical)
+        si no existe:            encolar importación
+        si cambió size/mtime:    marcar Stale y re-extraer
+        si fila.duplicate_of:    actualizar ruta del duplicado
+    para cada fila del catálogo cuya ruta ya no existe:
+        marcar Missing
+para cada Missing:
+    candidatos = archivos con el mismo hash detectados en el walk
+    si hay exactamente 1:    reattach + Ready
+    si hay >1:               mantener Missing y pedir confirmación en UI
+```
+
+La reconciliación completa se ejecuta al arrancar (en segundo plano) y cada 6 horas; el watcher cubre el intervalo con debounce de 2 s. Los eventos de red (`\\servidor`) se ignoran por defecto y se reconcilian solo manualmente, para evitar tormentas de I/O.
+
+### 7.3 Extracción de texto
+
+- Se extrae **página a página** con PDFium; cada página se persiste comprimida en `texts.db` (`TextStorePort::put_page`) y se acumula en un buffer de hasta 8 MB para indexar sin materializar el documento completo.
+- Se normaliza: NFC, colapsar espacios, eliminar controles, preservar saltos de párrafo.
+- Se detecta documento escaneado si el total de caracteres es < 100 o si > 90 % de páginas tienen < 20 caracteres.
+- Se guarda `pages_done` tras cada página para reanudar; al re-extraer se limpian las páginas previas del documento.
+- Límite por página: 1 MB de texto (protección contra PDFs maliciosos).
+
+### 7.4 Parseo de consultas
+
+Gramática mínima (MVP):
+
+```text
+query   := term*
+term    := phrase | filter | word
+phrase  := '"' [^"]+ '"'
+filter  := ("tag" | "is" | "after" | "before" | "path") ":" value
+value   := '"' [^"]* '"' | [^\s]+
+word    := [^\s:]+
+```
+
+Reglas:
+
+- Longitud máxima de consulta: 256 caracteres; máximo 16 términos.
+- `tag:x` → filtro exacto sobre el campo `tags`.
+- `is:favorite|unread|read|missing|failed` → filtro de estado.
+- `after:`/`before:` → fecha ISO `YYYY-MM-DD`; error visible si es inválida.
+- Comillas sin cerrar → se tratan como texto literal y se muestra ayuda contextual.
+- El parser vive en `woffices-search`; devuelve `Result<SearchQuery, QueryError>` con posición del error.
+
+### 7.5 Ranking, agrupación y snippets
+
+- Tantivy indexa **una entrada por página**; `SearchPort::search` recupera hasta 1 000 aciertos de página y los agrupa por `doc_id`, conservando la puntuación máxima y la página del mejor acierto.
+- BM25 de Tantivy con boosts: `title^3`, `tags^2`, `body^1`.
+- Desempate: `last_opened_at` descendente y luego `added_at` descendente (datos que aporta `catalog.db`).
+- La consulta devuelve `SearchHit { doc_id, page, score, matched_terms }`; el snippet se construye después.
+- Snippets con `core::snippet::build(text, terms, 240)`: función pura que localiza el primer término, centra una ventana de 240 caracteres y devuelve `before`/`matched`/`after`. La UI los pinta como `LayoutJob`, **nunca** interpreta HTML.
+- Los términos se normalizan igual que el texto (minúsculas, NFC); si no hay coincidencia textual (por ejemplo, una consulta que solo usa filtros), no se muestra snippet.
+- Si la consulta solo tiene filtros, se ordena por fecha de alta.
+
+### 7.6 Miniaturas y caché
+
+| Caché | Ubicación | Límite | Invalidación |
+| :--- | :--- | :--- | :--- |
+| Miniaturas en disco | `cache/thumbs/{hash[0..2]}/{hash}_{w}.png` | 512 MB LRU | cambio de hash |
+| Miniaturas decodificadas | RAM (egui textures) | 128 MB / 512 entradas | cambio de tema |
+| Páginas del lector | RAM (texturas) | 6 páginas (±2) | zoom, tema, documento |
+| Documento PDFium | RAM | 1 documento | abrir otro |
+| Última búsqueda | RAM | 1 página | nueva consulta |
+
+Escritura atómica de miniaturas: archivo temporal en el mismo directorio + `rename`; si falla, se registra y se sirve un marcador de posición.
+
+## 8. Reglas de validación
+
+| Campo | Regla |
+| :--- | :--- |
+| Ruta | Absoluta y canónica; extensión `.pdf`; sin enlaces simbólicos que escapen de la raíz |
+| Tamaño | ≤ 2 GB |
+| Páginas | 1..=10 000 |
+| Título | 1..=512 caracteres; si falta, nombre del archivo sin extensión |
+| Autor | ≤ 256 caracteres |
+| Etiqueta | 1..=32 caracteres; única sin distinguir mayúsculas; color `#RRGGBB` |
+| Consulta | ≤ 256 caracteres; ≤ 16 términos |
+| Progreso | `page < page_count`; `0.25 ≤ zoom ≤ 8.0`; `scroll_offset ≥ 0` |
+| Texto por página | ≤ 1 MB tras normalizar |
+
+## 9. Inyección de dependencias y composición
+
+`apps/woffices` construye el grafo una sola vez:
+
+```rust
+let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+let (evt_tx, evt_rx) = crossbeam_channel::bounded(4096);
+
+let store = StoreService::open(&paths.db)?;          // hilo escritor + pool lectura
+let search = SearchService::open(&paths.index)?;      // reader + writer
+let pdf = PdfWorker::spawn(&paths.pdfium_dll, eprintln_logger)?;
+let import = ImportService::new(store.clone(), search.clone(), pdf.clone(), evt_tx.clone());
+let app = AppService::new(store, search, pdf, import, evt_tx.clone());
+
+std::thread::spawn(move || app.run(cmd_rx));          // enrutador de comandos
+run_ui(evt_rx, cmd_tx);                               // hilo principal egui
+```
+
+- Los servicios son `Clone` (Arc interno) y `Send + Sync`.
+- El enrutador de comandos no ejecuta trabajo pesado: despacha a los hilos correspondientes.
+- `run_ui` no conoce implementaciones concretas; solo el trait de fachada y los canales.
+
+## 10. Estrategia de pruebas del diseño
+
+| Nivel | Qué cubre |
+| :--- | :--- |
+| Unitario | Value objects, parser de consultas, normalización de texto, snippets, filtros de color |
+| Propiedades | Parser (round-trip de términos), normalización (idempotencia), rutas, snippet (nunca corta un carácter UTF-8) |
+| Integración | Importación con PDFs fixture + SQLite temporal + Tantivy temporal |
+| Contrato | `CatalogPort`/`SearchPort`/`PdfService` contra implementaciones reales y mocks |
+| UI | `egui_kittest` para flujos de biblioteca y lector |
+| Fuzzing | Wrapper de extracción, parser de consultas, normalizador |
+| Rendimiento | `criterion` con corpus sintético de 50 000 documentos |
+
+Los detalles y umbrales están en [06 — Calidad](06-calidad.md).
+
+## 11. Riesgos de diseño y mitigaciones
+
+| Riesgo | Mitigación en diseño |
+| :--- | :--- |
+| Contención del worker PDFium | Prioridades + envejecimiento; trigger para proceso hijo |
+| Índice y catálogo desincronizados | Estado `Ready` solo tras commit; reconciliación y reconstrucción |
+| Pérdida de progreso al cerrar | Persistencia por transición y por página |
+| Duplicados que confunden | `duplicate_of`, agrupación visual y promoción al borrar |
+| PDFs escaneados invisibles | Detección de "sin texto" y aviso explícito |
+| Consultas costosas | Límites de términos, top 200 y timeout de 2 s en el worker |

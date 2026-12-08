@@ -1,0 +1,19 @@
+# Build artifacts
+/target/
+/target-release/
+/dist/
+
+# Local binaries and installers
+*.exe
+*.pdb
+*.msi
+*.zip
+*.tgz
+
+# Agent-local tooling (skills are vendored under .opencode/skills)
+/.agents/
+
+# OS noise
+Thumbs.db
+desktop.ini
+.DS_Store

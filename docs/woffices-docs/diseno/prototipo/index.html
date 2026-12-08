@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Woffices Docs — prototipo navegable de la interfaz. Biblioteca documental local-first para Windows.">
+  <title>Biblioteca — Woffices Docs</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body data-route="biblioteca" data-density="comoda">
+  <a class="skip-link" href="#view">Saltar al contenido</a>
+
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="Navegación de la biblioteca"></aside>
+
+    <div class="main">
+      <header class="topbar" aria-label="Barra superior"></header>
+      <main id="view" class="view" tabindex="-1"></main>
+      <footer class="statusbar" aria-label="Estado de la biblioteca"></footer>
+    </div>
+
+    <div id="details-root"></div>
+    <div id="nav-scrim" class="nav-scrim" data-act="close-nav" hidden></div>
+  </div>
+
+  <div id="overlay-root"></div>
+  <div id="toast-root" class="toasts" aria-live="polite" aria-relevant="additions"></div>
+  <div id="live" class="sr-only" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">Este prototipo necesita JavaScript. La aplicación final será nativa y no dependerá del navegador.</div>
+  </noscript>
+
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
