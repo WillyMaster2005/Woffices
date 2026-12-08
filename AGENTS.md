@@ -66,9 +66,9 @@ crates/
   woffices-core/           # dominio puro: tipos y errores. Sin egui/SQLite/PDFium
   woffices-pdf/            # PDFium: render, filtros y worker. Único con FFI
   woffices-ui/             # tema y componentes egui. Sin adaptadores ni std::fs
-  woffices-store/          # (M1) SQLite
+  woffices-store/          # catálogo local con redb (SQLite, ver ADR-0011)
   woffices-search/         # (M2) Tantivy
-  woffices-import/         # (M1) walk, hash y reconciliación
+  woffices-import/         # recorrido, hash BLAKE3 y plan de importación
   woffices-testkit/        # (M1) fixtures
 apps/
   woffices/                # binario: composición, estado y wiring
@@ -139,7 +139,11 @@ ejecución).
 - [x] `woffices-ui` con tema y componentes del lector.
 - [x] `apps/woffices` con el binario y el estado actual del lector.
 - [x] `cargo fmt`, `cargo clippy -D warnings` y `cargo test --workspace` verdes.
-- [ ] `woffices-store`, `woffices-import` y la biblioteca (M1).
+- [x] `woffices-store` (redb, ADR-0011), `woffices-import` y el shell de
+  biblioteca (M1).
+- [x] Importación en segundo plano con hashing BLAKE3 y sonda de metadatos.
+- [ ] Reconciliación de rutas y detección de archivos movidos (M1).
+- [ ] Extracción de texto, búsqueda y panel de detalles (M1/M2).
 - [ ] Sustituir el tema provisional del lector por la biblioteca editorial del
   prototipo (M1).
 - [ ] Congelar tokens y añadir pruebas de contraste (M1).

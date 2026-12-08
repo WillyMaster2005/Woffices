@@ -5,9 +5,21 @@ referencia tus PDFs en su sitio: no los copia, no los sube y no necesita cuenta,
 nube ni telemetría. La interfaz está en español y el diseño se prepara para
 i18n es/en.
 
-> Estado: el lector nativo (PDFium + egui) ya funciona sobre el workspace
-> hexagonal. La biblioteca, el catálogo SQLite y la importación son el trabajo
-> en curso de M1. Consulta el [roadmap](docs/woffices-docs/09-roadmap.md).
+> Estado: M1 en curso. El lector nativo (PDFium + egui), el catálogo local con
+> redb, la importación de carpetas en segundo plano y el shell de biblioteca ya
+> funcionan. La extracción de texto, la búsqueda y la reconciliación están
+> pendientes. Consulta el [roadmap](docs/woffices-docs/09-roadmap.md) y el
+> [ADR-0011](docs/woffices-docs/adr/0011-catalogo-redb-m1.md) sobre el catálogo
+> temporal.
+
+## Características de la biblioteca
+
+- Importación de carpetas con PDFs en un hilo propio: la UI no se bloquea.
+- Hash BLAKE3 por contenido: los duplicados no se añaden dos veces.
+- Metadatos (páginas, título y autor) leídos por PDFium en su worker.
+- Retícula editorial virtualizada, vista de lista, filtros y búsqueda local.
+- El catálogo vive en `%LOCALAPPDATA%\Woffices\Docs\catalog.redb`; los PDFs se
+  referencian en su ruta original.
 
 ## Características del lector
 
@@ -28,9 +40,9 @@ crates/
   woffices-core/           # dominio puro: tipos y errores. Sin egui/SQLite/PDFium
   woffices-pdf/            # PDFium: render, filtros y worker. Único con FFI
   woffices-ui/             # tema y componentes egui. Sin adaptadores ni std::fs
-  woffices-store/          # (M1) SQLite
+  woffices-store/          # catálogo local con redb (SQLite, ver ADR-0011)
   woffices-search/         # (M2) Tantivy
-  woffices-import/         # (M1) walk, hash y reconciliación
+  woffices-import/         # recorrido, hash BLAKE3 y plan de importación
 apps/
   woffices/                # binario: composición, estado y wiring
 assets/                    # iconos, fuentes y licencias (cuando existan)
@@ -59,11 +71,12 @@ El ejecutable release se genera en `dist\woffices.exe`. El script usa un
 sustituto de `dlltool` y `rust-lld` para que la toolchain `windows-gnu` compile
 sin instalar MinGW.
 
-## Atajos del lector
+## Atajos
 
 | Atajo | Acción |
 | :--- | :--- |
-| `Ctrl + O` | Abrir un PDF |
+| `Esc` | Volver del lector a la biblioteca |
+| `Ctrl + O` | En la biblioteca, importar una carpeta; en el lector, abrir un PDF |
 | `Ctrl + +` / `Ctrl + -` | Zoom |
 | `Ctrl + rueda` | Zoom continuo |
 | `Ctrl + 0` | Zoom al 100 % |
