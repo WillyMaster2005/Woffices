@@ -1,0 +1,17 @@
+[package]
+name = "woffices-store"
+description = "Almacén local del catálogo de Woffices Docs (redb en M1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+redb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

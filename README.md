@@ -1,67 +1,84 @@
-# Visor de Archivos PDF en Rust (Impeccable Dark Edition) 🌙📄
+# Woffices Docs
 
-Visor PDF nativo para Windows construido con **Rust**, **egui/eframe**, **Google PDFium** y la filosofía de diseño **Impeccable**.
+Biblioteca documental **local-first** para Windows 10/11 x64. Woffices Docs
+referencia tus PDFs en su sitio: no los copia, no los sube y no necesita cuenta,
+nube ni telemetría. La interfaz está en español y el diseño se prepara para
+i18n es/en.
 
----
+> Estado: el lector nativo (PDFium + egui) ya funciona sobre el workspace
+> hexagonal. La biblioteca, el catálogo SQLite y la importación son el trabajo
+> en curso de M1. Consulta el [roadmap](docs/woffices-docs/09-roadmap.md).
 
-## Características Principales
+## Características del lector
 
-### 1. Lectura continua
-- Las páginas se colocan **en fila**, una detrás de otra, dentro de un área de desplazamiento continuo: al hacer scroll aparece la página siguiente sin cambiar de vista.
-- Solo se renderizan las hojas visibles (más una de margen); las lejanas se liberan para mantener el consumo de memoria acotado.
-- El render se ejecuta en un **hilo de trabajo** con `pdfium-render` en modo `sync`, por lo que la interfaz sigue respondiendo mientras se rasteriza.
-- **Render progresivo**: primero aparece una pasada rápida (escala 1.0) y, al dejar de interactuar ~160 ms, se sustituye por una pasada nítida (escala 1.5). Las peticiones obsoletas se cancelan al cambiar de zoom, tema o página.
-- Presupuesto de píxeles por pasada (2 M en rápida, 3,5 M en nítida) y tope de 8192 px por textura: los zooms altos no disparan rasterizados de varios megapíxeles.
-- El documento se mantiene abierto en memoria: ni el zoom ni el cambio de tema vuelven a abrir el archivo desde disco.
-- Arrastre con el ratón (`drag-to-scroll`) y rueda para desplazarse.
+- Lectura continua con virtualización: solo se rasterizan las hojas visibles.
+- Render en un hilo propietario de PDFium; la UI nunca bloquea.
+- Render progresivo: pasada rápida y, al detenerse, pasada nítida.
+- Cuatro temas de hoja: claro, oscuro suave, oscuro invertido y sepia.
+- Navegación por página, índice lateral, zoom con anclaje y drag-to-scroll.
+- Apertura por selector nativo, drag & drop o argumento de línea de comandos.
+- PDFium se embebe en el binario y se extrae a `%TEMP%` con un nombre único por
+  versión.
 
-### 2. Modo Oscuro Integral (Dual Dark Mode)
-- **UI Dark Mode**: grises carbón y grafito (`#0d0e12`, `#16181e`, `#1c1f27`) calibrados para evitar deslumbramiento.
-- **Filtros de hoja**:
-  - 🌙 **Oscuro Suave**: remapea blancos a carbón (`#1e2025`) y negros a blanco hueso (`#dbe0e8`).
-  - 🔄 **Oscuro Invertido**: inversión fotográfica completa.
-  - 📜 **Sepia Cálido**: tono de papel añejo con menos luz azul.
-  - ☀️ **Claro (Original)**: colores originales del autor.
+## Estructura del workspace
 
-### 3. Navegación ergonómica
-- Controles de primera / anterior / siguiente / última página, salto numérico directo e índice lateral virtualizado.
-- El indicador de página sigue automáticamente a la hoja que encabeza el viewport.
-- Zoom con anclaje: la parte del documento que estás leyendo se mantiene en su sitio al ampliar o reducir.
-- Atajos:
-  - `Ctrl + O`: abrir PDF.
-  - `Ctrl + +` / `Ctrl + -`: zoom; `Ctrl + rueda`: zoom continuo; `Ctrl + 0`: 100%.
-  - `← / →`, `RePág / AvPág`, `Home / End`: navegación.
-
-### 4. Carga rápida de archivos
-- **Drag & Drop** de archivos `.pdf` (también `.PDF`).
-- Selector nativo (`rfd`) y argumento por línea de comandos: `cargo run -- mi_documento.pdf`.
-- La DLL de PDFium se busca junto al ejecutable y, si no está, se extrae desde el propio binario a `%TEMP%` con un nombre único por versión.
-
----
-
-## Requisitos y configuración
-
-- Rust 1.80+ (`rustup`).
-- `pdfium.dll` de 64 bit incluido o accesible por el sistema.
-
-## Ejecución
-
-```bash
-cargo run -- sample.pdf
+```text
+Cargo.toml                 # [workspace]
+crates/
+  woffices-core/           # dominio puro: tipos y errores. Sin egui/SQLite/PDFium
+  woffices-pdf/            # PDFium: render, filtros y worker. Único con FFI
+  woffices-ui/             # tema y componentes egui. Sin adaptadores ni std::fs
+  woffices-store/          # (M1) SQLite
+  woffices-search/         # (M2) Tantivy
+  woffices-import/         # (M1) walk, hash y reconciliación
+apps/
+  woffices/                # binario: composición, estado y wiring
+assets/                    # iconos, fuentes y licencias (cuando existan)
+docs/woffices-docs/        # visión, arquitectura, UI, datos, calidad y ADR
 ```
 
-Compilación para distribución:
+Reglas de dependencia y convenciones completas en [AGENTS.md](AGENTS.md).
+
+## Requisitos
+
+- Toolchain estable de Rust (MSRV 1.100, edición 2024).
+- `pdfium.dll` x64 en la raíz del workspace para desarrollo y tests.
+- Windows 10/11 x64. No hay soporte de otras plataformas en el MVP.
+
+## Comandos
 
 ```powershell
+cargo run -p woffices -- sample.pdf
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 .\build-release.ps1
 ```
 
-El ejecutable se genera en `dist\pdf_viewer_rust.exe` (perfil release con LTO y símbolos eliminados). El script usa un sustituto de `dlltool` y `rust-lld` incluidos en el proyecto porque esta toolchain `windows-gnu` no tiene un ensamblador `as` funcional; así la compilación es reproducible sin instalar MinGW.
+El ejecutable release se genera en `dist\woffices.exe`. El script usa un
+sustituto de `dlltool` y `rust-lld` para que la toolchain `windows-gnu` compile
+sin instalar MinGW.
 
-## Tests
+## Atajos del lector
 
-```bash
-cargo test
-```
+| Atajo | Acción |
+| :--- | :--- |
+| `Ctrl + O` | Abrir un PDF |
+| `Ctrl + +` / `Ctrl + -` | Zoom |
+| `Ctrl + rueda` | Zoom continuo |
+| `Ctrl + 0` | Zoom al 100 % |
+| `←` / `→`, `RePág` / `AvPág` | Página anterior / siguiente |
+| `Home` / `End` | Primera / última página |
 
-Incluyen filtros de color, apertura/render de `sample.pdf` y un PDF multipágina generado en tiempo de test.
+## Documentación
+
+La fuente de verdad vive en [`docs/woffices-docs/`](docs/woffices-docs/):
+
+- [Visión](docs/woffices-docs/00-vision.md) y [requisitos](docs/woffices-docs/01-requisitos.md).
+- [Arquitectura](docs/woffices-docs/02-arquitectura.md) y [diseño detallado](docs/woffices-docs/03-diseno-detallado.md).
+- [UI/UX](docs/woffices-docs/04-ui-ux.md) y [datos](docs/woffices-docs/05-datos-y-configuracion.md).
+- [Estudio de apariencia](docs/woffices-docs/diseno/estudio-apariencia.md) y [vistas](docs/woffices-docs/diseno/vistas.md).
+- [Roadmap](docs/woffices-docs/09-roadmap.md) y [ADR](docs/woffices-docs/adr/README.md).
+
+El prototipo de `docs/woffices-docs/diseno/prototipo/` es el contrato visual,
+no una base de código.

@@ -6,13 +6,19 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
-use woffices_core::{ReaderTheme, RenderQuality};
+use woffices_core::{DocumentId, DocumentStatus, ReaderTheme, RenderQuality};
+use woffices_import::{
+    ImportAction, KnownDocument, ScanOptions, canonical_path, plan_import, scan_pdf_files,
+};
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
+use woffices_store::{CatalogStore, DocumentRecord};
 use woffices_ui::reader::{
     CanvasOutput, PAGE_GAP, PAGE_INPUT_ID, PageView, ToolbarAction, render_canvas,
     render_empty_state, render_outline, render_toolbar,
 };
-use woffices_ui::{Theme, reader_theme_label};
+use woffices_ui::{
+    LibraryAction, LibraryDocument, LibraryView, Theme, reader_theme_label, render_library,
+};
 
 const MAX_CACHED_PAGES: usize = 24;
 /// Espera antes de sustituir la pasada rápida por la nítida.
@@ -21,6 +27,13 @@ const SHARP_DELAY: Duration = Duration::from_millis(160);
 /// Empaqueta `(primera, última)` página visible en un `AtomicI64`.
 fn pack_range(first: usize, last: usize) -> i64 {
     ((first as i64) << 32) | (last as i64 & 0xffff_ffff)
+}
+
+/// Vista activa de la aplicación.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Library,
+    Reader,
 }
 
 pub struct WofficesApp {
@@ -50,6 +63,13 @@ pub struct WofficesApp {
     viewport_width: f32,
     desired_scroll_offset: Option<f32>,
     last_interaction: Instant,
+    screen: Screen,
+    catalog: Option<CatalogStore>,
+    catalog_error: Option<String>,
+    records: Vec<DocumentRecord>,
+    library_view: LibraryView,
+    import_status: Option<String>,
+    current_document_id: Option<String>,
 }
 
 impl Default for WofficesApp {
@@ -79,6 +99,8 @@ impl Default for WofficesApp {
             init_error = Some(error.to_string());
         }
 
+        let (catalog, catalog_error, records) = open_catalog();
+
         Self {
             requests,
             responses,
@@ -104,8 +126,171 @@ impl Default for WofficesApp {
             viewport_width: 1000.0,
             desired_scroll_offset: None,
             last_interaction: Instant::now(),
+            screen: Screen::Library,
+            catalog,
+            catalog_error,
+            records,
+            library_view: LibraryView::default(),
+            import_status: None,
+            current_document_id: None,
         }
     }
+}
+
+/// Resumen de una pasada de importación para la barra de estado.
+#[derive(Default)]
+struct ImportSummary {
+    added: usize,
+    updated: usize,
+    duplicates: usize,
+    unchanged: usize,
+}
+
+impl ImportSummary {
+    fn message(&self) -> String {
+        let mut parts = Vec::new();
+        if self.added > 0 {
+            parts.push(format!("{} nuevos", self.added));
+        }
+        if self.updated > 0 {
+            parts.push(format!("{} actualizados", self.updated));
+        }
+        if self.duplicates > 0 {
+            parts.push(format!("{} duplicados", self.duplicates));
+        }
+        if self.unchanged > 0 {
+            parts.push(format!("{} sin cambios", self.unchanged));
+        }
+        if parts.is_empty() {
+            "No se encontraron PDFs en la carpeta.".to_owned()
+        } else {
+            format!("Importación completada: {}.", parts.join(", "))
+        }
+    }
+}
+
+/// Ruta del catálogo dentro de `%LOCALAPPDATA%\Woffices\Docs`.
+fn catalog_path() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("Woffices").join("Docs");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("No se pudo preparar el directorio de datos: {error}"))?;
+    Ok(dir.join("catalog.redb"))
+}
+
+fn open_catalog() -> (Option<CatalogStore>, Option<String>, Vec<DocumentRecord>) {
+    let path = match catalog_path() {
+        Ok(path) => path,
+        Err(error) => return (None, Some(error), Vec::new()),
+    };
+
+    let store = match CatalogStore::open(&path) {
+        Ok(store) => store,
+        Err(error) => return (None, Some(error.to_string()), Vec::new()),
+    };
+
+    match store.list_documents() {
+        Ok(mut records) => {
+            sort_records(&mut records);
+            (Some(store), None, records)
+        }
+        Err(error) => (Some(store), Some(error.to_string()), Vec::new()),
+    }
+}
+
+/// Orden estable de la biblioteca: lo actualizado primero y, a igualdad, título.
+fn sort_records(records: &mut [DocumentRecord]) {
+    records.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+}
+
+fn to_library_document(record: &DocumentRecord) -> LibraryDocument {
+    LibraryDocument {
+        id: record.id.clone(),
+        title: record.title.clone(),
+        author: record.author.clone(),
+        path: record.display_path.clone(),
+        page_count: record.page_count,
+        size_bytes: record.size_bytes,
+        status: DocumentStatus::parse(&record.status).unwrap_or(DocumentStatus::Failed),
+        favorite: record.favorite,
+        last_opened_at: record.last_opened_at.clone(),
+    }
+}
+
+/// Escanea `folder`, decide qué hacer y escribe el resultado en el catálogo.
+fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, String> {
+    let candidates =
+        scan_pdf_files(folder, &ScanOptions::default()).map_err(|error| error.to_string())?;
+    let existing = catalog
+        .list_documents()
+        .map_err(|error| error.to_string())?;
+    let known: Vec<KnownDocument> = existing
+        .iter()
+        .map(|record| KnownDocument {
+            id: record.id.clone(),
+            path: record.path.clone(),
+            content_hash: record.content_hash.clone(),
+            size_bytes: record.size_bytes,
+            mtime_unix: record.mtime_unix,
+        })
+        .collect();
+
+    let actions = plan_import(&candidates, &known);
+    let now = crate::clock::now_rfc3339();
+    let mut summary = ImportSummary::default();
+
+    for action in actions {
+        match action {
+            ImportAction::New(candidate) => {
+                let id = DocumentId::new(format!("doc-{}", candidate.content_hash));
+                let record = DocumentRecord::new_pending(
+                    id,
+                    PathBuf::from(canonical_path(&candidate.path)),
+                    candidate.content_hash,
+                    candidate.size_bytes,
+                    candidate.mtime_unix,
+                    now.clone(),
+                );
+                catalog
+                    .upsert_document(&record)
+                    .map_err(|error| error.to_string())?;
+                summary.added += 1;
+            }
+            ImportAction::Changed {
+                candidate,
+                document_id,
+            } => {
+                if let Some(mut record) = catalog
+                    .get_document(&document_id)
+                    .map_err(|error| error.to_string())?
+                {
+                    record.path = canonical_path(&candidate.path);
+                    record.display_path = record.path.clone();
+                    record.content_hash = candidate.content_hash;
+                    record.size_bytes = candidate.size_bytes;
+                    record.mtime_unix = candidate.mtime_unix;
+                    record.status = DocumentStatus::Pending.as_str().to_owned();
+                    record.pages_done = 0;
+                    record.failure = None;
+                    record.updated_at = now.clone();
+                    catalog
+                        .upsert_document(&record)
+                        .map_err(|error| error.to_string())?;
+                    summary.updated += 1;
+                }
+            }
+            ImportAction::Duplicate { .. } => summary.duplicates += 1,
+            ImportAction::Unchanged { .. } => summary.unchanged += 1,
+        }
+    }
+
+    Ok(summary)
 }
 
 impl WofficesApp {
@@ -121,6 +306,7 @@ impl WofficesApp {
     }
 
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) {
+        self.screen = Screen::Reader;
         self.bump_generation();
         self.page_views.clear();
         self.pending.clear();
@@ -136,6 +322,11 @@ impl WofficesApp {
         self.is_loading = true;
         self.error_message = None;
         self.current_path = Some(path.as_ref().to_path_buf());
+        self.current_document_id = self
+            .records
+            .iter()
+            .find(|record| record.path == canonical_path(path.as_ref()))
+            .map(|record| record.id.clone());
 
         let _ = self.requests.send(RenderRequest::Open {
             path: path.as_ref().to_path_buf(),
@@ -151,6 +342,111 @@ impl WofficesApp {
 
         if let Some(path) = file {
             self.open_file(path);
+        }
+    }
+
+    fn refresh_library(&mut self) {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        match catalog.list_documents() {
+            Ok(mut records) => {
+                sort_records(&mut records);
+                self.records = records;
+                self.catalog_error = None;
+            }
+            Err(error) => self.catalog_error = Some(error.to_string()),
+        }
+    }
+
+    fn library_documents(&self) -> Vec<LibraryDocument> {
+        self.records.iter().map(to_library_document).collect()
+    }
+
+    fn open_document_by_id(&mut self, id: &str) {
+        let path = {
+            let Some(record) = self.records.iter().find(|record| record.id == id) else {
+                return;
+            };
+            PathBuf::from(&record.path)
+        };
+        self.open_file(path);
+        self.touch_opened(id);
+    }
+
+    fn touch_opened(&mut self, id: &str) {
+        let now = crate::clock::now_rfc3339();
+        {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return;
+            };
+            if let Ok(Some(mut record)) = catalog.get_document(id) {
+                record.last_opened_at = Some(now.clone());
+                record.updated_at = now;
+                let _ = catalog.upsert_document(&record);
+            }
+        }
+        self.refresh_library();
+    }
+
+    /// Refleja en el catálogo que el documento abierto tiene `total_pages`.
+    fn note_opened(&mut self, total_pages: u32) {
+        let Some(id) = self.current_document_id.clone() else {
+            return;
+        };
+        let now = crate::clock::now_rfc3339();
+        {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return;
+            };
+            if let Ok(Some(mut record)) = catalog.get_document(&id) {
+                record.page_count = total_pages;
+                record.pages_done = total_pages;
+                record.status = DocumentStatus::Ready.as_str().to_owned();
+                record.failure = None;
+                record.last_opened_at = Some(now.clone());
+                record.updated_at = now;
+                let _ = catalog.upsert_document(&record);
+            }
+        }
+        self.refresh_library();
+    }
+
+    fn import_folder(&mut self) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Importar carpeta con PDFs")
+            .pick_folder()
+        else {
+            return;
+        };
+
+        match self.run_import(&folder) {
+            Ok(summary) => self.import_status = Some(summary.message()),
+            Err(error) => self.import_status = Some(error),
+        }
+    }
+
+    fn run_import(&mut self, folder: &Path) -> Result<ImportSummary, String> {
+        let summary = {
+            let catalog = self
+                .catalog
+                .as_ref()
+                .ok_or_else(|| "El catálogo no está disponible.".to_owned())?;
+            import_into(catalog, folder)?
+        };
+        self.refresh_library();
+        Ok(summary)
+    }
+
+    fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
+        let mut import = false;
+        ctx.input(|input| {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
+                import = true;
+            }
+        });
+        if import {
+            self.import_folder();
         }
     }
 
@@ -231,6 +527,7 @@ impl WofficesApp {
                     self.desired_scroll_offset = Some(0.0);
                     self.is_loading = false;
                     self.error_message = None;
+                    self.note_opened(u32::try_from(self.total_pages).unwrap_or(u32::MAX));
                 }
                 RenderResponse::Rendered {
                     generation,
@@ -394,6 +691,10 @@ impl WofficesApp {
         let mut consume_wheel = false;
 
         ctx.input(|input| {
+            if input.key_pressed(egui::Key::Escape) {
+                self.screen = Screen::Library;
+            }
+
             if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
                 self.open_file_dialog();
             }
@@ -520,8 +821,8 @@ impl WofficesApp {
     }
 }
 
-impl eframe::App for WofficesApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl WofficesApp {
+    fn update_reader(&mut self, ctx: &egui::Context) {
         // Detectar movimiento/rueda/ratón para retractar la pasada nítida.
         let scroll_moved = (self.scroll_offset - self.prev_scroll_offset).abs() > 0.5;
         let pointer_active = ctx.input(|input| {
@@ -686,6 +987,55 @@ impl eframe::App for WofficesApp {
             if visible_page != self.current_page {
                 self.current_page = visible_page;
             }
+        }
+    }
+
+    fn update_library(&mut self, ctx: &egui::Context) {
+        self.handle_library_shortcuts(ctx);
+
+        let documents = self.library_documents();
+        match render_library(ctx, &mut self.library_view, &documents) {
+            Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
+            Some(LibraryAction::Import) => self.import_folder(),
+            None => {}
+        }
+
+        self.render_library_notice(ctx);
+    }
+
+    fn render_library_notice(&self, ctx: &egui::Context) {
+        let error = self.catalog_error.as_deref();
+        let status = self.import_status.as_deref();
+        let Some(message) = error.or(status) else {
+            return;
+        };
+        let color = if error.is_some() {
+            Theme::DANGER
+        } else {
+            Theme::TEXT_SECONDARY
+        };
+
+        egui::Area::new(egui::Id::new("library_notice"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(Theme::BG_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_CARD))
+                    .rounding(egui::Rounding::same(7.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(message).size(11.0).color(color));
+                    });
+            });
+    }
+}
+
+impl eframe::App for WofficesApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.screen == Screen::Reader {
+            self.update_reader(ctx);
+        } else {
+            self.update_library(ctx);
         }
     }
 }

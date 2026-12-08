@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clock;
 
 use app::WofficesApp;
 use eframe::egui;
@@ -9,7 +10,7 @@ use woffices_ui::Theme;
 fn main() -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Woffices Docs — Lector")
+            .with_title("Woffices Docs")
             .with_inner_size([1100.0, 850.0])
             .with_min_inner_size([640.0, 480.0])
             .with_active(true),

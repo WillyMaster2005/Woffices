@@ -1,0 +1,15 @@
+//! Descubrimiento e importación de PDFs.
+//!
+//! Este crate recorre carpetas, calcula hashes y propone acciones de
+//! importación. No conoce SQLite, Tantivy ni egui.
+
+#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+
+pub mod error;
+pub mod scan;
+
+pub use error::ImportError;
+pub use scan::{
+    DEFAULT_MAX_FILE_BYTES, ImportAction, KnownDocument, PdfCandidate, ScanOptions,
+    candidate_from_path, canonical_path, hash_file, is_pdf, plan_import, scan_pdf_files,
+};

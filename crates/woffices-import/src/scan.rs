@@ -1,0 +1,400 @@
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::error::ImportError;
+
+/// Tamaño máximo por defecto de un PDF importable (2 GB, como el diseño).
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Buffer de lectura para el hash.
+const HASH_BUFFER_BYTES: usize = 64 * 1024;
+/// Profundidad máxima del recorrido para evitar desbordar la pila.
+const MAX_WALK_DEPTH: usize = 64;
+
+/// Opciones de recorrido.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanOptions {
+    pub recursive: bool,
+    pub follow_symlinks: bool,
+    pub max_file_bytes: u64,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            recursive: true,
+            follow_symlinks: false,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+        }
+    }
+}
+
+/// PDF descubierto y ya hasheado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfCandidate {
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub mtime_unix: i64,
+    pub content_hash: String,
+}
+
+/// Documento ya presente en el catálogo, en la forma que necesita el planificador.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownDocument {
+    pub id: String,
+    pub path: String,
+    pub content_hash: String,
+    pub size_bytes: u64,
+    pub mtime_unix: i64,
+}
+
+/// Acción propuesta para un archivo descubierto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportAction {
+    /// Documento desconocido: se importa como primario.
+    New(PdfCandidate),
+    /// Mismo contenido que un documento existente.
+    Duplicate {
+        candidate: PdfCandidate,
+        primary_id: String,
+    },
+    /// Ya está en el catálogo y no cambió.
+    Unchanged { document_id: String },
+    /// La ruta existe pero cambió el contenido o el tamaño.
+    Changed {
+        candidate: PdfCandidate,
+        document_id: String,
+    },
+}
+
+/// Recorre `root` y devuelve los PDFs dentro del presupuesto, ya hasheados.
+///
+/// Los errores de entradas individuales se omiten para que una carpeta
+/// ilegible no aborte toda la importación; un fallo de la raíz sí se propaga.
+pub fn scan_pdf_files(
+    root: &Path,
+    options: &ScanOptions,
+) -> Result<Vec<PdfCandidate>, ImportError> {
+    if !root.is_dir() {
+        return Err(ImportError::NotADirectory(root.to_path_buf()));
+    }
+
+    let mut candidates = Vec::new();
+    let mut visited = HashSet::new();
+    collect_pdfs(root, options, 0, &mut visited, &mut candidates)?;
+    candidates.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(candidates)
+}
+
+fn collect_pdfs(
+    dir: &Path,
+    options: &ScanOptions,
+    depth: usize,
+    visited: &mut HashSet<PathBuf>,
+    candidates: &mut Vec<PdfCandidate>,
+) -> Result<(), ImportError> {
+    if depth >= MAX_WALK_DEPTH {
+        return Ok(());
+    }
+
+    // Evita bucles cuando el usuario habilita seguir enlaces simbólicos.
+    if options.follow_symlinks {
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !visited.insert(canonical) {
+            return Ok(());
+        }
+    }
+
+    let entries = std::fs::read_dir(dir).map_err(|source| ImportError::Walk {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Una entrada ilegible no debe abortar el resto del recorrido.
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        let is_symlink = entry
+            .file_type()
+            .map(|file_type| file_type.is_symlink())
+            .unwrap_or(false);
+
+        if is_symlink && !options.follow_symlinks {
+            continue;
+        }
+
+        if path.is_dir() {
+            if options.recursive {
+                // Un subdirectorio ilegible se omite sin abortar el recorrido.
+                let _ = collect_pdfs(&path, options, depth + 1, visited, candidates);
+            }
+            continue;
+        }
+
+        if !path.is_file() || !is_pdf(&path) {
+            continue;
+        }
+
+        match candidate_from_path(&path, options.max_file_bytes) {
+            Ok(Some(candidate)) => candidates.push(candidate),
+            // Archivos demasiado grandes se omiten; la UI puede avisar después.
+            Ok(None) => {}
+            Err(_) => continue,
+        }
+    }
+
+    Ok(())
+}
+
+/// Comprueba la extensión sin distinguir mayúsculas.
+#[must_use]
+pub fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+/// Construye un candidato con hash; `None` si supera el límite de tamaño.
+pub fn candidate_from_path(
+    path: &Path,
+    max_file_bytes: u64,
+) -> Result<Option<PdfCandidate>, ImportError> {
+    let metadata = std::fs::metadata(path).map_err(|source| ImportError::Metadata {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    if metadata.len() > max_file_bytes {
+        return Ok(None);
+    }
+
+    let mtime_unix = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_secs() as i64);
+
+    let content_hash = hash_file(path)?;
+
+    Ok(Some(PdfCandidate {
+        path: path.to_path_buf(),
+        size_bytes: metadata.len(),
+        mtime_unix,
+        content_hash,
+    }))
+}
+
+/// Calcula el BLAKE3 hexadecimal del archivo en bloques.
+pub fn hash_file(path: &Path) -> Result<String, ImportError> {
+    let mut file = std::fs::File::open(path).map_err(|source| ImportError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0u8; HASH_BUFFER_BYTES];
+    loop {
+        let read = file.read(&mut buffer).map_err(|source| ImportError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Convierte una ruta a la forma canónica usada por el catálogo.
+#[must_use]
+pub fn canonical_path(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+/// Decide qué hacer con cada candidato respecto al catálogo actual.
+///
+/// `known` debe usar rutas canónicas (ver [`canonical_path`]).
+#[must_use]
+pub fn plan_import(candidates: &[PdfCandidate], known: &[KnownDocument]) -> Vec<ImportAction> {
+    let mut actions = Vec::with_capacity(candidates.len());
+
+    for candidate in candidates {
+        let canonical = canonical_path(&candidate.path);
+        let same_path = known.iter().find(|doc| doc.path == canonical);
+
+        if let Some(doc) = same_path {
+            if doc.content_hash == candidate.content_hash
+                && doc.size_bytes == candidate.size_bytes
+                && doc.mtime_unix == candidate.mtime_unix
+            {
+                actions.push(ImportAction::Unchanged {
+                    document_id: doc.id.clone(),
+                });
+            } else {
+                actions.push(ImportAction::Changed {
+                    candidate: candidate.clone(),
+                    document_id: doc.id.clone(),
+                });
+            }
+            continue;
+        }
+
+        let duplicate = known
+            .iter()
+            .find(|doc| doc.content_hash == candidate.content_hash);
+
+        match duplicate {
+            Some(doc) => actions.push(ImportAction::Duplicate {
+                candidate: candidate.clone(),
+                primary_id: doc.id.clone(),
+            }),
+            None => actions.push(ImportAction::New(candidate.clone())),
+        }
+    }
+
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    /// Directorio temporal mínimo con limpieza RAII, sin dependencias externas.
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> Self {
+            let unique = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("woffices-import-{}-{unique}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn write_pdf(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        let mut file = std::fs::File::create(&path).expect("create fixture");
+        file.write_all(body).expect("write fixture");
+        path
+    }
+
+    #[test]
+    fn scans_only_pdfs_and_hashes_content() {
+        let dir = TempDir::new();
+        write_pdf(dir.path(), "a.pdf", b"%PDF-1.4 a");
+        write_pdf(dir.path(), "B.PDF", b"%PDF-1.4 b");
+        write_pdf(dir.path(), "notas.txt", b"no es pdf");
+        std::fs::create_dir(dir.path().join("sub")).expect("subdir");
+        write_pdf(&dir.path().join("sub"), "c.pdf", b"%PDF-1.4 c");
+
+        let found = scan_pdf_files(dir.path(), &ScanOptions::default()).expect("scan");
+        assert_eq!(found.len(), 3);
+        assert!(
+            found
+                .iter()
+                .all(|candidate| candidate.content_hash.len() == 64)
+        );
+    }
+
+    #[test]
+    fn hash_is_stable_and_distinguishes_content() {
+        let dir = TempDir::new();
+        let a = write_pdf(dir.path(), "a.pdf", b"alpha");
+        let b = write_pdf(dir.path(), "b.pdf", b"beta");
+
+        let hash_a = hash_file(&a).expect("hash a");
+        assert_eq!(hash_a, hash_file(&a).expect("hash a again"));
+        assert_ne!(hash_a, hash_file(&b).expect("hash b"));
+    }
+
+    #[test]
+    fn skips_files_over_budget() {
+        let dir = TempDir::new();
+        write_pdf(dir.path(), "big.pdf", &vec![0u8; 2048]);
+        let options = ScanOptions {
+            max_file_bytes: 1024,
+            ..ScanOptions::default()
+        };
+        let found = scan_pdf_files(dir.path(), &options).expect("scan");
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn plans_new_unchanged_changed_and_duplicate() {
+        let dir = TempDir::new();
+        let existing_path = write_pdf(dir.path(), "existing.pdf", b"same");
+        let changed_path = write_pdf(dir.path(), "changed.pdf", b"before");
+        let duplicate_path = write_pdf(dir.path(), "copy.pdf", b"same");
+        let new_path = write_pdf(dir.path(), "new.pdf", b"nuevo");
+
+        let existing = candidate_from_path(&existing_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let changed = candidate_from_path(&changed_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let duplicate = candidate_from_path(&duplicate_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let new = candidate_from_path(&new_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+
+        let known = vec![
+            KnownDocument {
+                id: "doc-existing".to_owned(),
+                path: canonical_path(&existing_path),
+                content_hash: existing.content_hash.clone(),
+                size_bytes: existing.size_bytes,
+                mtime_unix: existing.mtime_unix,
+            },
+            KnownDocument {
+                id: "doc-changed".to_owned(),
+                path: canonical_path(&changed_path),
+                content_hash: "hash-anterior".to_owned(),
+                size_bytes: changed.size_bytes,
+                mtime_unix: changed.mtime_unix,
+            },
+        ];
+
+        let actions = plan_import(&[existing, changed, duplicate, new], &known);
+        assert!(matches!(actions[0], ImportAction::Unchanged { .. }));
+        assert!(matches!(actions[1], ImportAction::Changed { .. }));
+        assert!(matches!(actions[2], ImportAction::Duplicate { .. }));
+        assert!(matches!(actions[3], ImportAction::New(_)));
+    }
+
+    #[test]
+    fn rejects_missing_root() {
+        let missing = PathBuf::from("C:/ruta/que/no/existe");
+        assert!(matches!(
+            scan_pdf_files(&missing, &ScanOptions::default()),
+            Err(ImportError::NotADirectory(_))
+        ));
+    }
+}
