@@ -1,0 +1,17 @@
+[package]
+name = "woffices"
+description = "Aplicación de escritorio de Woffices Docs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+woffices-pdf.workspace = true
+woffices-ui.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true

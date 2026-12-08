@@ -1,13 +1,10 @@
-use eframe::egui;
-use crate::theme::ImpeccableTheme;
+use egui::{self, Margin, Rounding, Stroke};
+
+use crate::theme::Theme;
 
 const ROW_HEIGHT: f32 = 44.0;
 
-pub fn render_sidebar(
-    ui: &mut egui::Ui,
-    total_pages: usize,
-    current_page: usize,
-) -> Option<usize> {
+pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize) -> Option<usize> {
     let mut selected_page = None;
 
     ui.vertical(|ui| {
@@ -15,16 +12,16 @@ pub fn render_sidebar(
 
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("📑 ÍNDICE")
+                egui::RichText::new("ÍNDICE")
                     .size(11.0)
                     .strong()
-                    .color(ImpeccableTheme::TEXT_MUTED),
+                    .color(Theme::TEXT_MUTED),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("{} págs", total_pages))
+                    egui::RichText::new(format!("{total_pages} págs"))
                         .size(11.0)
-                        .color(ImpeccableTheme::TEXT_MUTED),
+                        .color(Theme::TEXT_MUTED),
                 );
             });
         });
@@ -39,57 +36,57 @@ pub fn render_sidebar(
             .show_rows(ui, ROW_HEIGHT, total_pages, |ui, row_range| {
                 ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 4.0);
 
-                for p in row_range {
-                    let is_current = p == current_page;
+                for page in row_range {
+                    let is_current = page == current_page;
 
-                    let (bg, border, text_color) = if is_current {
+                    let (background, border, text_color) = if is_current {
                         (
-                            ImpeccableTheme::ACCENT_SUBTLE,
-                            egui::Stroke::new(1.5_f32, ImpeccableTheme::ACCENT),
-                            ImpeccableTheme::ACCENT_HOVER,
+                            Theme::ACCENT_SUBTLE,
+                            Stroke::new(1.5_f32, Theme::ACCENT),
+                            Theme::TEXT_PRIMARY,
                         )
                     } else {
                         (
-                            ImpeccableTheme::BG_CARD,
-                            egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE),
-                            ImpeccableTheme::TEXT_SECONDARY,
+                            Theme::BG_CARD,
+                            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
+                            Theme::TEXT_SECONDARY,
                         )
                     };
 
                     let card_frame = egui::Frame::none()
-                        .fill(bg)
+                        .fill(background)
                         .stroke(border)
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(10.0, 8.0));
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0));
 
                     let response = card_frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(if is_current { "▶" } else { "📄" })
+                                egui::RichText::new(if is_current { "›" } else { "·" })
                                     .size(11.0)
-                                    .color(text_color),
+                                    .color(if is_current {
+                                        Theme::ACCENT_TEXT
+                                    } else {
+                                        Theme::TEXT_MUTED
+                                    }),
                             );
                             ui.label(
-                                egui::RichText::new(format!("Página {:02}", p + 1))
+                                egui::RichText::new(format!("Página {:02}", page + 1))
                                     .size(12.0)
                                     .strong()
-                                    .color(if is_current {
-                                        egui::Color32::WHITE
-                                    } else {
-                                        text_color
-                                    }),
+                                    .color(text_color),
                             );
                         });
                     });
 
                     let card_response = ui.interact(
                         response.response.rect,
-                        ui.id().with(p),
+                        ui.id().with(page),
                         egui::Sense::click(),
                     );
 
                     if card_response.clicked() {
-                        selected_page = Some(p);
+                        selected_page = Some(page);
                     }
                 }
             });

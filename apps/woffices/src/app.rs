@@ -1,21 +1,18 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
-
-use crate::color_filter::PageTheme;
-use crate::engine::{
-    spawn_render_worker, PdfEngine, RenderQuality, RenderRequest, RenderResponse,
+use woffices_core::{ReaderTheme, RenderQuality};
+use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
+use woffices_ui::reader::{
+    CanvasOutput, PAGE_GAP, PAGE_INPUT_ID, PageView, ToolbarAction, render_canvas,
+    render_empty_state, render_outline, render_toolbar,
 };
-use crate::theme::ImpeccableTheme;
-use crate::ui::canvas::{render_canvas, CanvasOutput, PageView, PAGE_GAP};
-use crate::ui::empty_state::render_empty_state;
-use crate::ui::sidebar::render_sidebar;
-use crate::ui::toolbar::{render_toolbar, ToolbarAction, PAGE_INPUT_ID};
+use woffices_ui::{Theme, reader_theme_label};
 
 const MAX_CACHED_PAGES: usize = 24;
 /// Espera antes de sustituir la pasada rápida por la nítida.
@@ -26,7 +23,7 @@ fn pack_range(first: usize, last: usize) -> i64 {
     ((first as i64) << 32) | (last as i64 & 0xffff_ffff)
 }
 
-pub struct PdfViewerApp {
+pub struct WofficesApp {
     requests: Sender<RenderRequest>,
     responses: Receiver<RenderResponse>,
     /// Espejos de los átomos compartidos con el hilo de render.
@@ -39,7 +36,7 @@ pub struct PdfViewerApp {
     total_pages: usize,
     page_sizes: Vec<Vec2>,
     zoom: f32,
-    page_theme: PageTheme,
+    page_theme: ReaderTheme,
     sidebar_open: bool,
     page_views: HashMap<usize, PageView>,
     /// Calidad pendiente por página (solo una a la vez para evitar carreras).
@@ -55,10 +52,10 @@ pub struct PdfViewerApp {
     last_interaction: Instant,
 }
 
-impl Default for PdfViewerApp {
+impl Default for WofficesApp {
     fn default() -> Self {
-        let (requests, request_rx) = channel();
-        let (response_tx, responses) = channel();
+        let (requests, request_receiver) = channel();
+        let (response_sender, responses) = channel();
 
         let current_generation = Arc::new(AtomicU64::new(0));
         let visible_range = Arc::new(AtomicI64::new(0));
@@ -66,18 +63,21 @@ impl Default for PdfViewerApp {
         let mut init_error = None;
         let engine = match PdfEngine::init() {
             Ok(engine) => Some(engine),
-            Err(err) => {
-                init_error = Some(err);
+            Err(error) => {
+                init_error = Some(error.to_string());
                 None
             }
         };
-        spawn_render_worker(
+        if let Err(error) = spawn_render_worker(
             engine,
-            request_rx,
-            response_tx,
+            request_receiver,
+            response_sender,
             Arc::clone(&current_generation),
             Arc::clone(&visible_range),
-        );
+        ) && init_error.is_none()
+        {
+            init_error = Some(error.to_string());
+        }
 
         Self {
             requests,
@@ -91,7 +91,7 @@ impl Default for PdfViewerApp {
             total_pages: 0,
             page_sizes: Vec::new(),
             zoom: 1.0,
-            page_theme: PageTheme::DarkSoft,
+            page_theme: ReaderTheme::DarkSoft,
             sidebar_open: false,
             page_views: HashMap::new(),
             pending: HashMap::new(),
@@ -108,7 +108,7 @@ impl Default for PdfViewerApp {
     }
 }
 
-impl PdfViewerApp {
+impl WofficesApp {
     fn bump_generation(&mut self) {
         self.generation += 1;
         self.current_generation
@@ -124,7 +124,8 @@ impl PdfViewerApp {
         self.bump_generation();
         self.page_views.clear();
         self.pending.clear();
-        self.visible_range.store(pack_range(0, 0), Ordering::Relaxed);
+        self.visible_range
+            .store(pack_range(0, 0), Ordering::Relaxed);
         self.total_pages = 0;
         self.page_sizes.clear();
         self.current_page = 0;
@@ -187,7 +188,7 @@ impl PdfViewerApp {
         self.zoom = next_zoom;
         // Actualizamos el tamaño lógico ya para que el layout no salte; la
         // textura antigua se estira unos milisegundos hasta la pasada rápida.
-        for (&page, view) in self.page_views.iter_mut() {
+        for (&page, view) in &mut self.page_views {
             if let Some(size) = self.page_sizes.get(page) {
                 view.display_size = *size * next_zoom;
             }
@@ -221,7 +222,7 @@ impl PdfViewerApp {
                     self.page_sizes = info
                         .page_sizes
                         .into_iter()
-                        .map(|(w, h)| Vec2::new(w, h))
+                        .map(|size| Vec2::new(size.width, size.height))
                         .collect();
                     self.current_page = 0;
                     self.page_input = "1".to_string();
@@ -238,22 +239,20 @@ impl PdfViewerApp {
                     data,
                 } if generation == self.generation => {
                     // Una pasada rápida nunca debe pisar una nítida ya lista.
-                    if quality == RenderQuality::Fast {
-                        if let Some(view) = self.page_views.get(&page) {
-                            if view.generation == generation
-                                && view.quality == RenderQuality::Sharp
-                            {
-                                continue;
-                            }
-                        }
+                    if quality == RenderQuality::Fast
+                        && let Some(view) = self.page_views.get(&page)
+                        && view.generation == generation
+                        && view.quality == RenderQuality::Sharp
+                    {
+                        continue;
                     }
 
                     self.pending.remove(&page);
                     let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [data.width, data.height],
-                        &data.rgba,
+                        [data.image.width, data.image.height],
+                        &data.image.rgba,
                     );
-                    let display_size = Vec2::new(data.display_size.0, data.display_size.1);
+                    let display_size = Vec2::new(data.display_width, data.display_height);
 
                     if let Some(view) = self.page_views.get_mut(&page) {
                         view.texture.set(image, egui::TextureOptions::LINEAR);
@@ -262,7 +261,7 @@ impl PdfViewerApp {
                         view.generation = generation;
                     } else {
                         let texture = ctx.load_texture(
-                            format!("pdf_page_{}", page),
+                            format!("pdf_page_{page}"),
                             image,
                             egui::TextureOptions::LINEAR,
                         );
@@ -287,7 +286,10 @@ impl PdfViewerApp {
                         self.pending.remove(&page);
                     }
                 }
-                RenderResponse::Error { generation, message } if generation == self.generation => {
+                RenderResponse::Error {
+                    generation,
+                    message,
+                } if generation == self.generation => {
                     self.error_message = Some(message);
                     self.is_loading = false;
                 }
@@ -320,7 +322,9 @@ impl PdfViewerApp {
             y += height + PAGE_GAP;
         }
 
-        let first = first.unwrap_or(self.total_pages - 1).min(self.total_pages - 1);
+        let first = first
+            .unwrap_or(self.total_pages - 1)
+            .min(self.total_pages - 1);
         let keep_min = first.saturating_sub(3);
         let keep_max = (last + 3).min(self.total_pages - 1);
         let from = first.saturating_sub(1);
@@ -363,7 +367,7 @@ impl PdfViewerApp {
                 continue;
             }
 
-            let is_fast = view_state.is_some_and(|v| v.quality == RenderQuality::Fast);
+            let is_fast = view_state.is_some_and(|view| view.quality == RenderQuality::Fast);
             if is_fast && idle && !self.pending.contains_key(&page) {
                 wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Sharp));
             }
@@ -385,11 +389,12 @@ impl PdfViewerApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let editing_page = ctx.memory(|m| m.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
+        let editing_page =
+            ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
         let mut consume_wheel = false;
 
-        ctx.input(|i| {
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::O) {
+        ctx.input(|input| {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
                 self.open_file_dialog();
             }
 
@@ -397,24 +402,24 @@ impl PdfViewerApp {
                 return;
             }
 
-            if i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0 {
-                let delta = i.raw_scroll_delta.y.clamp(-300.0, 300.0);
+            if input.modifiers.ctrl && input.raw_scroll_delta.y != 0.0 {
+                let delta = input.raw_scroll_delta.y.clamp(-300.0, 300.0);
                 let next = self.zoom * (delta * 0.0015).exp();
                 self.set_zoom(next);
                 consume_wheel = true;
             }
 
-            if i.modifiers.ctrl
-                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))
+            if input.modifiers.ctrl
+                && (input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals))
             {
                 let zoom = self.zoom + 0.15;
                 self.set_zoom(zoom);
             }
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::Minus) {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Minus) {
                 let zoom = self.zoom - 0.15;
                 self.set_zoom(zoom);
             }
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::Num0) {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Num0) {
                 self.set_zoom(1.0);
             }
 
@@ -422,22 +427,22 @@ impl PdfViewerApp {
                 return;
             }
 
-            if (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown))
+            if (input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::PageDown))
                 && self.current_page + 1 < self.total_pages
             {
                 let page = self.current_page + 1;
                 self.goto_page(page);
             }
-            if (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp))
+            if (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::PageUp))
                 && self.current_page > 0
             {
                 let page = self.current_page - 1;
                 self.goto_page(page);
             }
-            if i.key_pressed(egui::Key::Home) && self.current_page > 0 {
+            if input.key_pressed(egui::Key::Home) && self.current_page > 0 {
                 self.goto_page(0);
             }
-            if i.key_pressed(egui::Key::End) && self.current_page + 1 < self.total_pages {
+            if input.key_pressed(egui::Key::End) && self.current_page + 1 < self.total_pages {
                 let page = self.total_pages - 1;
                 self.goto_page(page);
             }
@@ -445,24 +450,23 @@ impl PdfViewerApp {
 
         if consume_wheel {
             // Evita que la rueda con Ctrl también desplace el ScrollArea.
-            ctx.input_mut(|i| {
-                i.smooth_scroll_delta = Vec2::ZERO;
+            ctx.input_mut(|input| {
+                input.smooth_scroll_delta = Vec2::ZERO;
             });
         }
 
-        ctx.input(|i| {
-            if let Some(file) = i.raw.dropped_files.first() {
-                if let Some(path) = &file.path {
-                    let is_pdf = path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-                    if is_pdf {
-                        self.open_file(path);
-                    } else {
-                        self.error_message =
-                            Some("El archivo soltado no es un PDF (.pdf)".to_string());
-                    }
+        ctx.input(|input| {
+            if let Some(file) = input.raw.dropped_files.first()
+                && let Some(path) = &file.path
+            {
+                let is_pdf = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+                if is_pdf {
+                    self.open_file(path);
+                } else {
+                    self.error_message = Some("El archivo soltado no es un PDF (.pdf)".to_string());
                 }
             }
         });
@@ -516,14 +520,14 @@ impl PdfViewerApp {
     }
 }
 
-impl eframe::App for PdfViewerApp {
+impl eframe::App for WofficesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Detectar movimiento/rueda/ratón para retractar la pasada nítida.
         let scroll_moved = (self.scroll_offset - self.prev_scroll_offset).abs() > 0.5;
-        let pointer_active = ctx.input(|i| {
-            i.pointer.any_down()
-                || i.smooth_scroll_delta != Vec2::ZERO
-                || i.raw_scroll_delta != Vec2::ZERO
+        let pointer_active = ctx.input(|input| {
+            input.pointer.any_down()
+                || input.smooth_scroll_delta != Vec2::ZERO
+                || input.raw_scroll_delta != Vec2::ZERO
         });
         if scroll_moved || pointer_active {
             self.mark_interacted();
@@ -533,7 +537,7 @@ impl eframe::App for PdfViewerApp {
         self.drain_responses(ctx);
 
         let page_input_focused =
-            ctx.memory(|m| m.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
+            ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
         if !page_input_focused && self.total_pages > 0 {
             self.page_input = (self.current_page + 1).to_string();
         }
@@ -544,15 +548,15 @@ impl eframe::App for PdfViewerApp {
         let doc_name = self
             .current_path
             .as_ref()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
             .map(str::to_string);
 
         let action = egui::TopBottomPanel::top("top_toolbar")
             .frame(
                 egui::Frame::none()
-                    .fill(ImpeccableTheme::BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
+                    .fill(Theme::BG_SURFACE)
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
             )
             .show(ctx, |ui| {
@@ -577,52 +581,48 @@ impl eframe::App for PdfViewerApp {
         egui::TopBottomPanel::bottom("bottom_status_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(ImpeccableTheme::BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
+                    .fill(Theme::BG_SURFACE)
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
                     .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(err) = self.init_error.as_deref().or(self.error_message.as_deref()) {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(248, 113, 113),
-                            format!("⚠ {}", err),
-                        );
+                    if let Some(error) =
+                        self.init_error.as_deref().or(self.error_message.as_deref())
+                    {
+                        ui.colored_label(Theme::DANGER, error);
                     } else if self.is_loading {
                         ui.label(
-                            egui::RichText::new("Abriendo documento…")
+                            egui::RichText::new("Abriendo el documento…")
                                 .size(11.5)
-                                .color(ImpeccableTheme::TEXT_SECONDARY),
+                                .color(Theme::TEXT_SECONDARY),
                         );
                     } else if has_document {
                         ui.label(
                             egui::RichText::new(format!(
-                                "Desplazamiento continuo  •  Página {} de {}  •  Zoom {}%",
+                                "Desplazamiento continuo  ·  Página {} de {}  ·  Zoom {} %",
                                 self.current_page + 1,
                                 self.total_pages,
                                 (self.zoom * 100.0).round() as i32
                             ))
                             .size(11.5)
-                            .color(ImpeccableTheme::TEXT_SECONDARY),
+                            .color(Theme::TEXT_SECONDARY),
                         );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "⚡ PDFium 64-bit • {}",
-                                        self.page_theme.label()
-                                    ))
-                                    .size(11.0)
-                                    .color(ImpeccableTheme::TEXT_MUTED),
-                                );
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "PDFium 64 bits  ·  {}",
+                                    reader_theme_label(self.page_theme)
+                                ))
+                                .size(11.0)
+                                .color(Theme::TEXT_MUTED),
+                            );
+                        });
                     } else {
                         ui.label(
-                            egui::RichText::new("Listo • Esperando documento PDF")
+                            egui::RichText::new("Listo  ·  Esperando un documento PDF")
                                 .size(11.5)
-                                .color(ImpeccableTheme::TEXT_MUTED),
+                                .color(Theme::TEXT_MUTED),
                         );
                     }
                 });
@@ -634,13 +634,12 @@ impl eframe::App for PdfViewerApp {
                 .default_width(170.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(ImpeccableTheme::BG_SURFACE)
-                        .stroke(egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
+                        .fill(Theme::BG_SURFACE)
+                        .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
                         .inner_margin(egui::Margin::symmetric(8.0, 8.0)),
                 )
                 .show(ctx, |ui| {
-                    if let Some(selected) =
-                        render_sidebar(ui, self.total_pages, self.current_page)
+                    if let Some(selected) = render_outline(ui, self.total_pages, self.current_page)
                     {
                         self.goto_page(selected);
                     }
@@ -652,7 +651,7 @@ impl eframe::App for PdfViewerApp {
 
         let scroll_to = self.desired_scroll_offset.take();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(ImpeccableTheme::BG_CANVAS))
+            .frame(egui::Frame::none().fill(Theme::BG_CANVAS))
             .show(ctx, |ui| {
                 if has_document {
                     let output: CanvasOutput = render_canvas(

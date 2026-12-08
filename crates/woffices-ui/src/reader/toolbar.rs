@@ -1,6 +1,7 @@
-use eframe::egui;
-use crate::color_filter::PageTheme;
-use crate::theme::ImpeccableTheme;
+use egui::{self, Color32, Margin, Rounding, Stroke};
+use woffices_core::ReaderTheme;
+
+use crate::theme::Theme;
 
 pub const PAGE_INPUT_ID: &str = "page_jump_input";
 
@@ -16,7 +17,7 @@ pub enum ToolbarAction {
     ZoomOut,
     ResetZoom,
     FitWidth,
-    ChangeTheme(PageTheme),
+    ChangeTheme(ReaderTheme),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -27,7 +28,7 @@ pub fn render_toolbar(
     current_page: usize,
     total_pages: usize,
     zoom: f32,
-    current_theme: PageTheme,
+    current_theme: ReaderTheme,
     sidebar_open: bool,
     page_input: &mut String,
 ) -> Option<ToolbarAction> {
@@ -37,46 +38,50 @@ pub fn render_toolbar(
         ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
 
         let open_btn = egui::Button::new(
-            egui::RichText::new("📂 Abrir PDF")
+            egui::RichText::new("Abrir PDF")
                 .size(13.0)
-                .color(egui::Color32::WHITE)
+                .color(Color32::WHITE)
                 .strong(),
         )
-        .fill(ImpeccableTheme::ACCENT)
-        .rounding(egui::Rounding::same(6.0));
+        .fill(Theme::ACCENT_FILL)
+        .rounding(Rounding::same(6.0));
 
-        if ui.add(open_btn).on_hover_text("Abrir archivo PDF (Ctrl+O)").clicked() {
+        if ui
+            .add(open_btn)
+            .on_hover_text("Abrir archivo PDF (Ctrl+O)")
+            .clicked()
+        {
             triggered_action = Some(ToolbarAction::OpenFile);
         }
 
         if has_document {
             let sidebar_fill = if sidebar_open {
-                ImpeccableTheme::ACCENT_SUBTLE
+                Theme::ACCENT_SUBTLE
             } else {
-                ImpeccableTheme::BG_CARD
+                Theme::BG_CARD
             };
             let sidebar_stroke = if sidebar_open {
-                egui::Stroke::new(1.0_f32, ImpeccableTheme::ACCENT)
+                Stroke::new(1.0_f32, Theme::ACCENT)
             } else {
-                egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE)
+                Stroke::new(1.0_f32, Theme::BORDER_SUBTLE)
             };
 
             let sidebar_btn = egui::Button::new(
                 egui::RichText::new(if sidebar_open {
-                    "📑 Ocultar Índice"
+                    "Ocultar índice"
                 } else {
-                    "📑 Índice"
+                    "Índice"
                 })
                 .size(12.0)
                 .color(if sidebar_open {
-                    ImpeccableTheme::ACCENT_HOVER
+                    Theme::ACCENT_TEXT
                 } else {
-                    ImpeccableTheme::TEXT_PRIMARY
+                    Theme::TEXT_PRIMARY
                 }),
             )
             .fill(sidebar_fill)
             .stroke(sidebar_stroke)
-            .rounding(egui::Rounding::same(6.0));
+            .rounding(Rounding::same(6.0));
 
             if ui.add(sidebar_btn).clicked() {
                 triggered_action = Some(ToolbarAction::ToggleSidebar);
@@ -88,20 +93,22 @@ pub fn render_toolbar(
             ui.scope(|ui| {
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
-                let first_btn = egui::Button::new("⏮")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add_enabled(current_page > 0, first_btn)
+                let first_btn = egui::Button::new("«")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add_enabled(current_page > 0, first_btn)
                     .on_hover_text("Primera página (Home)")
                     .clicked()
                 {
                     triggered_action = Some(ToolbarAction::FirstPage);
                 }
 
-                let prev_btn = egui::Button::new("◀")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add_enabled(current_page > 0, prev_btn)
+                let prev_btn = egui::Button::new("‹")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add_enabled(current_page > 0, prev_btn)
                     .on_hover_text("Página anterior (← / RePág)")
                     .clicked()
                 {
@@ -109,10 +116,10 @@ pub fn render_toolbar(
                 }
 
                 let page_badge = egui::Frame::none()
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
-                    .rounding(egui::Rounding::same(5.0))
-                    .inner_margin(egui::Margin::symmetric(8.0, 3.0));
+                    .fill(Theme::BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(Margin::symmetric(8.0, 3.0));
 
                 page_badge.show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -125,40 +132,42 @@ pub fn render_toolbar(
                         let response = ui.add(input);
                         let commit = response.lost_focus()
                             || (response.has_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)));
 
                         if commit {
-                            if let Ok(number) = page_input.trim().parse::<usize>() {
-                                if (1..=total_pages).contains(&number) {
-                                    triggered_action = Some(ToolbarAction::SetPage(number - 1));
-                                }
+                            if let Ok(number) = page_input.trim().parse::<usize>()
+                                && (1..=total_pages).contains(&number)
+                            {
+                                triggered_action = Some(ToolbarAction::SetPage(number - 1));
                             }
                             response.surrender_focus();
                         }
 
                         ui.label(
-                            egui::RichText::new(format!("/ {}", total_pages))
+                            egui::RichText::new(format!("/ {total_pages}"))
                                 .size(12.0)
                                 .monospace()
-                                .color(ImpeccableTheme::TEXT_MUTED),
+                                .color(Theme::TEXT_MUTED),
                         );
                     });
                 });
 
-                let next_btn = egui::Button::new("▶")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add_enabled(current_page + 1 < total_pages, next_btn)
+                let next_btn = egui::Button::new("›")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add_enabled(current_page + 1 < total_pages, next_btn)
                     .on_hover_text("Página siguiente (→ / AvPág)")
                     .clicked()
                 {
                     triggered_action = Some(ToolbarAction::NextPage);
                 }
 
-                let last_btn = egui::Button::new("⏭")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add_enabled(current_page + 1 < total_pages, last_btn)
+                let last_btn = egui::Button::new("»")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add_enabled(current_page + 1 < total_pages, last_btn)
                     .on_hover_text("Última página (End)")
                     .clicked()
                 {
@@ -171,42 +180,53 @@ pub fn render_toolbar(
             ui.scope(|ui| {
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
-                let zoom_out = egui::Button::new("➖")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add(zoom_out).on_hover_text("Reducir zoom (Ctrl -)").clicked() {
+                let zoom_out = egui::Button::new("−")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add(zoom_out)
+                    .on_hover_text("Reducir zoom (Ctrl −)")
+                    .clicked()
+                {
                     triggered_action = Some(ToolbarAction::ZoomOut);
                 }
 
                 let zoom_percent = (zoom * 100.0).round() as i32;
                 let reset_btn = egui::Button::new(
-                    egui::RichText::new(format!("{}%", zoom_percent))
+                    egui::RichText::new(format!("{zoom_percent} %"))
                         .size(12.0)
                         .monospace()
-                        .color(ImpeccableTheme::TEXT_PRIMARY),
+                        .color(Theme::TEXT_PRIMARY),
                 )
-                .fill(ImpeccableTheme::BG_CARD)
-                .rounding(egui::Rounding::same(4.0));
-                if ui.add(reset_btn)
-                    .on_hover_text("Restablecer zoom al 100% (Ctrl 0)")
+                .fill(Theme::BG_CARD)
+                .rounding(Rounding::same(4.0));
+                if ui
+                    .add(reset_btn)
+                    .on_hover_text("Restablecer zoom al 100 % (Ctrl 0)")
                     .clicked()
                 {
                     triggered_action = Some(ToolbarAction::ResetZoom);
                 }
 
-                let zoom_in = egui::Button::new("➕")
-                    .fill(ImpeccableTheme::BG_CARD)
-                    .rounding(egui::Rounding::same(4.0));
-                if ui.add(zoom_in).on_hover_text("Aumentar zoom (Ctrl +)").clicked() {
+                let zoom_in = egui::Button::new("+")
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add(zoom_in)
+                    .on_hover_text("Aumentar zoom (Ctrl +)")
+                    .clicked()
+                {
                     triggered_action = Some(ToolbarAction::ZoomIn);
                 }
 
-                let fit_btn = egui::Button::new(
-                    egui::RichText::new("⛶ Ajustar").size(12.0),
-                )
-                .fill(ImpeccableTheme::BG_CARD)
-                .rounding(egui::Rounding::same(4.0));
-                if ui.add(fit_btn).on_hover_text("Ajustar al ancho de la ventana").clicked() {
+                let fit_btn = egui::Button::new(egui::RichText::new("Ajustar").size(12.0))
+                    .fill(Theme::BG_CARD)
+                    .rounding(Rounding::same(4.0));
+                if ui
+                    .add(fit_btn)
+                    .on_hover_text("Ajustar al ancho de la ventana")
+                    .clicked()
+                {
                     triggered_action = Some(ToolbarAction::FitWidth);
                 }
             });
@@ -217,34 +237,37 @@ pub fn render_toolbar(
                 ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
 
                 let themes = [
-                    (PageTheme::DarkSoft, "🌙 Oscuro"),
-                    (PageTheme::Light, "☀️ Claro"),
-                    (PageTheme::DarkInverted, "🔄 Invertido"),
-                    (PageTheme::Sepia, "📜 Sepia"),
+                    (ReaderTheme::DarkSoft, "Oscuro"),
+                    (ReaderTheme::Light, "Claro"),
+                    (ReaderTheme::DarkInverted, "Invertido"),
+                    (ReaderTheme::Sepia, "Sepia"),
                 ];
 
                 for (theme_variant, label) in themes {
                     let is_active = current_theme == theme_variant;
                     let (fill, stroke, text_color) = if is_active {
                         (
-                            ImpeccableTheme::ACCENT,
-                            egui::Stroke::new(1.0_f32, ImpeccableTheme::ACCENT_HOVER),
-                            egui::Color32::WHITE,
+                            Theme::ACCENT_FILL,
+                            Stroke::new(1.0_f32, Theme::ACCENT),
+                            Color32::WHITE,
                         )
                     } else {
                         (
-                            ImpeccableTheme::BG_CARD,
-                            egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE),
-                            ImpeccableTheme::TEXT_SECONDARY,
+                            Theme::BG_CARD,
+                            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
+                            Theme::TEXT_SECONDARY,
                         )
                     };
 
                     let btn = egui::Button::new(
-                        egui::RichText::new(label).size(12.0).strong().color(text_color),
+                        egui::RichText::new(label)
+                            .size(12.0)
+                            .strong()
+                            .color(text_color),
                     )
                     .fill(fill)
                     .stroke(stroke)
-                    .rounding(egui::Rounding::same(6.0));
+                    .rounding(Rounding::same(6.0));
 
                     if ui.add(btn).clicked() && !is_active {
                         triggered_action = Some(ToolbarAction::ChangeTheme(theme_variant));
@@ -255,16 +278,16 @@ pub fn render_toolbar(
             if let Some(name) = doc_name {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let doc_frame = egui::Frame::none()
-                        .fill(ImpeccableTheme::BG_CARD)
-                        .stroke(egui::Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(10.0, 4.0));
+                        .fill(Theme::BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(10.0, 4.0));
 
                     doc_frame.show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(format!("📄 {}", name))
+                            egui::RichText::new(name)
                                 .size(12.0)
-                                .color(ImpeccableTheme::TEXT_MUTED),
+                                .color(Theme::TEXT_MUTED),
                         );
                     });
                 });

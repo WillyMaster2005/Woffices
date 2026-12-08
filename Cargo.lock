@@ -2412,16 +2412,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
-name = "pdf_viewer_rust"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "pdfium-render",
- "rfd",
-]
-
-[[package]]
 name = "pdfium-render"
 version = "0.8.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4085,6 +4075,41 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "woffices"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "rfd",
+ "woffices-core",
+ "woffices-pdf",
+ "woffices-ui",
+]
+
+[[package]]
+name = "woffices-core"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "woffices-pdf"
+version = "0.1.0"
+dependencies = [
+ "pdfium-render",
+ "thiserror 2.0.21",
+ "woffices-core",
+]
+
+[[package]]
+name = "woffices-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "woffices-core",
+]
 
 [[package]]
 name = "writeable"

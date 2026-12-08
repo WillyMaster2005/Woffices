@@ -1,0 +1,15 @@
+[package]
+name = "woffices-pdf"
+description = "Adaptador PDFium de Woffices Docs: render, filtros y worker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+pdfium-render.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

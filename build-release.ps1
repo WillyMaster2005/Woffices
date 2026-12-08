@@ -25,12 +25,12 @@ $env:CARGO_TARGET_DIR = Join-Path $project "target-release"
 
 Push-Location $project
 try {
-    cargo build --release
+    cargo build --release -p woffices
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release falló (exit=$LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
 
-$exe = Join-Path $env:CARGO_TARGET_DIR "release\pdf_viewer_rust.exe"
-Copy-Item -Path $exe -Destination (Join-Path $dist "pdf_viewer_rust.exe") -Force
-Write-Host "Ejecutable listo: $(Join-Path $dist 'pdf_viewer_rust.exe')"
+$exe = Join-Path $env:CARGO_TARGET_DIR "release\woffices.exe"
+Copy-Item -Path $exe -Destination (Join-Path $dist "woffices.exe") -Force
+Write-Host "Ejecutable listo: $(Join-Path $dist 'woffices.exe')"

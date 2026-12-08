@@ -4,8 +4,12 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
+use woffices_core::{
+    DocumentInfo, PageSize, RasterImage, ReaderTheme, RenderQuality, RenderedPage,
+};
 
-use crate::color_filter::{apply_page_theme, PageTheme};
+use crate::error::PdfError;
+use crate::filters::apply_page_theme;
 
 /// Resolución de la pasada nítida por cada punto PDF. La pasada rápida usa 1.0.
 pub const RENDER_SCALE: f32 = 1.5;
@@ -16,31 +20,8 @@ const MAX_TEXTURE_DIM: f32 = 8192.0;
 const MAX_PIXELS_FAST: f32 = 2_000_000.0;
 const MAX_PIXELS_SHARP: f32 = 3_500_000.0;
 
-const EMBEDDED_PDFIUM_DLL: &[u8] = include_bytes!("../pdfium.dll");
-
-/// Calidad de una pasada de render. `Fast` aparece en ~1/4 del tiempo y se
-/// usa mientras el usuario interactúa; `Sharp` se genera al estar quieto.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenderQuality {
-    Fast,
-    Sharp,
-}
-
-#[derive(Debug)]
-pub struct RenderedPage {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-    /// Tamaño lógico (en puntos PDF ya escalados por el zoom) para dibujar la hoja.
-    pub display_size: (f32, f32),
-}
-
-#[derive(Debug)]
-pub struct DocumentInfo {
-    pub total_pages: usize,
-    /// (ancho, alto) en puntos PDF de cada página, sin aplicar zoom.
-    pub page_sizes: Vec<(f32, f32)>,
-}
+const EMBEDDED_PDFIUM_DLL: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pdfium.dll"));
 
 #[derive(Debug)]
 pub enum RenderRequest {
@@ -51,7 +32,7 @@ pub enum RenderRequest {
     Render {
         page: usize,
         zoom: f32,
-        theme: PageTheme,
+        theme: ReaderTheme,
         quality: RenderQuality,
         generation: u64,
     },
@@ -84,7 +65,7 @@ pub enum RenderResponse {
 /// Extrae la DLL embebida a un nombre único por versión, de forma atómica.
 /// Así dos instancias no comparten un fichero mutable y una actualización
 /// de la app no reutiliza una DLL antigua.
-fn ensure_embedded_dll() -> Result<PathBuf, String> {
+fn ensure_embedded_dll() -> Result<PathBuf, PdfError> {
     let expected_len = EMBEDDED_PDFIUM_DLL.len();
     let name = format!(
         "pdfium_impeccable_{}_{}.dll",
@@ -93,9 +74,9 @@ fn ensure_embedded_dll() -> Result<PathBuf, String> {
     );
     let dest = std::env::temp_dir().join(name);
 
-    let is_valid = |p: &Path| {
-        std::fs::metadata(p)
-            .map(|m| m.len() as usize == expected_len)
+    let is_valid = |path: &Path| {
+        std::fs::metadata(path)
+            .map(|metadata| metadata.len() as usize == expected_len)
             .unwrap_or(false)
     };
 
@@ -104,13 +85,12 @@ fn ensure_embedded_dll() -> Result<PathBuf, String> {
     }
 
     let staging = dest.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&staging, EMBEDDED_PDFIUM_DLL).map_err(|e| {
-        format!("No se pudo extraer PDFium a %TEMP%: {}", e)
-    })?;
+    std::fs::write(&staging, EMBEDDED_PDFIUM_DLL)
+        .map_err(|error| PdfError::Extract(error.to_string()))?;
 
     if !is_valid(&staging) {
         let _ = std::fs::remove_file(&staging);
-        return Err("La extracción de PDFium quedó incompleta".to_string());
+        return Err(PdfError::IncompleteExtraction);
     }
 
     if std::fs::rename(&staging, &dest).is_err() {
@@ -118,7 +98,7 @@ fn ensure_embedded_dll() -> Result<PathBuf, String> {
         let valid = is_valid(&dest);
         let _ = std::fs::remove_file(&staging);
         if !valid {
-            return Err("No se pudo instalar la DLL de PDFium en %TEMP%".to_string());
+            return Err(PdfError::InstallDll);
         }
     }
 
@@ -136,16 +116,16 @@ pub struct PdfEngine {
 // Una sola inicialización de PDFium por proceso, incluso con tests en paralelo.
 static SHARED_PDFIUM: OnceLock<Result<&'static Pdfium, String>> = OnceLock::new();
 
-fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, String> {
+fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
     let mut bindings = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("./"))
         .or_else(|_| Pdfium::bind_to_library("pdfium.dll"))
         .or_else(|_| {
-            if let Ok(exe_path) = std::env::current_exe() {
-                if let Some(parent) = exe_path.parent() {
-                    let dll = parent.join("pdfium.dll");
-                    if dll.exists() {
-                        return Pdfium::bind_to_library(dll);
-                    }
+            if let Ok(exe_path) = std::env::current_exe()
+                && let Some(parent) = exe_path.parent()
+            {
+                let dll = parent.join("pdfium.dll");
+                if dll.exists() {
+                    return Pdfium::bind_to_library(dll);
                 }
             }
             Pdfium::bind_to_system_library()
@@ -156,21 +136,18 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, String> {
         bindings = Pdfium::bind_to_library(&temp_dll);
     }
 
-    let final_bindings = bindings
-        .map_err(|e| format!("No se pudo inicializar el motor PDFium: {}", e))?;
-
-    Ok(final_bindings)
+    bindings.map_err(|error| PdfError::Init(error.to_string()))
 }
 
 impl PdfEngine {
-    pub fn init() -> Result<Self, String> {
+    pub fn init() -> Result<Self, PdfError> {
         let pdfium = match SHARED_PDFIUM.get_or_init(|| {
-            init_bindings().map(|bindings| {
-                Box::leak(Box::new(Pdfium::new(bindings))) as &'static Pdfium
-            })
+            init_bindings()
+                .map(|bindings| Box::leak(Box::new(Pdfium::new(bindings))) as &'static Pdfium)
+                .map_err(|error| error.to_string())
         }) {
             Ok(pdfium) => *pdfium,
-            Err(err) => return Err(err.clone()),
+            Err(error) => return Err(PdfError::Init(error.clone())),
         };
 
         Ok(Self {
@@ -179,21 +156,22 @@ impl PdfEngine {
         })
     }
 
-    pub fn open_file<P: AsRef<Path>>(&mut self, path: P) -> Result<DocumentInfo, String> {
+    pub fn open_file<P: AsRef<Path>>(&mut self, path: P) -> Result<DocumentInfo, PdfError> {
         let doc = self
             .pdfium
             .load_pdf_from_file(path.as_ref(), None)
-            .map_err(|e| format!("Error al abrir PDF: {}", e))?;
+            .map_err(|error| PdfError::Open(error.to_string()))?;
 
         let pages = doc.pages();
         let total_pages = pages.len() as usize;
         let mut page_sizes = Vec::with_capacity(total_pages);
 
-        for i in 0..pages.len() {
-            let page = pages
-                .get(i)
-                .map_err(|e| format!("Error al leer página {}: {}", i + 1, e))?;
-            page_sizes.push((page.width().value, page.height().value));
+        for index in 0..pages.len() {
+            let page = pages.get(index).map_err(|error| PdfError::Page {
+                page: index as usize + 1,
+                detail: error.to_string(),
+            })?;
+            page_sizes.push(PageSize::new(page.width().value, page.height().value));
         }
         self.current_doc = Some(doc);
 
@@ -207,29 +185,29 @@ impl PdfEngine {
         &self,
         page_index: usize,
         zoom: f32,
-        theme: PageTheme,
+        theme: ReaderTheme,
         quality: RenderQuality,
-    ) -> Result<RenderedPage, String> {
-        let doc = self
-            .current_doc
-            .as_ref()
-            .ok_or_else(|| "No hay ningún documento abierto".to_string())?;
+    ) -> Result<RenderedPage, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
 
         let pages = doc.pages();
-        if page_index >= pages.len() as usize || page_index > u16::MAX as usize {
-            return Err(format!(
-                "Página {} fuera de rango (total {})",
-                page_index + 1,
-                pages.len()
-            ));
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
         }
 
         let page = pages
             .get(page_index as u16)
-            .map_err(|e| format!("Error al obtener página: {}", e))?;
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
 
-        let base_w = page.width().value.max(1.0);
-        let base_h = page.height().value.max(1.0);
+        let base_width = page.width().value.max(1.0);
+        let base_height = page.height().value.max(1.0);
         let clamped_zoom = zoom.clamp(0.25, 4.0);
 
         // Limitamos la resolución interna para no crear texturas descomunales.
@@ -237,15 +215,18 @@ impl PdfEngine {
             RenderQuality::Fast => (1.0, MAX_PIXELS_FAST),
             RenderQuality::Sharp => (RENDER_SCALE, MAX_PIXELS_SHARP),
         };
-        let budget_scale = (pixel_budget / (base_w * base_h)).sqrt();
+        let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
         let scale = (quality_scale * clamped_zoom)
-            .min(MAX_TEXTURE_DIM / base_w)
+            .min(MAX_TEXTURE_DIM / base_width)
             .min(budget_scale);
-        let target_width = (base_w * scale).round().max(1.0) as i32;
+        let target_width = (base_width * scale).round().max(1.0) as i32;
         let render_config = PdfRenderConfig::new().set_target_width(target_width);
         let bitmap = page
             .render_with_config(&render_config)
-            .map_err(|e| format!("Error al renderizar página: {}", e))?;
+            .map_err(|error| PdfError::Render {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
 
         let mut rgba_image = bitmap.as_image().into_rgba8();
         let width = rgba_image.width() as usize;
@@ -254,24 +235,26 @@ impl PdfEngine {
         apply_page_theme(rgba_image.as_mut(), theme);
 
         Ok(RenderedPage {
-            width,
-            height,
-            rgba: rgba_image.into_raw(),
-            display_size: (base_w * clamped_zoom, base_h * clamped_zoom),
+            image: RasterImage {
+                width,
+                height,
+                rgba: rgba_image.into_raw(),
+            },
+            display_width: base_width * clamped_zoom,
+            display_height: base_height * clamped_zoom,
         })
     }
 }
 
 /// Hilo de render: el documento y PDFium viven aquí, nunca en el hilo de UI.
-/// `Pdfium` y `PdfDocument` son `Send` cuando pdfium-render usa su feature
-/// `thread_safe` (activada por defecto).
+/// `Pdfium` y `PdfDocument` son `Send` con la feature `sync` de pdfium-render.
 pub fn spawn_render_worker(
     engine: Option<PdfEngine>,
     requests: Receiver<RenderRequest>,
     responses: Sender<RenderResponse>,
     current_generation: Arc<AtomicU64>,
     visible_range: Arc<AtomicI64>,
-) {
+) -> Result<(), PdfError> {
     std::thread::Builder::new()
         .name("pdf-render-worker".to_string())
         .spawn(move || {
@@ -281,39 +264,38 @@ pub fn spawn_render_worker(
                 match request {
                     RenderRequest::Open {
                         path,
-                        generation: req_generation,
+                        generation: request_generation,
                     } => {
                         let result = match &mut engine {
-                            Some(eng) => eng.open_file(&path),
-                            None => Err("El motor PDFium no está disponible".to_string()),
+                            Some(engine) => engine.open_file(&path),
+                            None => Err(PdfError::Init(
+                                "el motor PDFium no está disponible".to_string(),
+                            )),
                         };
 
-                        match result {
-                            Ok(info) => {
-                                let _ = responses.send(RenderResponse::Opened {
-                                    generation: req_generation,
-                                    info,
-                                });
-                            }
-                            Err(message) => {
-                                let _ = responses.send(RenderResponse::Error {
-                                    generation: req_generation,
-                                    message,
-                                });
-                            }
-                        }
+                        let response = match result {
+                            Ok(info) => RenderResponse::Opened {
+                                generation: request_generation,
+                                info,
+                            },
+                            Err(error) => RenderResponse::Error {
+                                generation: request_generation,
+                                message: error.to_string(),
+                            },
+                        };
+                        let _ = responses.send(response);
                     }
                     RenderRequest::Render {
                         page,
                         zoom,
                         theme,
                         quality,
-                        generation: req_generation,
+                        generation: request_generation,
                     } => {
                         // Descartamos trabajos de una generación ya superada o de
                         // páginas que salieron de pantalla mientras esperaban en la cola.
-                        let is_stale = req_generation != current_generation.load(Ordering::Relaxed)
-                            || {
+                        let is_stale =
+                            request_generation != current_generation.load(Ordering::Relaxed) || {
                                 let packed = visible_range.load(Ordering::Relaxed);
                                 let first = packed >> 32;
                                 let last = packed & 0xffff_ffff;
@@ -322,7 +304,7 @@ pub fn spawn_render_worker(
 
                         if is_stale {
                             let _ = responses.send(RenderResponse::Cancelled {
-                                generation: req_generation,
+                                generation: request_generation,
                                 page,
                                 quality,
                             });
@@ -330,73 +312,93 @@ pub fn spawn_render_worker(
                         }
 
                         let result = match &engine {
-                            Some(eng) => eng.render_page(page, zoom, theme, quality),
-                            None => Err("El motor PDFium no está disponible".to_string()),
+                            Some(engine) => engine.render_page(page, zoom, theme, quality),
+                            None => Err(PdfError::Init(
+                                "el motor PDFium no está disponible".to_string(),
+                            )),
                         };
 
-                        match result {
-                            Ok(data) => {
-                                let _ = responses.send(RenderResponse::Rendered {
-                                    generation: req_generation,
-                                    page,
-                                    quality,
-                                    data,
-                                });
-                            }
-                            Err(message) => {
-                                let _ = responses.send(RenderResponse::Error {
-                                    generation: req_generation,
-                                    message,
-                                });
-                            }
-                        }
+                        let response = match result {
+                            Ok(data) => RenderResponse::Rendered {
+                                generation: request_generation,
+                                page,
+                                quality,
+                                data,
+                            },
+                            Err(error) => RenderResponse::Error {
+                                generation: request_generation,
+                                message: error.to_string(),
+                            },
+                        };
+                        let _ = responses.send(response);
                     }
                 }
             }
         })
-        .expect("No se pudo lanzar el hilo de renderizado");
+        .map(|_handle| ())
+        .map_err(|error| PdfError::Thread(error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn sample_pdf() -> PathBuf {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sample.pdf")).to_path_buf()
+    }
+
     #[test]
-    fn test_pdf_engine_open_and_render() {
-        let sample_path = Path::new("sample.pdf");
+    fn opens_and_renders_sample_pdf() {
+        let sample_path = sample_pdf();
         assert!(
             sample_path.exists(),
-            "sample.pdf debe existir en la raíz del crate para este test"
+            "sample.pdf debe existir en la raíz del workspace para este test"
         );
 
         let mut engine = PdfEngine::init().expect("PDFium should initialize");
-        let info = engine.open_file(sample_path).expect("Should open sample.pdf");
+        let info = engine
+            .open_file(&sample_path)
+            .expect("Should open sample.pdf");
         assert!(info.total_pages > 0);
         assert_eq!(info.page_sizes.len(), info.total_pages);
-        assert!(info.page_sizes.iter().all(|&(w, h)| w > 0.0 && h > 0.0));
+        assert!(
+            info.page_sizes
+                .iter()
+                .all(|size| size.width > 0.0 && size.height > 0.0)
+        );
 
         let rendered = engine
-            .render_page(0, 1.0, PageTheme::DarkSoft, RenderQuality::Sharp)
+            .render_page(0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Sharp)
             .expect("Should render dark page");
-        assert!(rendered.width > 0 && rendered.height > 0);
-        assert_eq!(rendered.rgba.len(), rendered.width * rendered.height * 4);
-        assert!(rendered.display_size.0 > 0.0 && rendered.display_size.1 > 0.0);
+        assert!(rendered.image.width > 0 && rendered.image.height > 0);
+        assert_eq!(
+            rendered.image.rgba.len(),
+            rendered.image.width * rendered.image.height * 4
+        );
+        assert!(rendered.display_width > 0.0 && rendered.display_height > 0.0);
 
         let inverted = engine
-            .render_page(0, 1.0, PageTheme::DarkInverted, RenderQuality::Sharp)
+            .render_page(0, 1.0, ReaderTheme::DarkInverted, RenderQuality::Sharp)
             .expect("Should render inverted");
-        assert_eq!(inverted.rgba.len(), rendered.rgba.len());
+        assert_eq!(inverted.image.rgba.len(), rendered.image.rgba.len());
 
-        assert!(engine
-            .render_page(info.total_pages, 1.0, PageTheme::Light, RenderQuality::Fast)
-            .is_err());
+        assert!(
+            engine
+                .render_page(
+                    info.total_pages,
+                    1.0,
+                    ReaderTheme::Light,
+                    RenderQuality::Fast
+                )
+                .is_err()
+        );
     }
 
     /// PDF mínimo de N páginas, generado sin dependencias externas.
     fn build_multipage_pdf(page_count: usize) -> Vec<u8> {
         let font_number = 3 + 2 * page_count;
         let kids: Vec<String> = (0..page_count)
-            .map(|i| format!("{} 0 R", 3 + 2 * i))
+            .map(|index| format!("{} 0 R", 3 + 2 * index))
             .collect();
 
         let mut objects = vec![
@@ -408,14 +410,14 @@ mod tests {
             ),
         ];
 
-        for i in 0..page_count {
+        for index in 0..page_count {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
                  /Resources << /Font << /F1 {} 0 R >> >> /Contents {} 0 R >>",
                 font_number,
-                4 + 2 * i
+                4 + 2 * index
             ));
-            let content = format!("BT /F1 24 Tf 72 700 Td (PAGINA {}) Tj ET", i + 1);
+            let content = format!("BT /F1 24 Tf 72 700 Td (PAGINA {}) Tj ET", index + 1);
             objects.push(format!(
                 "<< /Length {} >>\nstream\n{}\nendstream",
                 content.len(),
@@ -428,24 +430,19 @@ mod tests {
         let mut offsets = vec![0usize];
         for (index, object) in objects.iter().enumerate() {
             offsets.push(pdf.len());
-            pdf.extend_from_slice(
-                format!("{} 0 obj\n{}\nendobj\n", index + 1, object).as_bytes(),
-            );
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, object).as_bytes());
         }
 
         let xref_offset = pdf.len();
         let size = objects.len() + 1;
-        pdf.extend_from_slice(format!("xref\n0 {}\n", size).as_bytes());
+        pdf.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
         pdf.extend_from_slice(b"0000000000 65535 f\r\n");
         for offset in offsets.iter().skip(1) {
-            pdf.extend_from_slice(format!("{:010} 00000 n\r\n", offset).as_bytes());
+            pdf.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes());
         }
         pdf.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-                size, xref_offset
-            )
-            .as_bytes(),
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
+                .as_bytes(),
         );
         pdf
     }
@@ -455,19 +452,19 @@ mod tests {
     #[ignore]
     fn bench_render_timing() {
         let mut engine = PdfEngine::init().expect("PDFium should initialize");
-        engine.open_file("sample.pdf").expect("Should open sample.pdf");
+        engine
+            .open_file(sample_pdf())
+            .expect("Should open sample.pdf");
         for quality in [RenderQuality::Fast, RenderQuality::Sharp] {
             for zoom in [0.5_f32, 1.0, 2.0] {
                 let start = std::time::Instant::now();
                 let page = engine
-                    .render_page(0, zoom, PageTheme::DarkSoft, quality)
+                    .render_page(0, zoom, ReaderTheme::DarkSoft, quality)
                     .expect("Should render");
                 println!(
-                    "{:?} zoom {:.1}: {}x{} en {:?}",
-                    quality,
-                    zoom,
-                    page.width,
-                    page.height,
+                    "{quality:?} zoom {zoom:.1}: {}x{} en {:?}",
+                    page.image.width,
+                    page.image.height,
                     start.elapsed()
                 );
             }
@@ -475,23 +472,27 @@ mod tests {
     }
 
     #[test]
-    fn test_multipage_document_sizes_and_last_page() {
-        let path = std::env::temp_dir()
-            .join(format!("pdf_viewer_multipage_{}.pdf", std::process::id()));
+    fn renders_last_page_of_generated_document() {
+        let path =
+            std::env::temp_dir().join(format!("woffices_multipage_{}.pdf", std::process::id()));
         std::fs::write(&path, build_multipage_pdf(3)).expect("Should write temp PDF");
 
         let mut engine = PdfEngine::init().expect("PDFium should initialize");
         let info = engine.open_file(&path).expect("Should open generated PDF");
         assert_eq!(info.total_pages, 3);
         assert_eq!(info.page_sizes.len(), 3);
-        assert!(info.page_sizes.iter().all(|&(w, h)| w > 0.0 && h > 0.0));
+        assert!(
+            info.page_sizes
+                .iter()
+                .all(|size| size.width > 0.0 && size.height > 0.0)
+        );
 
         let last = engine
-            .render_page(2, 1.0, PageTheme::Light, RenderQuality::Sharp)
+            .render_page(2, 1.0, ReaderTheme::Light, RenderQuality::Sharp)
             .expect("Should render last page");
         assert_eq!(
-            last.rgba.len(),
-            last.width * last.height * 4,
+            last.image.rgba.len(),
+            last.image.width * last.image.height * 4,
             "La última página debe renderizarse íntegramente"
         );
 

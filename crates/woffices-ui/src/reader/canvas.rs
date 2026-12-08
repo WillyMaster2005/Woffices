@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
-use eframe::egui;
 use egui::{Margin, Rounding, Shadow, Stroke, TextureHandle, Vec2};
+use woffices_core::RenderQuality;
 
-use crate::engine::RenderQuality;
-use crate::theme::ImpeccableTheme;
+use crate::theme::Theme;
 
-/// Espacio reservado entre hojas: 8px de aire + ~24px de la pastilla.
+/// Espacio reservado entre hojas: 8 px de aire + ~24 px de la pastilla.
 pub const PAGE_GAP: f32 = 32.0;
 
 pub struct PageView {
@@ -36,7 +35,7 @@ pub fn render_canvas(
     total_pages: usize,
     scroll_to_offset: Option<f32>,
 ) -> CanvasOutput {
-    let canvas_frame = egui::Frame::none().fill(ImpeccableTheme::BG_CANVAS);
+    let canvas_frame = egui::Frame::none().fill(Theme::BG_CANVAS);
 
     let mut result = CanvasOutput {
         scroll_offset: 0.0,
@@ -58,14 +57,14 @@ pub fn render_canvas(
                 ui.add_space(18.0);
 
                 for page in 0..total_pages {
-                    let size = views
-                        .get(&page)
-                        .map(|v| v.display_size)
-                        .unwrap_or_else(|| page_sizes.get(page).copied().unwrap_or(Vec2::ZERO) * zoom);
+                    let size = views.get(&page).map_or_else(
+                        || page_sizes.get(page).copied().unwrap_or(Vec2::ZERO) * zoom,
+                        |view| view.display_size,
+                    );
 
                     let page_frame = egui::Frame::none()
                         .rounding(Rounding::same(6.0))
-                        .stroke(Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
+                        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
                         .shadow(Shadow {
                             offset: egui::vec2(0.0, 8.0),
                             blur: 28.0,
@@ -84,9 +83,12 @@ pub fn render_canvas(
                                 ui.vertical_centered(|ui| {
                                     ui.spinner();
                                     ui.label(
-                                        egui::RichText::new(format!("Renderizando página {}…", page + 1))
-                                            .size(11.0)
-                                            .color(ImpeccableTheme::TEXT_MUTED),
+                                        egui::RichText::new(format!(
+                                            "Preparando la página {}…",
+                                            page + 1
+                                        ))
+                                        .size(11.0)
+                                        .color(Theme::TEXT_MUTED),
                                     );
                                 });
                             });
@@ -98,22 +100,22 @@ pub fn render_canvas(
                     ui.add_space(8.0);
                     if page == current_page {
                         let pill = egui::Frame::none()
-                            .fill(ImpeccableTheme::BG_CARD)
-                            .stroke(Stroke::new(1.0_f32, ImpeccableTheme::BORDER_SUBTLE))
+                            .fill(Theme::BG_CARD)
+                            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
                             .rounding(Rounding::same(20.0))
                             .inner_margin(Margin::symmetric(14.0, 3.0));
 
                         pill.show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "Página {} de {}  •  {}%",
+                                    "Página {} de {}  ·  {} %",
                                     page + 1,
                                     total_pages,
                                     (zoom * 100.0).round() as i32
                                 ))
                                 .size(11.5)
                                 .monospace()
-                                .color(ImpeccableTheme::TEXT_MUTED),
+                                .color(Theme::TEXT_MUTED),
                             );
                         });
                     } else {

@@ -1,0 +1,14 @@
+[package]
+name = "woffices-ui"
+description = "Tema y componentes egui de Woffices Docs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+egui.workspace = true
+
+[lints]
+workspace = true

@@ -1,16 +1,37 @@
-[package]
-name = "pdf_viewer_rust"
-version = "0.1.0"
-edition = "2021"
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
 
-[dependencies]
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+woffices-core = { path = "crates/woffices-core" }
+woffices-pdf = { path = "crates/woffices-pdf" }
+woffices-ui = { path = "crates/woffices-ui" }
 eframe = "0.29"
 egui = "0.29"
 pdfium-render = { version = "0.8", features = ["sync"] }
 rfd = "0.15"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+dbg_macro = "deny"
+todo = "warn"
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
+# Se deja el desenrollado de pánicos activo: PdfWorker necesita `catch_unwind`
+# para sobrevivir a un fallo de PDFium (02-arquitectura.md §5.2).
 strip = true
-panic = "abort"

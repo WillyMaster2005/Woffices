@@ -1,0 +1,158 @@
+# AGENTS.md — Woffices Docs
+
+Instrucciones para agentes que trabajen en este repositorio. La documentación de
+producto y diseño vive en `docs/woffices-docs/`; este archivo resume lo que un
+cambio de código debe respetar.
+
+## 1. Producto
+
+Woffices Docs es una biblioteca documental **local-first** para Windows 10/11
+x64. El MVP es gratuito, sin cuenta, sin nube, sin telemetría y sin red
+obligatoria. Los PDFs se referencian en su sitio: la app no los copia ni los
+sube a ningún servidor.
+
+La interfaz está en español y se prepara para i18n es/en. El prototipo de
+`docs/woffices-docs/diseno/prototipo/` es el **contrato visual**, no una base de
+código: no se copia HTML/CSS/JS a la aplicación.
+
+## 2. Fuente de verdad
+
+Antes de implementar una funcionalidad, lee el documento correspondiente:
+
+| Tema | Documento |
+| :--- | :--- |
+| Visión y alcance | `docs/woffices-docs/00-vision.md` |
+| Requisitos y presupuestos | `docs/woffices-docs/01-requisitos.md` |
+| Arquitectura, hilos, FFI | `docs/woffices-docs/02-arquitectura.md` |
+| Diseño detallado y flujos | `docs/woffices-docs/03-diseno-detallado.md` |
+| UI, tokens y atajos | `docs/woffices-docs/04-ui-ux.md` |
+| Datos, esquema y configuración | `docs/woffices-docs/05-datos-y-configuracion.md` |
+| Calidad y pruebas | `docs/woffices-docs/06-calidad.md` |
+| Distribución | `docs/woffices-docs/07-distribucion.md` |
+| Riesgos | `docs/woffices-docs/08-riesgos.md` |
+| Roadmap y gates | `docs/woffices-docs/09-roadmap.md` |
+| Apariencia y tokens | `docs/woffices-docs/diseno/estudio-apariencia.md` |
+| Pantallas y criterios | `docs/woffices-docs/diseno/vistas.md` |
+| Decisiones | `docs/woffices-docs/adr/README.md` |
+
+Si el código y el diseño discrepan, no cambies el diseño en silencio: registra
+la decisión en un ADR o abre una nota en la documentación.
+
+## 3. Skill rust-skills
+
+Este proyecto se desarrolla con la skill **rust-skills** instalada en
+`.opencode/skills/rust-skills/`. Es obligatoria al escribir, revisar o
+refactorizar Rust y `Cargo.toml`.
+
+Flujo:
+
+1. Consulta `SKILL.md` y localiza la tarea en su tabla de categorías.
+2. Abre las reglas concretas que apliquen (`own-`, `err-`, `api-`, `perf-`,
+   `proj-`, `lint-`, `doc-`, etc.).
+3. Aplica las reglas. Si dos chocan, gana la categoría de mayor impacto:
+   CRITICAL > HIGH > MEDIUM > LOW.
+4. En una revisión, reporta cada hallazgo con su id de regla y la corrección.
+5. No añadas `#[allow(...)]` para silenciar una regla sin justificarlo en un
+   comentario o en el ADR correspondiente.
+
+Las reglas tienen prioridad sobre las preferencias personales, salvo que el
+diseño del producto exija lo contrario; en ese caso, documenta el motivo.
+
+## 4. Workspace y fronteras
+
+```text
+Cargo.toml                 # [workspace]
+crates/
+  woffices-core/           # dominio puro: tipos y errores. Sin egui/SQLite/PDFium
+  woffices-pdf/            # PDFium: render, filtros y worker. Único con FFI
+  woffices-ui/             # tema y componentes egui. Sin adaptadores ni std::fs
+  woffices-store/          # (M1) SQLite
+  woffices-search/         # (M2) Tantivy
+  woffices-import/         # (M1) walk, hash y reconciliación
+  woffices-testkit/        # (M1) fixtures
+apps/
+  woffices/                # binario: composición, estado y wiring
+assets/                    # iconos, fuentes y licencias (cuando existan)
+```
+
+Reglas de dependencia:
+
+- `woffices-core` no depende de ningún otro crate interno.
+- `woffices-pdf`, `woffices-store`, `woffices-search` y `woffices-import` dependen
+  solo de `woffices-core`; no dependen entre sí.
+- `woffices-ui` depende de `woffices-core` y `egui`; no lee archivos ni conoce
+  adaptadores.
+- Solo `apps/woffices` conoce todas las implementaciones.
+- `unsafe` solo puede aparecer en `woffices-pdf`, con un comentario `// SAFETY:`
+  que justifique cada invariante. El lint `unsafe_code` está en `deny` en el
+  workspace; si hace falta una excepción, se limita a ese crate y se documenta.
+
+## 5. Convenciones de Rust
+
+- Edición 2024, MSRV 1.100 (declarada en `[workspace.package]`).
+- Errores de dominio y de adaptador con `thiserror`; nada de `Result<T, String>`
+  en APIs nuevas. `anyhow` solo en la capa de aplicación, si aporta contexto.
+- Sin `unwrap()`/`expect()` en rutas de producción. En tests están permitidos y
+  se habilitan con `cfg_attr(test, allow(...))`.
+- No clones para esquivar el borrow checker. Prefiere préstamos, `&str`, `&[T]`
+  e `impl Trait` cuando la API lo permita.
+- Nada de `Box<dyn Trait>` si `impl Trait` o un enum resuelven el problema.
+- Los canales y hilos son explícitos; no se introduce un runtime async.
+- Un documento, una instancia de PDFium y un escritor por recurso.
+- Los tipos públicos llevan `///`; los módulos explican su responsabilidad.
+- Los nombres de código van en inglés; los textos de UI, en español.
+
+## 6. Interfaz y diseño
+
+- Tokens y valores en `crates/woffices-ui/src/theme.rs`, alineados con
+  `docs/woffices-docs/diseno/estudio-apariencia.md`.
+- No hay emojis en la interfaz. Los iconos serán SVG lineales propios.
+- Sin gradientes decorativos, glassmorphism, halos de color, imágenes externas
+  ni tarjetas dentro de tarjetas.
+- `ACCENT` (`#3b82f6`) es para foco, selección y enlaces; nunca lleva texto
+  blanco. `ACCENT_FILL` (`#2563eb`) es para el relleno de acciones primarias.
+- Todo estado se comunica con color **y** texto **y** forma, no solo con color.
+- El foco visible es obligatorio; `Tab` mueve el foco y `I` abre el índice del
+  lector.
+- Los textos deben poder extraerse a recursos es/en; evita concatenaciones
+  difíciles de traducir.
+
+## 7. Comandos
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p woffices -- sample.pdf
+.\build-release.ps1
+```
+
+Requisitos locales: toolchain estable de Rust y `pdfium.dll` x64 en la raíz del
+workspace (se embebe en el binario y se extrae a `%TEMP%` en tiempo de
+ejecución).
+
+## 8. Estado de la migración
+
+- [x] Workspace hexagonal creado.
+- [x] `woffices-core` con tipos y errores de dominio.
+- [x] `woffices-pdf` con motor, filtros y worker migrados.
+- [x] `woffices-ui` con tema y componentes del lector.
+- [x] `apps/woffices` con el binario y el estado actual del lector.
+- [x] `cargo fmt`, `cargo clippy -D warnings` y `cargo test --workspace` verdes.
+- [ ] `woffices-store`, `woffices-import` y la biblioteca (M1).
+- [ ] Sustituir el tema provisional del lector por la biblioteca editorial del
+  prototipo (M1).
+- [ ] Congelar tokens y añadir pruebas de contraste (M1).
+
+## 9. Definición de terminado
+
+Un cambio está terminado cuando:
+
+1. Compila en Windows para el target x64.
+2. `cargo fmt --all --check` pasa.
+3. `cargo clippy --workspace --all-targets -- -D warnings` pasa.
+4. `cargo test --workspace` pasa.
+5. Las reglas de rust-skills aplicables están aplicadas o justificadas.
+6. La documentación o el ADR reflejan cualquier decisión nueva.
+7. No se ha añadido red, telemetría ni una dependencia de plataforma fuera del
+   adaptador correspondiente.
