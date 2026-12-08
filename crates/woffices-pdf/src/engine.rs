@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, PageSize, RasterImage, ReaderTheme, RenderQuality, RenderedPage,
+    DocumentInfo, DocumentMetadata, PageSize, RasterImage, ReaderTheme, RenderQuality, RenderedPage,
 };
 
 use crate::error::PdfError;
@@ -36,6 +36,11 @@ pub enum RenderRequest {
         quality: RenderQuality,
         generation: u64,
     },
+    /// Lee título, autor y número de páginas sin abrir el documento en el lector.
+    Probe {
+        document_id: String,
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -55,6 +60,14 @@ pub enum RenderResponse {
         generation: u64,
         page: usize,
         quality: RenderQuality,
+    },
+    Probed {
+        document_id: String,
+        metadata: DocumentMetadata,
+    },
+    ProbeFailed {
+        document_id: String,
+        message: String,
     },
     Error {
         generation: u64,
@@ -181,6 +194,29 @@ impl PdfEngine {
         })
     }
 
+    /// Inspecciona un PDF sin reemplazar el documento abierto en el lector.
+    ///
+    /// Se ejecuta en el hilo del worker para no compartir PDFium entre hilos.
+    pub fn inspect_file<P: AsRef<Path>>(&self, path: P) -> Result<DocumentMetadata, PdfError> {
+        let doc = self
+            .pdfium
+            .load_pdf_from_file(path.as_ref(), None)
+            .map_err(|error| PdfError::Open(error.to_string()))?;
+
+        let page_count = u32::from(doc.pages().len());
+        let metadata = doc.metadata();
+        let title = metadata
+            .get(PdfDocumentMetadataTagType::Title)
+            .map(|tag| tag.value().trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let author = metadata
+            .get(PdfDocumentMetadataTagType::Author)
+            .map(|tag| tag.value().trim().to_owned())
+            .filter(|value| !value.is_empty());
+
+        Ok(DocumentMetadata::new(page_count, title, author))
+    }
+
     pub fn render_page(
         &self,
         page_index: usize,
@@ -285,6 +321,25 @@ pub fn spawn_render_worker(
                         };
                         let _ = responses.send(response);
                     }
+                    RenderRequest::Probe { document_id, path } => {
+                        let response = match &engine {
+                            Some(engine) => match engine.inspect_file(&path) {
+                                Ok(metadata) => RenderResponse::Probed {
+                                    document_id,
+                                    metadata,
+                                },
+                                Err(error) => RenderResponse::ProbeFailed {
+                                    document_id,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::ProbeFailed {
+                                document_id,
+                                message: "el motor PDFium no está disponible".to_string(),
+                            },
+                        };
+                        let _ = responses.send(response);
+                    }
                     RenderRequest::Render {
                         page,
                         zoom,
@@ -341,7 +396,13 @@ pub fn spawn_render_worker(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// PDFium no es seguro entre hilos: los tests comparten una sola biblioteca,
+    /// así que se serializan aunque el harness los lance en paralelo.
+    static PDFIUM_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn sample_pdf() -> PathBuf {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sample.pdf")).to_path_buf()
@@ -349,6 +410,9 @@ mod tests {
 
     #[test]
     fn opens_and_renders_sample_pdf() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let sample_path = sample_pdf();
         assert!(
             sample_path.exists(),
@@ -392,6 +456,34 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn inspects_metadata_without_replacing_open_document() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path = std::env::temp_dir().join(format!("woffices_probe_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_multipage_pdf(3)).expect("Should write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine
+            .open_file(sample_pdf())
+            .expect("Should open sample.pdf");
+
+        let metadata = engine
+            .inspect_file(&path)
+            .expect("Should inspect generated PDF");
+        assert_eq!(metadata.page_count, 3);
+
+        // El documento abierto sigue siendo el del lector.
+        assert!(
+            engine
+                .render_page(0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Fast)
+                .is_ok()
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 
     /// PDF mínimo de N páginas, generado sin dependencias externas.
@@ -451,6 +543,9 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_render_timing() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut engine = PdfEngine::init().expect("PDFium should initialize");
         engine
             .open_file(sample_pdf())
@@ -473,6 +568,9 @@ mod tests {
 
     #[test]
     fn renders_last_page_of_generated_document() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let path =
             std::env::temp_dir().join(format!("woffices_multipage_{}.pdf", std::process::id()));
         std::fs::write(&path, build_multipage_pdf(3)).expect("Should write temp PDF");

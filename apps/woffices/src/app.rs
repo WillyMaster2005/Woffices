@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
-use woffices_core::{DocumentId, DocumentStatus, ReaderTheme, RenderQuality};
+use woffices_core::{DocumentId, DocumentMetadata, DocumentStatus, ReaderTheme, RenderQuality};
 use woffices_import::{
     ImportAction, KnownDocument, ScanOptions, canonical_path, plan_import, scan_pdf_files,
 };
@@ -70,6 +70,8 @@ pub struct WofficesApp {
     library_view: LibraryView,
     import_status: Option<String>,
     current_document_id: Option<String>,
+    /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
+    probing: HashSet<String>,
 }
 
 impl Default for WofficesApp {
@@ -133,6 +135,7 @@ impl Default for WofficesApp {
             library_view: LibraryView::default(),
             import_status: None,
             current_document_id: None,
+            probing: HashSet::new(),
         }
     }
 }
@@ -435,7 +438,73 @@ impl WofficesApp {
             import_into(catalog, folder)?
         };
         self.refresh_library();
+        self.probe_unresolved();
         Ok(summary)
+    }
+
+    /// Encola una sonda de metadatos por cada documento aún pendiente.
+    ///
+    /// La sonda corre en el hilo de PDFium, así que la UI nunca toca FFI.
+    fn probe_unresolved(&mut self) {
+        let mut pending = Vec::new();
+        for record in &self.records {
+            if self.probing.contains(&record.id) {
+                continue;
+            }
+            let status = DocumentStatus::parse(&record.status).unwrap_or(DocumentStatus::Failed);
+            if status == DocumentStatus::Pending {
+                pending.push((record.id.clone(), PathBuf::from(&record.path)));
+            }
+        }
+
+        for (document_id, path) in pending {
+            if self
+                .requests
+                .send(RenderRequest::Probe {
+                    document_id: document_id.clone(),
+                    path,
+                })
+                .is_ok()
+            {
+                self.probing.insert(document_id);
+            }
+        }
+    }
+
+    fn apply_metadata(&self, document_id: &str, metadata: &DocumentMetadata) {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let Ok(Some(mut record)) = catalog.get_document(document_id) else {
+            return;
+        };
+
+        record.page_count = metadata.page_count;
+        record.pages_done = metadata.page_count;
+        if let Some(title) = metadata.title.as_ref() {
+            record.title.clone_from(title);
+        }
+        if let Some(author) = metadata.author.as_ref() {
+            record.author = Some(author.clone());
+        }
+        record.status = DocumentStatus::Ready.as_str().to_owned();
+        record.failure = None;
+        record.updated_at = crate::clock::now_rfc3339();
+        let _ = catalog.upsert_document(&record);
+    }
+
+    fn mark_probe_failed(&self, document_id: &str, message: &str) {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let Ok(Some(mut record)) = catalog.get_document(document_id) else {
+            return;
+        };
+
+        record.status = DocumentStatus::Failed.as_str().to_owned();
+        record.failure = Some(message.to_owned());
+        record.updated_at = crate::clock::now_rfc3339();
+        let _ = catalog.upsert_document(&record);
     }
 
     fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
@@ -589,6 +658,22 @@ impl WofficesApp {
                 } if generation == self.generation => {
                     self.error_message = Some(message);
                     self.is_loading = false;
+                }
+                RenderResponse::Probed {
+                    document_id,
+                    metadata,
+                } => {
+                    self.probing.remove(&document_id);
+                    self.apply_metadata(&document_id, &metadata);
+                    self.refresh_library();
+                }
+                RenderResponse::ProbeFailed {
+                    document_id,
+                    message,
+                } => {
+                    self.probing.remove(&document_id);
+                    self.mark_probe_failed(&document_id, &message);
+                    self.refresh_library();
                 }
                 // Respuesta de una generación ya descartada: se ignora.
                 _ => {}
@@ -835,8 +920,6 @@ impl WofficesApp {
         }
         self.prev_scroll_offset = self.scroll_offset;
 
-        self.drain_responses(ctx);
-
         let page_input_focused =
             ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
         if !page_input_focused && self.total_pages > 0 {
@@ -992,6 +1075,7 @@ impl WofficesApp {
 
     fn update_library(&mut self, ctx: &egui::Context) {
         self.handle_library_shortcuts(ctx);
+        self.probe_unresolved();
 
         let documents = self.library_documents();
         match render_library(ctx, &mut self.library_view, &documents) {
@@ -1032,6 +1116,8 @@ impl WofficesApp {
 
 impl eframe::App for WofficesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_responses(ctx);
+
         if self.screen == Screen::Reader {
             self.update_reader(ctx);
         } else {
