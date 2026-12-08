@@ -11,5 +11,6 @@ pub mod scan;
 pub use error::ImportError;
 pub use scan::{
     DEFAULT_MAX_FILE_BYTES, ImportAction, KnownDocument, PdfCandidate, ScanOptions,
-    candidate_from_path, canonical_path, hash_file, is_pdf, plan_import, scan_pdf_files,
+    candidate_from_path, canonical_path, document_id_for_hash, hash_file, is_pdf, plan_import,
+    scan_pdf_files,
 };

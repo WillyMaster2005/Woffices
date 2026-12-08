@@ -1,8 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::ImportError;
+
+/// Identificador determinista de un documento a partir de su hash de contenido.
+///
+/// Centralizarlo evita que la planificación y la aplicación de la importación
+/// usen convenciones distintas (y por tanto dupliquen registros).
+#[must_use]
+pub fn document_id_for_hash(content_hash: &str) -> String {
+    format!("doc-{content_hash}")
+}
 
 /// Tamaño máximo por defecto de un PDF importable (2 GB, como el diseño).
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -225,38 +234,55 @@ pub fn canonical_path(path: &Path) -> String {
 #[must_use]
 pub fn plan_import(candidates: &[PdfCandidate], known: &[KnownDocument]) -> Vec<ImportAction> {
     let mut actions = Vec::with_capacity(candidates.len());
+    // Hash → documento primario ya planificado en esta misma pasada. Sin esto,
+    // dos archivos idénticos recién copiados se añadirían dos veces.
+    let mut planned_by_hash: HashMap<&str, String> = HashMap::new();
 
     for candidate in candidates {
         let canonical = canonical_path(&candidate.path);
         let same_path = known.iter().find(|doc| doc.path == canonical);
 
         if let Some(doc) = same_path {
-            if doc.content_hash == candidate.content_hash
+            let action = if doc.content_hash == candidate.content_hash
                 && doc.size_bytes == candidate.size_bytes
                 && doc.mtime_unix == candidate.mtime_unix
             {
-                actions.push(ImportAction::Unchanged {
+                ImportAction::Unchanged {
                     document_id: doc.id.clone(),
-                });
+                }
             } else {
-                actions.push(ImportAction::Changed {
+                ImportAction::Changed {
                     candidate: candidate.clone(),
                     document_id: doc.id.clone(),
-                });
-            }
+                }
+            };
+            planned_by_hash
+                .entry(candidate.content_hash.as_str())
+                .or_insert_with(|| doc.id.clone());
+            actions.push(action);
             continue;
         }
 
         let duplicate = known
             .iter()
-            .find(|doc| doc.content_hash == candidate.content_hash);
+            .find(|doc| doc.content_hash == candidate.content_hash)
+            .map(|doc| doc.id.as_str())
+            .or_else(|| {
+                planned_by_hash
+                    .get(candidate.content_hash.as_str())
+                    .map(String::as_str)
+            });
 
         match duplicate {
-            Some(doc) => actions.push(ImportAction::Duplicate {
+            Some(primary_id) => actions.push(ImportAction::Duplicate {
                 candidate: candidate.clone(),
-                primary_id: doc.id.clone(),
+                primary_id: primary_id.to_owned(),
             }),
-            None => actions.push(ImportAction::New(candidate.clone())),
+            None => {
+                let document_id = document_id_for_hash(&candidate.content_hash);
+                planned_by_hash.insert(candidate.content_hash.as_str(), document_id);
+                actions.push(ImportAction::New(candidate.clone()));
+            }
         }
     }
 
@@ -387,6 +413,28 @@ mod tests {
         assert!(matches!(actions[1], ImportAction::Changed { .. }));
         assert!(matches!(actions[2], ImportAction::Duplicate { .. }));
         assert!(matches!(actions[3], ImportAction::New(_)));
+    }
+
+    #[test]
+    fn plans_duplicates_within_the_same_batch() {
+        let dir = TempDir::new();
+        let first_path = write_pdf(dir.path(), "a.pdf", b"mismo contenido");
+        let second_path = write_pdf(dir.path(), "b.pdf", b"mismo contenido");
+
+        let first = candidate_from_path(&first_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let second = candidate_from_path(&second_path, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let expected_id = document_id_for_hash(&first.content_hash);
+
+        let actions = plan_import(&[first, second], &[]);
+        assert!(matches!(actions[0], ImportAction::New(_)));
+        match &actions[1] {
+            ImportAction::Duplicate { primary_id, .. } => assert_eq!(primary_id, &expected_id),
+            other => panic!("se esperaba un duplicado, llegó {other:?}"),
+        }
     }
 
     #[test]

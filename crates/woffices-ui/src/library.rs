@@ -89,6 +89,7 @@ pub fn render_library(
     ctx: &egui::Context,
     view: &mut LibraryView,
     documents: &[LibraryDocument],
+    importing: bool,
 ) -> Option<LibraryAction> {
     let mut action = None;
 
@@ -111,15 +112,20 @@ pub fn render_library(
                         .desired_width(width),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if importing {
+                        "Importando…"
+                    } else {
+                        "Importar carpeta"
+                    };
                     let import = egui::Button::new(
-                        RichText::new("Importar carpeta")
+                        RichText::new(label)
                             .size(13.0)
                             .strong()
                             .color(Color32::WHITE),
                     )
                     .fill(Theme::ACCENT_FILL)
                     .rounding(Rounding::same(6.0));
-                    if ui.add(import).clicked() {
+                    if ui.add_enabled(!importing, import).clicked() {
                         action = Some(LibraryAction::Import);
                     }
                 });
@@ -141,7 +147,7 @@ pub fn render_library(
             ui.add_space(16.0);
 
             if filtered.is_empty() {
-                render_empty_library(ui, documents.is_empty(), &mut action);
+                render_empty_library(ui, documents.is_empty(), importing, &mut action);
             } else if view.mode == LibraryMode::Grid {
                 render_grid(ui, &filtered, &mut action);
             } else {
@@ -642,6 +648,7 @@ fn list_row(ui: &mut egui::Ui, doc: &LibraryDocument) -> egui::Response {
 fn render_empty_library(
     ui: &mut egui::Ui,
     library_is_empty: bool,
+    importing: bool,
     action: &mut Option<LibraryAction>,
 ) {
     ui.vertical_centered(|ui| {
@@ -667,15 +674,20 @@ fn render_empty_library(
             .color(Theme::TEXT_SECONDARY),
         );
         ui.add_space(18.0);
+        let label = if importing {
+            "Importando…"
+        } else {
+            "Importar carpeta"
+        };
         let import = egui::Button::new(
-            RichText::new("Importar carpeta")
+            RichText::new(label)
                 .size(13.0)
                 .strong()
                 .color(Color32::WHITE),
         )
         .fill(Theme::ACCENT_FILL)
         .rounding(Rounding::same(6.0));
-        if ui.add(import).clicked() {
+        if ui.add_enabled(!importing, import).clicked() {
             *action = Some(LibraryAction::Import);
         }
     });

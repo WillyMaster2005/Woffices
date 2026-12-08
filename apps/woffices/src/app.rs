@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use woffices_core::{DocumentId, DocumentMetadata, DocumentStatus, ReaderTheme, RenderQuality};
 use woffices_import::{
-    ImportAction, KnownDocument, ScanOptions, canonical_path, plan_import, scan_pdf_files,
+    ImportAction, KnownDocument, ScanOptions, canonical_path, document_id_for_hash, plan_import,
+    scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 use woffices_store::{CatalogStore, DocumentRecord};
@@ -64,11 +65,14 @@ pub struct WofficesApp {
     desired_scroll_offset: Option<f32>,
     last_interaction: Instant,
     screen: Screen,
-    catalog: Option<CatalogStore>,
+    catalog: Option<Arc<CatalogStore>>,
     catalog_error: Option<String>,
     records: Vec<DocumentRecord>,
     library_view: LibraryView,
     import_status: Option<String>,
+    import_sender: Sender<ImportEvent>,
+    import_receiver: Receiver<ImportEvent>,
+    importing: bool,
     current_document_id: Option<String>,
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
@@ -102,6 +106,7 @@ impl Default for WofficesApp {
         }
 
         let (catalog, catalog_error, records) = open_catalog();
+        let (import_sender, import_receiver) = channel();
 
         Self {
             requests,
@@ -134,10 +139,18 @@ impl Default for WofficesApp {
             records,
             library_view: LibraryView::default(),
             import_status: None,
+            import_sender,
+            import_receiver,
+            importing: false,
             current_document_id: None,
             probing: HashSet::new(),
         }
     }
+}
+
+/// Evento que el hilo de importación envía a la UI.
+enum ImportEvent {
+    Finished(Result<ImportSummary, String>),
 }
 
 /// Resumen de una pasada de importación para la barra de estado.
@@ -183,7 +196,11 @@ fn catalog_path() -> Result<PathBuf, String> {
     Ok(dir.join("catalog.redb"))
 }
 
-fn open_catalog() -> (Option<CatalogStore>, Option<String>, Vec<DocumentRecord>) {
+fn open_catalog() -> (
+    Option<Arc<CatalogStore>>,
+    Option<String>,
+    Vec<DocumentRecord>,
+) {
     let path = match catalog_path() {
         Ok(path) => path,
         Err(error) => return (None, Some(error), Vec::new()),
@@ -197,9 +214,9 @@ fn open_catalog() -> (Option<CatalogStore>, Option<String>, Vec<DocumentRecord>)
     match store.list_documents() {
         Ok(mut records) => {
             sort_records(&mut records);
-            (Some(store), None, records)
+            (Some(Arc::new(store)), None, records)
         }
-        Err(error) => (Some(store), Some(error.to_string()), Vec::new()),
+        Err(error) => (Some(Arc::new(store)), Some(error.to_string()), Vec::new()),
     }
 }
 
@@ -251,9 +268,9 @@ fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, S
     for action in actions {
         match action {
             ImportAction::New(candidate) => {
-                let id = DocumentId::new(format!("doc-{}", candidate.content_hash));
+                let id = document_id_for_hash(&candidate.content_hash);
                 let record = DocumentRecord::new_pending(
-                    id,
+                    DocumentId::new(id),
                     PathBuf::from(canonical_path(&candidate.path)),
                     candidate.content_hash,
                     candidate.size_bytes,
@@ -416,6 +433,10 @@ impl WofficesApp {
     }
 
     fn import_folder(&mut self) {
+        if self.importing {
+            return;
+        }
+
         let Some(folder) = rfd::FileDialog::new()
             .set_title("Importar carpeta con PDFs")
             .pick_folder()
@@ -423,23 +444,49 @@ impl WofficesApp {
             return;
         };
 
-        match self.run_import(&folder) {
-            Ok(summary) => self.import_status = Some(summary.message()),
-            Err(error) => self.import_status = Some(error),
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.import_status = Some("El catálogo no está disponible.".to_owned());
+            return;
+        };
+
+        let sender = self.import_sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("woffices-import".to_string())
+            .spawn(move || {
+                let outcome = import_into(&catalog, &folder);
+                let _ = sender.send(ImportEvent::Finished(outcome));
+            });
+
+        match spawned {
+            Ok(_handle) => {
+                self.importing = true;
+                self.import_status = Some("Importando carpeta…".to_owned());
+            }
+            Err(error) => {
+                self.import_status = Some(format!("No se pudo iniciar la importación: {error}"));
+            }
         }
     }
 
-    fn run_import(&mut self, folder: &Path) -> Result<ImportSummary, String> {
-        let summary = {
-            let catalog = self
-                .catalog
-                .as_ref()
-                .ok_or_else(|| "El catálogo no está disponible.".to_owned())?;
-            import_into(catalog, folder)?
-        };
-        self.refresh_library();
-        self.probe_unresolved();
-        Ok(summary)
+    /// Recoge el resultado de la importación en segundo plano.
+    fn drain_import_events(&mut self) {
+        loop {
+            match self.import_receiver.try_recv() {
+                Ok(ImportEvent::Finished(Ok(summary))) => {
+                    self.importing = false;
+                    self.import_status = Some(summary.message());
+                    self.refresh_library();
+                    self.probe_unresolved();
+                }
+                Ok(ImportEvent::Finished(Err(error))) => {
+                    self.importing = false;
+                    self.import_status = Some(error);
+                    self.refresh_library();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty)
+                | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
     }
 
     /// Encola una sonda de metadatos por cada documento aún pendiente.
@@ -1078,7 +1125,7 @@ impl WofficesApp {
         self.probe_unresolved();
 
         let documents = self.library_documents();
-        match render_library(ctx, &mut self.library_view, &documents) {
+        match render_library(ctx, &mut self.library_view, &documents, self.importing) {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             None => {}
@@ -1117,11 +1164,83 @@ impl WofficesApp {
 impl eframe::App for WofficesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_responses(ctx);
+        self.drain_import_events();
 
         if self.screen == Screen::Reader {
             self.update_reader(ctx);
         } else {
             self.update_library(ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    /// Directorio temporal con limpieza RAII, sin dependencias externas.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            let path =
+                std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("Should create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn plans_and_applies_a_folder_import() {
+        let temp = TempDir::new("woffices-app-import");
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(&source).expect("Should create source dir");
+
+        std::fs::write(source.join("a.pdf"), b"%PDF-1.4 first").expect("Should write a.pdf");
+        std::fs::write(source.join("b.pdf"), b"%PDF-1.4 first").expect("Should write b.pdf");
+        std::fs::write(source.join("notes.txt"), b"ignore me").expect("Should write notes.txt");
+
+        let catalog =
+            CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+
+        let first = import_into(&catalog, &source).expect("First import should succeed");
+        assert_eq!(first.added, 1);
+        assert_eq!(first.duplicates, 1);
+        assert_eq!(first.unchanged, 0);
+
+        let second = import_into(&catalog, &source).expect("Second import should succeed");
+        assert_eq!(second.added, 0);
+        assert_eq!(second.duplicates, 1);
+        assert_eq!(second.unchanged, 1);
+
+        // Se modifica el documento primario, sea cual sea el orden del escaneo.
+        let records = catalog.list_documents().expect("Should list documents");
+        assert_eq!(records.len(), 1);
+        let primary = PathBuf::from(&records[0].path);
+        std::fs::write(&primary, b"%PDF-1.4 second").expect("Should update primary");
+
+        let third = import_into(&catalog, &source).expect("Third import should succeed");
+        assert_eq!(third.updated, 1);
+        assert_eq!(third.duplicates, 1);
+        assert_eq!(third.unchanged, 0);
+
+        let records = catalog.list_documents().expect("Should list documents");
+        assert_eq!(records.len(), 1);
     }
 }
