@@ -2265,25 +2265,24 @@ impl WofficesApp {
         let status = self.import_status.as_deref();
 
         // Auto-oculta los avisos informativos tras 4 segundos.
-        if error.is_none() && warning.is_none() {
-            if let Some(msg) = status {
-                let notice_id = egui::Id::new("library_notice_timer");
-                let now = std::time::Instant::now();
-                let expired = ctx.data_mut(|data| {
-                    let entry = data.get_temp_mut_or_insert_with(notice_id, || {
-                        (msg.to_owned(), now)
-                    });
-                    if entry.0 != msg {
-                        *entry = (msg.to_owned(), now);
-                    }
-                    entry.1.elapsed() >= std::time::Duration::from_secs(4)
-                });
-                if expired {
-                    self.import_status = None;
-                    return;
+        if error.is_none()
+            && warning.is_none()
+            && let Some(msg) = status
+        {
+            let notice_id = egui::Id::new("library_notice_timer");
+            let now = std::time::Instant::now();
+            let expired = ctx.data_mut(|data| {
+                let entry = data.get_temp_mut_or_insert_with(notice_id, || (msg.to_owned(), now));
+                if entry.0 != msg {
+                    *entry = (msg.to_owned(), now);
                 }
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                entry.1.elapsed() >= std::time::Duration::from_secs(4)
+            });
+            if expired {
+                self.import_status = None;
+                return;
             }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
 
         let error = self

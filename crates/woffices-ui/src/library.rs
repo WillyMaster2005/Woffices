@@ -137,10 +137,10 @@ pub fn render_library(
 ) -> Option<LibraryAction> {
     let mut action = None;
 
-    if let Some(active) = view.tag.as_deref() {
-        if !counts.tags.iter().any(|(tag, _)| tag == active) {
-            view.tag = None;
-        }
+    if let Some(active) = view.tag.as_deref()
+        && !counts.tags.iter().any(|(tag, _)| tag == active)
+    {
+        view.tag = None;
     }
 
     render_sidebar(ctx, view, counts);
@@ -168,7 +168,8 @@ pub fn render_library(
                     "Claro"
                 };
                 let theme_resp = ui.button(format!("   {theme_label}"));
-                let icon_center = egui::pos2(theme_resp.rect.left() + 12.0, theme_resp.rect.center().y);
+                let icon_center =
+                    egui::pos2(theme_resp.rect.left() + 12.0, theme_resp.rect.center().y);
                 let icon_color = Theme::text_primary();
                 if Theme::is_light_mode() {
                     crate::icons::paint_moon(ui.painter(), icon_center, 5.5, icon_color);
@@ -738,7 +739,11 @@ pub(crate) fn paint_cover_or_thumbnail(
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        painter.rect_stroke(cover, rounding, Stroke::new(1.0_f32, Theme::border_subtle()));
+        painter.rect_stroke(
+            cover,
+            rounding,
+            Stroke::new(1.0_f32, Theme::border_subtle()),
+        );
     } else {
         let tint = tint_for(doc_id);
         painter.rect_filled(cover, rounding, tint.paper);
