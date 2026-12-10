@@ -2,17 +2,22 @@ use std::path::{Path, PathBuf};
 
 use redb::{Database, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
-use woffices_core::{DocumentId, DocumentStatus};
+use woffices_core::{DocumentFilter, DocumentId, DocumentStatus, QueryDocument};
 
-use crate::error::StoreError;
+use crate::error::{StoreError, table_error};
+use crate::migrations;
 
-const DOCUMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("documents");
-const DOCUMENTS_BY_PATH: TableDefinition<&str, &str> = TableDefinition::new("documents_by_path");
-const READING_STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("reading_state");
-const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+pub(crate) const DOCUMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("documents");
+pub(crate) const DOCUMENTS_BY_PATH: TableDefinition<&str, &str> =
+    TableDefinition::new("documents_by_path");
+pub(crate) const READING_STATE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("reading_state");
+pub(crate) const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
-const SCHEMA_VERSION: u32 = 1;
-const SCHEMA_KEY: &str = "schema_version";
+/// Versión de esquema que entiende este binario. Cada incremento exige un paso
+/// nuevo en [`migrations::MIGRATIONS`].
+pub const SCHEMA_VERSION: u32 = 3;
+pub(crate) const SCHEMA_KEY: &str = "schema_version";
 
 /// Registro persistido de un documento. Los campos reflejan el modelo de M1.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,10 +34,16 @@ pub struct DocumentRecord {
     pub added_at: String,
     pub updated_at: String,
     pub last_opened_at: Option<String>,
-    pub status: String,
+    pub status: DocumentStatus,
     pub pages_done: u32,
     pub failure: Option<String>,
     pub favorite: bool,
+    /// Etiquetas del usuario, en el orden en que se añadieron.
+    ///
+    /// `serde(default)` permite abrir catálogos escritos antes de que
+    /// existieran las etiquetas sin migrar el archivo.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl DocumentRecord {
@@ -67,15 +78,56 @@ impl DocumentRecord {
             added_at: now_rfc3339.clone(),
             updated_at: now_rfc3339,
             last_opened_at: None,
-            status: DocumentStatus::Pending.as_str().to_owned(),
+            status: DocumentStatus::Pending,
             pages_done: 0,
             failure: None,
             favorite: false,
+            tags: Vec::new(),
         }
     }
+}
 
-    fn status_enum(&self) -> Option<DocumentStatus> {
-        DocumentStatus::parse(&self.status)
+/// El registro es lo que consulta la biblioteca: el filtro vive en el dominio
+/// y el catálogo solo aporta los campos.
+impl QueryDocument for DocumentRecord {
+    fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    fn favorite(&self) -> bool {
+        self.favorite
+    }
+
+    fn last_opened_at(&self) -> Option<&str> {
+        self.last_opened_at.as_deref()
+    }
+
+    fn updated_at(&self) -> &str {
+        &self.updated_at
+    }
+
+    fn added_at(&self) -> &str {
+        &self.added_at
+    }
+
+    fn page_count(&self) -> u32 {
+        self.page_count
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    fn status(&self) -> DocumentStatus {
+        self.status
     }
 }
 
@@ -117,51 +169,8 @@ impl CatalogStore {
             })?
         };
 
-        let store = Self { db };
-        store.ensure_schema()?;
-        Ok(store)
-    }
-
-    fn ensure_schema(&self) -> Result<(), StoreError> {
-        let tx = self
-            .db
-            .begin_write()
-            .map_err(|error| StoreError::Transaction(error.to_string()))?;
-        {
-            let mut meta = tx
-                .open_table(META)
-                .map_err(|error| table_error(META.name(), error))?;
-            let existing = meta
-                .get(SCHEMA_KEY)
-                .map_err(|error| table_error(META.name(), error))?
-                .map(|value| value.value().to_owned());
-            match existing {
-                None => {
-                    let version = SCHEMA_VERSION.to_string();
-                    meta.insert(SCHEMA_KEY, version.as_str())
-                        .map_err(|error| table_error(META.name(), error))?;
-                }
-                Some(value) => {
-                    let found = value.parse::<u32>().unwrap_or(0);
-                    if found > SCHEMA_VERSION {
-                        return Err(StoreError::NewerSchema {
-                            found,
-                            supported: SCHEMA_VERSION,
-                        });
-                    }
-                }
-            }
-            // Ensure tables exist.
-            tx.open_table(DOCUMENTS)
-                .map_err(|error| table_error(DOCUMENTS.name(), error))?;
-            tx.open_table(DOCUMENTS_BY_PATH)
-                .map_err(|error| table_error(DOCUMENTS_BY_PATH.name(), error))?;
-            tx.open_table(READING_STATE)
-                .map_err(|error| table_error(READING_STATE.name(), error))?;
-        }
-        tx.commit()
-            .map_err(|error| StoreError::Commit(error.to_string()))?;
-        Ok(())
+        migrations::apply(&db)?;
+        Ok(Self { db })
     }
 
     /// Inserta o actualiza un documento y su índice por ruta.
@@ -277,6 +286,32 @@ impl CatalogStore {
         Ok(out)
     }
 
+    /// Devuelve la versión de esquema guardada en el catálogo.
+    ///
+    /// Útil para el diagnóstico: un catálogo de una versión más reciente que la
+    /// soportada se abre sin migrar y conviene decirlo.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve [`StoreError::Transaction`] si no puede abrir la lectura y
+    /// [`StoreError::Migration`] si la tabla `meta` no se puede leer.
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        migrations::current_version(&self.db)
+    }
+
+    /// Consulta la biblioteca: filtra y ordena dentro del catálogo.
+    ///
+    /// La UI no recorre todos los registros: pide lo que quiere ver y recibe
+    /// solo eso, ya ordenado.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve [`StoreError::Transaction`] si no puede abrir la lectura y
+    /// [`StoreError::Decode`] si un registro guardado no se puede leer.
+    pub fn query(&self, filter: &DocumentFilter) -> Result<Vec<DocumentRecord>, StoreError> {
+        Ok(filter.apply(self.list_documents()?))
+    }
+
     /// Actualiza el estado y el progreso de páginas.
     pub fn update_status(
         &self,
@@ -287,7 +322,7 @@ impl CatalogStore {
         updated_at: &str,
     ) -> Result<bool, StoreError> {
         self.update_document(id, |record| {
-            record.status = status.as_str().to_owned();
+            record.status = status;
             record.pages_done = pages_done;
             record.failure = failure;
             record.updated_at = updated_at.to_owned();
@@ -303,6 +338,22 @@ impl CatalogStore {
     ) -> Result<bool, StoreError> {
         self.update_document(id, |record| {
             record.favorite = favorite;
+            record.updated_at = updated_at.to_owned();
+        })
+    }
+
+    /// Sustituye las etiquetas de un documento.
+    ///
+    /// El anfitrión normaliza la lista (sin vacíos y sin repetidas) antes de
+    /// llamar; el catálogo solo guarda.
+    pub fn set_tags(
+        &self,
+        id: &str,
+        tags: &[String],
+        updated_at: &str,
+    ) -> Result<bool, StoreError> {
+        self.update_document(id, |record| {
+            record.tags = tags.to_vec();
             record.updated_at = updated_at.to_owned();
         })
     }
@@ -374,11 +425,6 @@ impl CatalogStore {
                 .map_err(|error| StoreError::Decode(error.to_string()))?;
             drop(existing);
             update(&mut record);
-            // Mantener coherencia básica del estado.
-            if record.status_enum().is_none() {
-                record.status = DocumentStatus::Failed.as_str().to_owned();
-                record.failure = Some("estado inválido persistido".to_owned());
-            }
             let encoded = serde_json::to_vec(&record)
                 .map_err(|error| StoreError::Encode(error.to_string()))?;
             docs.insert(id, encoded.as_slice())
@@ -388,13 +434,6 @@ impl CatalogStore {
         tx.commit()
             .map_err(|error| StoreError::Commit(error.to_string()))?;
         Ok(updated)
-    }
-}
-
-fn table_error(table: &'static str, error: impl std::fmt::Display) -> StoreError {
-    StoreError::Table {
-        table,
-        detail: error.to_string(),
     }
 }
 
@@ -510,7 +549,7 @@ mod tests {
             .expect("favorite");
 
         let loaded = store.get_document("doc-1").expect("get").expect("exists");
-        assert_eq!(loaded.status, "ready");
+        assert_eq!(loaded.status, DocumentStatus::Ready);
         assert_eq!(loaded.pages_done, 10);
         assert!(loaded.favorite);
 
@@ -531,6 +570,30 @@ mod tests {
     }
 
     #[test]
+    fn tags_are_stored_and_replace_the_previous_list() {
+        let (_dir, path) = temp_db();
+        let store = CatalogStore::open(&path).expect("open store");
+        store
+            .upsert_document(&sample_record("doc-1", "C:/docs/uno.pdf"))
+            .expect("upsert");
+
+        let tags = ["Impuestos".to_owned(), "2026".to_owned()];
+        assert!(
+            store
+                .set_tags("doc-1", &tags, "2026-12-08T00:00:00Z")
+                .expect("set tags")
+        );
+        let loaded = store.get_document("doc-1").expect("get").expect("exists");
+        assert_eq!(loaded.tags, tags);
+
+        store
+            .set_tags("doc-1", &[], "2026-12-08T01:00:00Z")
+            .expect("clear tags");
+        let cleared = store.get_document("doc-1").expect("get").expect("exists");
+        assert!(cleared.tags.is_empty());
+    }
+
+    #[test]
     fn finds_documents_by_hash() {
         let (_dir, path) = temp_db();
         let store = CatalogStore::open(&path).expect("open store");
@@ -545,5 +608,43 @@ mod tests {
 
         let matches = store.documents_by_hash("same").expect("hash");
         assert_eq!(matches.len(), 2);
+    }
+
+    #[test]
+    fn query_filters_and_orders_in_the_catalog() {
+        use woffices_core::DocumentScope;
+
+        let (_dir, path) = temp_db();
+        let store = CatalogStore::open(&path).expect("open store");
+
+        let mut older = sample_record("doc-1", "C:/docs/uno.pdf");
+        older.title = "Zeta".to_owned();
+        older.updated_at = "2026-12-01T00:00:00Z".to_owned();
+
+        let mut newer = sample_record("doc-2", "C:/docs/dos.pdf");
+        newer.title = "alfa".to_owned();
+        newer.author = Some("Beto".to_owned());
+        newer.updated_at = "2026-12-07T00:00:00Z".to_owned();
+        newer.favorite = true;
+        newer.last_opened_at = Some("2026-12-07T00:00:00Z".to_owned());
+
+        store.upsert_document(&older).expect("older");
+        store.upsert_document(&newer).expect("newer");
+
+        let all = store.query(&DocumentFilter::new()).expect("query all");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].title, "alfa");
+
+        let favorites = store
+            .query(&DocumentFilter::new().with_scope(DocumentScope::Favorites))
+            .expect("query favorites");
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].id, "doc-2");
+
+        let by_author = store
+            .query(&DocumentFilter::new().with_search("beto"))
+            .expect("query search");
+        assert_eq!(by_author.len(), 1);
+        assert_eq!(by_author[0].id, "doc-2");
     }
 }

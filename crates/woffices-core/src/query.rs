@@ -1,0 +1,479 @@
+//! Query objects de la biblioteca.
+//!
+//! La UI no recorre el catálogo por frame: describe lo que quiere ver con un
+//! [`DocumentFilter`] y el catálogo lo aplica en una sola pasada. El criterio
+//! —ámbito, búsqueda y orden— vive en el dominio, no en el dibujado.
+
+use std::cmp::Ordering;
+
+use crate::DocumentStatus;
+
+/// Ámbito de la barra lateral: qué documentos entran en la lista.
+///
+/// No lleva `#[non_exhaustive]`: la barra lateral dibuja cada ámbito y un
+/// comodín ocultaría uno nuevo sin diseño, igual que en
+/// [`crate::DocumentStatus`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DocumentScope {
+    /// Todos los documentos del catálogo.
+    #[default]
+    All,
+    /// Solo los que se han abierto alguna vez.
+    Recent,
+    /// Solo los marcados como favoritos.
+    Favorites,
+    /// Solo los que nunca se han abierto.
+    Unread,
+}
+
+/// Criterio de orden de la lista.
+///
+/// Tampoco lleva `#[non_exhaustive]` por el mismo motivo que
+/// [`DocumentScope`]: cada orden necesita su etiqueta visible.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SortKey {
+    /// Lo actualizado más recientemente primero; a igualdad, título.
+    #[default]
+    RecentActivity,
+    /// Título alfabético sin distinguir mayúsculas; a igualdad, lo más reciente.
+    Title,
+    /// Más páginas primero; a igualdad, título.
+    PageCount,
+    /// Archivo más grande primero; a igualdad, título.
+    Size,
+    /// Alta más reciente en el catálogo primero; a igualdad, título.
+    AddedAt,
+}
+
+/// Campos del documento que necesita una consulta.
+///
+/// Lo implementa el registro del catálogo; el dominio no conoce cómo se
+/// almacena un documento.
+pub trait QueryDocument {
+    /// Título visible.
+    fn title(&self) -> &str;
+    /// Autor, si se conoce.
+    fn author(&self) -> Option<&str>;
+    /// `true` si está marcado como favorito.
+    fn favorite(&self) -> bool;
+    /// Última apertura en RFC 3339, si existe.
+    fn last_opened_at(&self) -> Option<&str>;
+    /// Última modificación del registro, en RFC 3339.
+    fn updated_at(&self) -> &str;
+    /// Alta en el catálogo, en RFC 3339.
+    fn added_at(&self) -> &str;
+    /// Número de páginas conocido; 0 mientras no se haya sondeado.
+    fn page_count(&self) -> u32;
+    /// Tamaño del archivo en bytes.
+    fn size_bytes(&self) -> u64;
+    /// Etiquetas puestas por el usuario.
+    fn tags(&self) -> &[String];
+    /// Estado de ingesta del documento.
+    fn status(&self) -> DocumentStatus;
+}
+
+/// Campo del documento sobre el que actúa el texto de búsqueda.
+///
+/// La búsqueda por contenido llegará con el índice de texto (M2); mientras
+/// tanto la vista de búsqueda puede acotar a título o a autor sin inventar
+/// resultados que el catálogo no puede dar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SearchField {
+    /// Título y autor.
+    #[default]
+    All,
+    /// Solo el título visible.
+    Title,
+    /// Solo el autor; los documentos sin autor nunca coinciden.
+    Author,
+}
+
+/// Consulta de la biblioteca: ámbito, búsqueda y orden.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentFilter {
+    /// Ámbito de la barra lateral.
+    pub scope: DocumentScope,
+    /// Texto de búsqueda; vacío o solo espacios significa sin filtro.
+    pub search: String,
+    /// Campo sobre el que se aplica `search`.
+    pub search_field: SearchField,
+    /// Orden del resultado.
+    pub sort: SortKey,
+    /// Estado concreto que se quiere ver; `None` admite todos.
+    pub status: Option<DocumentStatus>,
+    /// Etiqueta concreta que se quiere ver; `None` admite todas.
+    pub tag: Option<String>,
+}
+
+impl DocumentFilter {
+    /// Consulta por defecto: toda la biblioteca, sin búsqueda, lo reciente primero.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cambia el ámbito.
+    #[must_use]
+    pub fn with_scope(mut self, scope: DocumentScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Cambia la búsqueda.
+    #[must_use]
+    pub fn with_search(mut self, search: impl Into<String>) -> Self {
+        self.search = search.into();
+        self
+    }
+
+    /// Acota la búsqueda a un campo concreto.
+    #[must_use]
+    pub fn with_search_field(mut self, field: SearchField) -> Self {
+        self.search_field = field;
+        self
+    }
+
+    /// Cambia el orden.
+    #[must_use]
+    pub fn with_sort(mut self, sort: SortKey) -> Self {
+        self.sort = sort;
+        self
+    }
+
+    /// Filtra por un estado concreto, o quita el filtro con `None`.
+    #[must_use]
+    pub fn with_status(mut self, status: Option<DocumentStatus>) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// Filtra por una etiqueta, o quita el filtro con `None`.
+    ///
+    /// La comparación ignora mayúsculas y minúsculas porque las etiquetas las
+    /// escribe el usuario; el catálogo guarda el texto tal cual se escribió.
+    #[must_use]
+    pub fn with_tag(mut self, tag: Option<String>) -> Self {
+        self.tag = tag;
+        self
+    }
+
+    /// `true` si el documento entra en el ámbito y el estado, sin mirar la
+    /// búsqueda.
+    #[must_use]
+    pub fn in_scope<D: QueryDocument + ?Sized>(&self, document: &D) -> bool {
+        if self
+            .status
+            .is_some_and(|status| document.status() != status)
+        {
+            return false;
+        }
+        if self.tag.as_deref().is_some_and(|tag| {
+            !document
+                .tags()
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(tag))
+        }) {
+            return false;
+        }
+        match self.scope {
+            DocumentScope::All => true,
+            DocumentScope::Recent => document.last_opened_at().is_some(),
+            DocumentScope::Favorites => document.favorite(),
+            DocumentScope::Unread => document.last_opened_at().is_none(),
+        }
+    }
+
+    /// Aplica la consulta: conserva lo que entra y lo deja en el orden pedido.
+    ///
+    /// Toma el `Vec` por valor a propósito: filtra con `retain` y ordena en el
+    /// sitio, sin clonar los registros para esquivar el préstamo.
+    #[must_use]
+    pub fn apply<D: QueryDocument>(&self, mut documents: Vec<D>) -> Vec<D> {
+        let needle = self.search.trim().to_lowercase();
+        documents.retain(|document| {
+            self.in_scope(document) && matches_search(document, &needle, self.search_field)
+        });
+        documents.sort_by(|left, right| compare(self.sort, left, right));
+        documents
+    }
+}
+
+fn matches_search<D: QueryDocument + ?Sized>(
+    document: &D,
+    needle: &str,
+    field: SearchField,
+) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let title = || document.title().to_lowercase().contains(needle);
+    let author = || {
+        document
+            .author()
+            .is_some_and(|author| author.to_lowercase().contains(needle))
+    };
+    match field {
+        SearchField::All => title() || author(),
+        SearchField::Title => title(),
+        SearchField::Author => author(),
+    }
+}
+
+fn compare<D: QueryDocument + ?Sized>(sort: SortKey, left: &D, right: &D) -> Ordering {
+    match sort {
+        SortKey::RecentActivity => right
+            .updated_at()
+            .cmp(left.updated_at())
+            .then_with(|| title_order(left, right)),
+        SortKey::Title => {
+            title_order(left, right).then_with(|| right.updated_at().cmp(left.updated_at()))
+        }
+        SortKey::PageCount => right
+            .page_count()
+            .cmp(&left.page_count())
+            .then_with(|| title_order(left, right)),
+        SortKey::Size => right
+            .size_bytes()
+            .cmp(&left.size_bytes())
+            .then_with(|| title_order(left, right)),
+        SortKey::AddedAt => right
+            .added_at()
+            .cmp(left.added_at())
+            .then_with(|| title_order(left, right)),
+    }
+}
+
+/// Orden alfabético sin distinguir mayúsculas y sin asignar memoria.
+///
+/// Comparar con `to_lowercase()` crearía dos `String` por comparación; con
+/// 10 000 fichas eso son cientos de miles de asignaciones por consulta.
+fn title_order<D: QueryDocument + ?Sized>(left: &D, right: &D) -> Ordering {
+    left.title()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .cmp(right.title().chars().flat_map(char::to_lowercase))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Row {
+        title: &'static str,
+        author: Option<&'static str>,
+        favorite: bool,
+        last_opened_at: Option<&'static str>,
+        updated_at: &'static str,
+        added_at: &'static str,
+        page_count: u32,
+        size_bytes: u64,
+        tags: Vec<String>,
+        status: DocumentStatus,
+    }
+
+    impl QueryDocument for Row {
+        fn title(&self) -> &str {
+            self.title
+        }
+
+        fn author(&self) -> Option<&str> {
+            self.author
+        }
+
+        fn favorite(&self) -> bool {
+            self.favorite
+        }
+
+        fn last_opened_at(&self) -> Option<&str> {
+            self.last_opened_at
+        }
+
+        fn updated_at(&self) -> &str {
+            self.updated_at
+        }
+
+        fn added_at(&self) -> &str {
+            self.added_at
+        }
+
+        fn page_count(&self) -> u32 {
+            self.page_count
+        }
+
+        fn size_bytes(&self) -> u64 {
+            self.size_bytes
+        }
+
+        fn tags(&self) -> &[String] {
+            &self.tags
+        }
+
+        fn status(&self) -> DocumentStatus {
+            self.status
+        }
+    }
+
+    fn library() -> Vec<Row> {
+        vec![
+            Row {
+                title: "Zeta",
+                author: Some("Ana"),
+                favorite: false,
+                last_opened_at: None,
+                updated_at: "2026-12-01T00:00:00Z",
+                added_at: "2026-12-01T00:00:00Z",
+                page_count: 12,
+                size_bytes: 1_000,
+                tags: vec!["Impuestos".to_owned()],
+                status: DocumentStatus::Failed,
+            },
+            Row {
+                title: "alfa",
+                author: Some("Beto"),
+                favorite: true,
+                last_opened_at: Some("2026-12-07T00:00:00Z"),
+                updated_at: "2026-12-02T00:00:00Z",
+                added_at: "2026-12-05T00:00:00Z",
+                page_count: 40,
+                size_bytes: 3_000,
+                tags: vec!["Trabajo".to_owned()],
+                status: DocumentStatus::Ready,
+            },
+            Row {
+                title: "Beta",
+                author: None,
+                favorite: true,
+                last_opened_at: None,
+                updated_at: "2026-12-05T00:00:00Z",
+                added_at: "2026-12-04T00:00:00Z",
+                page_count: 3,
+                size_bytes: 2_000,
+                tags: Vec::new(),
+                status: DocumentStatus::Missing,
+            },
+        ]
+    }
+
+    fn titles(documents: &[Row]) -> Vec<&str> {
+        documents.iter().map(|row| row.title).collect()
+    }
+
+    #[test]
+    fn scope_selects_documents() {
+        assert_eq!(
+            titles(&DocumentFilter::new().apply(library())),
+            ["Beta", "alfa", "Zeta"]
+        );
+        assert_eq!(
+            titles(
+                &DocumentFilter::new()
+                    .with_scope(DocumentScope::Recent)
+                    .apply(library())
+            ),
+            ["alfa"]
+        );
+        assert_eq!(
+            titles(
+                &DocumentFilter::new()
+                    .with_scope(DocumentScope::Favorites)
+                    .apply(library())
+            ),
+            ["Beta", "alfa"]
+        );
+        assert_eq!(
+            titles(
+                &DocumentFilter::new()
+                    .with_scope(DocumentScope::Unread)
+                    .apply(library())
+            ),
+            ["Beta", "Zeta"]
+        );
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_matches_author() {
+        let by_title = DocumentFilter::new().with_search("  ALF ");
+        assert_eq!(titles(&by_title.apply(library())), ["alfa"]);
+
+        let by_author = DocumentFilter::new().with_search("beto");
+        assert_eq!(titles(&by_author.apply(library())), ["alfa"]);
+
+        let blank = DocumentFilter::new().with_search("   ");
+        assert_eq!(blank.apply(library()).len(), 3);
+    }
+
+    #[test]
+    fn search_can_be_scoped_to_title_or_author() {
+        // «Ana» solo aparece en el autor de Zeta.
+        let author = DocumentFilter::new()
+            .with_search("ana")
+            .with_search_field(SearchField::Author);
+        assert_eq!(titles(&author.apply(library())), ["Zeta"]);
+
+        let title = DocumentFilter::new()
+            .with_search("ana")
+            .with_search_field(SearchField::Title);
+        assert!(title.apply(library()).is_empty());
+    }
+
+    #[test]
+    fn status_selects_only_that_state() {
+        let failed = DocumentFilter::new()
+            .with_status(Some(DocumentStatus::Failed))
+            .apply(library());
+        assert_eq!(titles(&failed), ["Zeta"]);
+
+        let missing = DocumentFilter::new()
+            .with_status(Some(DocumentStatus::Missing))
+            .apply(library());
+        assert_eq!(titles(&missing), ["Beta"]);
+
+        let all = DocumentFilter::new().with_status(None).apply(library());
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn sort_key_orders_the_result() {
+        let by_title = DocumentFilter::new()
+            .with_sort(SortKey::Title)
+            .apply(library());
+        assert_eq!(titles(&by_title), ["alfa", "Beta", "Zeta"]);
+
+        let by_activity = DocumentFilter::new().apply(library());
+        assert_eq!(titles(&by_activity), ["Beta", "alfa", "Zeta"]);
+    }
+
+    #[test]
+    fn tag_filter_ignores_case() {
+        let tagged = DocumentFilter::new()
+            .with_tag(Some("trabajo".to_owned()))
+            .apply(library());
+        assert_eq!(titles(&tagged), ["alfa"]);
+
+        let none = DocumentFilter::new()
+            .with_tag(Some("inexistente".to_owned()))
+            .apply(library());
+        assert!(none.is_empty());
+
+        let untagged = DocumentFilter::new().with_tag(None).apply(library());
+        assert_eq!(untagged.len(), 3);
+    }
+
+    #[test]
+    fn sort_by_pages_size_and_added_date() {
+        let by_pages = DocumentFilter::new()
+            .with_sort(SortKey::PageCount)
+            .apply(library());
+        assert_eq!(titles(&by_pages), ["alfa", "Zeta", "Beta"]);
+
+        let by_size = DocumentFilter::new()
+            .with_sort(SortKey::Size)
+            .apply(library());
+        assert_eq!(titles(&by_size), ["alfa", "Beta", "Zeta"]);
+
+        let by_added = DocumentFilter::new()
+            .with_sort(SortKey::AddedAt)
+            .apply(library());
+        assert_eq!(titles(&by_added), ["alfa", "Beta", "Zeta"]);
+    }
+}

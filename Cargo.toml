@@ -22,7 +22,10 @@ thiserror = "2"
 redb = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 blake3 = "1"
+# Solo para decodificar el logotipo embebido (WebP).
+image = { version = "0.25", default-features = false, features = ["webp"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

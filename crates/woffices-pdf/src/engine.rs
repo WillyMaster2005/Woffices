@@ -41,6 +41,14 @@ pub enum RenderRequest {
         document_id: String,
         path: PathBuf,
     },
+    /// Renderiza una miniatura de la primera página para la biblioteca/búsqueda.
+    Thumbnail {
+        document_id: String,
+        path: PathBuf,
+        max_width: u32,
+        max_height: u32,
+        theme: ReaderTheme,
+    },
 }
 
 #[derive(Debug)]
@@ -68,6 +76,13 @@ pub enum RenderResponse {
     ProbeFailed {
         document_id: String,
         message: String,
+    },
+    Thumbnail {
+        document_id: String,
+        image: RasterImage,
+    },
+    ThumbnailFailed {
+        document_id: String,
     },
     Error {
         generation: u64,
@@ -280,6 +295,52 @@ impl PdfEngine {
             display_height: base_height * clamped_zoom,
         })
     }
+
+    /// Renderiza una miniatura de la primera página sin reemplazar el documento
+    /// actualmente abierto en el lector.
+    pub fn render_thumbnail(
+        &self,
+        path: &Path,
+        max_width: u32,
+        max_height: u32,
+        theme: ReaderTheme,
+    ) -> Result<RasterImage, PdfError> {
+        let doc = self
+            .pdfium
+            .load_pdf_from_file(path, None)
+            .map_err(|error| PdfError::Open(error.to_string()))?;
+
+        let page = doc.pages().get(0).map_err(|error| PdfError::Page {
+            page: 1,
+            detail: error.to_string(),
+        })?;
+
+        let base_width = page.width().value.max(1.0);
+        let base_height = page.height().value.max(1.0);
+        let scale_w = (max_width.max(1) as f32) / base_width;
+        let scale_h = (max_height.max(1) as f32) / base_height;
+        let scale = scale_w.min(scale_h);
+        let target_width = (base_width * scale).round().max(1.0) as i32;
+
+        let render_config = PdfRenderConfig::new().set_target_width(target_width);
+        let bitmap = page
+            .render_with_config(&render_config)
+            .map_err(|error| PdfError::Render {
+                page: 1,
+                detail: error.to_string(),
+            })?;
+
+        let mut rgba_image = bitmap.as_image().into_rgba8();
+        let width = rgba_image.width() as usize;
+        let height = rgba_image.height() as usize;
+        apply_page_theme(rgba_image.as_mut(), theme);
+
+        Ok(RasterImage {
+            width,
+            height,
+            rgba: rgba_image.into_raw(),
+        })
+    }
 }
 
 /// Hilo de render: el documento y PDFium viven aquí, nunca en el hilo de UI.
@@ -295,8 +356,35 @@ pub fn spawn_render_worker(
         .name("pdf-render-worker".to_string())
         .spawn(move || {
             let mut engine = engine;
+            let mut high_priority = std::collections::VecDeque::new();
+            let mut low_priority = std::collections::VecDeque::new();
 
-            while let Ok(request) = requests.recv() {
+            loop {
+                // Drenamos todas las peticiones pendientes para priorizar Open/Render
+                // frente a Probe/Thumbnail en segundo plano.
+                while let Ok(req) = requests.try_recv() {
+                    match req {
+                        RenderRequest::Open { .. } | RenderRequest::Render { .. } => {
+                            high_priority.push_back(req);
+                        }
+                        RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
+                            low_priority.push_back(req);
+                        }
+                    }
+                }
+
+                let next = high_priority
+                    .pop_front()
+                    .or_else(|| low_priority.pop_front());
+
+                let request = match next {
+                    Some(req) => req,
+                    None => match requests.recv() {
+                        Ok(req) => req,
+                        Err(_) => break,
+                    },
+                };
+
                 match request {
                     RenderRequest::Open {
                         path,
@@ -337,6 +425,24 @@ pub fn spawn_render_worker(
                                 document_id,
                                 message: "el motor PDFium no está disponible".to_string(),
                             },
+                        };
+                        let _ = responses.send(response);
+                    }
+                    RenderRequest::Thumbnail {
+                        document_id,
+                        path,
+                        max_width,
+                        max_height,
+                        theme,
+                    } => {
+                        let response = match &engine {
+                            Some(engine) => {
+                                match engine.render_thumbnail(&path, max_width, max_height, theme) {
+                                    Ok(image) => RenderResponse::Thumbnail { document_id, image },
+                                    Err(_) => RenderResponse::ThumbnailFailed { document_id },
+                                }
+                            }
+                            None => RenderResponse::ThumbnailFailed { document_id },
                         };
                         let _ = responses.send(response);
                     }

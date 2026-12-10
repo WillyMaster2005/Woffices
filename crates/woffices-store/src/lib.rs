@@ -2,11 +2,16 @@
 //!
 //! M1 usa `redb` como backend puro en Rust (ver ADR-0011). El contrato
 //! conceptual sigue el esquema descrito en `05-datos-y-configuracion.md`.
+//!
+//! El esquema evoluciona con pasos versionados (`migrations`): abrir el
+//! catálogo aplica los pendientes y deja `meta.schema_version` al día en la
+//! misma transacción que los datos.
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod error;
+mod migrations;
 pub mod schema;
 
 pub use error::StoreError;
-pub use schema::{CatalogStore, DocumentRecord, ReadingStateRecord};
+pub use schema::{CatalogStore, DocumentRecord, ReadingStateRecord, SCHEMA_VERSION};

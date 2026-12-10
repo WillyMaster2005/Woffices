@@ -220,12 +220,13 @@ pub fn hash_file(path: &Path) -> Result<String, ImportError> {
 }
 
 /// Convierte una ruta a la forma canónica usada por el catálogo.
+///
+/// Resuelve enlaces simbólicos y `..` con [`std::fs::canonicalize`] y quita el
+/// prefijo verbatim de Windows (`\\?\`), que no aporta nada al usuario.
 #[must_use]
 pub fn canonical_path(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    woffices_core::strip_verbatim_prefix(&canonical.display().to_string())
 }
 
 /// Decide qué hacer con cada candidato respecto al catálogo actual.
@@ -435,6 +436,27 @@ mod tests {
             ImportAction::Duplicate { primary_id, .. } => assert_eq!(primary_id, &expected_id),
             other => panic!("se esperaba un duplicado, llegó {other:?}"),
         }
+    }
+
+    #[test]
+    fn canonical_path_resolves_and_hides_the_verbatim_prefix() {
+        let dir = TempDir::new();
+        let file = write_pdf(dir.path(), "a.pdf", b"%PDF-1.4 a");
+
+        // Una ruta con `..` se resuelve antes de guardar.
+        let indirect = dir.path().join("sub").join("..").join("a.pdf");
+        let text = canonical_path(&indirect);
+
+        assert!(Path::new(&text).is_absolute(), "{text}");
+        assert!(!text.starts_with(r"\\?\"), "{text}");
+        assert_eq!(text, canonical_path(&file));
+
+        // La canonicalización no se pierde: solo cambia la forma de mostrarla.
+        let canonical = std::fs::canonicalize(&file).expect("canonicalize");
+        assert_eq!(
+            text,
+            canonical.display().to_string().trim_start_matches(r"\\?\")
+        );
     }
 
     #[test]

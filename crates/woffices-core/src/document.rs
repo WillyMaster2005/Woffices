@@ -1,5 +1,7 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Identificador estable de un documento.
 ///
 /// En producción se rellena con un UUID v7; el tipo no impone el formato para
@@ -26,7 +28,12 @@ impl fmt::Display for DocumentId {
 }
 
 /// Estado de ingesta de un documento, alineado con `documents.status`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// Se serializa en `snake_case` para conservar los valores que el catálogo de
+/// M1 ya persistía como cadena. El enum es exhaustivo a propósito: la UI debe
+/// representar cada estado y un `_` ocultaría estados nuevos sin diseño.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DocumentStatus {
     Pending,
     Extracting,

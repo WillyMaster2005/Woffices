@@ -43,13 +43,13 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
                         (
                             Theme::ACCENT_SUBTLE,
                             Stroke::new(1.5_f32, Theme::ACCENT),
-                            Theme::TEXT_PRIMARY,
+                            Theme::text_primary(),
                         )
                     } else {
                         (
-                            Theme::BG_CARD,
-                            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
-                            Theme::TEXT_SECONDARY,
+                            Theme::bg_card(),
+                            Stroke::new(1.0_f32, Theme::border_subtle()),
+                            Theme::text_secondary(),
                         )
                     };
 

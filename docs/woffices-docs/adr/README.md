@@ -14,6 +14,8 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0008](#adr-0008--local-first-sin-red-por-defecto) | Local-first, sin red por defecto | Propuesta |
 | [0009](#adr-0009--workspace-hexagonal-de-crates) | Workspace hexagonal de crates | Propuesta |
 | [0010](#adr-0010--texto-en-sqlite-índice-en-tantivy) | Texto en SQLite, índice en Tantivy | Propuesta |
+| [0011](0011-catalogo-redb-m1.md) | Catálogo M1 con redb (desviación temporal de SQLite) | Aceptada (temporal) |
+| [0012](0012-convenciones-tipo-laravel-en-rust.md) | Convenciones tipo Laravel dentro del workspace Rust | Aceptada |
 
 ---
 

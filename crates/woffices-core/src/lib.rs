@@ -7,10 +7,14 @@ pub mod document;
 pub mod error;
 pub mod metadata;
 pub mod page;
+pub mod paths;
+pub mod query;
 pub mod theme;
 
 pub use document::{DocumentId, DocumentStatus};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{DocumentInfo, PageSize, RasterImage, RenderedPage};
+pub use paths::strip_verbatim_prefix;
+pub use query::{DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey};
 pub use theme::{ReaderTheme, RenderQuality};

@@ -142,8 +142,16 @@ ejecución).
 - [x] `woffices-store` (redb, ADR-0011), `woffices-import` y el shell de
   biblioteca (M1).
 - [x] Importación en segundo plano con hashing BLAKE3 y sonda de metadatos.
-- [ ] Reconciliación de rutas y detección de archivos movidos (M1).
-- [ ] Extracción de texto, búsqueda y panel de detalles (M1/M2).
+- [x] Reconciliación de rutas y detección de archivos movidos (M1):
+  `woffices-import::plan_reconcile` cruza el recorrido de `[library].roots` con
+  el catálogo; altas, cambios de contenido, faltante, reenlazado por hash y
+  obsoleto se aplican al arrancar y cada `rescan_interval_minutes`
+  (RF-BIB-06, UC-06).
+- [ ] Extracción de texto y búsqueda por contenido (M2).
+- [x] Panel de detalles y selección múltiple en la biblioteca.
+- [x] Vista de búsqueda por título y autor, con ámbitos y previsualización.
+- [x] Recorrido de primeros pasos, ajustes persistentes, paleta de comandos y
+  diálogo de atajos; `config.toml` se guarda de forma atómica.
 - [ ] Sustituir el tema provisional del lector por la biblioteca editorial del
   prototipo (M1).
 - [ ] Congelar tokens y añadir pruebas de contraste (M1).

@@ -6,24 +6,37 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
-use woffices_core::{DocumentId, DocumentMetadata, DocumentStatus, ReaderTheme, RenderQuality};
+use woffices_core::{
+    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, ReaderTheme,
+    RenderQuality,
+};
 use woffices_import::{
-    ImportAction, KnownDocument, ScanOptions, canonical_path, document_id_for_hash, plan_import,
-    scan_pdf_files,
+    ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
+    document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
-use woffices_store::{CatalogStore, DocumentRecord};
+use woffices_store::{CatalogStore, DocumentRecord, StoreError};
+
+use crate::config::{Config, LoadedConfig, PageTheme, ZoomMode};
+use crate::paths::Paths;
 use woffices_ui::reader::{
     CanvasOutput, PAGE_GAP, PAGE_INPUT_ID, PageView, ToolbarAction, render_canvas,
     render_empty_state, render_outline, render_toolbar,
 };
 use woffices_ui::{
-    LibraryAction, LibraryDocument, LibraryView, Theme, reader_theme_label, render_library,
+    LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
+    OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep, PALETTE_INPUT_ID,
+    PaletteAction, PaletteState, SEARCH_INPUT_ID, SearchAction, SearchView, SettingsAction,
+    SettingsModel, SettingsSection, SettingsState, Theme, ZoomPreference, reader_theme_label,
+    render_library, render_onboarding, render_palette, render_search, render_settings,
+    render_shortcuts_dialog,
 };
 
 const MAX_CACHED_PAGES: usize = 24;
 /// Espera antes de sustituir la pasada rápida por la nítida.
 const SHARP_DELAY: Duration = Duration::from_millis(160);
+/// Los ajustes se guardan cuando el usuario deja de mover un control.
+const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// Empaqueta `(primera, última)` página visible en un `AtomicI64`.
 fn pack_range(first: usize, last: usize) -> i64 {
@@ -34,6 +47,9 @@ fn pack_range(first: usize, last: usize) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
     Library,
+    Search,
+    Settings,
+    Onboarding,
     Reader,
 }
 
@@ -67,19 +83,69 @@ pub struct WofficesApp {
     screen: Screen,
     catalog: Option<Arc<CatalogStore>>,
     catalog_error: Option<String>,
+    /// Avisos de `config.toml`, ya juntos para mostrarlos una vez.
+    config_warnings: Option<String>,
+    /// Fallo de una acción pedida desde la biblioteca.
+    library_error: Option<String>,
     records: Vec<DocumentRecord>,
+    /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
+    visible: Vec<LibraryDocument>,
+    counts: LibraryCounts,
+    /// Consulta con la que se calculó `visible`; si cambia, se vuelve a pedir.
+    active_filter: DocumentFilter,
     library_view: LibraryView,
     import_status: Option<String>,
     import_sender: Sender<ImportEvent>,
     import_receiver: Receiver<ImportEvent>,
-    importing: bool,
+    worker: Worker,
+    /// Raíces de la biblioteca, tomadas de `[library]`.
+    library_roots: Vec<PathBuf>,
+    scan_options: ScanOptions,
+    /// Intervalo entre reconciliaciones; `None` cuando está desactivado.
+    rescan_interval: Option<Duration>,
+    last_reconcile: Instant,
     current_document_id: Option<String>,
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
+    /// Miniaturas ya subidas a GPU para biblioteca y búsqueda.
+    thumbnails: HashMap<String, egui::TextureHandle>,
+    /// Miniaturas actualmente en cola o renderizándose.
+    pending_thumbnails: HashSet<String>,
+    /// Documentos cuya miniatura falló para no reintentar en bucle.
+    failed_thumbnails: HashSet<String>,
+    /// Configuración efectiva; la pantalla de Ajustes la edita y guarda.
+    config: Config,
+    config_file: PathBuf,
+    data_dir: PathBuf,
+    /// Biblioteca completa, sin filtrar: la usa la paleta de comandos.
+    all_documents: Vec<LibraryDocument>,
+    search_view: SearchView,
+    search_results: Vec<LibraryDocument>,
+    /// Consulta con la que se calcularon los resultados de búsqueda; `None`
+    /// fuerza una consulta nueva tras cualquier cambio en el catálogo.
+    search_filter: Option<DocumentFilter>,
+    palette: PaletteState,
+    show_shortcuts: bool,
+    onboarding: OnboardingState,
+    settings: SettingsState,
+    settings_model: SettingsModel,
+    /// Último modelo guardado; si difiere, hay cambios pendientes.
+    settings_applied: SettingsModel,
+    settings_changed_at: Option<Instant>,
+    /// Pide el foco del campo de búsqueda en el siguiente frame.
+    focus_search: bool,
+    /// El zoom inicial se aplica cuando el lienzo ya midió su viewport.
+    default_zoom_pending: bool,
+    /// La ventana se está cerrando: no se lanzan tareas nuevas.
+    shutting_down: bool,
 }
 
-impl Default for WofficesApp {
-    fn default() -> Self {
+impl WofficesApp {
+    /// Crea la aplicación con la configuración ya validada.
+    ///
+    /// `paths` trae las rutas del perfil y `loaded` la configuración efectiva
+    /// con sus avisos; el arranque no vuelve a leer ni a validar el archivo.
+    pub fn new(paths: &Paths, loaded: LoadedConfig) -> Self {
         let (requests, request_receiver) = channel();
         let (response_sender, responses) = channel();
 
@@ -105,10 +171,32 @@ impl Default for WofficesApp {
             init_error = Some(error.to_string());
         }
 
-        let (catalog, catalog_error, records) = open_catalog();
+        let (catalog, catalog_error) = open_catalog(&paths.catalog);
         let (import_sender, import_receiver) = channel();
 
-        Self {
+        let LoadedConfig { config, warnings } = loaded;
+        let library = &config.library;
+        let library_roots = library.roots.clone();
+        let scan_options = ScanOptions {
+            follow_symlinks: library.follow_symlinks,
+            ..ScanOptions::default()
+        };
+        let rescan_interval = (library.rescan_interval_minutes > 0)
+            .then(|| Duration::from_secs(u64::from(library.rescan_interval_minutes) * 60));
+        let scan_on_startup = library.scan_on_startup;
+        let page_theme = config.ui.page_theme.reader_theme();
+
+        let settings_model = settings_from_config(&config);
+        let mut onboarding = OnboardingState::default();
+        let mut screen = Screen::Library;
+        if library.roots.is_empty() {
+            // Primera ejecución: el recorrido explica el producto antes de pedir
+            // permiso para leer carpetas.
+            onboarding.folders = suggested_folders();
+            screen = Screen::Onboarding;
+        }
+
+        let mut app = Self {
             requests,
             responses,
             current_generation,
@@ -120,7 +208,7 @@ impl Default for WofficesApp {
             total_pages: 0,
             page_sizes: Vec::new(),
             zoom: 1.0,
-            page_theme: ReaderTheme::DarkSoft,
+            page_theme,
             sidebar_open: false,
             page_views: HashMap::new(),
             pending: HashMap::new(),
@@ -133,29 +221,112 @@ impl Default for WofficesApp {
             viewport_width: 1000.0,
             desired_scroll_offset: None,
             last_interaction: Instant::now(),
-            screen: Screen::Library,
+            screen,
             catalog,
             catalog_error,
-            records,
+            config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
+            library_error: None,
+            records: Vec::new(),
+            visible: Vec::new(),
+            counts: LibraryCounts::default(),
+            active_filter: DocumentFilter::new(),
             library_view: LibraryView::default(),
             import_status: None,
             import_sender,
             import_receiver,
-            importing: false,
+            worker: Worker::Idle,
+            library_roots,
+            scan_options,
+            rescan_interval,
+            last_reconcile: Instant::now(),
             current_document_id: None,
             probing: HashSet::new(),
+            thumbnails: HashMap::new(),
+            pending_thumbnails: HashSet::new(),
+            failed_thumbnails: HashSet::new(),
+            config,
+            config_file: paths.config_file.clone(),
+            data_dir: paths.data_dir.clone(),
+            all_documents: Vec::new(),
+            search_view: SearchView::default(),
+            search_results: Vec::new(),
+            search_filter: None,
+            palette: PaletteState::default(),
+            show_shortcuts: false,
+            onboarding,
+            settings: SettingsState::default(),
+            settings_applied: settings_model.clone(),
+            settings_model,
+            settings_changed_at: None,
+            focus_search: false,
+            default_zoom_pending: false,
+            shutting_down: false,
+        };
+        app.refresh_library();
+        if scan_on_startup {
+            app.start_reconcile();
         }
+        app
     }
 }
 
-/// Evento que el hilo de importación envía a la UI.
+/// Atajos que atiende la biblioteca.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LibraryShortcut {
+    Import,
+    Grid,
+    List,
+    OpenSelected,
+    ShowDetails,
+    CloseDetails,
+}
+
+/// Traduce una tecla pulsada a una acción de la biblioteca.
+///
+/// Con el foco en un campo de texto, `Enter` y `Esc` son del campo: no producen
+/// acción. Las combinaciones con `Ctrl` siguen activas mientras se escribe.
+#[must_use]
+pub(crate) fn library_shortcut(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    editing: bool,
+) -> Option<LibraryShortcut> {
+    if modifiers.ctrl {
+        return match key {
+            egui::Key::O => Some(LibraryShortcut::Import),
+            egui::Key::Num1 => Some(LibraryShortcut::Grid),
+            egui::Key::Num2 => Some(LibraryShortcut::List),
+            _ => None,
+        };
+    }
+    if editing {
+        return None;
+    }
+    match key {
+        egui::Key::Enter => Some(LibraryShortcut::OpenSelected),
+        egui::Key::Space => Some(LibraryShortcut::ShowDetails),
+        egui::Key::Escape => Some(LibraryShortcut::CloseDetails),
+        _ => None,
+    }
+}
+
+/// Trabajo de fondo en curso.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Worker {
+    Idle,
+    Importing,
+    Reconciling,
+}
+
+/// Evento que envían los hilos de importación y de reconciliación.
 enum ImportEvent {
-    Finished(Result<ImportSummary, String>),
+    Imported(Result<ImportSummary, String>),
+    Reconciled(Result<ReconcileSummary, String>),
 }
 
 /// Resumen de una pasada de importación para la barra de estado.
 #[derive(Default)]
-struct ImportSummary {
+pub(crate) struct ImportSummary {
     added: usize,
     updated: usize,
     duplicates: usize,
@@ -163,7 +334,7 @@ struct ImportSummary {
 }
 
 impl ImportSummary {
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         let mut parts = Vec::new();
         if self.added > 0 {
             parts.push(format!("{} nuevos", self.added));
@@ -185,48 +356,139 @@ impl ImportSummary {
     }
 }
 
-/// Ruta del catálogo dentro de `%LOCALAPPDATA%\Woffices\Docs`.
-fn catalog_path() -> Result<PathBuf, String> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("Woffices").join("Docs");
-    std::fs::create_dir_all(&dir)
-        .map_err(|error| format!("No se pudo preparar el directorio de datos: {error}"))?;
-    Ok(dir.join("catalog.redb"))
+/// Resumen de una pasada de reconciliación para la barra de estado.
+#[derive(Default)]
+pub(crate) struct ReconcileSummary {
+    added: usize,
+    updated: usize,
+    missing: usize,
+    moved: usize,
+    stale: usize,
 }
 
-fn open_catalog() -> (
-    Option<Arc<CatalogStore>>,
-    Option<String>,
-    Vec<DocumentRecord>,
-) {
-    let path = match catalog_path() {
-        Ok(path) => path,
-        Err(error) => return (None, Some(error), Vec::new()),
-    };
-
-    let store = match CatalogStore::open(&path) {
-        Ok(store) => store,
-        Err(error) => return (None, Some(error.to_string()), Vec::new()),
-    };
-
-    match store.list_documents() {
-        Ok(mut records) => {
-            sort_records(&mut records);
-            (Some(Arc::new(store)), None, records)
+impl ReconcileSummary {
+    pub(crate) fn message(&self) -> String {
+        let mut parts = Vec::new();
+        if self.added > 0 {
+            parts.push(format!("{} nuevos", self.added));
         }
-        Err(error) => (Some(Arc::new(store)), Some(error.to_string()), Vec::new()),
+        if self.updated > 0 {
+            parts.push(format!("{} actualizados", self.updated));
+        }
+        if self.moved > 0 {
+            parts.push(format!("{} reenlazados", self.moved));
+        }
+        if self.missing > 0 {
+            parts.push(format!("{} faltantes", self.missing));
+        }
+        if self.stale > 0 {
+            parts.push(format!("{} obsoletos", self.stale));
+        }
+        if parts.is_empty() {
+            "Reconciliación completada: sin cambios.".to_owned()
+        } else {
+            format!("Reconciliación completada: {}.", parts.join(", "))
+        }
     }
 }
 
-/// Orden estable de la biblioteca: lo actualizado primero y, a igualdad, título.
-fn sort_records(records: &mut [DocumentRecord]) {
-    records.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
+fn open_catalog(path: &Path) -> (Option<Arc<CatalogStore>>, Option<String>) {
+    match CatalogStore::open(path) {
+        Ok(store) => (Some(Arc::new(store)), None),
+        Err(error) => (None, Some(error.to_string())),
+    }
+}
+
+/// Proyecta la configuración a lo que la pantalla de Ajustes puede editar.
+fn settings_from_config(config: &Config) -> SettingsModel {
+    SettingsModel {
+        page_theme: config.ui.page_theme.reader_theme(),
+        zoom: match config.reader.default_zoom {
+            ZoomMode::FitWidth => ZoomPreference::FitWidth,
+            ZoomMode::FitPage => ZoomPreference::FitPage,
+            ZoomMode::Numeric => ZoomPreference::ActualSize,
+        },
+        scan_on_startup: config.library.scan_on_startup,
+        rescan_minutes: config.library.rescan_interval_minutes,
+        roots: config
+            .library
+            .roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect(),
+    }
+}
+
+const fn zoom_mode(preference: ZoomPreference) -> ZoomMode {
+    match preference {
+        ZoomPreference::FitWidth => ZoomMode::FitWidth,
+        ZoomPreference::FitPage => ZoomMode::FitPage,
+        ZoomPreference::ActualSize => ZoomMode::Numeric,
+    }
+}
+
+/// Carpetas habituales del perfil, solo las que existen en este equipo.
+///
+/// No se inventa un recuento de PDF: la vista de primeros pasos dice que las
+/// cifras aparecerán al indexar y el resumen final sale del catálogo real.
+fn suggested_folders() -> Vec<OnboardingFolder> {
+    let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return Vec::new();
+    };
+
+    let mut candidates = vec![
+        ("Documentos", profile.join("Documents")),
+        ("Escritorio", profile.join("Desktop")),
+        ("Descargas", profile.join("Downloads")),
+    ];
+    if let Some(onedrive) = std::env::var_os("OneDrive") {
+        candidates.push(("OneDrive", PathBuf::from(onedrive)));
+    }
+
+    candidates
+        .into_iter()
+        .filter(|(_, path)| path.is_dir())
+        .map(|(label, path)| OnboardingFolder {
+            label: label.to_owned(),
+            path: path.display().to_string(),
+            selected: false,
+        })
+        .collect()
+}
+
+/// Recuentos de la biblioteca completa, en una sola pasada.
+fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
+    let mut counts = LibraryCounts::default();
+    // Una etiqueta se agrupa sin distinguir mayúsculas; se muestra la primera
+    // grafía encontrada para no reescribir lo que escribió el usuario.
+    let mut tags: std::collections::BTreeMap<String, (String, usize)> =
+        std::collections::BTreeMap::new();
+    for record in records {
+        counts.all += 1;
+        if record.favorite {
+            counts.favorites += 1;
+        }
+        if record.last_opened_at.is_some() {
+            counts.recent += 1;
+        } else {
+            counts.unread += 1;
+        }
+        match record.status {
+            DocumentStatus::Failed => counts.failed += 1,
+            DocumentStatus::Missing => counts.missing += 1,
+            _ => {}
+        }
+        counts.pages += u64::from(record.page_count);
+        counts.size += record.size_bytes;
+        for tag in &record.tags {
+            let entry = tags
+                .entry(tag.to_lowercase())
+                .or_insert_with(|| (tag.clone(), 0));
+            entry.1 += 1;
+        }
+    }
+    counts.tags = tags.into_values().collect();
+    counts
 }
 
 fn to_library_document(record: &DocumentRecord) -> LibraryDocument {
@@ -237,32 +499,129 @@ fn to_library_document(record: &DocumentRecord) -> LibraryDocument {
         path: record.display_path.clone(),
         page_count: record.page_count,
         size_bytes: record.size_bytes,
-        status: DocumentStatus::parse(&record.status).unwrap_or(DocumentStatus::Failed),
+        status: record.status,
         favorite: record.favorite,
         last_opened_at: record.last_opened_at.clone(),
+        added_at: record.added_at.clone(),
+        tags: record.tags.clone(),
     }
 }
 
-/// Escanea `folder`, decide qué hacer y escribe el resultado en el catálogo.
-fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, String> {
-    let candidates =
-        scan_pdf_files(folder, &ScanOptions::default()).map_err(|error| error.to_string())?;
-    let existing = catalog
-        .list_documents()
-        .map_err(|error| error.to_string())?;
-    let known: Vec<KnownDocument> = existing
-        .iter()
-        .map(|record| KnownDocument {
-            id: record.id.clone(),
-            path: record.path.clone(),
-            content_hash: record.content_hash.clone(),
-            size_bytes: record.size_bytes,
-            mtime_unix: record.mtime_unix,
-        })
-        .collect();
+/// Si el documento aún necesita una sonda de metadatos.
+///
+/// `Stale` se incluye: el archivo existe pero cambió, así que hay que releerlo
+/// para volver a `Ready`. `Missing` se reintenta solo con una reconciliación.
+const fn needs_probe(status: DocumentStatus) -> bool {
+    matches!(status, DocumentStatus::Pending | DocumentStatus::Stale)
+}
 
-    let actions = plan_import(&candidates, &known);
+/// Proyección del registro que necesita el planificador de importación.
+fn known_document(record: &DocumentRecord) -> KnownDocument {
+    KnownDocument {
+        id: record.id.clone(),
+        path: record.path.clone(),
+        content_hash: record.content_hash.clone(),
+        size_bytes: record.size_bytes,
+        mtime_unix: record.mtime_unix,
+    }
+}
+
+/// Cruza las raíces configuradas con el catálogo y aplica el resultado.
+///
+/// Una raíz que no se puede recorrer se omite: una carpeta desconectada no debe
+/// marcar como faltantes los documentos de las demás. Si el archivo se movió, la
+/// ficha conserva su identificador, sus etiquetas y su progreso: solo cambia la
+/// ruta. Los PDF que aparecieron desde la última pasada se indexan y los que
+/// cambiaron de contenido quedan pendientes de releer (RF-BIB-06).
+///
+/// # Errors
+///
+/// Devuelve [`StoreError`] si no se puede leer o escribir el catálogo.
+pub(crate) fn reconcile_into(
+    catalog: &CatalogStore,
+    roots: &[PathBuf],
+    options: &ScanOptions,
+) -> Result<ReconcileSummary, StoreError> {
+    let mut candidates = Vec::new();
+    for root in roots {
+        if let Ok(mut found) = scan_pdf_files(root, options) {
+            candidates.append(&mut found);
+        }
+    }
+
+    let records = catalog.list_documents()?;
+    let known: Vec<KnownDocument> = records.iter().map(known_document).collect();
+    let plan = plan_reconcile(&candidates, &known);
+    // Las altas y los cambios de contenido se resuelven con el mismo plan que
+    // una importación; la reconciliación se queda con faltantes, reenlaces y
+    // obsoletos. Ambos planes se calculan sobre la misma foto del catálogo.
+    let import_plan = plan_import(&candidates, &known);
     let now = crate::clock::now_rfc3339();
+    let mut summary = ReconcileSummary::default();
+
+    for action in plan.actions {
+        match action {
+            ReconcileAction::Missing { document_id } => {
+                if let Some(mut record) = catalog.get_document(&document_id)?
+                    && record.status != DocumentStatus::Missing
+                {
+                    record.status = DocumentStatus::Missing;
+                    record.failure = Some("El archivo ya no está en su ruta.".to_owned());
+                    record.updated_at = now.clone();
+                    catalog.upsert_document(&record)?;
+                    summary.missing += 1;
+                }
+            }
+            ReconcileAction::Moved {
+                document_id,
+                candidate,
+            } => {
+                if let Some(mut record) = catalog.get_document(&document_id)? {
+                    record.path = canonical_path(&candidate.path);
+                    record.display_path.clone_from(&record.path);
+                    record.size_bytes = candidate.size_bytes;
+                    record.mtime_unix = candidate.mtime_unix;
+                    // El hash no cambió: lo que ya estaba listo sigue listo.
+                    if matches!(
+                        record.status,
+                        DocumentStatus::Missing | DocumentStatus::Stale
+                    ) {
+                        record.status = DocumentStatus::Ready;
+                    }
+                    record.failure = None;
+                    record.updated_at = now.clone();
+                    catalog.upsert_document(&record)?;
+                    summary.moved += 1;
+                }
+            }
+            ReconcileAction::Stale { document_id } => {
+                if let Some(mut record) = catalog.get_document(&document_id)?
+                    && record.status != DocumentStatus::Stale
+                {
+                    record.status = DocumentStatus::Stale;
+                    record.updated_at = now.clone();
+                    catalog.upsert_document(&record)?;
+                    summary.stale += 1;
+                }
+            }
+        }
+    }
+
+    // Después de reenlazar, una importación normal añade los PDF nuevos y
+    // refresca los que cambiaron de contenido.
+    let imported = apply_import_plan(catalog, import_plan, &now)?;
+    summary.added = imported.added;
+    summary.updated = imported.updated;
+
+    Ok(summary)
+}
+
+/// Escribe en el catálogo el resultado de un plan de importación.
+fn apply_import_plan(
+    catalog: &CatalogStore,
+    actions: Vec<ImportAction>,
+    now: &str,
+) -> Result<ImportSummary, StoreError> {
     let mut summary = ImportSummary::default();
 
     for action in actions {
@@ -275,33 +634,26 @@ fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, S
                     candidate.content_hash,
                     candidate.size_bytes,
                     candidate.mtime_unix,
-                    now.clone(),
+                    now.to_owned(),
                 );
-                catalog
-                    .upsert_document(&record)
-                    .map_err(|error| error.to_string())?;
+                catalog.upsert_document(&record)?;
                 summary.added += 1;
             }
             ImportAction::Changed {
                 candidate,
                 document_id,
             } => {
-                if let Some(mut record) = catalog
-                    .get_document(&document_id)
-                    .map_err(|error| error.to_string())?
-                {
+                if let Some(mut record) = catalog.get_document(&document_id)? {
                     record.path = canonical_path(&candidate.path);
                     record.display_path = record.path.clone();
                     record.content_hash = candidate.content_hash;
                     record.size_bytes = candidate.size_bytes;
                     record.mtime_unix = candidate.mtime_unix;
-                    record.status = DocumentStatus::Pending.as_str().to_owned();
+                    record.status = DocumentStatus::Pending;
                     record.pages_done = 0;
                     record.failure = None;
-                    record.updated_at = now.clone();
-                    catalog
-                        .upsert_document(&record)
-                        .map_err(|error| error.to_string())?;
+                    record.updated_at = now.to_owned();
+                    catalog.upsert_document(&record)?;
                     summary.updated += 1;
                 }
             }
@@ -311,6 +663,20 @@ fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, S
     }
 
     Ok(summary)
+}
+
+/// Escanea `folder`, decide qué hacer y escribe el resultado en el catálogo.
+pub(crate) fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, String> {
+    let candidates =
+        scan_pdf_files(folder, &ScanOptions::default()).map_err(|error| error.to_string())?;
+    let existing = catalog
+        .list_documents()
+        .map_err(|error| error.to_string())?;
+    let known: Vec<KnownDocument> = existing.iter().map(known_document).collect();
+
+    let actions = plan_import(&candidates, &known);
+    let now = crate::clock::now_rfc3339();
+    apply_import_plan(catalog, actions, &now).map_err(|error| error.to_string())
 }
 
 impl WofficesApp {
@@ -326,6 +692,9 @@ impl WofficesApp {
     }
 
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) {
+        if self.screen == Screen::Settings {
+            self.flush_settings();
+        }
         self.screen = Screen::Reader;
         self.bump_generation();
         self.page_views.clear();
@@ -341,6 +710,7 @@ impl WofficesApp {
         self.desired_scroll_offset = Some(0.0);
         self.is_loading = true;
         self.error_message = None;
+        self.default_zoom_pending = true;
         self.current_path = Some(path.as_ref().to_path_buf());
         self.current_document_id = self
             .records
@@ -366,21 +736,264 @@ impl WofficesApp {
     }
 
     fn refresh_library(&mut self) {
-        let Some(catalog) = self.catalog.as_ref() else {
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.visible.clear();
             return;
         };
         match catalog.list_documents() {
-            Ok(mut records) => {
-                sort_records(&mut records);
+            Ok(records) => {
+                self.counts = library_counts(&records);
+                self.all_documents = records.iter().map(to_library_document).collect();
                 self.records = records;
                 self.catalog_error = None;
+            }
+            Err(error) => {
+                self.catalog_error = Some(error.to_string());
+                return;
+            }
+        }
+        self.refresh_visible();
+        // Cualquier cambio del catálogo invalida los resultados de búsqueda.
+        self.search_filter = None;
+    }
+
+    /// Pide al catálogo lo que pide la vista; no filtra registros en memoria.
+    fn refresh_visible(&mut self) {
+        let query = self.document_filter();
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            return;
+        };
+        match catalog.query(&query) {
+            Ok(records) => {
+                self.visible = records.iter().map(to_library_document).collect();
+                self.active_filter = query;
             }
             Err(error) => self.catalog_error = Some(error.to_string()),
         }
     }
 
-    fn library_documents(&self) -> Vec<LibraryDocument> {
-        self.records.iter().map(to_library_document).collect()
+    /// Repite la consulta de la vista de búsqueda cuando cambia el filtro.
+    fn refresh_search(&mut self) {
+        let query = DocumentFilter::new()
+            .with_search(self.search_view.query.trim())
+            .with_search_field(self.search_view.scope.field());
+        if self.search_filter.as_ref() == Some(&query) {
+            return;
+        }
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            return;
+        };
+        match catalog.query(&query) {
+            Ok(records) => {
+                self.search_results = records.iter().map(to_library_document).collect();
+                self.search_filter = Some(query);
+                if self.search_view.active >= self.search_results.len() {
+                    self.search_view.active = self.search_results.len().saturating_sub(1);
+                }
+            }
+            Err(error) => self.catalog_error = Some(error.to_string()),
+        }
+    }
+
+    /// Copia el modelo de Ajustes a `config.toml` y aplica lo que ya está vivo.
+    fn save_settings(&mut self) {
+        let roots: Vec<PathBuf> = self
+            .settings_model
+            .roots
+            .iter()
+            .map(|root| root.trim())
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        let roots_changed = roots != self.config.library.roots;
+
+        self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
+        self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
+        self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
+        self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
+        self.config.library.roots = roots;
+
+        match crate::config::save(&self.config_file, &self.config) {
+            Ok(()) => self.settings.notice = None,
+            Err(error) => self.settings.notice = Some(error),
+        }
+        self.apply_config_live();
+        // Añadir una carpeta debe indexarla sin obligar a pulsar «Reconciliar».
+        if roots_changed {
+            self.start_reconcile();
+        }
+        self.settings_applied = self.settings_model.clone();
+        self.settings_changed_at = None;
+    }
+
+    /// Guarda sin esperar al debounce; se usa al salir o al cerrar la ventana.
+    fn flush_settings(&mut self) {
+        if self.settings_model != self.settings_applied {
+            self.save_settings();
+        }
+    }
+
+    /// Refleja en el estado vivo lo que acaba de cambiar en la configuración.
+    fn apply_config_live(&mut self) {
+        self.page_theme = self.config.ui.page_theme.reader_theme();
+        self.library_roots.clone_from(&self.config.library.roots);
+        self.scan_options = ScanOptions {
+            follow_symlinks: self.config.library.follow_symlinks,
+            ..ScanOptions::default()
+        };
+        self.rescan_interval = (self.config.library.rescan_interval_minutes > 0).then(|| {
+            Duration::from_secs(u64::from(self.config.library.rescan_interval_minutes) * 60)
+        });
+    }
+
+    /// Abre los ajustes con el modelo sincronizado con la configuración.
+    fn open_settings(&mut self) {
+        // Si ya está abierta, no se pisa lo que el usuario acaba de cambiar.
+        if self.screen == Screen::Settings {
+            return;
+        }
+        self.settings_model = settings_from_config(&self.config);
+        self.settings_applied = self.settings_model.clone();
+        self.settings_changed_at = None;
+        self.settings.section = SettingsSection::default();
+        self.go_to(Screen::Settings);
+    }
+
+    /// Cambia de pantalla guardando antes los ajustes pendientes.
+    fn go_to(&mut self, screen: Screen) {
+        if self.screen == Screen::Settings && screen != Screen::Settings {
+            self.flush_settings();
+        }
+        self.screen = screen;
+    }
+
+    /// Deja la pantalla actual; los ajustes se guardan antes de salir.
+    fn leave_screen(&mut self) {
+        match self.screen {
+            Screen::Settings => {
+                self.flush_settings();
+                self.screen = Screen::Library;
+            }
+            Screen::Reader => {
+                self.screen = Screen::Library;
+                self.refresh_library();
+            }
+            Screen::Search | Screen::Onboarding => self.screen = Screen::Library,
+            Screen::Library => {}
+        }
+    }
+
+    /// Cierra el recorrido con las cifras reales que ya tiene el catálogo.
+    fn finish_onboarding(&mut self) {
+        self.onboarding.stats = OnboardingStats {
+            documents: self.counts.all,
+            pages: self.counts.pages,
+            bytes: self.counts.size,
+        };
+        self.onboarding.step = OnboardingStep::Ready;
+        self.onboarding.scanning = false;
+        self.onboarding.error = None;
+    }
+
+    /// Importa varias carpetas en un solo hilo y avisa al terminar.
+    fn start_import_folders(&mut self, folders: Vec<PathBuf>) {
+        if self.worker != Worker::Idle || folders.is_empty() {
+            return;
+        }
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.onboarding.error = Some("El catálogo no está disponible.".to_owned());
+            return;
+        };
+
+        let sender = self.import_sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("woffices-import".to_owned())
+            .spawn(move || {
+                let mut total = ImportSummary::default();
+                let outcome = folders.into_iter().try_for_each(|folder| {
+                    let summary = import_into(&catalog, &folder)?;
+                    total.added += summary.added;
+                    total.updated += summary.updated;
+                    total.duplicates += summary.duplicates;
+                    total.unchanged += summary.unchanged;
+                    Ok::<(), String>(())
+                });
+                let result = outcome.map(|()| total);
+                let _ = sender.send(ImportEvent::Imported(result));
+            });
+
+        match spawned {
+            Ok(_handle) => {
+                self.worker = Worker::Importing;
+                self.import_status = Some("Indexando carpetas…".to_owned());
+            }
+            Err(error) => {
+                self.onboarding.error = Some(format!("No se pudo iniciar la importación: {error}"));
+            }
+        }
+    }
+
+    fn handle_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::Import => self.import_folder(),
+            PaletteAction::Search => {
+                self.go_to(Screen::Search);
+                self.focus_search = true;
+            }
+            PaletteAction::Library => self.go_to(Screen::Library),
+            PaletteAction::Recent => {
+                self.library_view.filter = DocumentScope::Recent;
+                self.go_to(Screen::Library);
+            }
+            PaletteAction::Favorites => {
+                self.library_view.filter = DocumentScope::Favorites;
+                self.go_to(Screen::Library);
+            }
+            PaletteAction::Settings => self.open_settings(),
+            PaletteAction::Onboarding => {
+                if self.onboarding.folders.is_empty() {
+                    self.onboarding.folders = suggested_folders();
+                }
+                self.onboarding.step = OnboardingStep::Folders;
+                self.go_to(Screen::Onboarding);
+            }
+            PaletteAction::Reconcile => self.start_reconcile(),
+            PaletteAction::Shortcuts => self.show_shortcuts = true,
+            PaletteAction::Open(id) => self.open_document_by_id(&id),
+        }
+    }
+
+    /// Aplica el zoom inicial cuando el lienzo ya conoce su viewport real.
+    fn apply_default_zoom(&mut self) {
+        self.default_zoom_pending = false;
+        let Some(size) = self.page_sizes.get(self.current_page) else {
+            return;
+        };
+        if self.viewport_width <= 1.0 {
+            return;
+        }
+
+        let available_width = (self.viewport_width - 80.0).max(120.0);
+        let available_height = (self.viewport_height - 40.0).max(120.0);
+        let target = match self.config.reader.default_zoom {
+            ZoomMode::FitWidth => available_width / size.x.max(1.0),
+            ZoomMode::FitPage => {
+                (available_width / size.x.max(1.0)).min(available_height / size.y.max(1.0))
+            }
+            ZoomMode::Numeric => 1.0,
+        };
+        self.set_zoom(target);
+        self.desired_scroll_offset = Some(self.page_top(self.current_page, self.zoom));
+    }
+
+    /// Traduce el estado efímero de la vista a una consulta del dominio.
+    fn document_filter(&self) -> DocumentFilter {
+        DocumentFilter::new()
+            .with_scope(self.library_view.filter)
+            .with_search(self.library_view.search.trim())
+            .with_sort(self.library_view.sort)
+            .with_status(self.library_view.status)
+            .with_tag(self.library_view.tag.clone())
     }
 
     fn open_document_by_id(&mut self, id: &str) {
@@ -392,6 +1005,64 @@ impl WofficesApp {
         };
         self.open_file(path);
         self.touch_opened(id);
+    }
+
+    /// Muestra el archivo del catálogo en el Explorador.
+    ///
+    /// Un fallo se queda en [`Self::library_error`] y la biblioteca lo enseña
+    /// en rojo, con el texto que devuelve la capa de plataforma.
+    fn reveal_document(&mut self, id: &str) {
+        let Some(path) = self
+            .records
+            .iter()
+            .find(|record| record.id == id)
+            .map(|record| PathBuf::from(&record.path))
+        else {
+            self.library_error =
+                Some("No se pudo mostrar el archivo: ya no está en la biblioteca.".to_owned());
+            return;
+        };
+        self.library_error = crate::platform::reveal_in_explorer(&path).err();
+    }
+
+    /// Marca o desmarca un documento como favorito y refresca la lista.
+    fn toggle_favorite(&mut self, id: &str) {
+        let now = crate::clock::now_rfc3339();
+        {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return;
+            };
+            if let Ok(Some(mut record)) = catalog.get_document(id) {
+                record.favorite = !record.favorite;
+                record.updated_at = now;
+                let _ = catalog.upsert_document(&record);
+            }
+        }
+        self.refresh_library();
+    }
+
+    /// Sustituye las etiquetas de un documento y refresca la lista.
+    ///
+    /// Normaliza la entrada: recorta espacios, descarta vacías y evita
+    /// repetidas sin distinguir mayúsculas.
+    fn set_tags(&mut self, id: &str, tags: Vec<String>) {
+        let mut clean: Vec<String> = Vec::new();
+        for tag in tags {
+            let tag = tag.trim();
+            if tag.is_empty() || clean.iter().any(|known| known.eq_ignore_ascii_case(tag)) {
+                continue;
+            }
+            clean.push(tag.to_owned());
+        }
+
+        let now = crate::clock::now_rfc3339();
+        {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return;
+            };
+            let _ = catalog.set_tags(id, &clean, &now);
+        }
+        self.refresh_library();
     }
 
     fn touch_opened(&mut self, id: &str) {
@@ -422,7 +1093,7 @@ impl WofficesApp {
             if let Ok(Some(mut record)) = catalog.get_document(&id) {
                 record.page_count = total_pages;
                 record.pages_done = total_pages;
-                record.status = DocumentStatus::Ready.as_str().to_owned();
+                record.status = DocumentStatus::Ready;
                 record.failure = None;
                 record.last_opened_at = Some(now.clone());
                 record.updated_at = now;
@@ -432,8 +1103,50 @@ impl WofficesApp {
         self.refresh_library();
     }
 
+    /// Lanza una pasada de reconciliación en segundo plano.
+    fn start_reconcile(&mut self) {
+        if self.shutting_down || self.worker != Worker::Idle || self.library_roots.is_empty() {
+            return;
+        }
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            return;
+        };
+
+        let roots = self.library_roots.clone();
+        let options = self.scan_options;
+        let sender = self.import_sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("woffices-reconcile".to_owned())
+            .spawn(move || {
+                let outcome =
+                    reconcile_into(&catalog, &roots, &options).map_err(|error| error.to_string());
+                let _ = sender.send(ImportEvent::Reconciled(outcome));
+            });
+
+        match spawned {
+            Ok(_handle) => {
+                self.worker = Worker::Reconciling;
+                self.last_reconcile = Instant::now();
+                self.import_status = Some("Reconciliando biblioteca…".to_owned());
+            }
+            Err(error) => {
+                self.import_status = Some(format!("No se pudo iniciar la reconciliación: {error}"));
+            }
+        }
+    }
+
+    /// Repite la reconciliación cada `library.rescan_interval_minutes`.
+    fn tick_reconcile(&mut self) {
+        let Some(interval) = self.rescan_interval else {
+            return;
+        };
+        if self.last_reconcile.elapsed() >= interval {
+            self.start_reconcile();
+        }
+    }
+
     fn import_folder(&mut self) {
-        if self.importing {
+        if self.worker != Worker::Idle {
             return;
         }
 
@@ -454,12 +1167,12 @@ impl WofficesApp {
             .name("woffices-import".to_string())
             .spawn(move || {
                 let outcome = import_into(&catalog, &folder);
-                let _ = sender.send(ImportEvent::Finished(outcome));
+                let _ = sender.send(ImportEvent::Imported(outcome));
             });
 
         match spawned {
             Ok(_handle) => {
-                self.importing = true;
+                self.worker = Worker::Importing;
                 self.import_status = Some("Importando carpeta…".to_owned());
             }
             Err(error) => {
@@ -472,14 +1185,28 @@ impl WofficesApp {
     fn drain_import_events(&mut self) {
         loop {
             match self.import_receiver.try_recv() {
-                Ok(ImportEvent::Finished(Ok(summary))) => {
-                    self.importing = false;
+                Ok(ImportEvent::Imported(Ok(summary))) => {
+                    self.worker = Worker::Idle;
+                    self.import_status = Some(summary.message());
+                    self.refresh_library();
+                    self.probe_unresolved();
+                    if self.onboarding.scanning {
+                        self.finish_onboarding();
+                    }
+                }
+                Ok(ImportEvent::Reconciled(Ok(summary))) => {
+                    self.worker = Worker::Idle;
                     self.import_status = Some(summary.message());
                     self.refresh_library();
                     self.probe_unresolved();
                 }
-                Ok(ImportEvent::Finished(Err(error))) => {
-                    self.importing = false;
+                Ok(ImportEvent::Imported(Err(error)) | ImportEvent::Reconciled(Err(error))) => {
+                    self.worker = Worker::Idle;
+                    if self.onboarding.scanning {
+                        self.onboarding.scanning = false;
+                        self.onboarding.error = Some(error.clone());
+                        self.onboarding.step = OnboardingStep::Folders;
+                    }
                     self.import_status = Some(error);
                     self.refresh_library();
                 }
@@ -489,19 +1216,18 @@ impl WofficesApp {
         }
     }
 
-    /// Encola una sonda de metadatos por cada documento aún pendiente.
+    /// Encola una sonda de metadatos por cada documento sin resolver.
     ///
-    /// La sonda corre en el hilo de PDFium, así que la UI nunca toca FFI.
+    /// La sonda corre en el hilo de PDFium, así que la UI nunca toca FFI. Una
+    /// ficha obsoleta vuelve a sondearse para salir de `Stale` en cuanto se lee
+    /// el archivo cambiado.
     fn probe_unresolved(&mut self) {
         let mut pending = Vec::new();
         for record in &self.records {
-            if self.probing.contains(&record.id) {
+            if self.probing.contains(&record.id) || !needs_probe(record.status) {
                 continue;
             }
-            let status = DocumentStatus::parse(&record.status).unwrap_or(DocumentStatus::Failed);
-            if status == DocumentStatus::Pending {
-                pending.push((record.id.clone(), PathBuf::from(&record.path)));
-            }
+            pending.push((record.id.clone(), PathBuf::from(&record.path)));
         }
 
         for (document_id, path) in pending {
@@ -534,7 +1260,7 @@ impl WofficesApp {
         if let Some(author) = metadata.author.as_ref() {
             record.author = Some(author.clone());
         }
-        record.status = DocumentStatus::Ready.as_str().to_owned();
+        record.status = DocumentStatus::Ready;
         record.failure = None;
         record.updated_at = crate::clock::now_rfc3339();
         let _ = catalog.upsert_document(&record);
@@ -548,21 +1274,67 @@ impl WofficesApp {
             return;
         };
 
-        record.status = DocumentStatus::Failed.as_str().to_owned();
+        // Una sonda que falla después de una reconciliación no debe borrar el
+        // estado `Missing`: el archivo ya no está, no es un PDF ilegible.
+        if record.status == DocumentStatus::Missing {
+            return;
+        }
+
+        record.status = DocumentStatus::Failed;
         record.failure = Some(message.to_owned());
         record.updated_at = crate::clock::now_rfc3339();
         let _ = catalog.upsert_document(&record);
     }
 
     fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
-        let mut import = false;
+        // La paleta y el diálogo consumen sus propias teclas.
+        if self.palette.open || self.show_shortcuts {
+            return;
+        }
+        // Con el foco en un campo de texto, «Enter» y «Esc» son de ese campo.
+        let editing = ctx.memory(|memory| memory.focused()).is_some();
+        let mut actions = Vec::new();
         ctx.input(|input| {
-            if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
-                import = true;
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && let Some(action) = library_shortcut(*key, *modifiers, editing)
+                {
+                    actions.push(action);
+                }
             }
         });
-        if import {
-            self.import_folder();
+
+        for action in actions {
+            match action {
+                LibraryShortcut::Import => self.import_folder(),
+                LibraryShortcut::Grid => self.library_view.mode = LibraryMode::Grid,
+                LibraryShortcut::List => self.library_view.mode = LibraryMode::List,
+                LibraryShortcut::OpenSelected => {
+                    let id = self
+                        .library_view
+                        .selection
+                        .first()
+                        .cloned()
+                        .or_else(|| self.library_view.hovered.clone());
+                    if let Some(id) = id {
+                        self.open_document_by_id(&id);
+                    }
+                }
+                LibraryShortcut::ShowDetails => {
+                    if self.library_view.selection.is_empty()
+                        && let Some(id) = self.library_view.hovered.clone()
+                    {
+                        self.library_view.selection.push(id);
+                    }
+                }
+                // «Esc» cierra los detalles; sin panel abierto no hace nada.
+                LibraryShortcut::CloseDetails => self.library_view.selection.clear(),
+            }
         }
     }
 
@@ -722,8 +1494,79 @@ impl WofficesApp {
                     self.mark_probe_failed(&document_id, &message);
                     self.refresh_library();
                 }
+                RenderResponse::Thumbnail { document_id, image } => {
+                    self.pending_thumbnails.remove(&document_id);
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width, image.height],
+                        &image.rgba,
+                    );
+                    let texture = ctx.load_texture(
+                        format!("thumb_{document_id}"),
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbnails.insert(document_id, texture);
+                    ctx.request_repaint();
+                }
+                RenderResponse::ThumbnailFailed { document_id } => {
+                    self.pending_thumbnails.remove(&document_id);
+                    self.failed_thumbnails.insert(document_id);
+                }
                 // Respuesta de una generación ya descartada: se ignora.
                 _ => {}
+            }
+        }
+    }
+
+    fn thumbnail_ids(&self) -> HashMap<String, egui::TextureId> {
+        self.thumbnails
+            .iter()
+            .map(|(id, handle)| (id.clone(), handle.id()))
+            .collect()
+    }
+
+    fn request_missing_thumbnails(&mut self, from_library: bool) {
+        const MAX_IN_FLIGHT: usize = 8;
+        const MAX_PER_FRAME: usize = 4;
+
+        if self.pending_thumbnails.len() >= MAX_IN_FLIGHT {
+            return;
+        }
+
+        let docs = if from_library {
+            &self.visible
+        } else {
+            &self.search_results
+        };
+
+        let mut sent = 0;
+        for doc in docs {
+            if self.pending_thumbnails.len() >= MAX_IN_FLIGHT || sent >= MAX_PER_FRAME {
+                break;
+            }
+            if !matches!(doc.status, woffices_core::DocumentStatus::Ready) {
+                continue;
+            }
+            if self.thumbnails.contains_key(&doc.id)
+                || self.pending_thumbnails.contains(&doc.id)
+                || self.failed_thumbnails.contains(&doc.id)
+            {
+                continue;
+            }
+
+            if self
+                .requests
+                .send(RenderRequest::Thumbnail {
+                    document_id: doc.id.clone(),
+                    path: std::path::PathBuf::from(&doc.path),
+                    max_width: 240,
+                    max_height: 312,
+                    theme: woffices_core::ReaderTheme::Light,
+                })
+                .is_ok()
+            {
+                self.pending_thumbnails.insert(doc.id.clone());
+                sent += 1;
             }
         }
     }
@@ -818,19 +1661,14 @@ impl WofficesApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.palette.open || self.show_shortcuts {
+            return;
+        }
         let editing_page =
             ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
         let mut consume_wheel = false;
 
         ctx.input(|input| {
-            if input.key_pressed(egui::Key::Escape) {
-                self.screen = Screen::Library;
-            }
-
-            if input.modifiers.ctrl && input.key_pressed(egui::Key::O) {
-                self.open_file_dialog();
-            }
-
             if self.total_pages == 0 {
                 return;
             }
@@ -858,6 +1696,24 @@ impl WofficesApp {
 
             if editing_page {
                 return;
+            }
+
+            if input.key_pressed(egui::Key::I) && !input.modifiers.ctrl {
+                self.sidebar_open = !self.sidebar_open;
+            }
+
+            if input.key_pressed(egui::Key::Space) {
+                let total: f32 = self
+                    .page_sizes
+                    .iter()
+                    .map(|size| size.y * self.zoom + PAGE_GAP)
+                    .sum();
+                let max_offset = (total - self.viewport_height).max(0.0);
+                let direction = if input.modifiers.shift { -1.0 } else { 1.0 };
+                let target = (self.scroll_offset + direction * self.viewport_height * 0.85)
+                    .clamp(0.0, max_offset);
+                self.desired_scroll_offset = Some(target);
+                self.mark_interacted();
             }
 
             if (input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::PageDown))
@@ -907,6 +1763,10 @@ impl WofficesApp {
 
     fn handle_toolbar_action(&mut self, action: ToolbarAction) {
         match action {
+            ToolbarAction::Back => {
+                self.screen = Screen::Library;
+                self.refresh_library();
+            }
             ToolbarAction::OpenFile => self.open_file_dialog(),
             ToolbarAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             ToolbarAction::PrevPage => {
@@ -947,6 +1807,8 @@ impl WofficesApp {
             }
             ToolbarAction::ChangeTheme(theme) => {
                 self.page_theme = theme;
+                self.config.ui.page_theme = PageTheme::from_reader(theme);
+                let _ = crate::config::save(&self.config_file, &self.config);
                 self.invalidate_render_cache();
             }
         }
@@ -986,8 +1848,8 @@ impl WofficesApp {
         let action = egui::TopBottomPanel::top("top_toolbar")
             .frame(
                 egui::Frame::none()
-                    .fill(Theme::BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .fill(Theme::bg_surface())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
             )
             .show(ctx, |ui| {
@@ -1012,8 +1874,8 @@ impl WofficesApp {
         egui::TopBottomPanel::bottom("bottom_status_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(Theme::BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .fill(Theme::bg_surface())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
                     .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
@@ -1026,7 +1888,7 @@ impl WofficesApp {
                         ui.label(
                             egui::RichText::new("Abriendo el documento…")
                                 .size(11.5)
-                                .color(Theme::TEXT_SECONDARY),
+                                .color(Theme::text_secondary()),
                         );
                     } else if has_document {
                         ui.label(
@@ -1037,7 +1899,7 @@ impl WofficesApp {
                                 (self.zoom * 100.0).round() as i32
                             ))
                             .size(11.5)
-                            .color(Theme::TEXT_SECONDARY),
+                            .color(Theme::text_secondary()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
@@ -1065,8 +1927,8 @@ impl WofficesApp {
                 .default_width(170.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(Theme::BG_SURFACE)
-                        .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                        .fill(Theme::bg_surface())
+                        .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
                         .inner_margin(egui::Margin::symmetric(8.0, 8.0)),
                 )
                 .show(ctx, |ui| {
@@ -1082,7 +1944,7 @@ impl WofficesApp {
 
         let scroll_to = self.desired_scroll_offset.take();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Theme::BG_CANVAS))
+            .frame(egui::Frame::none().fill(Theme::bg_canvas()))
             .show(ctx, |ui| {
                 if has_document {
                     let output: CanvasOutput = render_canvas(
@@ -1118,59 +1980,375 @@ impl WofficesApp {
                 self.current_page = visible_page;
             }
         }
+
+        if self.default_zoom_pending && has_document {
+            self.apply_default_zoom();
+        }
     }
 
     fn update_library(&mut self, ctx: &egui::Context) {
         self.handle_library_shortcuts(ctx);
         self.probe_unresolved();
 
-        let documents = self.library_documents();
-        match render_library(ctx, &mut self.library_view, &documents, self.importing) {
+        if self.document_filter() != self.active_filter {
+            self.refresh_visible();
+        }
+
+        self.request_missing_thumbnails(true);
+        let thumb_ids = self.thumbnail_ids();
+
+        match render_library(
+            ctx,
+            &mut self.library_view,
+            &self.visible,
+            &self.counts,
+            self.worker == Worker::Importing,
+            &thumb_ids,
+        ) {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
             Some(LibraryAction::Import) => self.import_folder(),
+            Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
+            Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
+            Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
+            Some(LibraryAction::ToggleUiTheme) => {
+                let next = !woffices_ui::Theme::is_light_mode();
+                woffices_ui::Theme::set_light_mode(next);
+                woffices_ui::Theme::apply(ctx);
+            }
             None => {}
         }
 
         self.render_library_notice(ctx);
     }
 
-    fn render_library_notice(&self, ctx: &egui::Context) {
-        let error = self.catalog_error.as_deref();
+    fn update_search(&mut self, ctx: &egui::Context) {
+        if self.focus_search {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(SEARCH_INPUT_ID)));
+            self.focus_search = false;
+        }
+        self.refresh_search();
+        self.request_missing_thumbnails(false);
+        let thumb_ids = self.thumbnail_ids();
+
+        if let Some(action) = render_search(
+            ctx,
+            &mut self.search_view,
+            &self.search_results,
+            self.counts.all,
+            &thumb_ids,
+        ) {
+            // Las capas abiertas tienen prioridad: «Enter» no abre un documento
+            // detrás de la paleta.
+            if self.palette.open || self.show_shortcuts {
+                return;
+            }
+            match action {
+                SearchAction::Open(id) => self.open_document_by_id(&id),
+                SearchAction::ToggleFavorite(id) => self.toggle_favorite(&id),
+                SearchAction::Reveal(id) => self.reveal_document(&id),
+                SearchAction::Back => self.screen = Screen::Library,
+            }
+        }
+
+        self.render_library_notice(ctx);
+    }
+
+    fn update_settings(&mut self, ctx: &egui::Context) {
+        if let Some(action) = render_settings(
+            ctx,
+            &mut self.settings,
+            &mut self.settings_model,
+            &self.counts,
+        ) {
+            match action {
+                SettingsAction::Back => {
+                    self.flush_settings();
+                    self.screen = Screen::Library;
+                }
+                SettingsAction::AddRoot => {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Añadir carpeta a la biblioteca")
+                        .pick_folder()
+                    {
+                        let path = folder.display().to_string();
+                        if !self
+                            .settings_model
+                            .roots
+                            .iter()
+                            .any(|root| root.eq_ignore_ascii_case(&path))
+                        {
+                            self.settings_model.roots.push(path);
+                        }
+                    }
+                }
+                SettingsAction::Reconcile => self.start_reconcile(),
+                SettingsAction::OpenDataFolder => {
+                    self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
+                }
+                SettingsAction::ShowShortcuts => self.show_shortcuts = true,
+            }
+        }
+
+        if self.settings_model != self.settings_applied {
+            let now = Instant::now();
+            let since = *self.settings_changed_at.get_or_insert(now);
+            if since.elapsed() >= SETTINGS_DEBOUNCE {
+                self.save_settings();
+            }
+        } else {
+            self.settings_changed_at = None;
+        }
+    }
+
+    fn update_onboarding(&mut self, ctx: &egui::Context) {
+        if self.onboarding.folders.is_empty() && self.onboarding.step == OnboardingStep::Folders {
+            self.onboarding.folders = suggested_folders();
+        }
+
+        let Some(action) = render_onboarding(ctx, &mut self.onboarding) else {
+            return;
+        };
+        match action {
+            OnboardingAction::Toggle(index) => {
+                if let Some(folder) = self.onboarding.folders.get_mut(index) {
+                    folder.selected = !folder.selected;
+                }
+            }
+            OnboardingAction::AddFolder => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Añadir carpeta a la biblioteca")
+                    .pick_folder()
+                {
+                    let path = folder.display().to_string();
+                    if !self
+                        .onboarding
+                        .folders
+                        .iter()
+                        .any(|candidate| candidate.path.eq_ignore_ascii_case(&path))
+                    {
+                        let label = folder
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or(&path)
+                            .to_owned();
+                        self.onboarding.folders.push(OnboardingFolder {
+                            label,
+                            path,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+            OnboardingAction::Scan => self.start_onboarding_scan(),
+            OnboardingAction::Skip | OnboardingAction::Enter => self.screen = Screen::Library,
+            OnboardingAction::Restart => {
+                self.onboarding.step = OnboardingStep::Folders;
+                self.onboarding.error = None;
+            }
+        }
+    }
+
+    /// Persiste las raíces elegidas y lanza la primera indexación.
+    fn start_onboarding_scan(&mut self) {
+        let folders: Vec<PathBuf> = self
+            .onboarding
+            .folders
+            .iter()
+            .filter(|folder| folder.selected)
+            .map(|folder| PathBuf::from(&folder.path))
+            .collect();
+        if folders.is_empty() {
+            self.onboarding.error = Some("Elige al menos una carpeta para indexar.".to_owned());
+            return;
+        }
+        if self.worker != Worker::Idle {
+            self.onboarding.error =
+                Some("Hay otra tarea en curso. Espera a que termine.".to_owned());
+            return;
+        }
+
+        self.config.library.roots.clone_from(&folders);
+        if let Err(error) = crate::config::save(&self.config_file, &self.config) {
+            self.onboarding.error = Some(error);
+            return;
+        }
+        self.apply_config_live();
+        self.onboarding.step = OnboardingStep::Indexing;
+        self.onboarding.scanning = true;
+        self.onboarding.error = None;
+        self.start_import_folders(folders);
+    }
+
+    /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
+    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.palette.open || self.show_shortcuts {
+            return;
+        }
+
+        let mut open_palette = false;
+        let mut open_search = false;
+        let mut open_settings = false;
+        let mut import_folder = false;
+        let mut reconcile = false;
+        let mut shortcuts = false;
+        let mut leave = false;
+
+        ctx.input(|input| {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::K) {
+                open_palette = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
+                open_search = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
+                open_settings = true;
+            }
+            if input.key_pressed(egui::Key::F1) {
+                shortcuts = true;
+            }
+            if input.key_pressed(egui::Key::F5) {
+                reconcile = true;
+            }
+            // `Ctrl O` abre un PDF suelto fuera de la biblioteca; dentro, el
+            // atajo importa una carpeta y lo atiende la propia biblioteca.
+            if input.modifiers.ctrl
+                && input.key_pressed(egui::Key::O)
+                && self.screen != Screen::Library
+            {
+                import_folder = true;
+            }
+            if input.key_pressed(egui::Key::Escape) && self.screen != Screen::Library {
+                leave = true;
+            }
+        });
+
+        if open_palette {
+            self.palette.open = true;
+            self.palette.query.clear();
+            self.palette.active = 0;
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
+        }
+        if open_search {
+            self.go_to(Screen::Search);
+            self.focus_search = true;
+        }
+        if open_settings {
+            self.open_settings();
+        }
+        if shortcuts {
+            self.show_shortcuts = true;
+        }
+        if import_folder {
+            self.open_file_dialog();
+        }
+        if reconcile {
+            self.start_reconcile();
+        }
+        if leave {
+            self.leave_screen();
+        }
+    }
+
+    fn render_layers(&mut self, ctx: &egui::Context) {
+        if let Some(action) = render_palette(ctx, &mut self.palette, &self.all_documents) {
+            self.handle_palette_action(action);
+        }
+        render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+    }
+
+    fn render_library_notice(&mut self, ctx: &egui::Context) {
+        let error = self
+            .library_error
+            .as_deref()
+            .or(self.catalog_error.as_deref());
+        let warning = self.config_warnings.as_deref();
         let status = self.import_status.as_deref();
-        let Some(message) = error.or(status) else {
+
+        // Auto-oculta los avisos informativos tras 4 segundos.
+        if error.is_none() && warning.is_none() {
+            if let Some(msg) = status {
+                let notice_id = egui::Id::new("library_notice_timer");
+                let now = std::time::Instant::now();
+                let expired = ctx.data_mut(|data| {
+                    let entry = data.get_temp_mut_or_insert_with(notice_id, || {
+                        (msg.to_owned(), now)
+                    });
+                    if entry.0 != msg {
+                        *entry = (msg.to_owned(), now);
+                    }
+                    entry.1.elapsed() >= std::time::Duration::from_secs(4)
+                });
+                if expired {
+                    self.import_status = None;
+                    return;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+
+        let error = self
+            .library_error
+            .as_deref()
+            .or(self.catalog_error.as_deref());
+        let status = self.import_status.as_deref();
+        let Some(message) = error.or(status).or(warning) else {
             return;
         };
         let color = if error.is_some() {
             Theme::DANGER
+        } else if warning.is_some() && status.is_none() {
+            Theme::WARNING
         } else {
-            Theme::TEXT_SECONDARY
+            Theme::text_secondary()
         };
 
+        let mut dismiss = false;
         egui::Area::new(egui::Id::new("library_notice"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(Theme::BG_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::BORDER_CARD))
+                let resp = egui::Frame::none()
+                    .fill(Theme::bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
                     .rounding(egui::Rounding::same(7.0))
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new(message).size(11.0).color(color));
-                    });
+                    })
+                    .response;
+                if resp.interact(egui::Sense::click()).clicked() {
+                    dismiss = true;
+                }
             });
+
+        if dismiss {
+            self.import_status = None;
+            self.library_error = None;
+            self.config_warnings = None;
+        }
     }
 }
 
 impl eframe::App for WofficesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.shutting_down = true;
+            self.flush_settings();
+        }
+
         self.drain_responses(ctx);
         self.drain_import_events();
+        self.tick_reconcile();
+        self.handle_global_shortcuts(ctx);
 
-        if self.screen == Screen::Reader {
-            self.update_reader(ctx);
-        } else {
-            self.update_library(ctx);
+        match self.screen {
+            Screen::Reader => self.update_reader(ctx),
+            Screen::Search => self.update_search(ctx),
+            Screen::Settings => self.update_settings(ctx),
+            Screen::Onboarding => self.update_onboarding(ctx),
+            Screen::Library => self.update_library(ctx),
         }
+
+        self.render_layers(ctx);
     }
 }
 
@@ -1204,6 +2382,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn library_shortcuts_follow_the_prototype() {
+        let plain = egui::Modifiers::NONE;
+        assert_eq!(
+            library_shortcut(egui::Key::Enter, plain, false),
+            Some(LibraryShortcut::OpenSelected)
+        );
+        assert_eq!(
+            library_shortcut(egui::Key::Escape, plain, false),
+            Some(LibraryShortcut::CloseDetails)
+        );
+        assert_eq!(
+            library_shortcut(egui::Key::Space, plain, false),
+            Some(LibraryShortcut::ShowDetails)
+        );
+        assert_eq!(
+            library_shortcut(egui::Key::Num1, egui::Modifiers::CTRL, false),
+            Some(LibraryShortcut::Grid)
+        );
+        assert_eq!(
+            library_shortcut(egui::Key::Num2, egui::Modifiers::CTRL, false),
+            Some(LibraryShortcut::List)
+        );
+        // Mientras se escribe, «Enter» y «Esc» son del campo de texto.
+        assert_eq!(library_shortcut(egui::Key::Enter, plain, true), None);
+        assert_eq!(library_shortcut(egui::Key::Escape, plain, true), None);
+        // Las combinaciones con «Ctrl» siguen activas con el foco en el campo.
+        assert_eq!(
+            library_shortcut(egui::Key::O, egui::Modifiers::CTRL, true),
+            Some(LibraryShortcut::Import)
+        );
     }
 
     #[test]
@@ -1242,5 +2453,89 @@ mod tests {
 
         let records = catalog.list_documents().expect("Should list documents");
         assert_eq!(records.len(), 1);
+    }
+
+    #[test]
+    fn reconciliation_marks_missing_and_reattaches_a_moved_file() {
+        let temp = TempDir::new("woffices-app-reconcile");
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(&source).expect("Should create source dir");
+        std::fs::write(source.join("a.pdf"), b"%PDF-1.4 a").expect("Should write a.pdf");
+        std::fs::write(source.join("b.pdf"), b"%PDF-1.4 b").expect("Should write b.pdf");
+
+        let catalog =
+            CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+        import_into(&catalog, &source).expect("Import should succeed");
+
+        let roots = [source.clone()];
+        let options = ScanOptions::default();
+        let quiet = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!((quiet.missing, quiet.moved, quiet.stale), (0, 0, 0));
+
+        // Un archivo se borra y el otro se mueve a una subcarpeta.
+        std::fs::remove_file(source.join("a.pdf")).expect("Should delete a.pdf");
+        let moved = source.join("sub");
+        std::fs::create_dir_all(&moved).expect("Should create sub dir");
+        std::fs::rename(source.join("b.pdf"), moved.join("b-renombrado.pdf"))
+            .expect("Should move b.pdf");
+
+        let summary = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!(summary.missing, 1);
+        assert_eq!(summary.moved, 1);
+
+        let records = catalog.list_documents().expect("Should list documents");
+        assert_eq!(records.len(), 2, "la reconciliación no crea fichas");
+        let missing = records
+            .iter()
+            .find(|record| record.title == "a")
+            .expect("Should keep a.pdf");
+        assert_eq!(missing.status, DocumentStatus::Missing);
+
+        let reattached = records
+            .iter()
+            .find(|record| record.title == "b")
+            .expect("Should keep b.pdf");
+        assert!(
+            reattached.path.ends_with("b-renombrado.pdf"),
+            "{}",
+            reattached.path
+        );
+        assert!(!reattached.path.contains(r"\\?\"), "{}", reattached.path);
+        assert_ne!(reattached.status, DocumentStatus::Missing);
+
+        // Una segunda pasada no repite avisos.
+        let again = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!((again.missing, again.moved, again.stale), (0, 0, 0));
+    }
+
+    #[test]
+    fn reconciliation_imports_new_files_and_content_changes() {
+        let temp = TempDir::new("woffices-app-reconcile-import");
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(&source).expect("Should create source dir");
+        let catalog =
+            CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+        let roots = [source.clone()];
+        let options = ScanOptions::default();
+
+        // Una raíz configurada sobre un catálogo vacío debe indexar sus PDF.
+        std::fs::write(source.join("nuevo.pdf"), b"%PDF-1.4 nuevo")
+            .expect("Should write nuevo.pdf");
+        let first = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!(first.added, 1);
+        assert_eq!(first.updated, 0);
+        let records = catalog.list_documents().expect("Should list documents");
+        assert_eq!(records.len(), 1);
+
+        let quiet = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!((quiet.added, quiet.updated), (0, 0));
+
+        // Un cambio de contenido deja la ficha pendiente de releer.
+        std::fs::write(source.join("nuevo.pdf"), b"%PDF-1.4 cambiado").expect("Should update");
+        let changed = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+        assert_eq!(changed.updated, 1);
+        let records = catalog.list_documents().expect("Should list documents");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, DocumentStatus::Pending);
     }
 }

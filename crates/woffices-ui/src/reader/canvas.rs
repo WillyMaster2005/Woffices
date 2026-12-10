@@ -35,7 +35,7 @@ pub fn render_canvas(
     total_pages: usize,
     scroll_to_offset: Option<f32>,
 ) -> CanvasOutput {
-    let canvas_frame = egui::Frame::none().fill(Theme::BG_CANVAS);
+    let canvas_frame = egui::Frame::none().fill(Theme::bg_canvas());
 
     let mut result = CanvasOutput {
         scroll_offset: 0.0,
@@ -64,7 +64,7 @@ pub fn render_canvas(
 
                     let page_frame = egui::Frame::none()
                         .rounding(Rounding::same(6.0))
-                        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                         .shadow(Shadow {
                             offset: egui::vec2(0.0, 8.0),
                             blur: 28.0,
@@ -100,8 +100,8 @@ pub fn render_canvas(
                     ui.add_space(8.0);
                     if page == current_page {
                         let pill = egui::Frame::none()
-                            .fill(Theme::BG_CARD)
-                            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                            .fill(Theme::bg_card())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                             .rounding(Rounding::same(20.0))
                             .inner_margin(Margin::symmetric(14.0, 3.0));
 

@@ -66,7 +66,34 @@ Vistas principales:
 - **Sidebar:** 248 px fijos, raíl de 64 px entre 1180 y 861 px y cajón por debajo de 860 px.
 - **Retícula:** tarjetas de 168 px de ancho mínimo (173 px reales con 1000 px de ventana), separación de 16 px, virtualizada.
 - **Barra de estado:** conteo, tareas en curso y acceso a diagnóstico.
-- **Panel de detalles:** 368 px a la derecha, opcional, con portada, metadatos y etiquetas.
+- **Selectores «Lista / Cuadrícula»:** en esta build van junto al título de la
+  sección, no pegados al borde derecho de la barra superior. En un equipo con
+  escala alta la ventana puede quedar más ancha que la pantalla y el borde
+  derecho no se veía, así que el selector desaparecía.
+- **Orden:** el selector de la cabecera ofrece «Más recientes», «Título (A-Z)»,
+  «Más páginas», «Tamaño» y «Fecha de alta»; lo aplica el query object del
+  catálogo (`SortKey`), no la vista. El subtítulo de la cabecera repite el orden
+  activo.
+- **Estado:** la barra lateral muestra «Fallidos» y «Faltantes» con su recuento y
+  filtra la lista al pulsarlos.
+- **Etiquetas:** la barra lateral lista las etiquetas con su recuento (siete y
+  «Ver n más»), y al pulsarlas filtran la lista con `DocumentFilter.tag`. El
+  panel de detalles permite quitar una etiqueta con «×» y añadir otra con
+  `Enter`. Las etiquetas se guardan en la ficha del catálogo y van después de las
+  acciones para que «Abrir documento» no quede bajo el pliegue en ventanas bajas.
+- **Tipografía:** títulos de vista en Georgia (serif), interfaz en Segoe UI y
+  rutas en Consolas. Se leen del directorio de fuentes de Windows al arrancar
+  (`apps/woffices/src/fonts.rs`) y nunca se descargan; si falta alguna, egui usa
+  su fuente por defecto y los títulos vuelven a la sans.
+- **Filas de la barra lateral:** etiqueta a la izquierda y recuento a la derecha;
+  el elemento activo lleva fondo de acento suave y barra de acento de 2 px.
+- **Logotipo:** la marca de la esquina superior izquierda es
+  `assets/logo-woffices.webp`, embebida en el binario. Se dibuja a 36 px junto al
+  nombre y es también el icono de la ventana y de la barra de tareas.
+- **Panel de detalles:** 368 px a la derecha, opcional, con portada, metadatos y
+  etiquetas. Un clic en la ficha lo abre, `Enter` abre el documento y `Esc` lo
+  cierra. Mientras el foco está en un campo de texto, `Enter` y `Esc` son del
+  campo.
 
 ### 3.2 Lector
 

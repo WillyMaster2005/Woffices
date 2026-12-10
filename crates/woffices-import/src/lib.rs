@@ -6,9 +6,11 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod error;
+pub mod reconcile;
 pub mod scan;
 
 pub use error::ImportError;
+pub use reconcile::{ReconcileAction, ReconcilePlan, plan_reconcile};
 pub use scan::{
     DEFAULT_MAX_FILE_BYTES, ImportAction, KnownDocument, PdfCandidate, ScanOptions,
     candidate_from_path, canonical_path, document_id_for_hash, hash_file, is_pdf, plan_import,

@@ -9,8 +9,8 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
         ui.add_space(60.0);
 
         let outer_frame = egui::Frame::none()
-            .fill(Theme::BG_CARD)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_CARD))
+            .fill(Theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
             .rounding(Rounding::same(16.0))
             .shadow(egui::Shadow {
                 offset: egui::vec2(0.0, 10.0),
@@ -25,7 +25,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
 
             let badge_frame = egui::Frame::none()
                 .fill(Theme::BADGE_BG)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(20.0))
                 .inner_margin(Margin::symmetric(12.0, 4.0));
 
@@ -52,7 +52,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
                         .size(24.0)
                         .monospace()
                         .strong()
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 );
             });
 
@@ -62,7 +62,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
                 egui::RichText::new("Abrir un documento")
                     .size(24.0)
                     .strong()
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             );
 
             ui.add_space(8.0);
@@ -138,7 +138,7 @@ fn render_shortcut_pill(ui: &mut egui::Ui, key: &str, action: &str) {
 
         let kbd_frame = egui::Frame::none()
             .fill(Theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(4.0))
             .inner_margin(Margin::symmetric(6.0, 2.0));
 
@@ -148,7 +148,7 @@ fn render_shortcut_pill(ui: &mut egui::Ui, key: &str, action: &str) {
                     .size(11.0)
                     .monospace()
                     .strong()
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             );
         });
 

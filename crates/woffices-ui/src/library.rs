@@ -4,11 +4,19 @@
 //! devuelve acciones. El estado efímero (filtro, búsqueda, modo) vive aquí.
 
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
-use woffices_core::DocumentStatus;
+use woffices_core::{DocumentScope, DocumentStatus, SortKey};
 
 use crate::theme::Theme;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
+/// Identificador del campo de búsqueda de la barra superior.
+pub const LIBRARY_SEARCH_INPUT_ID: &str = "library_search_input";
+/// Ancho del panel de detalles, igual que en `04-ui-ux.md` §3.1.
+const DETAILS_WIDTH: f32 = 368.0;
+/// Identificador del campo para añadir una etiqueta desde los detalles.
+pub const TAG_INPUT_ID: &str = "details_tag_input";
+/// Etiquetas visibles en la barra lateral antes de «Ver n más».
+const TAGS_VISIBLE: usize = 7;
 const CARD_PAD: f32 = 10.0;
 const GRID_GAP: f32 = 16.0;
 const MIN_CELL: f32 = 176.0;
@@ -29,26 +37,28 @@ pub struct LibraryDocument {
     pub status: DocumentStatus,
     pub favorite: bool,
     pub last_opened_at: Option<String>,
+    /// Alta en el catálogo, en RFC 3339.
+    pub added_at: String,
+    /// Etiquetas del usuario, en orden de alta.
+    pub tags: Vec<String>,
 }
 
-/// Filtro activo de la barra lateral.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LibraryFilter {
-    All,
-    Recent,
-    Favorites,
-    Unread,
-}
+/// Ámbitos de la barra lateral, en el orden en que se muestran.
+const SCOPES: [DocumentScope; 4] = [
+    DocumentScope::All,
+    DocumentScope::Recent,
+    DocumentScope::Favorites,
+    DocumentScope::Unread,
+];
 
-impl LibraryFilter {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "Todas",
-            Self::Recent => "Recientes",
-            Self::Favorites => "Favoritos",
-            Self::Unread => "Sin leer",
-        }
+/// Etiqueta visible de un ámbito; la presentación vive en la UI.
+#[must_use]
+const fn scope_label(scope: DocumentScope) -> &'static str {
+    match scope {
+        DocumentScope::All => "Todas",
+        DocumentScope::Recent => "Recientes",
+        DocumentScope::Favorites => "Favoritos",
+        DocumentScope::Unread => "Sin leer",
     }
 }
 
@@ -62,17 +72,38 @@ pub enum LibraryMode {
 /// Estado efímero de la vista; no se persiste.
 #[derive(Clone, Debug)]
 pub struct LibraryView {
-    pub filter: LibraryFilter,
+    pub filter: DocumentScope,
     pub mode: LibraryMode,
     pub search: String,
+    pub sort: SortKey,
+    /// Estado concreto que se está mirando desde «Estado»; `None` es todos.
+    pub status: Option<DocumentStatus>,
+    /// Documentos seleccionados, en orden de selección. Uno solo abre los
+    /// detalles; varios muestran el resumen de la selección.
+    pub selection: Vec<String>,
+    /// Documento bajo el cursor, para que `Espacio` abra sus detalles.
+    pub hovered: Option<String>,
+    /// Etiqueta activa en la barra lateral; `None` es todas.
+    pub tag: Option<String>,
+    /// Texto del campo para añadir una etiqueta desde los detalles.
+    pub tag_input: String,
+    /// `true` si la lista de etiquetas de la barra lateral muestra todas.
+    pub show_all_tags: bool,
 }
 
 impl Default for LibraryView {
     fn default() -> Self {
         Self {
-            filter: LibraryFilter::All,
+            filter: DocumentScope::All,
             mode: LibraryMode::Grid,
             search: String::new(),
+            sort: SortKey::RecentActivity,
+            status: None,
+            selection: Vec::new(),
+            hovered: None,
+            tag: None,
+            tag_input: String::new(),
+            show_all_tags: false,
         }
     }
 }
@@ -82,35 +113,71 @@ impl Default for LibraryView {
 pub enum LibraryAction {
     Open(String),
     Import,
+    /// Marca o desmarca el documento como favorito.
+    ToggleFavorite(String),
+    /// Abre el Explorador del sistema con el archivo seleccionado.
+    Reveal(String),
+    /// Sustituye las etiquetas del documento por la lista dada.
+    SetTags(String, Vec<String>),
+    /// Alterna entre modo claro y modo oscuro de la interfaz.
+    ToggleUiTheme,
 }
 
 /// Dibuja el shell completo de la biblioteca y devuelve la acción elegida.
+///
+/// `documents` llega ya filtrado y ordenado por el catálogo; `counts` describe
+/// la biblioteca completa para la barra lateral y la de estado.
 pub fn render_library(
     ctx: &egui::Context,
     view: &mut LibraryView,
     documents: &[LibraryDocument],
+    counts: &LibraryCounts,
     importing: bool,
+    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
 ) -> Option<LibraryAction> {
     let mut action = None;
 
-    let counts = Counts::new(documents);
-    render_sidebar(ctx, view, &counts);
+    if let Some(active) = view.tag.as_deref() {
+        if !counts.tags.iter().any(|(tag, _)| tag == active) {
+            view.tag = None;
+        }
+    }
+
+    render_sidebar(ctx, view, counts);
+    render_details(ctx, view, documents, &counts.tags, &mut action);
 
     egui::TopBottomPanel::top("library_topbar")
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let width = (ui.available_width() - 220.0).max(200.0);
+                let width = (ui.available_width() - 310.0).max(200.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut view.search)
+                        .id(egui::Id::new(LIBRARY_SEARCH_INPUT_ID))
                         .hint_text("Buscar por título o autor…")
                         .desired_width(width),
                 );
+                let theme_label = if Theme::is_light_mode() {
+                    "Oscuro"
+                } else {
+                    "Claro"
+                };
+                let theme_resp = ui.button(format!("   {theme_label}"));
+                let icon_center = egui::pos2(theme_resp.rect.left() + 12.0, theme_resp.rect.center().y);
+                let icon_color = Theme::text_primary();
+                if Theme::is_light_mode() {
+                    crate::icons::paint_moon(ui.painter(), icon_center, 5.5, icon_color);
+                } else {
+                    crate::icons::paint_sun(ui.painter(), icon_center, 5.5, icon_color);
+                }
+                if theme_resp.clicked() {
+                    action = Some(LibraryAction::ToggleUiTheme);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = if importing {
                         "Importando…"
@@ -132,92 +199,102 @@ pub fn render_library(
             });
         });
 
-    render_status_bar(ctx, documents, &counts);
+    render_status_bar(ctx, counts, documents.len());
 
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_CANVAS)
+                .fill(Theme::bg_canvas())
                 .inner_margin(egui::Margin::same(24.0)),
         )
         .show(ctx, |ui| {
-            let filtered = filter_documents(documents, view);
-            render_header(ui, view, &filtered);
+            render_header(ui, view, documents);
 
             ui.add_space(16.0);
 
-            if filtered.is_empty() {
-                render_empty_library(ui, documents.is_empty(), importing, &mut action);
+            if documents.is_empty() {
+                render_empty_library(ui, counts.all == 0, importing, &mut action);
             } else if view.mode == LibraryMode::Grid {
-                render_grid(ui, &filtered, &mut action);
+                render_grid(ui, view, documents, thumbnails, &mut action);
             } else {
-                render_list(ui, &filtered, &mut action);
+                render_list(ui, view, documents, thumbnails, &mut action);
             }
         });
 
     action
 }
 
-struct Counts {
-    all: usize,
-    recent: usize,
-    favorites: usize,
-    unread: usize,
-    pages: u64,
-    size: u64,
+/// Recuento de la biblioteca completa; el ámbito activo solo cambia la lista.
+///
+/// Lo calcula el anfitrión al refrescar el catálogo, no la vista en cada frame.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryCounts {
+    pub all: usize,
+    pub recent: usize,
+    pub favorites: usize,
+    pub unread: usize,
+    /// Documentos que no se pudieron leer.
+    pub failed: usize,
+    /// Documentos cuyo archivo ya no está en su ruta.
+    pub missing: usize,
+    pub pages: u64,
+    pub size: u64,
+    /// Etiquetas de toda la biblioteca con su número de documentos, por nombre.
+    pub tags: Vec<(String, usize)>,
 }
 
-impl Counts {
-    fn new(documents: &[LibraryDocument]) -> Self {
-        Self {
-            all: documents.len(),
-            recent: documents
-                .iter()
-                .filter(|doc| doc.last_opened_at.is_some())
-                .count(),
-            favorites: documents.iter().filter(|doc| doc.favorite).count(),
-            unread: documents
-                .iter()
-                .filter(|doc| doc.last_opened_at.is_none())
-                .count(),
-            pages: documents.iter().map(|doc| u64::from(doc.page_count)).sum(),
-            size: documents.iter().map(|doc| doc.size_bytes).sum(),
-        }
+impl LibraryCounts {
+    /// Documentos que necesitan atención: fallidos o faltantes.
+    #[must_use]
+    pub const fn broken(&self) -> usize {
+        self.failed + self.missing
     }
 
-    fn for_filter(&self, filter: LibraryFilter) -> usize {
-        match filter {
-            LibraryFilter::All => self.all,
-            LibraryFilter::Recent => self.recent,
-            LibraryFilter::Favorites => self.favorites,
-            LibraryFilter::Unread => self.unread,
+    /// Documentos que entran en `scope`.
+    #[must_use]
+    pub const fn for_scope(&self, scope: DocumentScope) -> usize {
+        match scope {
+            DocumentScope::All => self.all,
+            DocumentScope::Recent => self.recent,
+            DocumentScope::Favorites => self.favorites,
+            DocumentScope::Unread => self.unread,
         }
     }
 }
 
-fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &Counts) {
+fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryCounts) {
     egui::SidePanel::left("library_sidebar")
         .resizable(false)
         .exact_width(SIDEBAR_WIDTH)
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(14.0, 16.0)),
         )
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new("Woffices")
-                    .size(20.0)
-                    .strong()
-                    .color(Theme::TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new("Documentos")
-                    .size(10.0)
-                    .strong()
-                    .color(Theme::TEXT_MUTED),
-            );
+            // Filas de navegación más juntas que el ritmo general.
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(36.0)));
+                    ui.add_space(2.0);
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Woffices")
+                            .size(19.0)
+                            .strong()
+                            .color(Theme::text_primary()),
+                    );
+                    ui.label(
+                        RichText::new("Documentos")
+                            .size(10.0)
+                            .strong()
+                            .color(Theme::TEXT_MUTED),
+                    );
+                });
+            });
 
             ui.add_space(18.0);
             ui.label(
@@ -228,19 +305,79 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &Counts) 
             );
             ui.add_space(4.0);
 
-            for filter in [
-                LibraryFilter::All,
-                LibraryFilter::Recent,
-                LibraryFilter::Favorites,
-                LibraryFilter::Unread,
-            ] {
-                let selected = view.filter == filter;
-                let text = format!("{}    {}", filter.label(), counts.for_filter(filter));
-                if ui
-                    .selectable_label(selected, RichText::new(text).size(12.5))
-                    .clicked()
+            for scope in SCOPES {
+                let selected = view.filter == scope;
+                if sidebar_row(
+                    ui,
+                    scope_label(scope),
+                    counts.for_scope(scope),
+                    selected,
+                    Theme::text_secondary(),
+                )
+                .clicked()
                 {
-                    view.filter = filter;
+                    view.filter = scope;
+                }
+            }
+
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("ESTADO")
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            for (status, label, count) in [
+                (DocumentStatus::Failed, "Fallidos", counts.failed),
+                (DocumentStatus::Missing, "Faltantes", counts.missing),
+            ] {
+                let selected = view.status == Some(status);
+                let color = if count > 0 {
+                    Theme::DANGER
+                } else {
+                    Theme::TEXT_MUTED
+                };
+                if sidebar_row(ui, label, count, selected, color).clicked() {
+                    view.status = if selected { None } else { Some(status) };
+                }
+            }
+
+            if !counts.tags.is_empty() {
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("ETIQUETAS")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                let limit = if view.show_all_tags {
+                    counts.tags.len()
+                } else {
+                    TAGS_VISIBLE.min(counts.tags.len())
+                };
+                for (tag, count) in counts.tags.iter().take(limit) {
+                    let selected = view.tag.as_deref() == Some(tag.as_str());
+                    if sidebar_row(ui, tag, *count, selected, Theme::text_secondary()).clicked() {
+                        view.tag = if selected { None } else { Some(tag.clone()) };
+                    }
+                }
+                if counts.tags.len() > TAGS_VISIBLE {
+                    let label = if view.show_all_tags {
+                        "Ver menos".to_owned()
+                    } else {
+                        format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
+                    };
+                    if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(label).size(11.0).color(Theme::TEXT_MUTED),
+                        )
+                        .clicked()
+                    {
+                        view.show_all_tags = !view.show_all_tags;
+                    }
                 }
             }
 
@@ -260,12 +397,73 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &Counts) 
         });
 }
 
-fn render_status_bar(ctx: &egui::Context, documents: &[LibraryDocument], counts: &Counts) {
+/// Elemento de la barra lateral: etiqueta a la izquierda, recuento a la derecha.
+///
+/// El estudio marca el activo con fondo, texto principal y una barra de acento
+/// de 2 px en el borde izquierdo; `selectable_label` no podía dar eso.
+fn sidebar_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    count: usize,
+    selected: bool,
+    text_color: Color32,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 27.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let painter = ui.painter();
+        if selected || hovered {
+            let fill = if selected {
+                Theme::ACCENT_SUBTLE
+            } else {
+                Theme::bg_hover()
+            };
+            painter.rect_filled(rect, Rounding::same(5.0), fill);
+        }
+        if selected {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + 6.0),
+                    Vec2::new(2.0, rect.height() - 12.0),
+                ),
+                Rounding::same(1.0),
+                Theme::ACCENT,
+            );
+        }
+        let text = if selected {
+            Theme::text_primary()
+        } else {
+            text_color
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.5),
+            text,
+        );
+        painter.text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::proportional(11.5),
+            if selected {
+                Theme::text_secondary()
+            } else {
+                Theme::TEXT_MUTED
+            },
+        );
+    }
+    response
+}
+
+fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize) {
     egui::TopBottomPanel::bottom("library_status")
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(16.0, 6.0)),
         )
         .show(ctx, |ui| {
@@ -278,18 +476,20 @@ fn render_status_bar(ctx: &egui::Context, documents: &[LibraryDocument], counts:
                         format_bytes(counts.size)
                     ))
                     .size(11.0)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
                 );
 
-                let broken = documents
-                    .iter()
-                    .filter(|doc| {
-                        matches!(doc.status, DocumentStatus::Failed | DocumentStatus::Missing)
-                    })
-                    .count();
-                if broken > 0 {
+                if visible != counts.all {
                     ui.label(
-                        RichText::new(format!("{broken} necesitan atención"))
+                        RichText::new(format!("Mostrando {visible} de {}", counts.all))
+                            .size(11.0)
+                            .color(Theme::text_secondary()),
+                    );
+                }
+
+                if counts.broken() > 0 {
+                    ui.label(
+                        RichText::new(format!("{} necesitan atención", counts.broken()))
                             .size(11.0)
                             .color(Theme::DANGER),
                     );
@@ -306,88 +506,98 @@ fn render_status_bar(ctx: &egui::Context, documents: &[LibraryDocument], counts:
         });
 }
 
-fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, filtered: &[&LibraryDocument]) {
+fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[LibraryDocument]) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
+            let (eyebrow, title) = if !view.search.trim().is_empty() {
+                ("TUS DOCUMENTOS", "Resultados".to_owned())
+            } else if let Some(tag) = view.tag.as_deref() {
+                ("ETIQUETA", tag.to_owned())
+            } else if let Some(status) = view.status {
+                (
+                    "ESTADO",
+                    match status {
+                        DocumentStatus::Missing => "Archivos faltantes".to_owned(),
+                        other => status_label(other).to_owned(),
+                    },
+                )
+            } else {
+                (
+                    "TUS DOCUMENTOS",
+                    match view.filter {
+                        DocumentScope::All => "Biblioteca".to_owned(),
+                        other => scope_label(other).to_owned(),
+                    },
+                )
+            };
             ui.label(
-                RichText::new("TUS DOCUMENTOS")
+                RichText::new(eyebrow)
                     .size(9.5)
                     .strong()
                     .color(Theme::TEXT_MUTED),
             );
-            let title = if view.search.trim().is_empty() {
-                match view.filter {
-                    LibraryFilter::All => "Biblioteca",
-                    other => other.label(),
-                }
-            } else {
-                "Resultados"
-            };
             ui.label(
-                RichText::new(title)
-                    .size(24.0)
+                Theme::display(title, 24.0)
                     .strong()
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             );
-            let pages: u64 = filtered.iter().map(|doc| u64::from(doc.page_count)).sum();
+            let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
             ui.label(
                 RichText::new(format!(
-                    "{} documentos · {} páginas · Orden: Más recientes",
-                    filtered.len(),
-                    pages
+                    "{} documentos · {} páginas · {}",
+                    documents.len(),
+                    pages,
+                    sort_label(view.sort)
                 ))
                 .size(11.5)
-                .color(Theme::TEXT_SECONDARY),
+                .color(Theme::text_secondary()),
             );
         });
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let list = view.mode == LibraryMode::List;
-            if ui
-                .selectable_label(list, RichText::new("Lista").size(12.0))
-                .clicked()
-            {
-                view.mode = LibraryMode::List;
-            }
-            if ui
-                .selectable_label(!list, RichText::new("Cuadrícula").size(12.0))
-                .clicked()
-            {
-                view.mode = LibraryMode::Grid;
-            }
-        });
-    });
-}
+        // El orden es una decisión del usuario, no un texto fijo.
+        ui.add_space(12.0);
+        egui::ComboBox::from_id_salt("library_sort")
+            .selected_text(RichText::new(sort_label(view.sort)).size(11.5))
+            .width(118.0)
+            .show_ui(ui, |ui| {
+                for sort in [
+                    SortKey::RecentActivity,
+                    SortKey::Title,
+                    SortKey::PageCount,
+                    SortKey::Size,
+                    SortKey::AddedAt,
+                ] {
+                    ui.selectable_value(&mut view.sort, sort, sort_label(sort));
+                }
+            })
+            .response
+            .on_hover_text("Orden de la lista");
 
-fn filter_documents<'a>(
-    documents: &'a [LibraryDocument],
-    view: &LibraryView,
-) -> Vec<&'a LibraryDocument> {
-    let query = view.search.trim().to_lowercase();
-    documents
-        .iter()
-        .filter(|doc| match view.filter {
-            LibraryFilter::All => true,
-            LibraryFilter::Recent => doc.last_opened_at.is_some(),
-            LibraryFilter::Favorites => doc.favorite,
-            LibraryFilter::Unread => doc.last_opened_at.is_none(),
-        })
-        .filter(|doc| {
-            if query.is_empty() {
-                return true;
-            }
-            doc.title.to_lowercase().contains(&query)
-                || doc
-                    .author
-                    .as_deref()
-                    .is_some_and(|author| author.to_lowercase().contains(&query))
-        })
-        .collect()
+        // Los selectores van junto al título, no pegados al borde derecho: en
+        // una ventana más ancha que la pantalla el borde queda fuera y el
+        // control desaparecía.
+        ui.add_space(16.0);
+        let list = view.mode == LibraryMode::List;
+        if ui
+            .selectable_label(list, RichText::new("Lista").size(12.0))
+            .clicked()
+        {
+            view.mode = LibraryMode::List;
+        }
+        if ui
+            .selectable_label(!list, RichText::new("Cuadrícula").size(12.0))
+            .clicked()
+        {
+            view.mode = LibraryMode::Grid;
+        }
+    });
 }
 
 fn render_grid(
     ui: &mut egui::Ui,
-    documents: &[&LibraryDocument],
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
     let available = ui.available_width();
@@ -408,12 +618,23 @@ fn render_grid(
                     ui.spacing_mut().item_spacing.x = GRID_GAP;
                     let start = row * columns;
                     let end = (start + columns).min(documents.len());
-                    for &doc in &documents[start..end] {
-                        let response =
-                            document_card(ui, doc, cell_width, cover_height, card_height);
-                        if response.clicked() {
-                            *action = Some(LibraryAction::Open(doc.id.clone()));
-                        }
+                    for doc in &documents[start..end] {
+                        let selected = view.selection.iter().any(|id| id == &doc.id);
+                        let response = document_card(
+                            ui,
+                            doc,
+                            cell_width,
+                            cover_height,
+                            card_height,
+                            selected,
+                            thumbnails.get(&doc.id).copied(),
+                        );
+                        // Un clic abre los detalles; doble clic abre el PDF,
+                        // como en el prototipo. Ctrl+clic suma a la selección.
+                        handle_document_response(&response, ui, view, doc, action);
+                        response.context_menu(|ui| {
+                            document_context_menu(ui, view, doc, action);
+                        });
                         response.on_hover_text(doc.path.as_str());
                     }
                 });
@@ -427,6 +648,8 @@ fn document_card(
     width: f32,
     cover_height: f32,
     height: f32,
+    selected: bool,
+    thumbnail: Option<egui::TextureId>,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let hovered = response.hovered();
@@ -437,29 +660,26 @@ fn document_card(
             rect.min + Vec2::new(CARD_PAD, CARD_PAD),
             Vec2::new(width - CARD_PAD * 2.0, cover_height),
         );
-        let tint = tint_for(&doc.id);
         {
             let painter = ui.painter();
-            let fill = if hovered {
-                Theme::BG_HOVER
+            let fill = if selected {
+                Theme::ACCENT_SUBTLE
+            } else if hovered {
+                Theme::bg_hover()
             } else {
-                Theme::BG_CARD
+                Theme::bg_card()
             };
             painter.rect_filled(rect, rounding, fill);
-            let stroke = if hovered {
-                Theme::BORDER_CARD
+            let stroke = if selected {
+                Theme::ACCENT
+            } else if hovered {
+                Theme::border_card()
             } else {
-                Theme::BORDER_SUBTLE
+                Theme::border_subtle()
             };
             painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, stroke));
 
-            painter.rect_filled(cover, Rounding::same(3.0), tint.paper);
-            painter.rect_filled(
-                Rect::from_min_size(cover.min, Vec2::new(7.0, cover_height)),
-                Rounding::ZERO,
-                tint.spine,
-            );
-            paint_cover_facsimile(painter, cover, tint.spine);
+            paint_cover_or_thumbnail(painter, cover, Rounding::same(3.0), &doc.id, 7.0, thumbnail);
         }
 
         let text_rect = Rect::from_min_max(
@@ -477,7 +697,7 @@ fn document_card(
                 RichText::new(&doc.title)
                     .size(12.5)
                     .strong()
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             )
             .truncate(),
         );
@@ -487,7 +707,7 @@ fn document_card(
             egui::Label::new(
                 RichText::new(format!("{author} · {} pág.", doc.page_count))
                     .size(10.5)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
             )
             .truncate(),
         );
@@ -503,7 +723,35 @@ fn document_card(
     response
 }
 
-fn paint_cover_facsimile(painter: &egui::Painter, cover: Rect, ink: Color32) {
+pub(crate) fn paint_cover_or_thumbnail(
+    painter: &egui::Painter,
+    cover: Rect,
+    rounding: Rounding,
+    doc_id: &str,
+    spine_width: f32,
+    thumbnail: Option<egui::TextureId>,
+) {
+    if let Some(tex_id) = thumbnail {
+        painter.image(
+            tex_id,
+            cover,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        painter.rect_stroke(cover, rounding, Stroke::new(1.0_f32, Theme::border_subtle()));
+    } else {
+        let tint = tint_for(doc_id);
+        painter.rect_filled(cover, rounding, tint.paper);
+        painter.rect_filled(
+            Rect::from_min_size(cover.min, Vec2::new(spine_width, cover.height())),
+            Rounding::ZERO,
+            tint.spine,
+        );
+        paint_cover_facsimile(painter, cover, tint.spine);
+    }
+}
+
+pub(crate) fn paint_cover_facsimile(painter: &egui::Painter, cover: Rect, ink: Color32) {
     let left = cover.left() + 20.0;
     let right = cover.right() - 16.0;
     let width = right - left;
@@ -552,24 +800,548 @@ fn paint_cover_facsimile(painter: &egui::Painter, cover: Rect, ink: Color32) {
 
 fn render_list(
     ui: &mut egui::Ui,
-    documents: &[&LibraryDocument],
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for &doc in documents {
-                let response = list_row(ui, doc);
-                if response.clicked() {
-                    *action = Some(LibraryAction::Open(doc.id.clone()));
-                }
+            for doc in documents {
+                let selected = view.selection.iter().any(|id| id == &doc.id);
+                let response = list_row(ui, doc, selected, thumbnails.get(&doc.id).copied());
+                handle_document_response(&response, ui, view, doc, action);
+                response.context_menu(|ui| {
+                    document_context_menu(ui, view, doc, action);
+                });
                 response.on_hover_text(doc.path.as_str());
                 ui.add_space(6.0);
             }
         });
 }
 
-fn list_row(ui: &mut egui::Ui, doc: &LibraryDocument) -> egui::Response {
+/// Panel de detalles del documento seleccionado (368 px, a la derecha).
+///
+/// Muestra lo que ya está en el catálogo y las acciones básicas. Copiar la ruta
+/// lo hace la propia vista; abrir y cambiar el favorito se delegan al anfitrión.
+fn render_details(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    available_tags: &[(String, usize)],
+    action: &mut Option<LibraryAction>,
+) {
+    // Un documento puede desaparecer de la lista por un filtro o por la
+    // reconciliación: los identificadores que ya no se ven se descartan.
+    view.selection
+        .retain(|id| documents.iter().any(|doc| &doc.id == id));
+    if view.selection.is_empty() {
+        return;
+    }
+    if view.selection.len() > 1 {
+        render_bulk_details(ctx, view, documents, action);
+        return;
+    }
+    let selected_id = view.selection[0].clone();
+    let Some(selected) = documents.iter().find(|doc| doc.id == selected_id) else {
+        return;
+    };
+
+    let mut close = false;
+    egui::SidePanel::right("library_details")
+        .resizable(false)
+        .exact_width(DETAILS_WIDTH)
+        .frame(
+            egui::Frame::none()
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("DETALLES")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new("Cerrar").size(10.5)).frame(false))
+                        .on_hover_text("Cerrar los detalles")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+
+            // La ventana puede ser baja: el contenido se desplaza.
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(12.0);
+                    let cover_width = 132.0_f32;
+                    let (cover, _) = ui.allocate_exact_size(
+                        Vec2::new(cover_width, cover_width * COVER_RATIO),
+                        egui::Sense::hover(),
+                    );
+                    let tint = tint_for(&selected.id);
+                    {
+                        let painter = ui.painter();
+                        painter.rect_filled(cover, Rounding::same(3.0), tint.paper);
+                        painter.rect_filled(
+                            Rect::from_min_size(cover.min, Vec2::new(7.0, cover.height())),
+                            Rounding::ZERO,
+                            tint.spine,
+                        );
+                        paint_cover_facsimile(painter, cover, tint.spine);
+                    }
+
+                    ui.add_space(12.0);
+                    ui.add(
+                        egui::Label::new(
+                            Theme::display(&selected.title, 17.0)
+                                .strong()
+                                .color(Theme::text_primary()),
+                        )
+                        .wrap(),
+                    );
+                    ui.label(
+                        RichText::new(selected.author.as_deref().unwrap_or("Sin autor"))
+                            .size(11.5)
+                            .color(Theme::text_secondary()),
+                    );
+
+                    ui.add_space(8.0);
+                    let (status_color, status_text) = status_style(selected.status);
+                    ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.0, status_color);
+                        ui.label(RichText::new(status_text).size(11.0).color(status_color));
+                    });
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    detail_field(ui, "RUTA", &selected.path);
+                    detail_field(ui, "PÁGINAS", &selected.page_count.to_string());
+                    detail_field(ui, "TAMAÑO", &format_bytes(selected.size_bytes));
+                    detail_field(ui, "AÑADIDO", &date_only(&selected.added_at));
+                    detail_field(ui, "ÚLTIMO ACCESO", &opened_on(selected));
+
+                    ui.add_space(8.0);
+                    let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
+                    let open = egui::Button::new(
+                        RichText::new("Abrir documento")
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Theme::ACCENT_FILL)
+                    .rounding(Rounding::same(6.0));
+                    if ui.add_sized([width, 30.0], open).clicked() {
+                        *action = Some(LibraryAction::Open(selected.id.clone()));
+                    }
+                    ui.add_space(6.0);
+
+                    let secondary = egui::Button::new(
+                        RichText::new("Copiar ruta")
+                            .size(12.0)
+                            .color(Theme::text_primary()),
+                    )
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(6.0));
+                    if ui.add_sized([width, 28.0], secondary).clicked() {
+                        ui.ctx().copy_text(selected.path.clone());
+                    }
+                    ui.add_space(6.0);
+
+                    let reveal = egui::Button::new(
+                        RichText::new("Mostrar en el Explorador")
+                            .size(12.0)
+                            .color(Theme::text_primary()),
+                    )
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(6.0));
+                    if ui.add_sized([width, 28.0], reveal).clicked() {
+                        *action = Some(LibraryAction::Reveal(selected.id.clone()));
+                    }
+                    ui.add_space(6.0);
+
+                    let favorite_label = if selected.favorite {
+                        "Quitar de favoritos"
+                    } else {
+                        "Añadir a favoritos"
+                    };
+                    let favorite = egui::Button::new(
+                        RichText::new(favorite_label)
+                            .size(12.0)
+                            .color(Theme::text_primary()),
+                    )
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(6.0));
+                    if ui.add_sized([width, 28.0], favorite).clicked() {
+                        *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
+                    }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    // Las etiquetas van después de las acciones: así el botón
+                    // «Abrir documento» no queda bajo el pliegue en ventanas
+                    // bajas (ver nota en `04-ui-ux.md`).
+                    tags_field(ui, selected, view, available_tags, action);
+                });
+        });
+
+    if close {
+        view.selection.clear();
+    }
+}
+
+/// Resumen cuando hay más de un documento seleccionado.
+///
+/// Reutiliza el mismo ancho que los detalles para que la retícula no salte al
+/// pasar de una selección a otra. La acción principal abre el primero, que es
+/// el que el usuario seleccionó antes.
+fn render_bulk_details(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    action: &mut Option<LibraryAction>,
+) {
+    let selected: Vec<&LibraryDocument> = documents
+        .iter()
+        .filter(|doc| view.selection.iter().any(|id| id == &doc.id))
+        .collect();
+    let Some(first) = selected.first() else {
+        return;
+    };
+    let pages: u64 = selected.iter().map(|doc| u64::from(doc.page_count)).sum();
+    let size: u64 = selected.iter().map(|doc| doc.size_bytes).sum();
+    let mut close = false;
+
+    egui::SidePanel::right("library_details")
+        .resizable(false)
+        .exact_width(DETAILS_WIDTH)
+        .frame(
+            egui::Frame::none()
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} DOCUMENTOS", selected.len()))
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new("Cerrar").size(10.5)).frame(false))
+                        .on_hover_text("Quitar la selección")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.label(
+                Theme::display(format!("{} documentos seleccionados", selected.len()), 17.0)
+                    .strong()
+                    .color(Theme::text_primary()),
+            );
+            ui.label(
+                RichText::new(format!("{pages} páginas · {}", format_bytes(size)))
+                    .size(11.5)
+                    .color(Theme::text_secondary()),
+            );
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for doc in &selected {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&doc.title)
+                                    .size(11.5)
+                                    .color(Theme::text_primary()),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+
+            ui.add_space(12.0);
+            let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
+            let open = egui::Button::new(
+                RichText::new("Abrir el primero")
+                    .size(12.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Theme::ACCENT_FILL)
+            .rounding(Rounding::same(6.0));
+            if ui.add_sized([width, 30.0], open).clicked() {
+                *action = Some(LibraryAction::Open(first.id.clone()));
+                close = true;
+            }
+
+            ui.add_space(6.0);
+            let clear = egui::Button::new(
+                RichText::new("Quitar selección")
+                    .size(12.0)
+                    .color(Theme::text_primary()),
+            )
+            .fill(Theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(6.0));
+            if ui.add_sized([width, 28.0], clear).clicked() {
+                close = true;
+            }
+        });
+
+    if close {
+        view.selection.clear();
+    }
+}
+
+/// Qué hacer con el clic sobre una tarjeta o fila.
+fn handle_document_response(
+    response: &egui::Response,
+    ui: &egui::Ui,
+    view: &mut LibraryView,
+    doc: &LibraryDocument,
+    action: &mut Option<LibraryAction>,
+) {
+    if response.hovered() {
+        view.hovered = Some(doc.id.clone());
+    }
+
+    let additive = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+    if response.clicked() {
+        if additive {
+            if let Some(index) = view.selection.iter().position(|id| id == &doc.id) {
+                view.selection.remove(index);
+            } else {
+                view.selection.push(doc.id.clone());
+            }
+        } else {
+            view.selection = vec![doc.id.clone()];
+        }
+    }
+    if response.secondary_clicked() && !view.selection.iter().any(|id| id == &doc.id) {
+        view.selection = vec![doc.id.clone()];
+    }
+    if response.double_clicked() {
+        *action = Some(LibraryAction::Open(doc.id.clone()));
+    }
+}
+
+/// Menú contextual de una tarjeta o fila.
+fn document_context_menu(
+    ui: &mut egui::Ui,
+    view: &mut LibraryView,
+    doc: &LibraryDocument,
+    action: &mut Option<LibraryAction>,
+) {
+    ui.set_min_width(212.0);
+    ui.label(
+        RichText::new(&doc.title)
+            .size(10.5)
+            .strong()
+            .color(Theme::TEXT_MUTED),
+    );
+    ui.separator();
+
+    let mut close = false;
+    if ui.button("Abrir").clicked() {
+        *action = Some(LibraryAction::Open(doc.id.clone()));
+        close = true;
+    }
+    if ui.button("Ver detalles").clicked() {
+        view.selection = vec![doc.id.clone()];
+        close = true;
+    }
+    ui.separator();
+    if ui
+        .button(if doc.favorite {
+            "Quitar de favoritos"
+        } else {
+            "Añadir a favoritos"
+        })
+        .clicked()
+    {
+        *action = Some(LibraryAction::ToggleFavorite(doc.id.clone()));
+        close = true;
+    }
+    if ui.button("Copiar ruta").clicked() {
+        ui.ctx().copy_text(doc.path.clone());
+        close = true;
+    }
+    if ui.button("Mostrar en el Explorador").clicked() {
+        *action = Some(LibraryAction::Reveal(doc.id.clone()));
+        close = true;
+    }
+    if close {
+        ui.close_menu();
+    }
+}
+
+/// Una pareja etiqueta/valor del panel de detalles.
+fn detail_field(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(
+        RichText::new(label)
+            .size(9.0)
+            .strong()
+            .color(Theme::TEXT_MUTED),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(value)
+                .size(10.5)
+                .monospace()
+                .color(Theme::text_secondary()),
+        )
+        .wrap(),
+    );
+    ui.add_space(8.0);
+}
+
+/// Etiquetas del documento: una ficha por etiqueta y campo para añadir.
+fn tags_field(
+    ui: &mut egui::Ui,
+    document: &LibraryDocument,
+    view: &mut LibraryView,
+    available_tags: &[(String, usize)],
+    action: &mut Option<LibraryAction>,
+) {
+    ui.label(
+        RichText::new("ETIQUETAS")
+            .size(9.0)
+            .strong()
+            .color(Theme::TEXT_MUTED),
+    );
+    ui.add_space(3.0);
+
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        if document.tags.is_empty() {
+            ui.label(
+                RichText::new("Sin etiquetas")
+                    .size(10.5)
+                    .color(Theme::TEXT_MUTED),
+            );
+        }
+        for tag in &document.tags {
+            let chip = egui::Button::new(
+                RichText::new(format!("{tag}  ×"))
+                    .size(10.5)
+                    .color(Theme::text_secondary()),
+            )
+            .fill(Theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(10.0));
+            if ui.add(chip).on_hover_text("Quitar la etiqueta").clicked() {
+                remove = Some(tag.clone());
+            }
+        }
+    });
+    if let Some(tag) = remove {
+        let tags: Vec<String> = document
+            .tags
+            .iter()
+            .filter(|candidate| **candidate != tag)
+            .cloned()
+            .collect();
+        *action = Some(LibraryAction::SetTags(document.id.clone(), tags));
+        return;
+    }
+
+    ui.add_space(4.0);
+    let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut view.tag_input)
+            .id(egui::Id::new(TAG_INPUT_ID))
+            .hint_text("Añadir etiqueta…")
+            .desired_width(width),
+    );
+    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        let candidate = view.tag_input.trim().to_owned();
+        if !candidate.is_empty()
+            && !document
+                .tags
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(&candidate))
+        {
+            let mut tags = document.tags.clone();
+            tags.push(candidate);
+            *action = Some(LibraryAction::SetTags(document.id.clone(), tags));
+        }
+        view.tag_input.clear();
+    }
+
+    let suggestions: Vec<&str> = available_tags
+        .iter()
+        .map(|(tag, _)| tag.as_str())
+        .filter(|tag| !document.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+        .collect();
+    if !suggestions.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for tag in suggestions {
+                if ui.small_button(format!("+ {tag}")).clicked() {
+                    let mut tags = document.tags.clone();
+                    tags.push(tag.to_owned());
+                    *action = Some(LibraryAction::SetTags(document.id.clone(), tags));
+                }
+            }
+        });
+    }
+    ui.add_space(8.0);
+}
+
+/// Fecha del último acceso (`AAAA-MM-DD`) o un guion.
+fn opened_on(document: &LibraryDocument) -> String {
+    document
+        .last_opened_at
+        .as_deref()
+        .map(date_only)
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+/// Parte de fecha (`AAAA-MM-DD`) de un sello RFC 3339; un guion si está vacío.
+fn date_only(stamp: &str) -> String {
+    let date: String = stamp.chars().take(10).collect();
+    if date.is_empty() {
+        "—".to_owned()
+    } else {
+        date
+    }
+}
+
+fn list_row(
+    ui: &mut egui::Ui,
+    doc: &LibraryDocument,
+    selected: bool,
+    thumbnail: Option<egui::TextureId>,
+) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 67.0), egui::Sense::click());
     let hovered = response.hovered();
@@ -582,26 +1354,23 @@ fn list_row(ui: &mut egui::Ui, doc: &LibraryDocument) -> egui::Response {
         egui::pos2(rect.left() + 10.0, rect.top() + 8.0),
         Vec2::new(40.0, 52.0),
     );
-    let tint = tint_for(&doc.id);
     {
         let painter = ui.painter();
-        let fill = if hovered {
-            Theme::BG_HOVER
+        let fill = if selected {
+            Theme::ACCENT_SUBTLE
+        } else if hovered {
+            Theme::bg_hover()
         } else {
-            Theme::BG_CARD
+            Theme::bg_card()
         };
         painter.rect_filled(rect, Rounding::same(7.0), fill);
-        painter.rect_stroke(
-            rect,
-            Rounding::same(7.0),
-            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
-        );
-        painter.rect_filled(thumb, Rounding::same(2.0), tint.paper);
-        painter.rect_filled(
-            Rect::from_min_size(thumb.min, Vec2::new(4.0, 52.0)),
-            Rounding::ZERO,
-            tint.spine,
-        );
+        let stroke = if selected {
+            Theme::ACCENT
+        } else {
+            Theme::border_subtle()
+        };
+        painter.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, stroke));
+        paint_cover_or_thumbnail(painter, thumb, Rounding::same(2.0), &doc.id, 4.0, thumbnail);
     }
 
     let text_left = thumb.right() + 14.0;
@@ -619,7 +1388,7 @@ fn list_row(ui: &mut egui::Ui, doc: &LibraryDocument) -> egui::Response {
             RichText::new(&doc.title)
                 .size(12.5)
                 .strong()
-                .color(Theme::TEXT_PRIMARY),
+                .color(Theme::text_primary()),
         )
         .truncate(),
     );
@@ -638,7 +1407,7 @@ fn list_row(ui: &mut egui::Ui, doc: &LibraryDocument) -> egui::Response {
                 format_bytes(doc.size_bytes)
             ))
             .size(10.5)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         );
     });
 
@@ -661,7 +1430,7 @@ fn render_empty_library(
             })
             .size(19.0)
             .strong()
-            .color(Theme::TEXT_PRIMARY),
+            .color(Theme::text_primary()),
         );
         ui.add_space(6.0);
         ui.label(
@@ -671,7 +1440,7 @@ fn render_empty_library(
                 "Prueba con otro filtro o limpia la búsqueda."
             })
             .size(12.0)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         );
         ui.add_space(18.0);
         let label = if importing {
@@ -693,52 +1462,88 @@ fn render_empty_library(
     });
 }
 
-fn status_style(status: DocumentStatus) -> (Color32, &'static str) {
-    match status {
-        DocumentStatus::Pending => (Theme::TEXT_MUTED, "Pendiente"),
-        DocumentStatus::Extracting => (Theme::WARNING, "Indexando"),
-        DocumentStatus::Ready => (Theme::SUCCESS, "Listo"),
-        DocumentStatus::Failed => (Theme::DANGER, "No se pudo leer"),
-        DocumentStatus::Missing => (Theme::DANGER, "Archivo faltante"),
-        DocumentStatus::Stale => (Theme::WARNING, "Desactualizado"),
+/// Etiqueta visible del criterio de orden.
+///
+/// Vive en la UI, igual que [`status_label`], porque es texto de interfaz.
+#[must_use]
+pub const fn sort_label(sort: SortKey) -> &'static str {
+    match sort {
+        SortKey::RecentActivity => "Más recientes",
+        SortKey::Title => "Título (A-Z)",
+        SortKey::PageCount => "Más páginas",
+        SortKey::Size => "Tamaño",
+        SortKey::AddedAt => "Fecha de alta",
     }
 }
 
+/// Etiqueta visible del estado de un documento.
+///
+/// La comparten la biblioteca y la CLI: un mismo estado no debe llamarse de dos
+/// formas según por dónde se mire.
+#[must_use]
+pub const fn status_label(status: DocumentStatus) -> &'static str {
+    match status {
+        DocumentStatus::Pending => "Pendiente",
+        DocumentStatus::Extracting => "Indexando",
+        DocumentStatus::Ready => "Listo",
+        DocumentStatus::Failed => "No se pudo leer",
+        DocumentStatus::Missing => "Archivo faltante",
+        DocumentStatus::Stale => "Desactualizado",
+    }
+}
+
+pub(crate) fn status_style(status: DocumentStatus) -> (Color32, &'static str) {
+    let color = match status {
+        DocumentStatus::Pending => Theme::TEXT_MUTED,
+        DocumentStatus::Extracting => Theme::WARNING,
+        DocumentStatus::Ready => Theme::SUCCESS,
+        DocumentStatus::Failed => Theme::DANGER,
+        DocumentStatus::Missing => Theme::DANGER,
+        DocumentStatus::Stale => Theme::WARNING,
+    };
+    (color, status_label(status))
+}
+
 #[derive(Clone, Copy)]
-struct Tint {
-    spine: Color32,
-    paper: Color32,
+pub(crate) struct Tint {
+    pub(crate) spine: Color32,
+    pub(crate) paper: Color32,
 }
 
 /// Seis tintes de portada del estudio, asignados de forma estable por id.
+///
+/// `spine` se pinta como tinta sobre `paper` (el lomo y las líneas del
+/// facsímil), así que cada par tiene que cumplir AA (≥ 4,5:1). Se conserva el
+/// matiz y la saturación del estudio; solo se bajó la luminosidad del lomo
+/// hasta que la tinta resultó legible sobre su papel.
 const TINTS: [Tint; 6] = [
     Tint {
-        spine: Color32::from_rgb(0xa9, 0x7b, 0x3f),
+        spine: Color32::from_rgb(0x86, 0x61, 0x32),
         paper: Color32::from_rgb(0xf4, 0xec, 0xd9),
     },
     Tint {
-        spine: Color32::from_rgb(0x6f, 0x85, 0x61),
+        spine: Color32::from_rgb(0x5d, 0x70, 0x52),
         paper: Color32::from_rgb(0xee, 0xf1, 0xe6),
     },
     Tint {
-        spine: Color32::from_rgb(0x5a, 0x78, 0x92),
+        spine: Color32::from_rgb(0x51, 0x6c, 0x84),
         paper: Color32::from_rgb(0xea, 0xef, 0xf3),
     },
     Tint {
-        spine: Color32::from_rgb(0xb0, 0x6f, 0x57),
+        spine: Color32::from_rgb(0x8f, 0x5a, 0x47),
         paper: Color32::from_rgb(0xf5, 0xe9, 0xe2),
     },
     Tint {
-        spine: Color32::from_rgb(0x8a, 0x61, 0x78),
+        spine: Color32::from_rgb(0x84, 0x5c, 0x72),
         paper: Color32::from_rgb(0xf2, 0xea, 0xf0),
     },
     Tint {
-        spine: Color32::from_rgb(0xa3, 0x91, 0x5f),
+        spine: Color32::from_rgb(0x75, 0x68, 0x44),
         paper: Color32::from_rgb(0xf3, 0xed, 0xdf),
     },
 ];
 
-fn tint_for(id: &str) -> Tint {
+pub(crate) fn tint_for(id: &str) -> Tint {
     // FNV-1a de 64 bits: estable entre ejecuciones y sin dependencias.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in id.as_bytes() {
@@ -748,7 +1553,7 @@ fn tint_for(id: &str) -> Tint {
     TINTS[(hash % TINTS.len() as u64) as usize]
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
@@ -769,6 +1574,176 @@ fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    /// Documento de prueba con una ruta de Windows.
+    fn sample_document() -> LibraryDocument {
+        LibraryDocument {
+            id: "doc-1".to_owned(),
+            title: "Presupuesto".to_owned(),
+            author: None,
+            path: r"C:\docs\presupuesto.pdf".to_owned(),
+            page_count: 3,
+            size_bytes: 1024,
+            status: DocumentStatus::Ready,
+            favorite: false,
+            last_opened_at: None,
+            added_at: "2026-12-01T10:00:00Z".to_owned(),
+            tags: vec!["Impuestos".to_owned()],
+        }
+    }
+
+    #[test]
+    fn every_sort_order_has_a_label() {
+        for sort in [
+            SortKey::RecentActivity,
+            SortKey::Title,
+            SortKey::PageCount,
+            SortKey::Size,
+            SortKey::AddedAt,
+        ] {
+            assert!(!sort_label(sort).is_empty());
+        }
+    }
+
+    /// Dibuja sin ventana y devuelve los textos que quedan dentro del recorte.
+    fn drawn_texts(draw: impl FnMut(&egui::Context)) -> Vec<String> {
+        drawn_texts_sized(Vec2::new(1200.0, 800.0), draw)
+    }
+
+    /// Igual que [`drawn_texts`], con un tamaño de ventana concreto.
+    fn drawn_texts_sized(size: Vec2, mut draw: impl FnMut(&egui::Context)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run(input, &mut draw);
+
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text)
+                    if clipped.clip_rect.intersects(text.visual_bounding_rect()) =>
+                {
+                    Some(text.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_header_offers_both_view_modes() {
+        let mut view = LibraryView::default();
+        let documents = [sample_document()];
+        let texts = drawn_texts(|ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
+                .show(ctx, |ui| render_header(ui, &mut view, &documents));
+        });
+
+        assert!(
+            texts.iter().any(|text| text == "Lista"),
+            "faltó «Lista»: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Cuadrícula"),
+            "faltó «Cuadrícula»: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_list_view_shows_the_document_path() {
+        let mut view = LibraryView {
+            mode: LibraryMode::List,
+            ..LibraryView::default()
+        };
+        let documents = [sample_document()];
+        let counts = LibraryCounts {
+            all: 1,
+            unread: 1,
+            ..LibraryCounts::default()
+        };
+        let texts = drawn_texts(|ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+            );
+        });
+
+        assert!(
+            texts.iter().any(|text| text == r"C:\docs\presupuesto.pdf"),
+            "la fila no muestra la ruta: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_details_panel_shows_the_selected_document() {
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        let documents = [sample_document()];
+        let counts = LibraryCounts {
+            all: 1,
+            unread: 1,
+            ..LibraryCounts::default()
+        };
+        // Ventana alta: las etiquetas van tras las acciones y en una ventana
+        // baja se alcanzan con el scroll.
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 1000.0), |ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+            );
+        });
+
+        for expected in [
+            "DETALLES",
+            "Presupuesto",
+            "Sin autor",
+            r"C:\docs\presupuesto.pdf",
+            "PÁGINAS",
+            "TAMAÑO",
+            "Abrir documento",
+            "Copiar ruta",
+            "Mostrar en el Explorador",
+            "Añadir a favoritos",
+            "ETIQUETAS",
+            "Impuestos  ×",
+            "Añadir etiqueta…",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "faltó «{expected}»: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_the_details_panel_clears_the_selection() {
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        // Sin el documento en la lista, el panel se cierra solo.
+        let mut action = None;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            render_details(ctx, &mut view, &[], &[], &mut action);
+        });
+        assert!(view.selection.is_empty());
+    }
+
     #[test]
     fn tint_is_stable_and_within_palette() {
         let a = tint_for("doc-abc");
@@ -782,5 +1757,13 @@ mod tests {
     fn formats_bytes_with_spanish_decimal() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1024 * 1024), "1,0 MB");
+    }
+
+    #[test]
+    fn cover_tints_keep_readable_ink_contrast() {
+        for tint in TINTS {
+            let ratio = crate::theme::contrast_ratio(tint.spine, tint.paper);
+            assert!(ratio >= 4.5, "tinte con contraste {ratio:.2}:1");
+        }
     }
 }

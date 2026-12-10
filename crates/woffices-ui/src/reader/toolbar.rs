@@ -6,6 +6,8 @@ use crate::theme::Theme;
 pub const PAGE_INPUT_ID: &str = "page_jump_input";
 
 pub enum ToolbarAction {
+    /// Vuelve a la biblioteca sin cerrar el documento.
+    Back,
     OpenFile,
     ToggleSidebar,
     PrevPage,
@@ -37,6 +39,24 @@ pub fn render_toolbar(
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
 
+        // La vuelta a la biblioteca va siempre visible, también sin documento.
+        // Se usa «‹» porque la flecha «←» no está en la fuente del tema.
+        let back_btn = egui::Button::new(
+            egui::RichText::new("‹ Biblioteca")
+                .size(12.0)
+                .color(Theme::text_primary()),
+        )
+        .fill(Theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+        .rounding(Rounding::same(6.0));
+        if ui
+            .add(back_btn)
+            .on_hover_text("Volver a la biblioteca (Esc)")
+            .clicked()
+        {
+            triggered_action = Some(ToolbarAction::Back);
+        }
+
         let open_btn = egui::Button::new(
             egui::RichText::new("Abrir PDF")
                 .size(13.0)
@@ -58,12 +78,12 @@ pub fn render_toolbar(
             let sidebar_fill = if sidebar_open {
                 Theme::ACCENT_SUBTLE
             } else {
-                Theme::BG_CARD
+                Theme::bg_card()
             };
             let sidebar_stroke = if sidebar_open {
                 Stroke::new(1.0_f32, Theme::ACCENT)
             } else {
-                Stroke::new(1.0_f32, Theme::BORDER_SUBTLE)
+                Stroke::new(1.0_f32, Theme::border_subtle())
             };
 
             let sidebar_btn = egui::Button::new(
@@ -76,7 +96,7 @@ pub fn render_toolbar(
                 .color(if sidebar_open {
                     Theme::ACCENT_TEXT
                 } else {
-                    Theme::TEXT_PRIMARY
+                    Theme::text_primary()
                 }),
             )
             .fill(sidebar_fill)
@@ -94,7 +114,7 @@ pub fn render_toolbar(
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
                 let first_btn = egui::Button::new("«")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add_enabled(current_page > 0, first_btn)
@@ -105,7 +125,7 @@ pub fn render_toolbar(
                 }
 
                 let prev_btn = egui::Button::new("‹")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add_enabled(current_page > 0, prev_btn)
@@ -116,8 +136,8 @@ pub fn render_toolbar(
                 }
 
                 let page_badge = egui::Frame::none()
-                    .fill(Theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                     .rounding(Rounding::same(5.0))
                     .inner_margin(Margin::symmetric(8.0, 3.0));
 
@@ -153,7 +173,7 @@ pub fn render_toolbar(
                 });
 
                 let next_btn = egui::Button::new("›")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add_enabled(current_page + 1 < total_pages, next_btn)
@@ -164,7 +184,7 @@ pub fn render_toolbar(
                 }
 
                 let last_btn = egui::Button::new("»")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add_enabled(current_page + 1 < total_pages, last_btn)
@@ -181,7 +201,7 @@ pub fn render_toolbar(
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
                 let zoom_out = egui::Button::new("−")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add(zoom_out)
@@ -196,9 +216,9 @@ pub fn render_toolbar(
                     egui::RichText::new(format!("{zoom_percent} %"))
                         .size(12.0)
                         .monospace()
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_CARD)
+                .fill(Theme::bg_card())
                 .rounding(Rounding::same(4.0));
                 if ui
                     .add(reset_btn)
@@ -209,7 +229,7 @@ pub fn render_toolbar(
                 }
 
                 let zoom_in = egui::Button::new("+")
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add(zoom_in)
@@ -220,7 +240,7 @@ pub fn render_toolbar(
                 }
 
                 let fit_btn = egui::Button::new(egui::RichText::new("Ajustar").size(12.0))
-                    .fill(Theme::BG_CARD)
+                    .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
                     .add(fit_btn)
@@ -253,9 +273,9 @@ pub fn render_toolbar(
                         )
                     } else {
                         (
-                            Theme::BG_CARD,
-                            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
-                            Theme::TEXT_SECONDARY,
+                            Theme::bg_card(),
+                            Stroke::new(1.0_f32, Theme::border_subtle()),
+                            Theme::text_secondary(),
                         )
                     };
 
@@ -278,8 +298,8 @@ pub fn render_toolbar(
             if let Some(name) = doc_name {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let doc_frame = egui::Frame::none()
-                        .fill(Theme::BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                        .fill(Theme::bg_card())
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                         .rounding(Rounding::same(6.0))
                         .inner_margin(Margin::symmetric(10.0, 4.0));
 

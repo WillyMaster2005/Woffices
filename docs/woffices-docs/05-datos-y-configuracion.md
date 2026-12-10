@@ -142,6 +142,12 @@ INSERT INTO app_meta(key, value) VALUES ('created_by', 'woffices');
 
 `display_path` conserva la ruta tal como la escribió el usuario (por ejemplo, con una unidad mapeada) para mostrarla; `path` canónica es la identidad operativa.
 
+La ruta canónica se guarda sin el prefijo verbatim de Windows (`\\?\`):
+`std::fs::canonicalize` lo añade, pero no aporta nada al usuario y rompe la
+comparación con una ruta escrita a mano. Quitarlo no pierde la
+canonicalización, que ya resolvió enlaces y `..` antes de guardar
+(`woffices_core::strip_verbatim_prefix`, ADR-0012 punto 8).
+
 ### 2.3 Consultas principales
 
 | Operación | Consulta | Índice |

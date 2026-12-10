@@ -24,8 +24,19 @@ pub enum StoreError {
     #[error("no se pudo leer el registro: {0}")]
     Decode(String),
 
+    #[error("no se pudo migrar el catálogo a la versión {version}: {detail}")]
+    Migration { version: u32, detail: String },
+
     #[error(
         "la base de datos fue creada por una versión más reciente (encontrada {found}, soportada {supported})"
     )]
     NewerSchema { found: u32, supported: u32 },
+}
+
+/// Envuelve un fallo de redb indicando la tabla afectada.
+pub(crate) fn table_error(table: &'static str, error: impl std::fmt::Display) -> StoreError {
+    StoreError::Table {
+        table,
+        detail: error.to_string(),
+    }
 }

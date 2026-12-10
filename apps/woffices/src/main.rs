@@ -2,34 +2,90 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 mod app;
+mod cli;
 mod clock;
+mod config;
+mod fonts;
+mod paths;
+mod platform;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use app::WofficesApp;
+use cli::Command;
 use eframe::egui;
+use paths::Paths;
 use woffices_ui::Theme;
 
-fn main() -> Result<(), eframe::Error> {
+/// Código de salida cuando la línea de comandos no se entiende.
+const USAGE_EXIT: u8 = 2;
+
+fn main() -> ExitCode {
+    let command = match cli::parse(std::env::args().skip(1)) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!();
+            eprintln!("{}", cli::USAGE);
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+
+    let outcome = match command {
+        Command::Help => cli::print_usage(),
+        Command::OpenGui { path } => run_gui(path),
+        Command::Import(folder) => cli::run_import(&folder),
+        Command::Search(query) => cli::run_search(&query),
+        Command::Diagnose => cli::run_diagnose(),
+    };
+
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Abre la interfaz con la configuración y las rutas del perfil.
+fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
+    let paths = Paths::resolve()?;
+    let loaded = config::load(&paths.config_file);
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Woffices Docs")
+        .with_inner_size([1100.0, 850.0])
+        .with_min_inner_size([640.0, 480.0])
+        .with_active(true);
+    // El logotipo también es el icono de la ventana y de la barra de tareas.
+    if let Some(icon) = woffices_ui::logo::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Woffices Docs")
-            .with_inner_size([1100.0, 850.0])
-            .with_min_inner_size([640.0, 480.0])
-            .with_active(true),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
         "Woffices Docs",
         options,
-        Box::new(|creation_context| {
+        Box::new(move |creation_context| {
             // El tema se instala una sola vez; no se reasigna en cada frame.
             Theme::apply(&creation_context.egui_ctx);
+            // Georgia, Segoe UI y Consolas del sistema, si están.
+            if let Some(fonts) = fonts::load() {
+                Theme::install_fonts(&creation_context.egui_ctx, fonts);
+            }
 
-            let mut app = WofficesApp::default();
-            if let Some(path) = std::env::args().nth(1) {
+            let mut app = WofficesApp::new(&paths, loaded);
+            if let Some(path) = open {
                 app.open_file(path);
             }
             Ok(Box::new(app))
         }),
     )
+    .map_err(|error| cli::CliError::Gui(format!("no se pudo abrir la interfaz: {error}")))
 }
