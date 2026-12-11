@@ -86,76 +86,130 @@ impl Theme {
         LIGHT_MODE.load(Ordering::Relaxed)
     }
 
+    /// Paleta activa. Todas las vistas leen sus colores de aquí; nunca de las
+    /// constantes oscuras, para que el tema claro funcione de verdad.
+    #[must_use]
+    pub fn tokens() -> &'static Tokens {
+        if Self::is_light_mode() {
+            &LIGHT_TOKENS
+        } else {
+            &DARK_TOKENS
+        }
+    }
+
     #[must_use]
     pub fn bg_canvas() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(236, 238, 242)
-        } else {
-            Self::BG_CANVAS
-        }
+        Self::tokens().bg_canvas
     }
 
     #[must_use]
     pub fn bg_surface() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(245, 246, 248)
-        } else {
-            Self::BG_SURFACE
-        }
+        Self::tokens().bg_surface
     }
 
     #[must_use]
     pub fn bg_card() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::WHITE
-        } else {
-            Self::BG_CARD
-        }
+        Self::tokens().bg_card
+    }
+
+    #[must_use]
+    pub fn bg_subtle() -> Color32 {
+        Self::tokens().bg_subtle
     }
 
     #[must_use]
     pub fn bg_hover() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(232, 235, 240)
-        } else {
-            Self::BG_HOVER
-        }
+        Self::tokens().bg_hover
+    }
+
+    #[must_use]
+    pub fn bg_active() -> Color32 {
+        Self::tokens().bg_active
     }
 
     #[must_use]
     pub fn border_card() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(196, 202, 214)
-        } else {
-            Self::BORDER_CARD
-        }
+        Self::tokens().border_card
     }
 
     #[must_use]
     pub fn border_subtle() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(220, 224, 232)
-        } else {
-            Self::BORDER_SUBTLE
-        }
+        Self::tokens().border_subtle
+    }
+
+    #[must_use]
+    pub fn border_strong() -> Color32 {
+        Self::tokens().border_strong
     }
 
     #[must_use]
     pub fn text_primary() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(24, 26, 31)
-        } else {
-            Self::TEXT_PRIMARY
-        }
+        Self::tokens().text_primary
     }
 
     #[must_use]
     pub fn text_secondary() -> Color32 {
-        if Self::is_light_mode() {
-            Color32::from_rgb(75, 85, 99)
-        } else {
-            Self::TEXT_SECONDARY
-        }
+        Self::tokens().text_secondary
+    }
+
+    #[must_use]
+    pub fn text_muted() -> Color32 {
+        Self::tokens().text_muted
+    }
+
+    #[must_use]
+    pub fn accent() -> Color32 {
+        Self::tokens().accent
+    }
+
+    #[must_use]
+    pub fn accent_fill() -> Color32 {
+        Self::tokens().accent_fill
+    }
+
+    #[must_use]
+    pub fn accent_fill_hover() -> Color32 {
+        Self::tokens().accent_fill_hover
+    }
+
+    #[must_use]
+    pub fn accent_text() -> Color32 {
+        Self::tokens().accent_text
+    }
+
+    #[must_use]
+    pub fn accent_subtle() -> Color32 {
+        Self::tokens().accent_subtle
+    }
+
+    #[must_use]
+    pub fn focus() -> Color32 {
+        Self::tokens().focus
+    }
+
+    #[must_use]
+    pub fn badge_bg() -> Color32 {
+        Self::tokens().badge_bg
+    }
+
+    #[must_use]
+    pub fn success() -> Color32 {
+        Self::tokens().success
+    }
+
+    #[must_use]
+    pub fn warning() -> Color32 {
+        Self::tokens().warning
+    }
+
+    #[must_use]
+    pub fn danger() -> Color32 {
+        Self::tokens().danger
+    }
+
+    #[must_use]
+    pub fn danger_fill() -> Color32 {
+        Self::tokens().danger_fill
     }
 
     pub fn apply(ctx: &egui::Context) {
@@ -211,8 +265,17 @@ impl Theme {
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
         style.spacing.window_margin = egui::Margin::same(12.0);
 
-        // Escala tipográfica del estudio (body 13, caption 10, mono 10).
+        ctx.set_style(style);
+        Self::apply_type_scale(ctx);
+    }
+
+    /// Escala tipográfica del estudio (body 13, caption 10, mono 10).
+    ///
+    /// Compartida por los dos temas: cambiar de tema no debe cambiar el tamaño
+    /// del texto.
+    fn apply_type_scale(ctx: &egui::Context) {
         use egui::{FontFamily::Monospace, FontFamily::Proportional, FontId, TextStyle};
+        let mut style = (*ctx.style()).clone();
         style.text_styles = [
             (TextStyle::Heading, FontId::new(21.0, Proportional)),
             (TextStyle::Body, FontId::new(13.0, Proportional)),
@@ -246,7 +309,7 @@ impl Theme {
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.inactive.rounding = egui::Rounding::same(6.0_f32);
 
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(232, 235, 240);
+        visuals.widgets.hovered.bg_fill = Self::bg_hover();
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.hovered.rounding = egui::Rounding::same(6.0_f32);
@@ -262,8 +325,94 @@ impl Theme {
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         ctx.set_style(style);
+        Self::apply_type_scale(ctx);
     }
 }
+
+/// Colores de una paleta completa.
+///
+/// Existe dos veces, clara y oscura, para que ninguna vista tenga que saber en
+/// qué tema está: pide el token y recibe el color correcto.
+pub struct Tokens {
+    pub bg_canvas: Color32,
+    pub bg_surface: Color32,
+    pub bg_card: Color32,
+    pub bg_subtle: Color32,
+    pub bg_hover: Color32,
+    pub bg_active: Color32,
+    pub border_subtle: Color32,
+    pub border_card: Color32,
+    pub border_strong: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+    pub accent: Color32,
+    pub accent_fill: Color32,
+    pub accent_fill_hover: Color32,
+    pub accent_text: Color32,
+    pub accent_subtle: Color32,
+    pub focus: Color32,
+    pub badge_bg: Color32,
+    pub success: Color32,
+    pub warning: Color32,
+    pub danger: Color32,
+    pub danger_fill: Color32,
+}
+
+/// Paleta oscura, la del estudio de apariencia.
+pub(crate) const DARK_TOKENS: Tokens = Tokens {
+    bg_canvas: Theme::BG_CANVAS,
+    bg_surface: Theme::BG_SURFACE,
+    bg_card: Theme::BG_CARD,
+    bg_subtle: Theme::BG_SUBTLE,
+    bg_hover: Theme::BG_HOVER,
+    bg_active: Theme::BG_ACTIVE,
+    border_subtle: Theme::BORDER_SUBTLE,
+    border_card: Theme::BORDER_CARD,
+    border_strong: Theme::BORDER_STRONG,
+    text_primary: Theme::TEXT_PRIMARY,
+    text_secondary: Theme::TEXT_SECONDARY,
+    text_muted: Theme::TEXT_MUTED,
+    accent: Theme::ACCENT,
+    accent_fill: Theme::ACCENT_FILL,
+    accent_fill_hover: Theme::ACCENT_FILL_HOVER,
+    accent_text: Theme::ACCENT_TEXT,
+    accent_subtle: Theme::ACCENT_SUBTLE,
+    focus: Theme::FOCUS,
+    badge_bg: Theme::BADGE_BG,
+    success: Theme::SUCCESS,
+    warning: Theme::WARNING,
+    danger: Theme::DANGER,
+    danger_fill: Theme::DANGER_FILL,
+};
+
+/// Paleta clara. Mantiene los mismos pares de contraste que la oscura.
+pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
+    // Valores de `04-ui-ux.md` §4.2: lienzo cálido, no blanco puro.
+    bg_canvas: Color32::from_rgb(0xf5, 0xf4, 0xf1),
+    bg_surface: Color32::from_rgb(0xff, 0xff, 0xff),
+    bg_card: Color32::from_rgb(0xfb, 0xfa, 0xf8),
+    bg_subtle: Color32::from_rgb(0xec, 0xeb, 0xe7),
+    bg_hover: Color32::from_rgb(0xe2, 0xe0, 0xda),
+    bg_active: Color32::from_rgb(0xdb, 0xd8, 0xd1),
+    border_subtle: Color32::from_rgb(0xd9, 0xd6, 0xcf),
+    border_card: Color32::from_rgb(0xc9, 0xc5, 0xbc),
+    border_strong: Color32::from_rgb(0xb3, 0xae, 0xa4),
+    text_primary: Color32::from_rgb(0x1b, 0x1c, 0x1f),
+    text_secondary: Color32::from_rgb(0x4a, 0x4c, 0x52),
+    text_muted: Color32::from_rgb(0x6f, 0x72, 0x7a),
+    accent: Color32::from_rgb(0x25, 0x63, 0xeb),
+    accent_fill: Color32::from_rgb(0x25, 0x63, 0xeb),
+    accent_fill_hover: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+    accent_text: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+    accent_subtle: Color32::from_rgba_premultiplied(4, 10, 24, 26),
+    focus: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+    badge_bg: Color32::from_rgb(0xec, 0xeb, 0xe7),
+    success: Color32::from_rgb(0x04, 0x78, 0x57),
+    warning: Color32::from_rgb(0x92, 0x40, 0x0e),
+    danger: Color32::from_rgb(0xb9, 0x1c, 0x1c),
+    danger_fill: Color32::from_rgb(0xb9, 0x1c, 0x1c),
+};
 
 /// Etiqueta del tema de hoja. La presentación vive en la UI, no en el dominio.
 #[must_use]
@@ -360,6 +509,50 @@ mod tests {
             "blanco/relleno peligro",
         );
         assert_contrast(Theme::DANGER, Theme::BG_CARD, 4.5, "peligro/tarjeta");
+    }
+
+    #[test]
+    fn light_pairs_meet_wcag_aa_or_aaa() {
+        let light = LIGHT_TOKENS;
+        assert_contrast(
+            light.text_primary,
+            light.bg_canvas,
+            7.0,
+            "claro: primario/canvas",
+        );
+        assert_contrast(
+            light.text_secondary,
+            light.bg_card,
+            7.0,
+            "claro: secundario/tarjeta",
+        );
+        assert_contrast(
+            light.text_muted,
+            light.bg_surface,
+            4.5,
+            "claro: muted/superficie",
+        );
+        assert_contrast(
+            light.accent_text,
+            light.bg_card,
+            4.5,
+            "claro: acento texto/tarjeta",
+        );
+        assert_contrast(
+            light.text_primary,
+            light.bg_card,
+            7.0,
+            "claro: primario/tarjeta",
+        );
+        assert_contrast(light.danger, light.bg_card, 4.5, "claro: peligro/tarjeta");
+        assert_contrast(light.success, light.bg_card, 4.5, "claro: éxito/tarjeta");
+        assert_contrast(light.warning, light.bg_card, 4.5, "claro: aviso/tarjeta");
+        assert_contrast(
+            Color32::WHITE,
+            light.accent_fill,
+            4.5,
+            "claro: blanco/relleno acento",
+        );
     }
 
     #[test]

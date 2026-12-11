@@ -1,6 +1,7 @@
 use egui::{self, Color32, Margin, Rounding, Stroke};
 use woffices_core::ReaderTheme;
 
+use crate::icons;
 use crate::theme::Theme;
 
 pub const PAGE_INPUT_ID: &str = "page_jump_input";
@@ -40,9 +41,8 @@ pub fn render_toolbar(
         ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
 
         // La vuelta a la biblioteca va siempre visible, también sin documento.
-        // Se usa «‹» porque la flecha «←» no está en la fuente del tema.
         let back_btn = egui::Button::new(
-            egui::RichText::new("‹ Biblioteca")
+            egui::RichText::new(format!("{}  Biblioteca", icons::ARROW_LEFT))
                 .size(12.0)
                 .color(Theme::text_primary()),
         )
@@ -63,7 +63,7 @@ pub fn render_toolbar(
                 .color(Color32::WHITE)
                 .strong(),
         )
-        .fill(Theme::ACCENT_FILL)
+        .fill(Theme::accent_fill())
         .rounding(Rounding::same(6.0));
 
         if ui
@@ -76,25 +76,29 @@ pub fn render_toolbar(
 
         if has_document {
             let sidebar_fill = if sidebar_open {
-                Theme::ACCENT_SUBTLE
+                Theme::accent_subtle()
             } else {
                 Theme::bg_card()
             };
             let sidebar_stroke = if sidebar_open {
-                Stroke::new(1.0_f32, Theme::ACCENT)
+                Stroke::new(1.0_f32, Theme::accent())
             } else {
                 Stroke::new(1.0_f32, Theme::border_subtle())
             };
 
             let sidebar_btn = egui::Button::new(
-                egui::RichText::new(if sidebar_open {
-                    "Ocultar índice"
-                } else {
-                    "Índice"
-                })
+                egui::RichText::new(format!(
+                    "{}  {}",
+                    icons::LIST,
+                    if sidebar_open {
+                        "Ocultar índice"
+                    } else {
+                        "Índice"
+                    }
+                ))
                 .size(12.0)
                 .color(if sidebar_open {
-                    Theme::ACCENT_TEXT
+                    Theme::accent_text()
                 } else {
                     Theme::text_primary()
                 }),
@@ -113,7 +117,7 @@ pub fn render_toolbar(
             ui.scope(|ui| {
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
-                let first_btn = egui::Button::new("«")
+                let first_btn = egui::Button::new(icons::CARET_DOUBLE_LEFT)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -124,7 +128,7 @@ pub fn render_toolbar(
                     triggered_action = Some(ToolbarAction::FirstPage);
                 }
 
-                let prev_btn = egui::Button::new("‹")
+                let prev_btn = egui::Button::new(icons::CARET_LEFT)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -167,12 +171,12 @@ pub fn render_toolbar(
                             egui::RichText::new(format!("/ {total_pages}"))
                                 .size(12.0)
                                 .monospace()
-                                .color(Theme::TEXT_MUTED),
+                                .color(Theme::text_muted()),
                         );
                     });
                 });
 
-                let next_btn = egui::Button::new("›")
+                let next_btn = egui::Button::new(icons::CARET_RIGHT)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -183,7 +187,7 @@ pub fn render_toolbar(
                     triggered_action = Some(ToolbarAction::NextPage);
                 }
 
-                let last_btn = egui::Button::new("»")
+                let last_btn = egui::Button::new(icons::CARET_DOUBLE_RIGHT)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -200,7 +204,7 @@ pub fn render_toolbar(
             ui.scope(|ui| {
                 ui.style_mut().spacing.item_spacing = egui::vec2(2.0, 0.0);
 
-                let zoom_out = egui::Button::new("−")
+                let zoom_out = egui::Button::new(icons::MINUS)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -228,7 +232,7 @@ pub fn render_toolbar(
                     triggered_action = Some(ToolbarAction::ResetZoom);
                 }
 
-                let zoom_in = egui::Button::new("+")
+                let zoom_in = egui::Button::new(icons::PLUS)
                     .fill(Theme::bg_card())
                     .rounding(Rounding::same(4.0));
                 if ui
@@ -239,9 +243,12 @@ pub fn render_toolbar(
                     triggered_action = Some(ToolbarAction::ZoomIn);
                 }
 
-                let fit_btn = egui::Button::new(egui::RichText::new("Ajustar").size(12.0))
-                    .fill(Theme::bg_card())
-                    .rounding(Rounding::same(4.0));
+                // Solo icono: la barra lleva páginas, zoom, temas y el nombre
+                // del archivo; con texto, «Sepia» quedaba tapado.
+                let fit_btn =
+                    egui::Button::new(egui::RichText::new(icons::ARROWS_HORIZONTAL).size(13.0))
+                        .fill(Theme::bg_card())
+                        .rounding(Rounding::same(4.0));
                 if ui
                     .add(fit_btn)
                     .on_hover_text("Ajustar al ancho de la ventana")
@@ -267,8 +274,8 @@ pub fn render_toolbar(
                     let is_active = current_theme == theme_variant;
                     let (fill, stroke, text_color) = if is_active {
                         (
-                            Theme::ACCENT_FILL,
-                            Stroke::new(1.0_f32, Theme::ACCENT),
+                            Theme::accent_fill(),
+                            Stroke::new(1.0_f32, Theme::accent()),
                             Color32::WHITE,
                         )
                     } else {
@@ -307,7 +314,7 @@ pub fn render_toolbar(
                         ui.label(
                             egui::RichText::new(name)
                                 .size(12.0)
-                                .color(Theme::TEXT_MUTED),
+                                .color(Theme::text_muted()),
                         );
                     });
                 });

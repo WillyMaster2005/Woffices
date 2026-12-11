@@ -7,6 +7,7 @@
 
 use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 
+use crate::icons;
 use crate::library::{format_bytes, paint_cover_facsimile, tint_for};
 use crate::theme::Theme;
 
@@ -81,7 +82,7 @@ pub fn render_onboarding(
     let main_width = if wide { 545.0 } else { card_width - 61.0 };
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(Theme::BG_CANVAS))
+        .frame(egui::Frame::none().fill(Theme::bg_canvas()))
         .show(ctx, |_ui| {});
 
     egui::Area::new(egui::Id::new("onboarding_card"))
@@ -89,8 +90,8 @@ pub fn render_onboarding(
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_CARD))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(12.0))
                 .inner_margin(egui::Margin::same(0.0))
                 .show(ui, |ui| {
@@ -128,9 +129,9 @@ pub fn render_onboarding(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new("Saltar introducción")
+                        RichText::new(format!("{}  Saltar introducción", icons::X))
                             .size(11.0)
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     )
                     .frame(false),
                 )
@@ -145,7 +146,7 @@ pub fn render_onboarding(
 
 fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
     egui::Frame::none()
-        .fill(Theme::BG_CARD)
+        .fill(Theme::bg_card())
         .inner_margin(egui::Margin::symmetric(28.0, 26.0))
         .show(ui, |ui| {
             // El marco hereda el flujo horizontal de la tarjeta; el contenido de
@@ -163,13 +164,13 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                             RichText::new("Woffices")
                                 .size(20.0)
                                 .strong()
-                                .color(Theme::TEXT_PRIMARY),
+                                .color(Theme::text_primary()),
                         );
                         ui.label(
                             RichText::new("Documentos")
                                 .size(10.0)
                                 .strong()
-                                .color(Theme::TEXT_MUTED),
+                                .color(Theme::text_muted()),
                         );
                     });
                 });
@@ -179,7 +180,7 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                     egui::Label::new(
                         Theme::display("Tu biblioteca documental, en calma.", 26.0)
                             .strong()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     )
                     .wrap(),
                 );
@@ -191,7 +192,7 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                          sin suscripción.",
                         )
                         .size(12.0)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                     )
                     .wrap(),
                 );
@@ -226,11 +227,11 @@ fn feature(ui: &mut egui::Ui, title: &str, body: &str) {
         ui.spacing_mut().item_spacing.x = 10.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         ui.painter()
-            .rect_filled(rect, Rounding::same(3.0), Theme::ACCENT_SUBTLE);
+            .rect_filled(rect, Rounding::same(3.0), Theme::accent_subtle());
         ui.painter().rect_stroke(
             rect,
             Rounding::same(3.0),
-            Stroke::new(1.0_f32, Theme::ACCENT),
+            Stroke::new(1.0_f32, Theme::accent()),
         );
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
@@ -238,11 +239,15 @@ fn feature(ui: &mut egui::Ui, title: &str, body: &str) {
                 RichText::new(title)
                     .size(11.5)
                     .strong()
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             );
             ui.add(
-                egui::Label::new(RichText::new(body).size(10.5).color(Theme::TEXT_SECONDARY))
-                    .wrap(),
+                egui::Label::new(
+                    RichText::new(body)
+                        .size(10.5)
+                        .color(Theme::text_secondary()),
+                )
+                .wrap(),
             );
         });
     });
@@ -302,24 +307,24 @@ fn step_dots(ui: &mut egui::Ui, step: OnboardingStep) {
         for (index, label) in ["Carpetas", "Indexación", "Listo"].into_iter().enumerate() {
             if index > 0 {
                 ui.add_space(3.0);
-                ui.label(RichText::new("—").size(10.0).color(Theme::BORDER_STRONG));
+                ui.label(RichText::new("—").size(10.0).color(Theme::border_strong()));
                 ui.add_space(3.0);
             }
             let current = step as usize;
             let done = index < current;
             let active = index == current;
             let (color, text) = if active {
-                (Theme::ACCENT, Theme::TEXT_PRIMARY)
+                (Theme::accent(), Theme::text_primary())
             } else if done {
-                (Theme::SUCCESS, Theme::TEXT_SECONDARY)
+                (Theme::success(), Theme::text_secondary())
             } else {
-                (Theme::BORDER_STRONG, Theme::TEXT_MUTED)
+                (Theme::border_strong(), Theme::text_muted())
             };
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
             let center = dot.center();
             if done {
                 ui.painter().circle_filled(center, 3.5, color);
-                ui.painter().circle_filled(center, 1.5, Theme::BG_SURFACE);
+                ui.painter().circle_filled(center, 1.5, Theme::bg_surface());
             } else if active {
                 ui.painter().circle_filled(center, 3.5, color);
             } else {
@@ -344,7 +349,7 @@ fn folders_step(
     ui.label(
         Theme::display("¿Dónde están tus documentos?", 24.0)
             .strong()
-            .color(Theme::TEXT_PRIMARY),
+            .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
     ui.add(
@@ -354,14 +359,14 @@ fn folders_step(
                  carpetas que quieres vigilar; puedes cambiarlas cuando quieras.",
             )
             .size(12.0)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         )
         .wrap(),
     );
 
     if let Some(error) = state.error.as_deref() {
         ui.add_space(8.0);
-        ui.colored_label(Theme::DANGER, error);
+        ui.colored_label(Theme::danger(), error);
     }
 
     ui.add_space(16.0);
@@ -374,7 +379,7 @@ fn folders_step(
                 ui.label(
                     RichText::new("Todavía no hay carpetas. Añade una para empezar.")
                         .size(11.5)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 ui.add_space(18.0);
             }
@@ -385,12 +390,12 @@ fn folders_step(
                 ui.add_space(6.0);
             }
             let add = egui::Button::new(
-                RichText::new("+  Añadir otra carpeta…")
+                RichText::new(format!("{}  Añadir otra carpeta…", icons::FOLDER_PLUS))
                     .size(11.5)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
             )
-            .fill(Theme::BG_CARD)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .fill(Theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(7.0));
             if ui.add_sized([ui.available_width(), 36.0], add).clicked() {
                 *action = Some(OnboardingAction::AddFolder);
@@ -410,7 +415,7 @@ fn folders_step(
             if selected == 1 { "" } else { "s" }
         ))
         .size(10.5)
-        .color(Theme::TEXT_MUTED),
+        .color(Theme::text_muted()),
     );
     ui.add_space(4.0);
     ui.add(
@@ -420,7 +425,7 @@ fn folders_step(
                  envía ningún dato.",
             )
             .size(10.5)
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
         )
         .wrap(),
     );
@@ -430,12 +435,12 @@ fn folders_step(
         if ui
             .add(
                 egui::Button::new(
-                    RichText::new("Configurar más tarde")
+                    RichText::new(format!("{}  Configurar más tarde", icons::CLOCK))
                         .size(11.5)
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_CARD)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(6.0)),
             )
             .clicked()
@@ -445,19 +450,23 @@ fn folders_step(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let enabled = selected > 0;
             let scan = egui::Button::new(
-                RichText::new(if enabled {
-                    "Escanear carpetas"
-                } else {
-                    "Elige una carpeta"
-                })
+                RichText::new(format!(
+                    "{}  {}",
+                    icons::MAGNIFYING_GLASS,
+                    if enabled {
+                        "Escanear carpetas"
+                    } else {
+                        "Elige una carpeta"
+                    }
+                ))
                 .size(12.0)
                 .strong()
                 .color(Color32::WHITE),
             )
             .fill(if enabled {
-                Theme::ACCENT_FILL
+                Theme::accent_fill()
             } else {
-                Theme::BG_SUBTLE
+                Theme::bg_subtle()
             })
             .rounding(Rounding::same(6.0));
             if ui.add_enabled(enabled, scan).clicked() {
@@ -479,11 +488,11 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         rect,
         Rounding::same(7.0),
         if folder.selected {
-            Theme::ACCENT_SUBTLE
+            Theme::accent_subtle()
         } else if response.hovered() {
-            Theme::BG_HOVER
+            Theme::bg_hover()
         } else {
-            Theme::BG_CARD
+            Theme::bg_card()
         },
     );
     painter.rect_stroke(
@@ -492,9 +501,9 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         Stroke::new(
             1.0_f32,
             if folder.selected {
-                Theme::ACCENT
+                Theme::accent()
             } else {
-                Theme::BORDER_SUBTLE
+                Theme::border_subtle()
             },
         ),
     );
@@ -504,9 +513,9 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         check,
         Rounding::same(4.0),
         if folder.selected {
-            Theme::ACCENT_FILL
+            Theme::accent_fill()
         } else {
-            Theme::BG_SURFACE
+            Theme::bg_surface()
         },
     );
     painter.rect_stroke(
@@ -515,9 +524,9 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         Stroke::new(
             1.0_f32,
             if folder.selected {
-                Theme::ACCENT
+                Theme::accent()
             } else {
-                Theme::BORDER_STRONG
+                Theme::border_strong()
             },
         ),
     );
@@ -525,7 +534,7 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         painter.text(
             check.center(),
             Align2::CENTER_CENTER,
-            "✓",
+            icons::CHECK,
             FontId::proportional(11.0),
             Color32::WHITE,
         );
@@ -536,14 +545,14 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
         Align2::LEFT_CENTER,
         &folder.label,
         FontId::proportional(12.0),
-        Theme::TEXT_PRIMARY,
+        Theme::text_primary(),
     );
     painter.text(
         egui::pos2(rect.left() + 42.0, rect.top() + 36.0),
         Align2::LEFT_CENTER,
         &folder.path,
         FontId::monospace(9.5),
-        Theme::TEXT_MUTED,
+        Theme::text_muted(),
     );
 
     response
@@ -557,7 +566,7 @@ fn indexing_step(
     ui.label(
         Theme::display("Preparando la biblioteca", 24.0)
             .strong()
-            .color(Theme::TEXT_PRIMARY),
+            .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
     ui.add(
@@ -567,7 +576,7 @@ fn indexing_step(
                  usando el equipo: la indexación continúa en segundo plano.",
             )
             .size(12.0)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         )
         .wrap(),
     );
@@ -580,7 +589,7 @@ fn indexing_step(
             RichText::new("Indexando en segundo plano…")
                 .size(13.0)
                 .strong()
-                .color(Theme::TEXT_PRIMARY),
+                .color(Theme::text_primary()),
         );
         ui.add_space(4.0);
         ui.label(
@@ -588,13 +597,13 @@ fn indexing_step(
                 "El progreso exacto aparecerá en la barra de estado cuando termine la pasada.",
             )
             .size(10.5)
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
         );
     });
 
     if let Some(error) = state.error.as_deref() {
         ui.add_space(20.0);
-        ui.colored_label(Theme::DANGER, error);
+        ui.colored_label(Theme::danger(), error);
     }
 
     ui.add_space(40.0);
@@ -602,12 +611,12 @@ fn indexing_step(
         if ui
             .add(
                 egui::Button::new(
-                    RichText::new("Seguir en segundo plano")
+                    RichText::new(format!("{}  Seguir en segundo plano", icons::CLOCK))
                         .size(11.5)
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_CARD)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(6.0)),
             )
             .clicked()
@@ -618,7 +627,7 @@ fn indexing_step(
             ui.label(
                 RichText::new("No cierres la aplicación durante la primera pasada.")
                     .size(10.0)
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
         });
     });
@@ -628,15 +637,15 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
         ui.painter()
-            .circle_filled(rect.center(), 26.0, Theme::BG_CARD);
+            .circle_filled(rect.center(), 26.0, Theme::bg_card());
         ui.painter()
-            .circle_stroke(rect.center(), 26.0, Stroke::new(1.0_f32, Theme::SUCCESS));
+            .circle_stroke(rect.center(), 26.0, Stroke::new(1.0_f32, Theme::success()));
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "✓",
+            icons::CHECK,
             FontId::proportional(24.0),
-            Theme::SUCCESS,
+            Theme::success(),
         );
     });
     ui.add_space(14.0);
@@ -644,7 +653,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         ui.label(
             Theme::display("Tu biblioteca está lista", 24.0)
                 .strong()
-                .color(Theme::TEXT_PRIMARY),
+                .color(Theme::text_primary()),
         );
         ui.add_space(6.0);
         ui.add(
@@ -655,7 +664,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
                     state.stats.documents, state.stats.pages
                 ))
                 .size(12.0)
-                .color(Theme::TEXT_SECONDARY),
+                .color(Theme::text_secondary()),
             )
             .wrap(),
         );
@@ -684,7 +693,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
                  reconciliación lo vuelve a enlazar cuando lo encuentra.",
             )
             .size(10.5)
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
         )
         .wrap(),
     );
@@ -694,12 +703,12 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         if ui
             .add(
                 egui::Button::new(
-                    RichText::new("Repetir recorrido")
+                    RichText::new(format!("{}  Repetir recorrido", icons::ARROWS_CLOCKWISE))
                         .size(11.5)
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_CARD)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(6.0)),
             )
             .clicked()
@@ -708,12 +717,12 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let enter = egui::Button::new(
-                RichText::new("Abrir la biblioteca")
+                RichText::new(format!("{}  Abrir la biblioteca", icons::HOUSE))
                     .size(12.0)
                     .strong()
                     .color(Color32::WHITE),
             )
-            .fill(Theme::ACCENT_FILL)
+            .fill(Theme::accent_fill())
             .rounding(Rounding::same(6.0));
             if ui.add(enter).clicked() {
                 *action = Some(OnboardingAction::Enter);
@@ -724,8 +733,8 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
 
 fn stat(ui: &mut egui::Ui, width: f32, value: &str, label: &str) {
     egui::Frame::none()
-        .fill(Theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+        .fill(Theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
         .rounding(Rounding::same(7.0))
         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
@@ -736,11 +745,13 @@ fn stat(ui: &mut egui::Ui, width: f32, value: &str, label: &str) {
                         RichText::new(value)
                             .size(18.0)
                             .strong()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     );
                     ui.add(
-                        egui::Label::new(RichText::new(label).size(10.0).color(Theme::TEXT_MUTED))
-                            .wrap(),
+                        egui::Label::new(
+                            RichText::new(label).size(10.0).color(Theme::text_muted()),
+                        )
+                        .wrap(),
                     );
                 });
             });

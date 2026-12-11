@@ -7,6 +7,7 @@
 use egui::{Align, Color32, Layout, RichText, Rounding, Sense, Stroke, Vec2};
 use woffices_core::ReaderTheme;
 
+use crate::icons;
 use crate::library::{LibraryCounts, format_bytes};
 use crate::overlays::{SHORTCUT_GROUPS, keycap, reader_theme_name, shortcut_row};
 use crate::theme::Theme;
@@ -48,6 +49,18 @@ impl SettingsSection {
             Self::Shortcuts => "Atajos",
             Self::About => "Acerca de",
         }
+    }
+}
+
+/// Icono de cada sección en la navegación lateral.
+const fn section_icon(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => icons::SUN,
+        SettingsSection::Library => icons::HOUSE,
+        SettingsSection::Reader => icons::BOOK_OPEN,
+        SettingsSection::Index => icons::LIST,
+        SettingsSection::Shortcuts => icons::KEYBOARD,
+        SettingsSection::About => icons::INFO,
     }
 }
 
@@ -133,8 +146,8 @@ pub fn render_settings(
     egui::TopBottomPanel::top("settings_top")
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(24.0, 14.0)),
         )
         .show(ctx, |ui| {
@@ -144,31 +157,31 @@ pub fn render_settings(
                         RichText::new("CONFIGURACIÓN")
                             .size(9.5)
                             .strong()
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     );
                     ui.label(
                         Theme::display("Ajustes", 24.0)
                             .strong()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     );
                     ui.label(
                         RichText::new(
                             "Todo se guarda en tu equipo. Los cambios se aplican al instante.",
                         )
                         .size(11.0)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("← Biblioteca")
+                                RichText::new(format!("{}  Biblioteca", icons::ARROW_LEFT))
                                     .size(11.5)
-                                    .color(Theme::TEXT_PRIMARY),
+                                    .color(Theme::text_primary()),
                             )
-                            .fill(Theme::BG_CARD)
-                            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                            .fill(Theme::bg_card())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                             .rounding(Rounding::same(6.0)),
                         )
                         .clicked()
@@ -184,7 +197,7 @@ pub fn render_settings(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_CANVAS)
+                .fill(Theme::bg_canvas())
                 .inner_margin(egui::Margin::symmetric(28.0, 22.0)),
         )
         .show(ctx, |ui| {
@@ -193,7 +206,7 @@ pub fn render_settings(
                 .show(ui, |ui| {
                     ui.set_max_width(780.0);
                     if let Some(notice) = state.notice.as_deref() {
-                        ui.label(RichText::new(notice).size(11.0).color(Theme::DANGER));
+                        ui.label(RichText::new(notice).size(11.0).color(Theme::danger()));
                         ui.add_space(8.0);
                     }
                     match state.section {
@@ -216,8 +229,8 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
         .exact_width(216.0)
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(12.0, 16.0)),
         )
         .show(ctx, |ui| {
@@ -225,26 +238,25 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
                 RichText::new("SECCIONES")
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.add_space(6.0);
             for section in SettingsSection::ALL {
                 let selected = state.section == section;
                 let width = ui.available_width();
-                let button = egui::Button::new(RichText::new(section.label()).size(12.0).color(
-                    if selected {
-                        Theme::TEXT_PRIMARY
-                    } else {
-                        Theme::TEXT_SECONDARY
-                    },
-                ))
+                let text = format!("{}  {}", section_icon(section), section.label());
+                let button = egui::Button::new(RichText::new(text).size(12.0).color(if selected {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_secondary()
+                }))
                 .fill(if selected {
-                    Theme::ACCENT_SUBTLE
+                    Theme::accent_subtle()
                 } else {
                     Color32::TRANSPARENT
                 })
                 .stroke(if selected {
-                    Stroke::new(1.0_f32, Theme::ACCENT)
+                    Stroke::new(1.0_f32, Theme::accent())
                 } else {
                     Stroke::NONE
                 })
@@ -262,13 +274,13 @@ fn section_head(ui: &mut egui::Ui, title: &str, description: &str) {
         RichText::new(title)
             .size(19.0)
             .strong()
-            .color(Theme::TEXT_PRIMARY),
+            .color(Theme::text_primary()),
     );
     ui.add(
         egui::Label::new(
             RichText::new(description)
                 .size(11.0)
-                .color(Theme::TEXT_SECONDARY),
+                .color(Theme::text_secondary()),
         )
         .wrap(),
     );
@@ -277,8 +289,8 @@ fn section_head(ui: &mut egui::Ui, title: &str, description: &str) {
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
-        .fill(Theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+        .fill(Theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
         .rounding(Rounding::same(8.0))
         .inner_margin(egui::Margin::symmetric(16.0, 12.0))
         .show(ui, |ui| {
@@ -305,13 +317,13 @@ fn setting_row(
                     RichText::new(title)
                         .size(11.5)
                         .strong()
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 );
                 ui.add(
                     egui::Label::new(
                         RichText::new(description)
                             .size(10.5)
-                            .color(Theme::TEXT_SECONDARY),
+                            .color(Theme::text_secondary()),
                     )
                     .wrap(),
                 );
@@ -349,9 +361,9 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
         rect,
         Rounding::same(11.0),
         if on {
-            Theme::ACCENT_FILL
+            Theme::accent_fill()
         } else {
-            Theme::BG_SUBTLE
+            Theme::bg_subtle()
         },
     );
     painter.rect_stroke(
@@ -360,9 +372,9 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
         Stroke::new(
             1.0_f32,
             if on {
-                Theme::ACCENT
+                Theme::accent()
             } else {
-                Theme::BORDER_STRONG
+                Theme::border_strong()
             },
         ),
     );
@@ -411,7 +423,7 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
                 reader_theme_name(model.page_theme)
             ))
             .size(10.0)
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
         );
     });
 
@@ -419,15 +431,20 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
         setting_row(
             ui,
             "Tema de la interfaz",
-            "El tema oscuro está calibrado para sesiones largas. El tema claro no forma parte del MVP.",
+            "Los dos temas comparten contraste y tipografía. El botón del sol y la luna, en la barra superior, cambia de tema y lo recuerda al cerrar.",
             |ui| {
+                let current = if Theme::is_light_mode() {
+                    "Claro"
+                } else {
+                    "Oscuro"
+                };
                 let label = egui::Button::new(
-                    RichText::new("Oscuro")
+                    RichText::new(current)
                         .size(10.5)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                 )
-                .fill(Theme::BG_SUBTLE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_subtle())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(5.0));
                 ui.add_enabled(false, label);
             },
@@ -447,14 +464,14 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             RichText::new("CARPETAS VIGILADAS")
                 .size(9.5)
                 .strong()
-                .color(Theme::TEXT_MUTED),
+                .color(Theme::text_muted()),
         );
         ui.add_space(6.0);
         if model.roots.is_empty() {
             ui.label(
                 RichText::new("Todavía no hay carpetas. Añade una para importar sus PDF.")
                     .size(10.5)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
             );
             ui.add_space(6.0);
         }
@@ -466,7 +483,7 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
                         RichText::new(root)
                             .size(10.0)
                             .monospace()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     )
                     .truncate(),
                 );
@@ -474,7 +491,7 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Quitar").size(10.0).color(Theme::DANGER),
+                                RichText::new("Quitar").size(10.0).color(Theme::danger()),
                             )
                             .frame(false),
                         )
@@ -496,10 +513,10 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             let add = egui::Button::new(
                 RichText::new("+  Añadir carpeta")
                     .size(11.0)
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             )
-            .fill(Theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(6.0));
             if ui.add(add).clicked() {
                 *action = Some(SettingsAction::AddRoot);
@@ -507,10 +524,10 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             let reconcile = egui::Button::new(
                 RichText::new("Reconciliar ahora")
                     .size(11.0)
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             )
-            .fill(Theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(6.0));
             if ui.add(reconcile).clicked() {
                 *action = Some(SettingsAction::Reconcile);
@@ -570,7 +587,7 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
         ui.label(
             RichText::new(format!("Se abrirá: {}.", model.zoom.label()))
                 .size(10.0)
-                .color(Theme::TEXT_MUTED),
+                .color(Theme::text_muted()),
         );
     });
 
@@ -581,7 +598,7 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
                  I para el índice y Esc para volver.",
             )
             .size(10.5)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         );
     });
 }
@@ -600,7 +617,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                     RichText::new(format!("{} documentos", counts.all))
                         .size(15.0)
                         .strong()
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -609,13 +626,13 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                         format_bytes(counts.size)
                     ))
                     .size(10.5)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
                 );
                 if counts.broken() > 0 {
                     ui.label(
                         RichText::new(format!("{} necesitan atención", counts.broken()))
                             .size(10.5)
-                            .color(Theme::DANGER),
+                            .color(Theme::danger()),
                     );
                 }
             });
@@ -623,10 +640,10 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                 let reconcile = egui::Button::new(
                     RichText::new("Reconciliar")
                         .size(11.0)
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_SUBTLE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_subtle())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(6.0));
                 if ui.add(reconcile).clicked() {
                     *action = Some(SettingsAction::Reconcile);
@@ -641,10 +658,10 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
             let open = egui::Button::new(
                 RichText::new("Abrir carpeta de datos")
                     .size(11.0)
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             )
-            .fill(Theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(6.0));
             if ui.add(open).clicked() {
                 *action = Some(SettingsAction::OpenDataFolder);
@@ -653,7 +670,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                 ui.label(
                     RichText::new("El texto no sale del equipo")
                         .size(10.0)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
             });
         });
@@ -664,7 +681,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
             RichText::new("BÚSQUEDA POR CONTENIDO")
                 .size(9.5)
                 .strong()
-                .color(Theme::TEXT_MUTED),
+                .color(Theme::text_muted()),
         );
         ui.add(
             egui::Label::new(
@@ -673,7 +690,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                      tanto, la vista de búsqueda filtra por título y autor sobre el catálogo.",
                 )
                 .size(10.5)
-                .color(Theme::TEXT_SECONDARY),
+                .color(Theme::text_secondary()),
             )
             .wrap(),
         );
@@ -692,7 +709,7 @@ fn shortcuts(ui: &mut egui::Ui) {
                 RichText::new(group.title.to_uppercase())
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
             for (label, keys) in group.rows {
@@ -721,7 +738,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                     RichText::new("Woffices Docs")
                         .size(16.0)
                         .strong()
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -729,7 +746,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                         env!("CARGO_PKG_VERSION")
                     ))
                     .size(10.5)
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
                 );
             });
         });
@@ -745,7 +762,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                     RichText::new("Local-first")
                         .size(10.0)
                         .strong()
-                        .color(Theme::SUCCESS),
+                        .color(Theme::success()),
                 );
             },
         );
@@ -774,10 +791,10 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
             let shortcuts = egui::Button::new(
                 RichText::new("Ver atajos")
                     .size(11.0)
-                    .color(Theme::TEXT_PRIMARY),
+                    .color(Theme::text_primary()),
             )
-            .fill(Theme::BG_SUBTLE)
-            .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
             .rounding(Rounding::same(6.0));
             if ui.add(shortcuts).clicked() {
                 *action = Some(SettingsAction::ShowShortcuts);
@@ -791,7 +808,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                      ningún servidor.",
                 )
                 .size(10.5)
-                .color(Theme::TEXT_MUTED),
+                .color(Theme::text_muted()),
             )
             .wrap(),
         );

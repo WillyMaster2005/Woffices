@@ -129,8 +129,8 @@ fn render_top(
     egui::TopBottomPanel::top("search_top")
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
         )
         .show(ctx, |ui| {
@@ -138,10 +138,10 @@ fn render_top(
                 let back = egui::Button::new(
                     RichText::new("‹ Biblioteca")
                         .size(12.0)
-                        .color(Theme::TEXT_PRIMARY),
+                        .color(Theme::text_primary()),
                 )
-                .fill(Theme::BG_CARD)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .rounding(Rounding::same(6.0));
                 if ui
                     .add(back)
@@ -163,7 +163,7 @@ fn render_top(
                     ui.label(
                         RichText::new(format!("{found} de {total} documentos"))
                             .size(11.0)
-                            .color(Theme::TEXT_SECONDARY),
+                            .color(Theme::text_secondary()),
                     );
                 });
             });
@@ -174,7 +174,7 @@ fn render_top(
                     RichText::new("BUSCAR EN")
                         .size(9.0)
                         .strong()
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 for scope in [SearchScope::All, SearchScope::Title, SearchScope::Author] {
                     let selected = view.scope == scope;
@@ -188,7 +188,7 @@ fn render_top(
                 ui.label(
                     RichText::new("· El contenido completo llegará con el índice local")
                         .size(10.5)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
             });
         });
@@ -206,8 +206,8 @@ fn render_preview(
         .exact_width(340.0)
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
         )
         .show(ctx, |ui| {
@@ -215,7 +215,7 @@ fn render_preview(
                 ui.label(
                     RichText::new("Selecciona un resultado para ver su ficha.")
                         .size(11.5)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                 );
                 return;
             };
@@ -246,7 +246,7 @@ fn render_preview(
                             RichText::new(&doc.title)
                                 .size(16.0)
                                 .strong()
-                                .color(Theme::TEXT_PRIMARY),
+                                .color(Theme::text_primary()),
                         )
                         .wrap(),
                     );
@@ -257,7 +257,7 @@ fn render_preview(
                             doc.page_count
                         ))
                         .size(11.5)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                     );
 
                     ui.add_space(10.0);
@@ -268,7 +268,7 @@ fn render_preview(
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .fill(Theme::ACCENT_FILL)
+                    .fill(Theme::accent_fill())
                     .rounding(Rounding::same(6.0));
                     if ui.add_sized([width, 30.0], open).clicked() {
                         *action = Some(SearchAction::Open(doc.id.clone()));
@@ -283,10 +283,10 @@ fn render_preview(
                     let favorite = egui::Button::new(
                         RichText::new(favorite_label)
                             .size(12.0)
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     )
-                    .fill(Theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                     .rounding(Rounding::same(6.0));
                     if ui.add_sized([width, 28.0], favorite).clicked() {
                         *action = Some(SearchAction::ToggleFavorite(doc.id.clone()));
@@ -296,10 +296,10 @@ fn render_preview(
                     let reveal = egui::Button::new(
                         RichText::new("Mostrar en el Explorador")
                             .size(12.0)
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     )
-                    .fill(Theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                    .fill(Theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                     .rounding(Rounding::same(6.0));
                     if ui.add_sized([width, 28.0], reveal).clicked() {
                         *action = Some(SearchAction::Reveal(doc.id.clone()));
@@ -313,14 +313,14 @@ fn render_preview(
                         RichText::new("RUTA")
                             .size(9.0)
                             .strong()
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     );
                     ui.add(
                         egui::Label::new(
                             RichText::new(&doc.path)
                                 .size(10.5)
                                 .monospace()
-                                .color(Theme::TEXT_SECONDARY),
+                                .color(Theme::text_secondary()),
                         )
                         .wrap(),
                     );
@@ -329,13 +329,13 @@ fn render_preview(
                         RichText::new("TAMAÑO")
                             .size(9.0)
                             .strong()
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     );
                     ui.label(
                         RichText::new(format_bytes(doc.size_bytes))
                             .size(10.5)
                             .monospace()
-                            .color(Theme::TEXT_SECONDARY),
+                            .color(Theme::text_secondary()),
                     );
 
                     ui.add_space(12.0);
@@ -345,7 +345,7 @@ fn render_preview(
                              Los fragmentos de contenido aparecerán cuando el índice esté disponible.",
                         )
                         .size(10.5)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                     );
                 });
         });
@@ -360,7 +360,7 @@ fn render_results(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(Theme::BG_CANVAS)
+                .fill(Theme::bg_canvas())
                 .inner_margin(egui::Margin::same(24.0)),
         )
         .show(ctx, |ui| {
@@ -368,7 +368,7 @@ fn render_results(
                 RichText::new("RESULTADOS")
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
 
@@ -379,7 +379,7 @@ fn render_results(
                         RichText::new("Encuentra cualquier palabra del título o del autor")
                             .size(18.0)
                             .strong()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -388,7 +388,7 @@ fn render_results(
                              La búsqueda por contenido se activará con el índice de texto.",
                         )
                         .size(11.5)
-                        .color(Theme::TEXT_SECONDARY),
+                        .color(Theme::text_secondary()),
                     );
                 });
                 return;
@@ -401,13 +401,13 @@ fn render_results(
                         RichText::new("No hay documentos que coincidan")
                             .size(18.0)
                             .strong()
-                            .color(Theme::TEXT_PRIMARY),
+                            .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("Prueba con otra palabra o cambia el campo de búsqueda.")
                             .size(11.5)
-                            .color(Theme::TEXT_SECONDARY),
+                            .color(Theme::text_secondary()),
                     );
                 });
                 return;
@@ -447,17 +447,17 @@ fn result_row(ui: &mut egui::Ui, doc: &LibraryDocument, active: bool) -> egui::R
     {
         let painter = ui.painter();
         let fill = if active {
-            Theme::ACCENT_SUBTLE
+            Theme::accent_subtle()
         } else if hovered {
-            Theme::BG_HOVER
+            Theme::bg_hover()
         } else {
-            Theme::BG_CARD
+            Theme::bg_card()
         };
         painter.rect_filled(rect, Rounding::same(7.0), fill);
         let stroke = if active {
-            Theme::ACCENT
+            Theme::accent()
         } else {
-            Theme::BORDER_SUBTLE
+            Theme::border_subtle()
         };
         painter.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, stroke));
         painter.rect_filled(thumb, Rounding::same(2.0), tint.paper);
@@ -483,7 +483,7 @@ fn result_row(ui: &mut egui::Ui, doc: &LibraryDocument, active: bool) -> egui::R
             RichText::new(&doc.title)
                 .size(12.5)
                 .strong()
-                .color(Theme::TEXT_PRIMARY),
+                .color(Theme::text_primary()),
         )
         .truncate(),
     );
@@ -496,12 +496,17 @@ fn result_row(ui: &mut egui::Ui, doc: &LibraryDocument, active: bool) -> egui::R
                 format_bytes(doc.size_bytes)
             ))
             .size(10.5)
-            .color(Theme::TEXT_SECONDARY),
+            .color(Theme::text_secondary()),
         )
         .truncate(),
     );
     text_ui.add(
-        egui::Label::new(RichText::new(&doc.path).size(10.0).color(Theme::TEXT_MUTED)).truncate(),
+        egui::Label::new(
+            RichText::new(&doc.path)
+                .size(10.0)
+                .color(Theme::text_muted()),
+        )
+        .truncate(),
     );
 
     response

@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 woffices-core.workspace = true
 egui.workspace = true
+egui-phosphor.workspace = true
 image.workspace = true
 
 [lints]

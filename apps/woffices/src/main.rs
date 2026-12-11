@@ -74,11 +74,14 @@ fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
         options,
         Box::new(move |creation_context| {
             // El tema se instala una sola vez; no se reasigna en cada frame.
+            // «Sistema» se trata como oscuro hasta que la app siga al SO.
+            Theme::set_light_mode(matches!(loaded.config.ui.theme, config::UiTheme::Light));
             Theme::apply(&creation_context.egui_ctx);
-            // Georgia, Segoe UI y Consolas del sistema, si están.
-            if let Some(fonts) = fonts::load() {
-                Theme::install_fonts(&creation_context.egui_ctx, fonts);
-            }
+            // Georgia, Segoe UI y Consolas del sistema, si están. La fuente
+            // de iconos se añade siempre: las vistas la usan para todo icono.
+            let mut definitions = fonts::load().unwrap_or_default();
+            woffices_ui::icons::install(&mut definitions);
+            Theme::install_fonts(&creation_context.egui_ctx, definitions);
 
             let mut app = WofficesApp::new(&paths, loaded);
             if let Some(path) = open {

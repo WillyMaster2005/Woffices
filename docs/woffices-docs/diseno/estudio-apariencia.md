@@ -187,7 +187,7 @@ Las sombras son amplias y de baja opacidad; nunca hay halos de color ni `box-sha
 
 ## 7. Iconografía
 
-- SVG lineal, trazo de 1,5 px, esquinas redondeadas, 20 × 20 por defecto.
+- Juego Phosphor, peso Regular: trazo lineal, esquinas redondeadas, caja de 24 × 24; en pantalla, 13–30 px según el contexto.
 - Un solo juego coherente; no se mezclan familias.
 - Los iconos nunca sustituyen a una etiqueta en acciones destructivas o poco frecuentes.
 - Sin emojis en la interfaz, ni siquiera en estados vacíos o avisos.

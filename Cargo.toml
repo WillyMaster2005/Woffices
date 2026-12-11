@@ -16,6 +16,7 @@ woffices-store = { path = "crates/woffices-store" }
 woffices-import = { path = "crates/woffices-import" }
 eframe = "0.29"
 egui = "0.29"
+egui-phosphor = "0.7.3"
 pdfium-render = { version = "0.8", features = ["sync"] }
 rfd = "0.15"
 thiserror = "2"

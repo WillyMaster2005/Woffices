@@ -179,6 +179,12 @@ La separación entre `accent` y `accent.fill` es deliberada: blanco sobre `#3b82
 | `warning` | `#92400e` | Aviso |
 | `danger` | `#b91c1c` | Error |
 
+El cambio de tema se hace con el botón de sol/luna de la barra superior. Las
+vistas no leen colores fijos: piden el token a `Theme` (`Theme::bg_card()`,
+`Theme::text_primary()`, …), que devuelve el valor de la paleta activa. La
+preferencia se guarda en `config.toml` (`[ui] theme`) y se aplica al arrancar;
+`system` se trata como oscuro hasta que la app siga al sistema operativo.
+
 ### 4.3 Tipografía
 
 | Rol | Fuente | Tamaño / altura | Peso | Uso |

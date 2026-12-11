@@ -15,13 +15,13 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
                 egui::RichText::new("ÍNDICE")
                     .size(11.0)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("{total_pages} págs"))
                         .size(11.0)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
             });
         });
@@ -41,8 +41,8 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
 
                     let (background, border, text_color) = if is_current {
                         (
-                            Theme::ACCENT_SUBTLE,
-                            Stroke::new(1.5_f32, Theme::ACCENT),
+                            Theme::accent_subtle(),
+                            Stroke::new(1.5_f32, Theme::accent()),
                             Theme::text_primary(),
                         )
                     } else {
@@ -65,9 +65,9 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
                                 egui::RichText::new(if is_current { "›" } else { "·" })
                                     .size(11.0)
                                     .color(if is_current {
-                                        Theme::ACCENT_TEXT
+                                        Theme::accent_text()
                                     } else {
-                                        Theme::TEXT_MUTED
+                                        Theme::text_muted()
                                     }),
                             );
                             ui.label(

@@ -88,7 +88,7 @@ pub fn render_canvas(
                                             page + 1
                                         ))
                                         .size(11.0)
-                                        .color(Theme::TEXT_MUTED),
+                                        .color(Theme::text_muted()),
                                     );
                                 });
                             });
@@ -115,7 +115,7 @@ pub fn render_canvas(
                                 ))
                                 .size(11.5)
                                 .monospace()
-                                .color(Theme::TEXT_MUTED),
+                                .color(Theme::text_muted()),
                             );
                         });
                     } else {

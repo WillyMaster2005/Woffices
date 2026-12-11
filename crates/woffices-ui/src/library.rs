@@ -6,6 +6,7 @@
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
 use woffices_core::{DocumentScope, DocumentStatus, SortKey};
 
+use crate::icons;
 use crate::theme::Theme;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
@@ -59,6 +60,16 @@ const fn scope_label(scope: DocumentScope) -> &'static str {
         DocumentScope::Recent => "Recientes",
         DocumentScope::Favorites => "Favoritos",
         DocumentScope::Unread => "Sin leer",
+    }
+}
+
+/// Icono de un ámbito de la barra lateral.
+const fn scope_icon(scope: DocumentScope) -> &'static str {
+    match scope {
+        DocumentScope::All => icons::HOUSE,
+        DocumentScope::Recent => icons::CLOCK,
+        DocumentScope::Favorites => icons::STAR,
+        DocumentScope::Unread => icons::BOOK_OPEN,
     }
 }
 
@@ -162,28 +173,22 @@ pub fn render_library(
                         .hint_text("Buscar por título o autor…")
                         .desired_width(width),
                 );
-                let theme_label = if Theme::is_light_mode() {
-                    "Oscuro"
+                let (theme_icon, theme_label) = if Theme::is_light_mode() {
+                    (icons::MOON, "Oscuro")
                 } else {
-                    "Claro"
+                    (icons::SUN, "Claro")
                 };
-                let theme_resp = ui.button(format!("   {theme_label}"));
-                let icon_center =
-                    egui::pos2(theme_resp.rect.left() + 12.0, theme_resp.rect.center().y);
-                let icon_color = Theme::text_primary();
-                if Theme::is_light_mode() {
-                    crate::icons::paint_moon(ui.painter(), icon_center, 5.5, icon_color);
-                } else {
-                    crate::icons::paint_sun(ui.painter(), icon_center, 5.5, icon_color);
-                }
+                let theme_resp = ui
+                    .button(format!("{theme_icon}  {theme_label}"))
+                    .on_hover_text("Cambiar entre modo claro y oscuro");
                 if theme_resp.clicked() {
                     action = Some(LibraryAction::ToggleUiTheme);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = if importing {
-                        "Importando…"
+                        "Importando…".to_owned()
                     } else {
-                        "Importar carpeta"
+                        format!("{}  Importar carpeta", icons::FOLDER_PLUS)
                     };
                     let import = egui::Button::new(
                         RichText::new(label)
@@ -191,7 +196,7 @@ pub fn render_library(
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .fill(Theme::ACCENT_FILL)
+                    .fill(Theme::accent_fill())
                     .rounding(Rounding::same(6.0));
                     if ui.add_enabled(!importing, import).clicked() {
                         action = Some(LibraryAction::Import);
@@ -292,7 +297,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                         RichText::new("Documentos")
                             .size(10.0)
                             .strong()
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     );
                 });
             });
@@ -302,7 +307,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 RichText::new("BIBLIOTECA")
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
 
@@ -310,6 +315,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 let selected = view.filter == scope;
                 if sidebar_row(
                     ui,
+                    scope_icon(scope),
                     scope_label(scope),
                     counts.for_scope(scope),
                     selected,
@@ -326,20 +332,30 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 RichText::new("ESTADO")
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
-            for (status, label, count) in [
-                (DocumentStatus::Failed, "Fallidos", counts.failed),
-                (DocumentStatus::Missing, "Faltantes", counts.missing),
+            for (status, icon, label, count) in [
+                (
+                    DocumentStatus::Failed,
+                    icons::X_CIRCLE,
+                    "Fallidos",
+                    counts.failed,
+                ),
+                (
+                    DocumentStatus::Missing,
+                    icons::WARNING,
+                    "Faltantes",
+                    counts.missing,
+                ),
             ] {
                 let selected = view.status == Some(status);
                 let color = if count > 0 {
-                    Theme::DANGER
+                    Theme::danger()
                 } else {
-                    Theme::TEXT_MUTED
+                    Theme::text_muted()
                 };
-                if sidebar_row(ui, label, count, selected, color).clicked() {
+                if sidebar_row(ui, icon, label, count, selected, color).clicked() {
                     view.status = if selected { None } else { Some(status) };
                 }
             }
@@ -350,7 +366,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                     RichText::new("ETIQUETAS")
                         .size(9.5)
                         .strong()
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 ui.add_space(4.0);
                 let limit = if view.show_all_tags {
@@ -360,7 +376,16 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 };
                 for (tag, count) in counts.tags.iter().take(limit) {
                     let selected = view.tag.as_deref() == Some(tag.as_str());
-                    if sidebar_row(ui, tag, *count, selected, Theme::text_secondary()).clicked() {
+                    if sidebar_row(
+                        ui,
+                        icons::TAG,
+                        tag,
+                        *count,
+                        selected,
+                        Theme::text_secondary(),
+                    )
+                    .clicked()
+                    {
                         view.tag = if selected { None } else { Some(tag.clone()) };
                     }
                 }
@@ -373,7 +398,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                     if ui
                         .selectable_label(
                             false,
-                            RichText::new(label).size(11.0).color(Theme::TEXT_MUTED),
+                            RichText::new(label).size(11.0).color(Theme::text_muted()),
                         )
                         .clicked()
                     {
@@ -386,13 +411,13 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 ui.label(
                     RichText::new("0.1.0 · win-x64")
                         .size(10.0)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("Local-first · sin telemetría")
                         .size(10.0)
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
             });
         });
@@ -404,6 +429,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
 /// de 2 px en el borde izquierdo; `selectable_label` no podía dar eso.
 fn sidebar_row(
     ui: &mut egui::Ui,
+    icon: &str,
     label: &str,
     count: usize,
     selected: bool,
@@ -416,7 +442,7 @@ fn sidebar_row(
         let painter = ui.painter();
         if selected || hovered {
             let fill = if selected {
-                Theme::ACCENT_SUBTLE
+                Theme::accent_subtle()
             } else {
                 Theme::bg_hover()
             };
@@ -429,7 +455,7 @@ fn sidebar_row(
                     Vec2::new(2.0, rect.height() - 12.0),
                 ),
                 Rounding::same(1.0),
-                Theme::ACCENT,
+                Theme::accent(),
             );
         }
         let text = if selected {
@@ -439,6 +465,13 @@ fn sidebar_row(
         };
         painter.text(
             egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::proportional(13.0),
+            text,
+        );
+        painter.text(
+            egui::pos2(rect.left() + 30.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(12.5),
@@ -452,11 +485,20 @@ fn sidebar_row(
             if selected {
                 Theme::text_secondary()
             } else {
-                Theme::TEXT_MUTED
+                Theme::text_muted()
             },
         );
     }
     response
+}
+
+/// «1 documento», «2 documentos»: el recuento no deforma el sustantivo.
+fn count_label(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
 }
 
 fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize) {
@@ -471,9 +513,9 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{} documentos · {} páginas · {}",
-                        counts.all,
-                        counts.pages,
+                        "{} · {} · {}",
+                        count_label(counts.all as u64, "documento", "documentos"),
+                        count_label(counts.pages, "página", "páginas"),
                         format_bytes(counts.size)
                     ))
                     .size(11.0)
@@ -492,7 +534,7 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
                     ui.label(
                         RichText::new(format!("{} necesitan atención", counts.broken()))
                             .size(11.0)
-                            .color(Theme::DANGER),
+                            .color(Theme::danger()),
                     );
                 }
 
@@ -500,7 +542,7 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
                     ui.label(
                         RichText::new("Windows · x64")
                             .size(10.5)
-                            .color(Theme::TEXT_MUTED),
+                            .color(Theme::text_muted()),
                     );
                 });
             });
@@ -535,7 +577,7 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
                 RichText::new(eyebrow)
                     .size(9.5)
                     .strong()
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
             ui.label(
                 Theme::display(title, 24.0)
@@ -545,9 +587,9 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
             let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
             ui.label(
                 RichText::new(format!(
-                    "{} documentos · {} páginas · {}",
-                    documents.len(),
-                    pages,
+                    "{} · {} · {}",
+                    count_label(documents.len() as u64, "documento", "documentos"),
+                    count_label(pages, "página", "páginas"),
                     sort_label(view.sort)
                 ))
                 .size(11.5)
@@ -664,7 +706,7 @@ fn document_card(
         {
             let painter = ui.painter();
             let fill = if selected {
-                Theme::ACCENT_SUBTLE
+                Theme::accent_subtle()
             } else if hovered {
                 Theme::bg_hover()
             } else {
@@ -672,7 +714,7 @@ fn document_card(
             };
             painter.rect_filled(rect, rounding, fill);
             let stroke = if selected {
-                Theme::ACCENT
+                Theme::accent()
             } else if hovered {
                 Theme::border_card()
             } else {
@@ -869,11 +911,16 @@ fn render_details(
                     RichText::new("DETALLES")
                         .size(9.5)
                         .strong()
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Cerrar").size(10.5)).frame(false))
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{}  Cerrar", icons::X)).size(10.5),
+                            )
+                            .frame(false),
+                        )
                         .on_hover_text("Cerrar los detalles")
                         .clicked()
                     {
@@ -941,12 +988,12 @@ fn render_details(
                     ui.add_space(8.0);
                     let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
                     let open = egui::Button::new(
-                        RichText::new("Abrir documento")
+                        RichText::new(format!("{}  Abrir documento", icons::FILE_PDF))
                             .size(12.5)
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .fill(Theme::ACCENT_FILL)
+                    .fill(Theme::accent_fill())
                     .rounding(Rounding::same(6.0));
                     if ui.add_sized([width, 30.0], open).clicked() {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
@@ -954,7 +1001,7 @@ fn render_details(
                     ui.add_space(6.0);
 
                     let secondary = egui::Button::new(
-                        RichText::new("Copiar ruta")
+                        RichText::new(format!("{}  Copiar ruta", icons::CLIPBOARD))
                             .size(12.0)
                             .color(Theme::text_primary()),
                     )
@@ -967,7 +1014,7 @@ fn render_details(
                     ui.add_space(6.0);
 
                     let reveal = egui::Button::new(
-                        RichText::new("Mostrar en el Explorador")
+                        RichText::new(format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN))
                             .size(12.0)
                             .color(Theme::text_primary()),
                     )
@@ -980,9 +1027,9 @@ fn render_details(
                     ui.add_space(6.0);
 
                     let favorite_label = if selected.favorite {
-                        "Quitar de favoritos"
+                        format!("{}  Quitar de favoritos", icons::STAR)
                     } else {
-                        "Añadir a favoritos"
+                        format!("{}  Añadir a favoritos", icons::STAR)
                     };
                     let favorite = egui::Button::new(
                         RichText::new(favorite_label)
@@ -1047,11 +1094,16 @@ fn render_bulk_details(
                     RichText::new(format!("{} DOCUMENTOS", selected.len()))
                         .size(9.5)
                         .strong()
-                        .color(Theme::TEXT_MUTED),
+                        .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Cerrar").size(10.5)).frame(false))
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{}  Cerrar", icons::X)).size(10.5),
+                            )
+                            .frame(false),
+                        )
                         .on_hover_text("Quitar la selección")
                         .clicked()
                     {
@@ -1062,14 +1114,24 @@ fn render_bulk_details(
 
             ui.add_space(12.0);
             ui.label(
-                Theme::display(format!("{} documentos seleccionados", selected.len()), 17.0)
-                    .strong()
-                    .color(Theme::text_primary()),
+                Theme::display(
+                    format!(
+                        "{} seleccionados",
+                        count_label(selected.len() as u64, "documento", "documentos")
+                    ),
+                    17.0,
+                )
+                .strong()
+                .color(Theme::text_primary()),
             );
             ui.label(
-                RichText::new(format!("{pages} páginas · {}", format_bytes(size)))
-                    .size(11.5)
-                    .color(Theme::text_secondary()),
+                RichText::new(format!(
+                    "{} · {}",
+                    count_label(pages, "página", "páginas"),
+                    format_bytes(size)
+                ))
+                .size(11.5)
+                .color(Theme::text_secondary()),
             );
 
             ui.add_space(12.0);
@@ -1095,12 +1157,12 @@ fn render_bulk_details(
             ui.add_space(12.0);
             let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
             let open = egui::Button::new(
-                RichText::new("Abrir el primero")
+                RichText::new(format!("{}  Abrir el primero", icons::FILE_PDF))
                     .size(12.5)
                     .strong()
                     .color(Color32::WHITE),
             )
-            .fill(Theme::ACCENT_FILL)
+            .fill(Theme::accent_fill())
             .rounding(Rounding::same(6.0));
             if ui.add_sized([width, 30.0], open).clicked() {
                 *action = Some(LibraryAction::Open(first.id.clone()));
@@ -1109,7 +1171,7 @@ fn render_bulk_details(
 
             ui.add_space(6.0);
             let clear = egui::Button::new(
-                RichText::new("Quitar selección")
+                RichText::new(format!("{}  Quitar selección", icons::X))
                     .size(12.0)
                     .color(Theme::text_primary()),
             )
@@ -1170,36 +1232,43 @@ fn document_context_menu(
         RichText::new(&doc.title)
             .size(10.5)
             .strong()
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
     );
     ui.separator();
 
     let mut close = false;
-    if ui.button("Abrir").clicked() {
+    if ui.button(format!("{}  Abrir", icons::FILE_PDF)).clicked() {
         *action = Some(LibraryAction::Open(doc.id.clone()));
         close = true;
     }
-    if ui.button("Ver detalles").clicked() {
+    if ui
+        .button(format!("{}  Ver detalles", icons::INFO))
+        .clicked()
+    {
         view.selection = vec![doc.id.clone()];
         close = true;
     }
     ui.separator();
-    if ui
-        .button(if doc.favorite {
-            "Quitar de favoritos"
-        } else {
-            "Añadir a favoritos"
-        })
-        .clicked()
-    {
+    let favorite = if doc.favorite {
+        format!("{}  Quitar de favoritos", icons::STAR)
+    } else {
+        format!("{}  Añadir a favoritos", icons::STAR)
+    };
+    if ui.button(favorite).clicked() {
         *action = Some(LibraryAction::ToggleFavorite(doc.id.clone()));
         close = true;
     }
-    if ui.button("Copiar ruta").clicked() {
+    if ui
+        .button(format!("{}  Copiar ruta", icons::CLIPBOARD))
+        .clicked()
+    {
         ui.ctx().copy_text(doc.path.clone());
         close = true;
     }
-    if ui.button("Mostrar en el Explorador").clicked() {
+    if ui
+        .button(format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN))
+        .clicked()
+    {
         *action = Some(LibraryAction::Reveal(doc.id.clone()));
         close = true;
     }
@@ -1214,7 +1283,7 @@ fn detail_field(ui: &mut egui::Ui, label: &str, value: &str) {
         RichText::new(label)
             .size(9.0)
             .strong()
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
     );
     ui.add(
         egui::Label::new(
@@ -1240,7 +1309,7 @@ fn tags_field(
         RichText::new("ETIQUETAS")
             .size(9.0)
             .strong()
-            .color(Theme::TEXT_MUTED),
+            .color(Theme::text_muted()),
     );
     ui.add_space(3.0);
 
@@ -1250,7 +1319,7 @@ fn tags_field(
             ui.label(
                 RichText::new("Sin etiquetas")
                     .size(10.5)
-                    .color(Theme::TEXT_MUTED),
+                    .color(Theme::text_muted()),
             );
         }
         for tag in &document.tags {
@@ -1362,7 +1431,7 @@ fn list_row(
     {
         let painter = ui.painter();
         let fill = if selected {
-            Theme::ACCENT_SUBTLE
+            Theme::accent_subtle()
         } else if hovered {
             Theme::bg_hover()
         } else {
@@ -1370,7 +1439,7 @@ fn list_row(
         };
         painter.rect_filled(rect, Rounding::same(7.0), fill);
         let stroke = if selected {
-            Theme::ACCENT
+            Theme::accent()
         } else {
             Theme::border_subtle()
         };
@@ -1398,7 +1467,12 @@ fn list_row(
         .truncate(),
     );
     text_ui.add(
-        egui::Label::new(RichText::new(&doc.path).size(10.0).color(Theme::TEXT_MUTED)).truncate(),
+        egui::Label::new(
+            RichText::new(&doc.path)
+                .size(10.0)
+                .color(Theme::text_muted()),
+        )
+        .truncate(),
     );
     let (color, label) = status_style(doc.status);
     text_ui.horizontal(|ui| {
@@ -1449,9 +1523,9 @@ fn render_empty_library(
         );
         ui.add_space(18.0);
         let label = if importing {
-            "Importando…"
+            "Importando…".to_owned()
         } else {
-            "Importar carpeta"
+            format!("{}  Importar carpeta", icons::FOLDER_PLUS)
         };
         let import = egui::Button::new(
             RichText::new(label)
@@ -1459,7 +1533,7 @@ fn render_empty_library(
                 .strong()
                 .color(Color32::WHITE),
         )
-        .fill(Theme::ACCENT_FILL)
+        .fill(Theme::accent_fill())
         .rounding(Rounding::same(6.0));
         if ui.add_enabled(!importing, import).clicked() {
             *action = Some(LibraryAction::Import);
@@ -1499,12 +1573,12 @@ pub const fn status_label(status: DocumentStatus) -> &'static str {
 
 pub(crate) fn status_style(status: DocumentStatus) -> (Color32, &'static str) {
     let color = match status {
-        DocumentStatus::Pending => Theme::TEXT_MUTED,
-        DocumentStatus::Extracting => Theme::WARNING,
-        DocumentStatus::Ready => Theme::SUCCESS,
-        DocumentStatus::Failed => Theme::DANGER,
-        DocumentStatus::Missing => Theme::DANGER,
-        DocumentStatus::Stale => Theme::WARNING,
+        DocumentStatus::Pending => Theme::text_muted(),
+        DocumentStatus::Extracting => Theme::warning(),
+        DocumentStatus::Ready => Theme::success(),
+        DocumentStatus::Failed => Theme::danger(),
+        DocumentStatus::Missing => Theme::danger(),
+        DocumentStatus::Stale => Theme::warning(),
     };
     (color, status_label(status))
 }
@@ -1712,23 +1786,24 @@ mod tests {
             );
         });
 
+        // Los botones llevan el icono del juego Phosphor delante del texto.
         for expected in [
-            "DETALLES",
-            "Presupuesto",
-            "Sin autor",
-            r"C:\docs\presupuesto.pdf",
-            "PÁGINAS",
-            "TAMAÑO",
-            "Abrir documento",
-            "Copiar ruta",
-            "Mostrar en el Explorador",
-            "Añadir a favoritos",
-            "ETIQUETAS",
-            "Impuestos  ×",
-            "Añadir etiqueta…",
+            "DETALLES".to_owned(),
+            "Presupuesto".to_owned(),
+            "Sin autor".to_owned(),
+            r"C:\docs\presupuesto.pdf".to_owned(),
+            "PÁGINAS".to_owned(),
+            "TAMAÑO".to_owned(),
+            format!("{}  Abrir documento", icons::FILE_PDF),
+            format!("{}  Copiar ruta", icons::CLIPBOARD),
+            format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+            format!("{}  Añadir a favoritos", icons::STAR),
+            "ETIQUETAS".to_owned(),
+            "Impuestos  ×".to_owned(),
+            "Añadir etiqueta…".to_owned(),
         ] {
             assert!(
-                texts.iter().any(|text| text == expected),
+                texts.iter().any(|text| text == &expected),
                 "faltó «{expected}»: {texts:?}"
             );
         }

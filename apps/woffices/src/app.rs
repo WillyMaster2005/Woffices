@@ -17,7 +17,7 @@ use woffices_import::{
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 use woffices_store::{CatalogStore, DocumentRecord, StoreError};
 
-use crate::config::{Config, LoadedConfig, PageTheme, ZoomMode};
+use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::paths::Paths;
 use woffices_ui::reader::{
     CanvasOutput, PAGE_GAP, PAGE_INPUT_ID, PageView, ToolbarAction, render_canvas,
@@ -2014,6 +2014,11 @@ impl WofficesApp {
                 let next = !woffices_ui::Theme::is_light_mode();
                 woffices_ui::Theme::set_light_mode(next);
                 woffices_ui::Theme::apply(ctx);
+                // La preferencia sobrevive al cierre, como el resto de ajustes.
+                self.config.ui.theme = if next { UiTheme::Light } else { UiTheme::Dark };
+                if let Err(error) = crate::config::save(&self.config_file, &self.config) {
+                    self.library_error = Some(error);
+                }
             }
             None => {}
         }

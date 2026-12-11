@@ -45,7 +45,7 @@ crates/
   woffices-import/         # recorrido, hash BLAKE3 y plan de importación
 apps/
   woffices/                # binario: composición, estado y wiring
-assets/                    # iconos, fuentes y licencias (cuando existan)
+assets/                    # fuentes y licencias de terceros (cuando existan)
 docs/woffices-docs/        # visión, arquitectura, UI, datos, calidad y ADR
 ```
 

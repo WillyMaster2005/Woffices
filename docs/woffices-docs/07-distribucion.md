@@ -23,7 +23,7 @@ El MVP se distribuye **solo para Windows 10/11 x64**. No hay edición de pago, l
 
 - **PDFium** viaja junto al ejecutable (`pdfium.dll`, ~7,8 MB). En modo un solo archivo (feature `embedded-pdfium`) se comprime dentro del `.exe` y se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<versión>\` con escritura atómica y verificación de checksum; nunca se sobrescribe una DLL en uso.
 - **Tamaño objetivo:** MSI ≤ 30 MB, ZIP ≤ 28 MB, exe con PDFium embebido ≤ 35 MB.
-- **Recursos:** iconos propios (ISC/MIT), sin fuentes redistribuidas. Georgia, Segoe UI Variable y Cascadia Mono son fuentes del sistema; si faltan, se usan alternativas locales con licencia compatible.
+- **Recursos:** iconos Phosphor (MIT) mediante `egui-phosphor`; la fuente de iconos va dentro del binario. Sin fuentes de texto redistribuidas. Georgia, Segoe UI Variable y Cascadia Mono son fuentes del sistema; si faltan, se usan alternativas locales con licencia compatible.
 
 ## 3. Instalación
 

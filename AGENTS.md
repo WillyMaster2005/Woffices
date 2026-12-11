@@ -72,7 +72,7 @@ crates/
   woffices-testkit/        # (M1) fixtures
 apps/
   woffices/                # binario: composición, estado y wiring
-assets/                    # iconos, fuentes y licencias (cuando existan)
+assets/                    # fuentes y licencias de terceros (cuando existan)
 ```
 
 Reglas de dependencia:
@@ -106,7 +106,9 @@ Reglas de dependencia:
 
 - Tokens y valores en `crates/woffices-ui/src/theme.rs`, alineados con
   `docs/woffices-docs/diseno/estudio-apariencia.md`.
-- No hay emojis en la interfaz. Los iconos serán SVG lineales propios.
+- No hay emojis en la interfaz. Los iconos son del juego Phosphor (peso
+  Regular, licencia MIT) de `egui-phosphor`, expuestos en `crate::icons`; no se
+  mezclan familias ni se dibujan a mano.
 - Sin gradientes decorativos, glassmorphism, halos de color, imágenes externas
   ni tarjetas dentro de tarjetas.
 - `ACCENT` (`#3b82f6`) es para foco, selección y enlaces; nunca lleva texto

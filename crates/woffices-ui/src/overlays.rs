@@ -9,6 +9,7 @@ use egui::{
 };
 use woffices_core::ReaderTheme;
 
+use crate::icons;
 use crate::library::LibraryDocument;
 use crate::theme::Theme;
 
@@ -96,6 +97,21 @@ impl Command {
         }
     }
 
+    /// Icono Phosphor del comando, para que la paleta use el juego común.
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Import => icons::FOLDER_PLUS,
+            Self::Search => icons::MAGNIFYING_GLASS,
+            Self::Library => icons::HOUSE,
+            Self::Recent => icons::CLOCK,
+            Self::Favorites => icons::STAR,
+            Self::Settings => icons::GEAR,
+            Self::Onboarding => icons::COMPASS,
+            Self::Reconcile => icons::ARROWS_CLOCKWISE,
+            Self::Shortcuts => icons::KEYBOARD,
+        }
+    }
+
     const fn subtitle(self) -> &'static str {
         match self {
             Self::Import => "Añadir PDF a la biblioteca",
@@ -138,6 +154,7 @@ impl Command {
 
 struct Item {
     action: PaletteAction,
+    icon: &'static str,
     label: String,
     subtitle: String,
     keys: &'static str,
@@ -152,6 +169,7 @@ fn items(query: &str, documents: &[LibraryDocument]) -> Vec<Item> {
         if needle.is_empty() || haystack.contains(&needle) {
             items.push(Item {
                 action: command.action(),
+                icon: command.icon(),
                 label: command.label().to_owned(),
                 subtitle: command.subtitle().to_owned(),
                 keys: command.keys(),
@@ -172,6 +190,7 @@ fn items(query: &str, documents: &[LibraryDocument]) -> Vec<Item> {
         shown += 1;
         items.push(Item {
             action: PaletteAction::Open(doc.id.clone()),
+            icon: icons::FILE_PDF,
             label: format!("Abrir «{}»", doc.title),
             subtitle: format!("{author} · {} páginas", doc.page_count),
             keys: "",
@@ -233,8 +252,8 @@ pub fn render_palette(
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 68.0))
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(Theme::BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_CARD))
+                    .fill(Theme::bg_surface())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                     .rounding(Rounding::same(10.0))
                     .show(ui, |ui| {
                         ui.set_width(PALETTE_WIDTH);
@@ -244,10 +263,9 @@ pub fn render_palette(
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
                             ui.label(
-                                RichText::new("›")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(Theme::ACCENT_TEXT),
+                                RichText::new(icons::MAGNIFYING_GLASS)
+                                    .size(14.0)
+                                    .color(Theme::accent_text()),
                             );
                             let input = egui::TextEdit::singleline(&mut state.query)
                                 .id(Id::new(PALETTE_INPUT_ID))
@@ -286,7 +304,7 @@ pub fn render_palette(
                                                 state.query.trim()
                                             ))
                                             .size(11.5)
-                                            .color(Theme::TEXT_SECONDARY),
+                                            .color(Theme::text_secondary()),
                                         );
                                     });
                                     ui.add_space(18.0);
@@ -299,20 +317,20 @@ pub fn render_palette(
                             ui.add_space(16.0);
                             keycap(ui, "↑");
                             keycap(ui, "↓");
-                            ui.label(RichText::new("mover").size(10.0).color(Theme::TEXT_MUTED));
+                            ui.label(RichText::new("mover").size(10.0).color(Theme::text_muted()));
                             ui.add_space(8.0);
                             keycap(ui, "Enter");
                             ui.label(
                                 RichText::new("ejecutar")
                                     .size(10.0)
-                                    .color(Theme::TEXT_MUTED),
+                                    .color(Theme::text_muted()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(16.0);
                                 ui.label(
                                     RichText::new("Paleta de comandos")
                                         .size(10.0)
-                                        .color(Theme::TEXT_MUTED),
+                                        .color(Theme::text_muted()),
                                 );
                             });
                         });
@@ -340,29 +358,41 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
 
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, Rounding::ZERO, Theme::ACCENT_SUBTLE);
+        painter.rect_filled(rect, Rounding::ZERO, Theme::accent_subtle());
         painter.rect_filled(
             egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
             Rounding::ZERO,
-            Theme::ACCENT,
+            Theme::accent(),
         );
     } else if response.hovered() {
-        painter.rect_filled(rect, Rounding::ZERO, Theme::BG_HOVER);
+        painter.rect_filled(rect, Rounding::ZERO, Theme::bg_hover());
     }
 
+    let text_left = rect.left() + 42.0;
     painter.text(
-        egui::pos2(rect.left() + 16.0, rect.top() + 19.0),
+        egui::pos2(rect.left() + 16.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        item.icon,
+        FontId::proportional(15.0),
+        if active {
+            Theme::accent_text()
+        } else {
+            Theme::text_secondary()
+        },
+    );
+    painter.text(
+        egui::pos2(text_left, rect.top() + 19.0),
         Align2::LEFT_CENTER,
         &item.label,
         FontId::proportional(12.5),
-        Theme::TEXT_PRIMARY,
+        Theme::text_primary(),
     );
     painter.text(
-        egui::pos2(rect.left() + 16.0, rect.top() + 35.0),
+        egui::pos2(text_left, rect.top() + 35.0),
         Align2::LEFT_CENTER,
         &item.subtitle,
         FontId::proportional(10.5),
-        Theme::TEXT_SECONDARY,
+        Theme::text_secondary(),
     );
     if !item.keys.is_empty() {
         painter.text(
@@ -370,7 +400,7 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
             Align2::RIGHT_CENTER,
             item.keys,
             FontId::monospace(10.0),
-            Theme::TEXT_MUTED,
+            Theme::text_muted(),
         );
     }
 
@@ -396,8 +426,8 @@ fn draw_backdrop(ctx: &egui::Context, id: &str) -> bool {
 /// Junta de teclas con el mismo aire que el resto de la interfaz.
 pub(crate) fn keycap(ui: &mut egui::Ui, text: &str) {
     egui::Frame::none()
-        .fill(Theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+        .fill(Theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
         .rounding(Rounding::same(4.0))
         .inner_margin(egui::Margin::symmetric(5.0, 2.0))
         .show(ui, |ui| {
@@ -405,7 +435,7 @@ pub(crate) fn keycap(ui: &mut egui::Ui, text: &str) {
                 RichText::new(text)
                     .size(9.5)
                     .monospace()
-                    .color(Theme::TEXT_SECONDARY),
+                    .color(Theme::text_secondary()),
             );
         });
 }
@@ -470,8 +500,8 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             egui::Frame::none()
-                .fill(Theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, Theme::BORDER_CARD))
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(20.0))
                 .show(ui, |ui| {
@@ -482,24 +512,24 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                 RichText::new("Atajos de teclado")
                                     .size(19.0)
                                     .strong()
-                                    .color(Theme::TEXT_PRIMARY),
+                                    .color(Theme::text_primary()),
                             );
                             ui.label(
                                 RichText::new("Toda acción se puede alcanzar sin ratón.")
                                     .size(11.0)
-                                    .color(Theme::TEXT_SECONDARY),
+                                    .color(Theme::text_secondary()),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Cerrar")
+                                        RichText::new(format!("{}  Cerrar", icons::X))
                                             .size(11.0)
-                                            .color(Theme::TEXT_PRIMARY),
+                                            .color(Theme::text_primary()),
                                     )
-                                    .fill(Theme::BG_CARD)
-                                    .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                                    .fill(Theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                                     .rounding(Rounding::same(6.0)),
                                 )
                                 .clicked()
@@ -520,7 +550,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                     RichText::new(group.title.to_uppercase())
                                         .size(9.5)
                                         .strong()
-                                        .color(Theme::TEXT_MUTED),
+                                        .color(Theme::text_muted()),
                                 );
                                 ui.add_space(4.0);
                                 for (label, keys) in group.rows {
@@ -541,7 +571,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                         .strong()
                                         .color(Color32::WHITE),
                                 )
-                                .fill(Theme::ACCENT_FILL)
+                                .fill(Theme::accent_fill())
                                 .rounding(Rounding::same(6.0)),
                             )
                             .clicked()
@@ -555,11 +585,11 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
 
 pub(crate) fn shortcut_row(ui: &mut egui::Ui, label: &str, keys: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.5).color(Theme::TEXT_PRIMARY));
+        ui.label(RichText::new(label).size(11.5).color(Theme::text_primary()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             for key in keys.split_whitespace().rev() {
                 if key == "/" {
-                    ui.label(RichText::new("/").size(10.0).color(Theme::TEXT_MUTED));
+                    ui.label(RichText::new("/").size(10.0).color(Theme::text_muted()));
                 } else {
                     keycap(ui, key);
                 }
