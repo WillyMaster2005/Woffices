@@ -13,6 +13,9 @@
 # Agent-local tooling (skills are vendored under .opencode/skills)
 /.agents/
 
+# Capture and scratch files from local UI reviews
+/temp/
+
 # OS noise
 Thumbs.db
 desktop.ini
