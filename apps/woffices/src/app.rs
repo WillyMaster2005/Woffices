@@ -8,20 +8,21 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use woffices_core::{
     DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, ReaderTheme,
-    RenderQuality,
+    RenderQuality, TextHit,
 };
 use woffices_import::{
     ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
     document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
-use woffices_store::{CatalogStore, DocumentRecord, StoreError};
+use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError};
 
 use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::paths::Paths;
 use woffices_ui::reader::{
-    CanvasOutput, PAGE_GAP, PAGE_INPUT_ID, PageView, ToolbarAction, render_canvas,
-    render_empty_state, render_outline, render_toolbar,
+    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageView,
+    ToolbarAction, render_canvas, render_empty_state, render_find_bar, render_outline,
+    render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
@@ -32,7 +33,14 @@ use woffices_ui::{
     render_shortcuts_dialog,
 };
 
-const MAX_CACHED_PAGES: usize = 24;
+/// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
+///
+/// Se cuentan los píxeles y no las páginas porque una hoja nítida con zoom alto
+/// ocupa mucho más que una vista previa.
+const CACHE_PIXEL_BUDGET: usize = 32_000_000;
+/// Páginas que se conservan siempre alrededor de la vista, aunque el
+/// presupuesto ya esté agotado.
+const MIN_CACHED_PAGES: usize = 4;
 /// Espera antes de sustituir la pasada rápida por la nítida.
 const SHARP_DELAY: Duration = Duration::from_millis(160);
 /// Los ajustes se guardan cuando el usuario deja de mover un control.
@@ -41,6 +49,34 @@ const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Empaqueta `(primera, última)` página visible en un `AtomicI64`.
 fn pack_range(first: usize, last: usize) -> i64 {
     ((first as i64) << 32) | (last as i64 & 0xffff_ffff)
+}
+
+/// Ajusta una posición guardada al documento que se acaba de abrir.
+///
+/// Descarta valores imposibles (página fuera del documento, zoom no finito)
+/// para que un catálogo editado a mano no rompa el lector. El desplazamiento
+/// se valida después, porque depende del zoom ya corregido.
+fn clamp_position(
+    page: usize,
+    zoom: f32,
+    scroll: f32,
+    total_pages: usize,
+) -> Option<(usize, f32, f32)> {
+    if total_pages == 0 {
+        return None;
+    }
+    let page = page.min(total_pages - 1);
+    let zoom = if zoom.is_finite() {
+        zoom.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    let scroll = if scroll.is_finite() && scroll >= 0.0 {
+        scroll
+    } else {
+        0.0
+    };
+    Some((page, zoom, scroll))
 }
 
 /// Vista activa de la aplicación.
@@ -88,6 +124,8 @@ pub struct WofficesApp {
     /// Fallo de una acción pedida desde la biblioteca.
     library_error: Option<String>,
     records: Vec<DocumentRecord>,
+    /// Página guardada por documento, para «Continuar en la página n».
+    reading_pages: HashMap<String, u32>,
     /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
     visible: Vec<LibraryDocument>,
     counts: LibraryCounts,
@@ -136,8 +174,17 @@ pub struct WofficesApp {
     focus_search: bool,
     /// El zoom inicial se aplica cuando el lienzo ya midió su viewport.
     default_zoom_pending: bool,
+    /// Posición guardada (página, zoom, desplazamiento) que se aplica cuando
+    /// llega `Opened`, porque antes no se conoce el total de páginas.
+    pending_restore: Option<(usize, f32, f32)>,
     /// La ventana se está cerrando: no se lanzan tareas nuevas.
     shutting_down: bool,
+    /// Barra de búsqueda dentro del documento.
+    find: FindState,
+    /// Consulta enviada al worker; si el texto difiere, se pide otra búsqueda.
+    find_requested: Option<String>,
+    /// Coincidencias del documento abierto, en orden de página.
+    find_hits: Vec<TextHit>,
 }
 
 impl WofficesApp {
@@ -227,6 +274,7 @@ impl WofficesApp {
             config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
             library_error: None,
             records: Vec::new(),
+            reading_pages: HashMap::new(),
             visible: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
@@ -260,7 +308,11 @@ impl WofficesApp {
             settings_changed_at: None,
             focus_search: false,
             default_zoom_pending: false,
+            pending_restore: None,
             shutting_down: false,
+            find: FindState::default(),
+            find_requested: None,
+            find_hits: Vec::new(),
         };
         app.refresh_library();
         if scan_on_startup {
@@ -491,7 +543,18 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     counts
 }
 
-fn to_library_document(record: &DocumentRecord) -> LibraryDocument {
+/// Fabrica el mapa de páginas guardadas a partir de los estados de lectura.
+///
+/// La página 1 no es una continuación útil, así que no entra en el mapa.
+fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
+    states
+        .into_iter()
+        .filter(|state| state.page > 1)
+        .map(|state| (state.document_id, state.page))
+        .collect()
+}
+
+fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> LibraryDocument {
     LibraryDocument {
         id: record.id.clone(),
         title: record.title.clone(),
@@ -504,6 +567,7 @@ fn to_library_document(record: &DocumentRecord) -> LibraryDocument {
         last_opened_at: record.last_opened_at.clone(),
         added_at: record.added_at.clone(),
         tags: record.tags.clone(),
+        reading_page,
     }
 }
 
@@ -692,6 +756,9 @@ impl WofficesApp {
     }
 
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) {
+        if self.screen == Screen::Reader {
+            self.save_reading_state();
+        }
         if self.screen == Screen::Settings {
             self.flush_settings();
         }
@@ -717,6 +784,10 @@ impl WofficesApp {
             .iter()
             .find(|record| record.path == canonical_path(path.as_ref()))
             .map(|record| record.id.clone());
+        self.pending_restore = self.saved_position();
+        self.find.close();
+        self.find_requested = None;
+        self.find_hits.clear();
 
         let _ = self.requests.send(RenderRequest::Open {
             path: path.as_ref().to_path_buf(),
@@ -740,10 +811,18 @@ impl WofficesApp {
             self.visible.clear();
             return;
         };
+        // La página donde se quedó cada lectura se pide una vez por refresco.
+        self.reading_pages = catalog
+            .list_reading_states()
+            .map(reading_pages)
+            .unwrap_or_default();
         match catalog.list_documents() {
             Ok(records) => {
                 self.counts = library_counts(&records);
-                self.all_documents = records.iter().map(to_library_document).collect();
+                self.all_documents = records
+                    .iter()
+                    .map(|record| to_library_document(record, self.page_for(&record.id)))
+                    .collect();
                 self.records = records;
                 self.catalog_error = None;
             }
@@ -765,7 +844,10 @@ impl WofficesApp {
         };
         match catalog.query(&query) {
             Ok(records) => {
-                self.visible = records.iter().map(to_library_document).collect();
+                self.visible = records
+                    .iter()
+                    .map(|record| to_library_document(record, self.page_for(&record.id)))
+                    .collect();
                 self.active_filter = query;
             }
             Err(error) => self.catalog_error = Some(error.to_string()),
@@ -785,7 +867,10 @@ impl WofficesApp {
         };
         match catalog.query(&query) {
             Ok(records) => {
-                self.search_results = records.iter().map(to_library_document).collect();
+                self.search_results = records
+                    .iter()
+                    .map(|record| to_library_document(record, self.page_for(&record.id)))
+                    .collect();
                 self.search_filter = Some(query);
                 if self.search_view.active >= self.search_results.len() {
                     self.search_view.active = self.search_results.len().saturating_sub(1);
@@ -869,6 +954,7 @@ impl WofficesApp {
 
     /// Deja la pantalla actual; los ajustes se guardan antes de salir.
     fn leave_screen(&mut self) {
+        self.find.close();
         match self.screen {
             Screen::Settings => {
                 self.flush_settings();
@@ -984,6 +1070,79 @@ impl WofficesApp {
         };
         self.set_zoom(target);
         self.desired_scroll_offset = Some(self.page_top(self.current_page, self.zoom));
+    }
+
+    /// Página guardada de un documento, si «Recordar posición» está activo.
+    fn page_for(&self, id: &str) -> Option<u32> {
+        if !self.config.reader.restore_position {
+            return None;
+        }
+        self.reading_pages.get(id).copied()
+    }
+
+    /// Devuelve la posición guardada del documento que se acaba de abrir.
+    ///
+    /// Solo se usa con «Recordar posición» activo (RF-LEC-03). La página y el
+    /// zoom se corrigen al aplicarlos, cuando ya se conoce el total de páginas.
+    fn saved_position(&self) -> Option<(usize, f32, f32)> {
+        if !self.config.reader.restore_position {
+            return None;
+        }
+        let id = self.current_document_id.as_deref()?;
+        let catalog = self.catalog.as_ref()?;
+        let state = catalog.get_reading_state(id).ok().flatten()?;
+        Some((
+            usize::try_from(state.page).ok()?,
+            state.zoom,
+            state.scroll_offset,
+        ))
+    }
+
+    /// Guarda página, desplazamiento y zoom del documento abierto.
+    ///
+    /// Se llama al volver a la biblioteca, al abrir otro documento y al cerrar
+    /// la ventana. El catálogo conserva el último estado de cada documento.
+    fn save_reading_state(&self) {
+        if !self.config.reader.restore_position || self.total_pages == 0 {
+            return;
+        }
+        let Some(id) = self.current_document_id.as_deref() else {
+            return;
+        };
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let state = ReadingStateRecord {
+            document_id: id.to_owned(),
+            page: u32::try_from(self.current_page).unwrap_or(u32::MAX),
+            scroll_offset: self.scroll_offset,
+            zoom: self.zoom,
+            updated_at: crate::clock::now_rfc3339(),
+        };
+        let _ = catalog.save_reading_state(&state);
+    }
+
+    /// Aplica la posición guardada; el zoom guardado manda sobre el inicial.
+    fn restore_position(&mut self, saved: (usize, f32, f32)) {
+        let Some((page, zoom, scroll)) =
+            clamp_position(saved.0, saved.1, saved.2, self.total_pages)
+        else {
+            return;
+        };
+        self.default_zoom_pending = false;
+        self.zoom = zoom;
+        for (&index, view) in &mut self.page_views {
+            if let Some(size) = self.page_sizes.get(index) {
+                view.display_size = *size * zoom;
+            }
+        }
+        let top = self.page_top(page, zoom);
+        let scroll = if scroll >= top { scroll } else { top };
+        self.current_page = page;
+        self.page_input = (page + 1).to_string();
+        self.scroll_offset = scroll;
+        self.prev_scroll_offset = scroll;
+        self.desired_scroll_offset = Some(scroll);
     }
 
     /// Traduce el estado efímero de la vista a una consulta del dominio.
@@ -1398,6 +1557,85 @@ impl WofficesApp {
         self.mark_interacted();
     }
 
+    /// Abre la barra de búsqueda o la cierra si ya estaba abierta.
+    fn toggle_find(&mut self) {
+        if self.find.open {
+            self.find.close();
+        } else {
+            self.find.open = true;
+            self.find.focus = true;
+        }
+    }
+
+    /// Pide las coincidencias cuando cambia la consulta.
+    ///
+    /// El worker recibe una petición por texto distinto; las respuestas de una
+    /// consulta vieja se ignoran al comparar el texto.
+    fn sync_find(&mut self) {
+        if !self.find.open || self.total_pages == 0 || self.screen != Screen::Reader {
+            if self.find_requested.take().is_some() {
+                self.find_hits.clear();
+                self.find.hits = 0;
+                self.find.active = 0;
+                self.find.searching = false;
+            }
+            return;
+        }
+
+        let query = self.find.query.trim().to_owned();
+        if self.find_requested.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        self.find_requested = Some(query.clone());
+        self.find_hits.clear();
+        self.find.hits = 0;
+        self.find.active = 0;
+        self.find.searching = !query.is_empty();
+        if query.is_empty() {
+            return;
+        }
+
+        let _ = self.requests.send(RenderRequest::Find {
+            query,
+            generation: self.generation,
+        });
+    }
+
+    /// Salta a la coincidencia anterior o siguiente, con vuelta al extremo.
+    fn step_find(&mut self, delta: isize) {
+        if self.find_hits.is_empty() {
+            return;
+        }
+        let total = self.find_hits.len() as isize;
+        let next = (self.find.active as isize + delta).rem_euclid(total) as usize;
+        self.find.active = next;
+        self.goto_find_hit(next);
+    }
+
+    /// Lleva la vista a la coincidencia: página, desplazamiento y píldora.
+    fn goto_find_hit(&mut self, index: usize) {
+        let Some(hit) = self.find_hits.get(index).copied() else {
+            return;
+        };
+        if hit.page >= self.total_pages {
+            return;
+        }
+
+        self.current_page = hit.page;
+        self.page_input = (hit.page + 1).to_string();
+        let top = self.page_top(hit.page, self.zoom);
+        let whole: f32 = self
+            .page_sizes
+            .iter()
+            .map(|size| size.y * self.zoom + PAGE_GAP)
+            .sum();
+        let max_offset = (whole - self.viewport_height).max(0.0);
+        // La coincidencia queda a un tercio de la ventana, no pegada al borde.
+        let target = top + hit.y * self.zoom - self.viewport_height * 0.3;
+        self.desired_scroll_offset = Some(target.clamp(0.0, max_offset));
+        self.mark_interacted();
+    }
+
     fn drain_responses(&mut self, ctx: &egui::Context) {
         while let Ok(response) = self.responses.try_recv() {
             match response {
@@ -1416,6 +1654,9 @@ impl WofficesApp {
                     self.is_loading = false;
                     self.error_message = None;
                     self.note_opened(u32::try_from(self.total_pages).unwrap_or(u32::MAX));
+                    if let Some(saved) = self.pending_restore.take() {
+                        self.restore_position(saved);
+                    }
                 }
                 RenderResponse::Rendered {
                     generation,
@@ -1459,6 +1700,28 @@ impl WofficesApp {
                                 generation,
                             },
                         );
+                    }
+                }
+                RenderResponse::Found {
+                    generation,
+                    query,
+                    hits,
+                } if generation == self.generation => {
+                    if self.find.open && self.find_requested.as_deref() == Some(query.as_str()) {
+                        self.find.searching = false;
+                        self.find.hits = hits.len();
+                        self.find.active = 0;
+                        // Primera coincidencia desde la página visible; si no
+                        // hay, se empieza por el principio.
+                        let start = hits
+                            .iter()
+                            .position(|hit| hit.page >= self.current_page)
+                            .unwrap_or(0);
+                        self.find_hits = hits;
+                        if !self.find_hits.is_empty() {
+                            self.find.active = start;
+                            self.goto_find_hit(start);
+                        }
                     }
                 }
                 RenderResponse::Cancelled {
@@ -1611,12 +1874,27 @@ impl WofficesApp {
         self.pending
             .retain(|&page, _| (keep_min..=keep_max).contains(&page));
 
-        if self.page_views.len() > MAX_CACHED_PAGES {
+        // Se descartan las páginas más lejanas hasta caber en el presupuesto.
+        // Las visibles se quedan: son las que el usuario está mirando.
+        let mut used: usize = self
+            .page_views
+            .values()
+            .map(|view| view.texture.size()[0] * view.texture.size()[1])
+            .sum();
+        if used > CACHE_PIXEL_BUDGET && self.page_views.len() > MIN_CACHED_PAGES {
             let center = (first + last) / 2;
             let mut keys: Vec<usize> = self.page_views.keys().copied().collect();
             keys.sort_by_key(|page| page.abs_diff(center));
-            for page in keys.into_iter().skip(MAX_CACHED_PAGES) {
-                self.page_views.remove(&page);
+            for page in keys {
+                if used <= CACHE_PIXEL_BUDGET || self.page_views.len() <= MIN_CACHED_PAGES {
+                    break;
+                }
+                if (first..=last).contains(&page) {
+                    continue;
+                }
+                if let Some(view) = self.page_views.remove(&page) {
+                    used -= view.texture.size()[0] * view.texture.size()[1];
+                }
             }
         }
 
@@ -1698,6 +1976,11 @@ impl WofficesApp {
                 return;
             }
 
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
+                self.find.open = true;
+                self.find.focus = true;
+            }
+
             if input.key_pressed(egui::Key::I) && !input.modifiers.ctrl {
                 self.sidebar_open = !self.sidebar_open;
             }
@@ -1764,11 +2047,13 @@ impl WofficesApp {
     fn handle_toolbar_action(&mut self, action: ToolbarAction) {
         match action {
             ToolbarAction::Back => {
+                self.save_reading_state();
                 self.screen = Screen::Library;
                 self.refresh_library();
             }
             ToolbarAction::OpenFile => self.open_file_dialog(),
             ToolbarAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            ToolbarAction::ToggleFind => self.toggle_find(),
             ToolbarAction::PrevPage => {
                 if self.current_page > 0 {
                     let page = self.current_page - 1;
@@ -1836,6 +2121,7 @@ impl WofficesApp {
         }
 
         self.handle_shortcuts(ctx);
+        self.sync_find();
 
         let has_document = self.total_pages > 0;
         let doc_name = self
@@ -1849,10 +2135,10 @@ impl WofficesApp {
             .frame(
                 egui::Frame::none()
                     .fill(Theme::bg_surface())
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
                     .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
             )
             .show(ctx, |ui| {
+                woffices_ui::bottom_rule(ui, egui::vec2(14.0, 10.0));
                 render_toolbar(
                     ui,
                     has_document,
@@ -1871,14 +2157,35 @@ impl WofficesApp {
             self.handle_toolbar_action(action);
         }
 
+        if self.find.open {
+            let find_action = egui::TopBottomPanel::top("reader_find")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Theme::bg_surface())
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                )
+                .show(ctx, |ui| {
+                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 8.0));
+                    render_find_bar(ui, &mut self.find)
+                })
+                .inner;
+
+            match find_action {
+                Some(FindAction::Close) => self.find.close(),
+                Some(FindAction::Next) => self.step_find(1),
+                Some(FindAction::Previous) => self.step_find(-1),
+                None => {}
+            }
+        }
+
         egui::TopBottomPanel::bottom("bottom_status_bar")
             .frame(
                 egui::Frame::none()
                     .fill(Theme::bg_surface())
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
                     .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
+                woffices_ui::top_rule(ui, egui::vec2(14.0, 6.0));
                 ui.horizontal(|ui| {
                     if let Some(error) =
                         self.init_error.as_deref().or(self.error_message.as_deref())
@@ -1955,6 +2262,8 @@ impl WofficesApp {
                         self.current_page,
                         self.total_pages,
                         scroll_to,
+                        &self.find_hits,
+                        (self.find.open && !self.find_hits.is_empty()).then_some(self.find.active),
                     );
                     self.scroll_offset = output.scroll_offset;
                     self.viewport_height = output.viewport_height;
@@ -2020,6 +2329,7 @@ impl WofficesApp {
                     self.library_error = Some(error);
                 }
             }
+            Some(LibraryAction::OpenSettings) => self.open_settings(),
             None => {}
         }
 
@@ -2197,12 +2507,17 @@ impl WofficesApp {
         let mut reconcile = false;
         let mut shortcuts = false;
         let mut leave = false;
+        let mut close_find = false;
 
         ctx.input(|input| {
             if input.modifiers.ctrl && input.key_pressed(egui::Key::K) {
                 open_palette = true;
             }
-            if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
+            // En el lector, `Ctrl F` busca dentro del documento.
+            if input.modifiers.ctrl
+                && input.key_pressed(egui::Key::F)
+                && self.screen != Screen::Reader
+            {
                 open_search = true;
             }
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
@@ -2222,7 +2537,13 @@ impl WofficesApp {
             {
                 import_folder = true;
             }
-            if input.key_pressed(egui::Key::Escape) && self.screen != Screen::Library {
+            // `Esc` cierra primero la búsqueda del documento.
+            if input.key_pressed(egui::Key::Escape)
+                && self.screen == Screen::Reader
+                && self.find.open
+            {
+                close_find = true;
+            } else if input.key_pressed(egui::Key::Escape) && self.screen != Screen::Library {
                 leave = true;
             }
         });
@@ -2248,6 +2569,11 @@ impl WofficesApp {
         }
         if reconcile {
             self.start_reconcile();
+        }
+        if close_find {
+            self.find.close();
+            // El foco vuelve al documento para que las flechas sigan pasando páginas.
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new(FIND_INPUT_ID)));
         }
         if leave {
             self.leave_screen();
@@ -2337,6 +2663,7 @@ impl eframe::App for WofficesApp {
         if ctx.input(|input| input.viewport().close_requested()) {
             self.shutting_down = true;
             self.flush_settings();
+            self.save_reading_state();
         }
 
         self.drain_responses(ctx);
@@ -2386,6 +2713,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn restores_a_saved_position_within_the_document() {
+        assert_eq!(clamp_position(5, 1.25, 900.0, 10), Some((5, 1.25, 900.0)));
+        // Página y zoom fuera de rango se recortan, no rompen el lector.
+        assert_eq!(clamp_position(42, 9.0, -3.0, 10), Some((9, 4.0, 0.0)));
+        // Un zoom no finito vuelve al 100 %.
+        assert_eq!(clamp_position(0, f32::NAN, 10.0, 10), Some((0, 1.0, 10.0)));
+        // Sin páginas no hay nada que restaurar.
+        assert_eq!(clamp_position(0, 1.0, 0.0, 0), None);
     }
 
     #[test]

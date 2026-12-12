@@ -12,6 +12,12 @@ pub const SERIF_FAMILY: &str = "serif";
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 
+/// Radio de los controles: un solo valor para los dos temas.
+///
+/// Antes el tema oscuro usaba 7 y el claro 6, así que el mismo botón cambiaba
+/// de forma al cambiar de tema.
+const RADIUS_CONTROL: f32 = 6.0;
+
 /// Tokens visuales de Woffices Docs.
 ///
 /// Los nombres coinciden con el estudio de apariencia y con el prototipo.
@@ -231,40 +237,57 @@ impl Theme {
         visuals.widgets.noninteractive.bg_fill = Self::BG_SURFACE;
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_SUBTLE);
         visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, Self::TEXT_SECONDARY);
-        visuals.widgets.noninteractive.rounding = egui::Rounding::same(7.0_f32);
+        visuals.widgets.noninteractive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         // Widgets inactivos
         visuals.widgets.inactive.bg_fill = Self::BG_SUBTLE;
         visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_SUBTLE);
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, Self::TEXT_PRIMARY);
-        visuals.widgets.inactive.rounding = egui::Rounding::same(7.0_f32);
+        visuals.widgets.inactive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         // Hover
         visuals.widgets.hovered.bg_fill = Self::BG_HOVER;
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_CARD);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
-        visuals.widgets.hovered.rounding = egui::Rounding::same(7.0_f32);
+        visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         // Pulsado / selección: relleno de acción, no el azul de foco.
         visuals.widgets.active.bg_fill = Self::ACCENT_FILL;
         visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
-        visuals.widgets.active.rounding = egui::Rounding::same(7.0_f32);
+        visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.open.bg_fill = Self::BG_HOVER;
-        visuals.widgets.open.rounding = egui::Rounding::same(7.0_f32);
+        visuals.widgets.open.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.selection.bg_fill = Self::ACCENT_SUBTLE;
         visuals.selection.stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
+        // Sombra con desplazamiento y desenfoque: da altura a menús y paletas.
+        // Color de los enlaces, por ejemplo «Continuar en la página n».
+        visuals.hyperlink_color = Self::ACCENT_TEXT;
+        visuals.popup_shadow = egui::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(110),
+        };
 
         ctx.set_visuals(visuals);
+        Self::apply_style(ctx);
+    }
 
-        // Espaciado y ritmo vertical de 8 px.
+    /// Espaciado común a los dos temas.
+    ///
+    /// Antes cada tema tenía su propio relleno de botón (12×7 y 10×6), así que
+    /// los mismos controles cambiaban de tamaño al cambiar de tema.
+    fn apply_style(ctx: &egui::Context) {
         let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        // 10×6 y no 12×7: la barra del lector lleva diez controles y con el
+        // relleno grande el último selector se salía de la ventana.
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.window_margin = egui::Margin::same(12.0);
-
+        style.spacing.menu_margin = egui::Margin::same(8.0);
         ctx.set_style(style);
         Self::apply_type_scale(ctx);
     }
@@ -302,31 +325,67 @@ impl Theme {
         visuals.widgets.noninteractive.bg_fill = Self::bg_surface();
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
         visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text_secondary);
-        visuals.widgets.noninteractive.rounding = egui::Rounding::same(6.0_f32);
+        visuals.widgets.noninteractive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.inactive.bg_fill = Self::bg_card();
         visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
-        visuals.widgets.inactive.rounding = egui::Rounding::same(6.0_f32);
+        visuals.widgets.inactive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.hovered.bg_fill = Self::bg_hover();
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
-        visuals.widgets.hovered.rounding = egui::Rounding::same(6.0_f32);
+        visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.active.bg_fill = Self::ACCENT_FILL;
         visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT_FILL_HOVER);
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
-        visuals.widgets.active.rounding = egui::Rounding::same(6.0_f32);
+        visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
+        // En claro la sombra pesa menos: el fondo ya es luminoso.
+        visuals.hyperlink_color = Self::accent_text();
+        visuals.popup_shadow = egui::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 16.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(40),
+        };
 
         ctx.set_visuals(visuals);
-
-        let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(10.0, 6.0);
-        ctx.set_style(style);
-        Self::apply_type_scale(ctx);
+        Self::apply_style(ctx);
     }
+}
+
+/// Regla de 1 px en el borde inferior de un panel.
+///
+/// Sustituye al marco completo de `Frame::stroke`: una barra necesita una línea,
+/// no una caja de cuatro lados. `margin` es el relleno interior del panel.
+pub fn bottom_rule(ui: &egui::Ui, margin: egui::Vec2) {
+    let full = ui.max_rect().expand2(margin);
+    ui.painter().hline(
+        full.x_range(),
+        full.bottom() - 0.5,
+        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
+}
+
+/// Regla de 1 px en el borde superior de un panel.
+pub fn top_rule(ui: &egui::Ui, margin: egui::Vec2) {
+    let full = ui.max_rect().expand2(margin);
+    ui.painter().hline(
+        full.x_range(),
+        full.top() + 0.5,
+        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
+}
+
+/// Regla de 1 px en el borde derecho de un panel.
+pub fn right_rule(ui: &egui::Ui, margin: egui::Vec2) {
+    let full = ui.max_rect().expand2(margin);
+    ui.painter().vline(
+        full.right() - 0.5,
+        full.y_range(),
+        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
 }
 
 /// Colores de una paleta completa.

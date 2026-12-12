@@ -90,10 +90,14 @@ Vistas principales:
 - **Logotipo:** la marca de la esquina superior izquierda es
   `assets/logo-woffices.webp`, embebida en el binario. Se dibuja a 36 px junto al
   nombre y es también el icono de la ventana y de la barra de tareas.
+- **Ajustes:** botón con engranaje en la barra superior, junto al tema. Abre la
+  pantalla de ajustes con el mismo destino que `Ctrl ,` y la paleta.
 - **Panel de detalles:** 368 px a la derecha, opcional, con portada, metadatos y
   etiquetas. Un clic en la ficha lo abre, `Enter` abre el documento y `Esc` lo
   cierra. Mientras el foco está en un campo de texto, `Enter` y `Esc` son del
-  campo.
+  campo. Si hay una lectura guardada, el panel muestra «Continuar en la página n»
+  encima de las acciones. Es un enlace: al pulsarlo se abre el documento y se
+  sigue en esa página. El texto avisa de dónde se retoma antes de abrir.
 
 ### 3.2 Lector
 
@@ -115,8 +119,16 @@ Vistas principales:
 ```
 
 - Barra compacta de 52 px que se oculta al hacer scroll y reaparece al mover el ratón al borde superior.
+- La barra tiene cuatro bloques: acciones del documento, páginas, zoom y tema de hoja. Si no caben en una fila, los últimos pasan a la siguiente en vez de cortarse por el borde; el nombre del archivo se dibuja al final solo si sobra sitio.
 - Índice lateral opcional (280 px) que se abre con `I`; `Tab` sigue moviendo el foco entre controles.
+- **Buscar en el documento:** `Ctrl F` abre una barra bajo la barra del lector con lupa, campo, contador, anterior, siguiente y cerrar. La búsqueda no distingue mayúsculas y cuenta las coincidencias del documento abierto («3 de 17», «Sin resultados», «Buscando…»). `Intro` salta a la siguiente y `Mayús+Intro` a la anterior mientras el campo tiene el foco; al llegar al final, sigue por el principio. Cada salto lleva la página de la coincidencia a la vista y la marca sobre la hoja; todas las coincidencias de la página se resaltan y la activa lleva un borde. `Esc` cierra la barra antes de volver a la biblioteca.
 - La hoja conserva la sombra suave y el fondo que acompaña su tonalidad ([estudio de apariencia](diseno/estudio-apariencia.md#44-papel-del-lector)).
+- **Continuar leyendo:** al reabrir un documento, el lector recupera página,
+  desplazamiento y zoom guardados en la tabla `reading_state` (RF-LEC-03). Se
+  guardan al volver a la biblioteca, al abrir otro documento y al cerrar la
+  ventana. `[reader] restore_position = false` desactiva la función.
+  Una posición imposible (página fuera del documento o zoom no finito) se
+  recorta al rango válido en lugar de fallar.
 
 ### 3.3 Densidad
 
@@ -202,9 +214,10 @@ La serif **Georgia** se reserva para el contenido editorial (títulos, portadas,
 ### 4.4 Espaciado, radios y elevación
 
 - Escala base 4: `4, 6, 8, 12, 16, 20, 24, 32, 48`.
-- Radios: `3` detalles, `5` controles, `7` tarjetas, `10` paneles, `999` píldoras.
+- Radios: `3` detalles, `6` controles (igual en los dos temas), `7` tarjetas, `10` paneles, `999` píldoras.
 - Bordes: 1 px; nunca sombras duras. El énfasis se logra con contraste, no con grosor.
 - Sombras amplias y de baja opacidad: `shadow.cover` para portadas, `shadow.pop` para menús/paleta/detalles y `shadow.sheet` para la hoja del lector. Nunca halos de color.
+- **Sin fondo translúcido.** Se probó Mica de Windows 11 y se descartó: DWM entrega un color plano, no el escritorio desenfocado, y el resultado era un aclarado uniforme sin cristal ([ADR-0013](adr/0013-fondo-mica-opcional.md)).
 
 ### 4.5 Componentes
 

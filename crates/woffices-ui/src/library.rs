@@ -10,6 +10,12 @@ use crate::icons;
 use crate::theme::Theme;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
+/// Ancho que necesita el buscador para no quedar inservible; si no cabe, los
+/// botones de la barra superior pasan a mostrar solo su icono.
+const MIN_SEARCH_WIDTH: f32 = 240.0;
+/// Ancho máximo del buscador; el resto de la barra queda como separación con
+/// los botones anclados a la derecha.
+const MAX_SEARCH_WIDTH: f32 = 480.0;
 /// Identificador del campo de búsqueda de la barra superior.
 pub const LIBRARY_SEARCH_INPUT_ID: &str = "library_search_input";
 /// Ancho del panel de detalles, igual que en `04-ui-ux.md` §3.1.
@@ -20,7 +26,7 @@ pub const TAG_INPUT_ID: &str = "details_tag_input";
 const TAGS_VISIBLE: usize = 7;
 const CARD_PAD: f32 = 10.0;
 const GRID_GAP: f32 = 16.0;
-const MIN_CELL: f32 = 176.0;
+const MIN_CELL: f32 = 208.0;
 /// Relación alto/ancho de la portada (papel algo más alto que ancho).
 const COVER_RATIO: f32 = 1.3;
 /// Alto reservado bajo la portada para título, metadatos y estado.
@@ -42,6 +48,8 @@ pub struct LibraryDocument {
     pub added_at: String,
     /// Etiquetas del usuario, en orden de alta.
     pub tags: Vec<String>,
+    /// Página donde se quedó la última lectura, si hay una guardada.
+    pub reading_page: Option<u32>,
 }
 
 /// Ámbitos de la barra lateral, en el orden en que se muestran.
@@ -132,6 +140,8 @@ pub enum LibraryAction {
     SetTags(String, Vec<String>),
     /// Alterna entre modo claro y modo oscuro de la interfaz.
     ToggleUiTheme,
+    /// Abre la pantalla de ajustes.
+    OpenSettings,
 }
 
 /// Dibuja el shell completo de la biblioteca y devuelve la acción elegida.
@@ -161,46 +171,91 @@ pub fn render_library(
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
         )
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 310.0).max(200.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut view.search)
-                        .id(egui::Id::new(LIBRARY_SEARCH_INPUT_ID))
-                        .hint_text("Buscar por título o autor…")
-                        .desired_width(width),
-                );
+            crate::theme::bottom_rule(ui, Vec2::new(16.0, 10.0));
+            // Los botones se anclan al borde derecho en orden inverso; el buscador
+            // se coloca al final y toma el espacio que queda a su izquierda.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (theme_icon, theme_label) = if Theme::is_light_mode() {
                     (icons::MOON, "Oscuro")
                 } else {
                     (icons::SUN, "Claro")
                 };
+                let import_label = if importing {
+                    "Importando…".to_owned()
+                } else {
+                    format!("{}  Importar carpeta", icons::FOLDER_PLUS)
+                };
+                // Solo con el texto completo se sabe si los botones dejan sitio al
+                // buscador; si no lo dejan, se muestran como icono con tooltip.
+                let compact = !topbar_buttons_fit(
+                    ui,
+                    &[
+                        format!("{theme_icon}  {theme_label}"),
+                        format!("{}  Ajustes", icons::GEAR),
+                        import_label.clone(),
+                    ],
+                );
+
+                let label = if importing {
+                    import_label
+                } else if compact {
+                    icons::FOLDER_PLUS.to_owned()
+                } else {
+                    format!("{}  Importar carpeta", icons::FOLDER_PLUS)
+                };
+                let import = egui::Button::new(
+                    RichText::new(label)
+                        .size(13.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(Theme::accent_fill())
+                .rounding(Rounding::same(6.0));
+                if ui
+                    .add_enabled(!importing, import)
+                    .on_hover_text("Importar carpeta")
+                    .clicked()
+                {
+                    action = Some(LibraryAction::Import);
+                }
+
+                let settings_text = if compact {
+                    icons::GEAR.to_owned()
+                } else {
+                    format!("{}  Ajustes", icons::GEAR)
+                };
+                let settings_resp = ui
+                    .button(settings_text)
+                    .on_hover_text("Ajustes: apariencia, biblioteca y lector");
+                if settings_resp.clicked() {
+                    action = Some(LibraryAction::OpenSettings);
+                }
+
+                let theme_text = if compact {
+                    theme_icon.to_owned()
+                } else {
+                    format!("{theme_icon}  {theme_label}")
+                };
                 let theme_resp = ui
-                    .button(format!("{theme_icon}  {theme_label}"))
-                    .on_hover_text("Cambiar entre modo claro y oscuro");
+                    .button(theme_text)
+                    .on_hover_text(format!("Cambiar a modo {}", theme_label.to_lowercase()));
                 if theme_resp.clicked() {
                     action = Some(LibraryAction::ToggleUiTheme);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = if importing {
-                        "Importando…".to_owned()
-                    } else {
-                        format!("{}  Importar carpeta", icons::FOLDER_PLUS)
-                    };
-                    let import = egui::Button::new(
-                        RichText::new(label)
-                            .size(13.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Theme::accent_fill())
-                    .rounding(Rounding::same(6.0));
-                    if ui.add_enabled(!importing, import).clicked() {
-                        action = Some(LibraryAction::Import);
-                    }
+
+                // En el layout de derecha a izquierda queda este hueco a la izquierda
+                // de los botones; el buscador toma lo que necesita de ese hueco.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let width = ui.available_width().min(MAX_SEARCH_WIDTH);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut view.search)
+                            .id(egui::Id::new(LIBRARY_SEARCH_INPUT_ID))
+                            .hint_text("Buscar por título o autor…")
+                            .desired_width(width),
+                    );
                 });
             });
         });
@@ -228,6 +283,27 @@ pub fn render_library(
         });
 
     action
+}
+
+/// Indica si los botones de la barra superior caben con su texto y dejan al
+/// buscador al menos [`MIN_SEARCH_WIDTH`] puntos.
+///
+/// Mide el texto con la fuente real del tema, así que sirve con cualquier
+/// tamaño de ventana, escala o traducción de las etiquetas.
+fn topbar_buttons_fit(ui: &egui::Ui, labels: &[String]) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let spacing = ui.spacing().item_spacing.x;
+    let buttons: f32 = labels
+        .iter()
+        .map(|label| {
+            let galley =
+                ui.fonts(|fonts| fonts.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE));
+            galley.size().x + padding
+        })
+        .sum();
+    let needed = buttons + spacing * labels.len() as f32 + MIN_SEARCH_WIDTH;
+    ui.available_width() >= needed
 }
 
 /// Recuento de la biblioteca completa; el ámbito activo solo cambia la lista.
@@ -275,10 +351,10 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(14.0, 16.0)),
         )
         .show(ctx, |ui| {
+            crate::theme::right_rule(ui, Vec2::new(14.0, 16.0));
             // Filas de navegación más juntas que el ritmo general.
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.horizontal(|ui| {
@@ -302,14 +378,14 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 });
             });
 
-            ui.add_space(18.0);
+            ui.add_space(22.0);
             ui.label(
                 RichText::new("BIBLIOTECA")
                     .size(9.5)
                     .strong()
                     .color(Theme::text_muted()),
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
             for scope in SCOPES {
                 let selected = view.filter == scope;
@@ -327,14 +403,14 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 }
             }
 
-            ui.add_space(14.0);
+            ui.add_space(22.0);
             ui.label(
                 RichText::new("ESTADO")
                     .size(9.5)
                     .strong()
                     .color(Theme::text_muted()),
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             for (status, icon, label, count) in [
                 (
                     DocumentStatus::Failed,
@@ -361,14 +437,14 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
             }
 
             if !counts.tags.is_empty() {
-                ui.add_space(14.0);
+                ui.add_space(22.0);
                 ui.label(
                     RichText::new("ETIQUETAS")
                         .size(9.5)
                         .strong()
                         .color(Theme::text_muted()),
                 );
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 let limit = if view.show_all_tags {
                     counts.tags.len()
                 } else {
@@ -506,10 +582,10 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(16.0, 6.0)),
         )
         .show(ctx, |ui| {
+            crate::theme::top_rule(ui, Vec2::new(16.0, 6.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -541,7 +617,7 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Windows · x64")
-                            .size(10.5)
+                            .size(11.0)
                             .color(Theme::text_muted()),
                     );
                 });
@@ -552,13 +628,16 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
 fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[LibraryDocument]) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
+            // Sin antetítulo cuando el título ya dice dónde estás: repetirlo
+            // añade una línea que no informa. La etiqueta y el estado sí lo
+            // llevan, porque su título es solo el nombre y falta el contexto.
             let (eyebrow, title) = if !view.search.trim().is_empty() {
-                ("TUS DOCUMENTOS", "Resultados".to_owned())
+                (None, "Resultados".to_owned())
             } else if let Some(tag) = view.tag.as_deref() {
-                ("ETIQUETA", tag.to_owned())
+                (Some("ETIQUETA"), tag.to_owned())
             } else if let Some(status) = view.status {
                 (
-                    "ESTADO",
+                    Some("ESTADO"),
                     match status {
                         DocumentStatus::Missing => "Archivos faltantes".to_owned(),
                         other => status_label(other).to_owned(),
@@ -566,21 +645,23 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
                 )
             } else {
                 (
-                    "TUS DOCUMENTOS",
+                    None,
                     match view.filter {
                         DocumentScope::All => "Biblioteca".to_owned(),
                         other => scope_label(other).to_owned(),
                     },
                 )
             };
+            if let Some(eyebrow) = eyebrow {
+                ui.label(
+                    RichText::new(eyebrow)
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::text_muted()),
+                );
+            }
             ui.label(
-                RichText::new(eyebrow)
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.label(
-                Theme::display(title, 24.0)
+                Theme::display(title, 26.0)
                     .strong()
                     .color(Theme::text_primary()),
             );
@@ -661,6 +742,13 @@ fn render_grid(
                     ui.spacing_mut().item_spacing.x = GRID_GAP;
                     let start = row * columns;
                     let end = (start + columns).min(documents.len());
+                    // Las filas incompletas se centran: con pocos documentos,
+                    // una tarjeta suelta pegada a la izquierda deja un vacío
+                    // que parece un fallo de carga.
+                    let count = (end - start) as f32;
+                    let row_width = cell_width * count + GRID_GAP * (count - 1.0).max(0.0);
+                    ui.add_space(((ui.available_width() - row_width) / 2.0).max(0.0));
+
                     for doc in &documents[start..end] {
                         let selected = view.selection.iter().any(|id| id == &doc.id);
                         let response = document_card(
@@ -984,6 +1072,27 @@ fn render_details(
                     detail_field(ui, "TAMAÑO", &format_bytes(selected.size_bytes));
                     detail_field(ui, "AÑADIDO", &date_only(&selected.added_at));
                     detail_field(ui, "ÚLTIMO ACCESO", &opened_on(selected));
+
+                    // Antes de abrir, el panel dice en qué página se quedó la
+                    // lectura. Se limita al total conocido y la página 1 no
+                    // aporta nada: no se muestra.
+                    let continue_page = selected
+                        .reading_page
+                        .map(|page| page.min(selected.page_count.max(1)))
+                        .filter(|page| *page > 1);
+                    if let Some(page) = continue_page {
+                        ui.add_space(8.0);
+                        // Enlace de verdad: abre el documento, que recupera la
+                        // posición guardada (página, zoom y desplazamiento).
+                        let link = egui::Link::new(format!("Continuar en la página {page}"));
+                        if ui
+                            .add(link)
+                            .on_hover_text("Abrir el documento y seguir en esa página")
+                            .clicked()
+                        {
+                            *action = Some(LibraryAction::Open(selected.id.clone()));
+                        }
+                    }
 
                     ui.add_space(8.0);
                     let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
@@ -1667,6 +1776,7 @@ mod tests {
             last_opened_at: None,
             added_at: "2026-12-01T10:00:00Z".to_owned(),
             tags: vec!["Impuestos".to_owned()],
+            reading_page: None,
         }
     }
 
@@ -1807,6 +1917,209 @@ mod tests {
                 "faltó «{expected}»: {texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_topbar_offers_the_settings_screen() {
+        let mut view = LibraryView::default();
+        let documents: [LibraryDocument; 0] = [];
+        let counts = LibraryCounts::default();
+        let texts = drawn_texts(|ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+            );
+        });
+
+        assert!(
+            texts.iter().any(|text| text.contains(icons::GEAR)),
+            "faltó el botón de ajustes: {texts:?}"
+        );
+    }
+
+    /// Anchos de referencia del arreglo de la barra superior: uno ancho y otro
+    /// estrecho. Ninguno debe empujar botones fuera de la ventana.
+    #[test]
+    fn the_topbar_fits_wide_and_narrow_windows() {
+        for (size, full_labels) in [
+            (Vec2::new(1400.0, 900.0), true),
+            (Vec2::new(1060.0, 800.0), true),
+            (Vec2::new(560.0, 700.0), false),
+        ] {
+            let mut view = LibraryView::default();
+            let documents: [LibraryDocument; 0] = [];
+            let counts = LibraryCounts::default();
+            let ctx = egui::Context::default();
+            Theme::apply(&ctx);
+            let input = || egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                ..egui::RawInput::default()
+            };
+            let mut draw = |ctx: &egui::Context| {
+                let _ = render_library(
+                    ctx,
+                    &mut view,
+                    &documents,
+                    &counts,
+                    false,
+                    &std::collections::HashMap::new(),
+                );
+            };
+            // Dos pasadas: la primera fija el tamaño de los widgets.
+            let _ = ctx.run(input(), &mut draw);
+            let output = ctx.run(input(), &mut draw);
+
+            let search_label = "Buscar por título o autor…";
+            // Solo la barra superior: la pantalla vacía repite el texto de importar.
+            let topbar_texts: Vec<&str> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.visual_bounding_rect().min.y < 80.0 => {
+                        Some(text.galley.job.text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                topbar_texts.contains(&search_label),
+                "faltó el buscador a {size:?}: {topbar_texts:?}"
+            );
+            let import_label = format!("{}  Importar carpeta", icons::FOLDER_PLUS);
+            assert_eq!(
+                topbar_texts.contains(&import_label.as_str()),
+                full_labels,
+                "el botón de importar no cambió de forma a {size:?}: {topbar_texts:?}"
+            );
+
+            let right = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.visual_bounding_rect().min.y < 80.0 => {
+                        Some(text.visual_bounding_rect().right())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            assert!(
+                right <= size.x,
+                "la barra superior se sale de la ventana a {size:?}: {right} > {}",
+                size.x
+            );
+        }
+    }
+
+    #[test]
+    fn the_details_panel_says_where_to_continue() {
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        // La página guardada supera el total: se muestra el total, no un
+        // número imposible.
+        let mut document = sample_document();
+        document.reading_page = Some(12);
+        let documents = [document];
+        let counts = LibraryCounts {
+            all: 1,
+            unread: 1,
+            ..LibraryCounts::default()
+        };
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 1000.0), |ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+            );
+        });
+
+        assert!(
+            texts.iter().any(|text| text == "Continuar en la página 3"),
+            "faltó la página de continuación: {texts:?}"
+        );
+    }
+
+    /// El enlace de continuar informa y además abre el documento.
+    #[test]
+    fn the_continue_link_opens_the_document() {
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        let mut document = sample_document();
+        document.reading_page = Some(3);
+        let documents = [document];
+        let counts = LibraryCounts {
+            all: 1,
+            unread: 1,
+            ..LibraryCounts::default()
+        };
+
+        let size = Vec2::new(1200.0, 1000.0);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            events,
+            ..egui::RawInput::default()
+        };
+        let empty = || std::collections::HashMap::new();
+
+        // Primera pasada: dibujar y localizar el texto del enlace.
+        let mut draw = |ctx: &egui::Context| {
+            let _ = render_library(ctx, &mut view, &documents, &counts, false, &empty());
+        };
+        let _ = ctx.run(input(Vec::new()), &mut draw);
+        let output = ctx.run(input(Vec::new()), &mut draw);
+        let center = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Continuar en la página 3" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+        let Some(center) = center else {
+            panic!("no se dibujó el enlace de continuar")
+        };
+
+        // Pulsar sobre el enlace y soltar en el frame siguiente.
+        let press = egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let release = egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerMoved(center), press]),
+            &mut draw,
+        );
+
+        let mut action = None;
+        let mut click = |ctx: &egui::Context| {
+            action = render_library(ctx, &mut view, &documents, &counts, false, &empty());
+        };
+        let _ = ctx.run(input(vec![release]), &mut click);
+
+        assert!(
+            matches!(&action, Some(LibraryAction::Open(id)) if id == "doc-1"),
+            "el enlace no abrió el documento"
+        );
     }
 
     #[test]

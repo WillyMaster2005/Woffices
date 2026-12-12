@@ -130,10 +130,10 @@ fn render_top(
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
         )
         .show(ctx, |ui| {
+            crate::theme::bottom_rule(ui, egui::vec2(20.0, 12.0));
             ui.horizontal(|ui| {
                 let back = egui::Button::new(
                     RichText::new("‹ Biblioteca")

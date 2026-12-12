@@ -51,7 +51,7 @@ Comportamiento:
 
 - Campo de búsqueda con icono, placeholder con el número de documentos y pista `Ctrl K`.
 - Al escribir, limpia el filtro y navega a `#buscar`.
-- Botón **Importar** (primario), separador, tema, paleta de comandos y ayuda.
+- Botón **Importar** (primario), separador, tema, **Ajustes**, paleta de comandos y ayuda.
 - Por debajo de 640 px el botón Importar queda solo con icono y se oculta la pista de teclado.
 
 ### 2.3 Barra de estado

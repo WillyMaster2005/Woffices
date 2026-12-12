@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use egui::{Margin, Rounding, Shadow, Stroke, TextureHandle, Vec2};
-use woffices_core::RenderQuality;
+use egui::{Color32, Margin, Rounding, Shadow, Stroke, TextureHandle, Vec2};
+use woffices_core::{RenderQuality, TextHit};
 
 use crate::theme::Theme;
 
@@ -34,6 +34,8 @@ pub fn render_canvas(
     current_page: usize,
     total_pages: usize,
     scroll_to_offset: Option<f32>,
+    find_hits: &[TextHit],
+    find_active: Option<usize>,
 ) -> CanvasOutput {
     let canvas_frame = egui::Frame::none().fill(Theme::bg_canvas());
 
@@ -78,6 +80,7 @@ pub fn render_canvas(
 
                         if let Some(view) = views.get(&page) {
                             ui.image(egui::load::SizedTexture::new(view.texture.id(), size));
+                            paint_find_hits(ui, page, zoom, find_hits, find_active);
                         } else {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
@@ -133,4 +136,38 @@ pub fn render_canvas(
     });
 
     result
+}
+
+/// Pinta las coincidencias de la búsqueda sobre la hoja ya dibujada.
+///
+/// Las cajas llegan en puntos PDF con origen arriba a la izquierda, así que
+/// solo hay que multiplicar por el zoom y sumar el origen de la página.
+fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], active: Option<usize>) {
+    if hits.is_empty() {
+        return;
+    }
+
+    let accent = Theme::accent();
+    let origin = ui.min_rect().min;
+    let painter = ui.painter();
+
+    for (index, hit) in hits.iter().enumerate() {
+        if hit.page != page {
+            continue;
+        }
+        let is_active = active == Some(index);
+        let rect = egui::Rect::from_min_size(
+            origin + egui::vec2(hit.x * zoom, hit.y * zoom),
+            egui::vec2(hit.width * zoom, hit.height * zoom),
+        );
+        let alpha = if is_active { 110 } else { 55 };
+        painter.rect_filled(
+            rect,
+            Rounding::same(2.0),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
+        );
+        if is_active {
+            painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, accent));
+        }
+    }
 }

@@ -16,6 +16,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0010](#adr-0010--texto-en-sqlite-índice-en-tantivy) | Texto en SQLite, índice en Tantivy | Propuesta |
 | [0011](0011-catalogo-redb-m1.md) | Catálogo M1 con redb (desviación temporal de SQLite) | Aceptada (temporal) |
 | [0012](0012-convenciones-tipo-laravel-en-rust.md) | Convenciones tipo Laravel dentro del workspace Rust | Aceptada |
+| [0013](0013-fondo-mica-opcional.md) | Fondo Mica en Windows 11 | Rechazada |
 
 ---
 

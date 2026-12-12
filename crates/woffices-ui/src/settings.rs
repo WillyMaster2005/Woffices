@@ -147,10 +147,10 @@ pub fn render_settings(
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                 .inner_margin(egui::Margin::symmetric(24.0, 14.0)),
         )
         .show(ctx, |ui| {
+            crate::theme::bottom_rule(ui, Vec2::new(24.0, 14.0));
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -308,7 +308,9 @@ fn setting_row(
 ) {
     ui.horizontal(|ui| {
         let total = ui.available_width();
-        let label_width = (total * 0.56).max(180.0);
+        // 50 % y no 56 %: con cuatro opciones (Original, Suave, Invertido,
+        // Sepia) el selector se salía por el borde derecho de la ventana.
+        let label_width = (total * 0.50).max(180.0);
         ui.allocate_ui_with_layout(
             Vec2::new(label_width, 0.0),
             Layout::top_down(Align::Min),

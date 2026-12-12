@@ -5,20 +5,33 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, PageSize, RasterImage, ReaderTheme, RenderQuality, RenderedPage,
+    DocumentInfo, DocumentMetadata, PageSize, RasterImage, ReaderTheme, RenderQuality,
+    RenderedPage, TextHit,
 };
 
 use crate::error::PdfError;
 use crate::filters::apply_page_theme;
 
-/// Resolución de la pasada nítida por cada punto PDF. La pasada rápida usa 1.0.
+/// Píxeles por punto PDF de la pasada rápida, la vista previa inmediata.
+///
+/// Coincide con el 150 % de Windows: así incluso la primera pasada se ve
+/// legible mientras se desplaza, antes de la pasada nítida.
 pub const RENDER_SCALE: f32 = 1.5;
+/// Píxeles por punto PDF de la pasada nítida.
+///
+/// Windows dibuja en píxeles físicos: a 150 % una hoja de 1000 puntos ocupa
+/// 1500 px. Con escala 2.0 una hoja A4 sale nítida hasta un zoom del 325 %; por
+/// encima, el presupuesto de píxeles recorta el detalle en vez de dar un error.
+pub const SHARP_SCALE: f32 = 2.0;
 /// Evita texturas gigantes que puedan agotar la VRAM en zooms altos.
 const MAX_TEXTURE_DIM: f32 = 8192.0;
 /// Presupuesto de píxeles por pasada: limita el coste de PDFium en zooms altos
 /// sin cambiar el tamaño lógico con el que se dibuja la hoja.
-const MAX_PIXELS_FAST: f32 = 2_000_000.0;
-const MAX_PIXELS_SHARP: f32 = 3_500_000.0;
+const MAX_PIXELS_FAST: f32 = 6_500_000.0;
+const MAX_PIXELS_SHARP: f32 = 12_000_000.0;
+/// Tope de coincidencias por búsqueda: evita listas enormes con una palabra
+/// común en un PDF largo. La barra muestra el recorte como tope.
+const MAX_TEXT_HITS: usize = 500;
 
 const EMBEDDED_PDFIUM_DLL: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pdfium.dll"));
@@ -48,6 +61,11 @@ pub enum RenderRequest {
         max_width: u32,
         max_height: u32,
         theme: ReaderTheme,
+    },
+    /// Busca un texto en el documento abierto en el lector.
+    Find {
+        query: String,
+        generation: u64,
     },
 }
 
@@ -83,6 +101,12 @@ pub enum RenderResponse {
     },
     ThumbnailFailed {
         document_id: String,
+    },
+    /// Resultado de una búsqueda dentro del documento.
+    Found {
+        generation: u64,
+        query: String,
+        hits: Vec<TextHit>,
     },
     Error {
         generation: u64,
@@ -263,8 +287,8 @@ impl PdfEngine {
 
         // Limitamos la resolución interna para no crear texturas descomunales.
         let (quality_scale, pixel_budget) = match quality {
-            RenderQuality::Fast => (1.0, MAX_PIXELS_FAST),
-            RenderQuality::Sharp => (RENDER_SCALE, MAX_PIXELS_SHARP),
+            RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
+            RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
         };
         let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
         let scale = (quality_scale * clamped_zoom)
@@ -294,6 +318,59 @@ impl PdfEngine {
             display_width: base_width * clamped_zoom,
             display_height: base_height * clamped_zoom,
         })
+    }
+
+    /// Busca `query` en el texto del documento abierto.
+    ///
+    /// Devuelve una caja por cada coincidencia, en orden de página y de lectura.
+    /// Las páginas sin capa de texto se saltan. La búsqueda no distingue
+    /// mayúsculas, como en el prototipo.
+    pub fn find_text(&self, query: &str) -> Result<Vec<TextHit>, PdfError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let options = PdfSearchOptions::new();
+        let mut hits = Vec::new();
+
+        for index in 0..pages.len() {
+            if hits.len() >= MAX_TEXT_HITS {
+                break;
+            }
+            let page = pages.get(index).map_err(|error| PdfError::Page {
+                page: index as usize + 1,
+                detail: error.to_string(),
+            })?;
+            let height = page.height().value;
+            // Un escaneo sin texto no es un error de la búsqueda: se omite.
+            let Ok(text) = page.text() else {
+                continue;
+            };
+            let Ok(search) = text.search(query, &options) else {
+                continue;
+            };
+
+            for segments in search.iter(PdfSearchDirection::SearchForward) {
+                for segment in segments.iter() {
+                    let bounds = segment.bounds();
+                    hits.push(TextHit {
+                        page: index as usize,
+                        x: bounds.left().value,
+                        y: height - bounds.top().value,
+                        width: bounds.width().value,
+                        height: bounds.height().value,
+                    });
+                    if hits.len() >= MAX_TEXT_HITS {
+                        return Ok(hits);
+                    }
+                }
+            }
+        }
+
+        Ok(hits)
     }
 
     /// Renderiza una miniatura de la primera página sin reemplazar el documento
@@ -364,7 +441,9 @@ pub fn spawn_render_worker(
                 // frente a Probe/Thumbnail en segundo plano.
                 while let Ok(req) = requests.try_recv() {
                     match req {
-                        RenderRequest::Open { .. } | RenderRequest::Render { .. } => {
+                        RenderRequest::Open { .. }
+                        | RenderRequest::Render { .. }
+                        | RenderRequest::Find { .. } => {
                             high_priority.push_back(req);
                         }
                         RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
@@ -445,6 +524,17 @@ pub fn spawn_render_worker(
                             None => RenderResponse::ThumbnailFailed { document_id },
                         };
                         let _ = responses.send(response);
+                    }
+                    RenderRequest::Find { query, generation } => {
+                        let hits = match &engine {
+                            Some(engine) => engine.find_text(&query).unwrap_or_default(),
+                            None => Vec::new(),
+                        };
+                        let _ = responses.send(RenderResponse::Found {
+                            generation,
+                            query,
+                            hits,
+                        });
                     }
                     RenderRequest::Render {
                         page,

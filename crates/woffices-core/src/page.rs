@@ -36,6 +36,21 @@ pub struct RasterImage {
     pub rgba: Vec<u8>,
 }
 
+/// Coincidencia de texto dentro de una página.
+///
+/// Las coordenadas están en puntos PDF con el origen arriba a la izquierda,
+/// igual que la imagen renderizada: así el lienzo solo tiene que multiplicar
+/// por el zoom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TextHit {
+    /// Índice de la página, desde cero.
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// Página rasterizada lista para dibujar.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RenderedPage {

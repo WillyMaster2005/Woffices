@@ -32,7 +32,10 @@ Se evitan el negro absoluto y los grises lavados para prevenir deslumbramiento y
 
 ## 3. Tipografía y ritmo
 - Grilla base: 4 / 8 / 16 px.
-- Espaciado de ítems: 8 px; padding de botón: 12 × 7 px.
-- Rounding: 6 px para botones y hoja, 7 px para widgets, 20 px para pastillas.
+- Espaciado de ítems: 8 px; padding de botón: 10 × 6 px (igual en los dos temas).
+- Rounding: 6 px para controles y hoja, 20 px para pastillas. Un solo valor para los dos temas.
+- Barras del sistema con una regla de 1 px en el borde que toca el contenido, no un marco completo.
+- Tarjetas de al menos 208 px: menos columnas y más grandes en ventanas anchas.
+- Las filas incompletas de la cuadrícula se centran.
 - Separación entre páginas en el flujo continuo: 32 px (8 px de aire + pastilla de página).
 - Sombra suave de 28 px de blur bajo cada hoja para dar profundidad física.

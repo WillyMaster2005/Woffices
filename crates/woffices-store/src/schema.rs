@@ -378,6 +378,31 @@ impl CatalogStore {
             .map_err(|error| StoreError::Commit(error.to_string()))
     }
 
+    /// Lista los estados de lectura guardados.
+    ///
+    /// La biblioteca lo usa para enseñar en qué página se quedó cada documento
+    /// sin consultar uno a uno.
+    pub fn list_reading_states(&self) -> Result<Vec<ReadingStateRecord>, StoreError> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let table = tx
+            .open_table(READING_STATE)
+            .map_err(|error| table_error(READING_STATE.name(), error))?;
+        let mut out = Vec::new();
+        let iter = table
+            .iter()
+            .map_err(|error| table_error(READING_STATE.name(), error))?;
+        for entry in iter {
+            let (_key, value) = entry.map_err(|error| table_error(READING_STATE.name(), error))?;
+            let record: ReadingStateRecord = serde_json::from_slice(value.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            out.push(record);
+        }
+        Ok(out)
+    }
+
     /// Obtiene el estado de lectura de un documento.
     pub fn get_reading_state(
         &self,

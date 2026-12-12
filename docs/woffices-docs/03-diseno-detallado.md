@@ -257,6 +257,8 @@ stateDiagram-v2
 
 Se reutiliza el comportamiento de VisorPDF: pasada rápida + pasada nítida, presupuesto de píxeles y cancelación por generación.
 
+Escalas de rasterizado, en píxeles por punto PDF: la pasada rápida usa 1,5 (el 150 % de Windows) y la nítida 2,0, con un tope de 6,5 y 12 millones de píxeles por página. Así una hoja A4 queda nítida hasta el 325 % de zoom; por encima, el tope recorta el detalle para no agotar la memoria de vídeo. La caché de hojas se mide en píxeles (32 millones, unos 128 MB) y no en número de páginas, porque una hoja con zoom alto ocupa mucho más que una vista previa.
+
 ### 5.3 Consulta de búsqueda
 
 | Estado | Entrada | Acción |
