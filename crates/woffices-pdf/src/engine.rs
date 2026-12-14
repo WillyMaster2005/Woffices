@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, PageSize, RasterImage, ReaderTheme, RenderQuality,
-    RenderedPage, TextHit,
+    DocumentInfo, DocumentMetadata, PageSize, PageText, RasterImage, ReaderTheme, RenderQuality,
+    RenderedPage, TextChar, TextHit,
 };
 
 use crate::error::PdfError;
@@ -62,10 +62,18 @@ pub enum RenderRequest {
         max_height: u32,
         theme: ReaderTheme,
     },
+    /// Extrae la capa de texto de una página para seleccionar y copiar.
+    Text {
+        page: usize,
+        generation: u64,
+    },
     /// Busca un texto en el documento abierto en el lector.
     Find {
         query: String,
         generation: u64,
+        /// Identificador de esta búsqueda; si llega otra más nueva, esta se
+        /// abandona a mitad para no bloquear el render de documentos largos.
+        search_id: u64,
     },
 }
 
@@ -101,6 +109,12 @@ pub enum RenderResponse {
     },
     ThumbnailFailed {
         document_id: String,
+    },
+    /// Capa de texto de una página; vacía en hojas escaneadas sin OCR.
+    Text {
+        generation: u64,
+        page: usize,
+        text: PageText,
     },
     /// Resultado de una búsqueda dentro del documento.
     Found {
@@ -216,15 +230,16 @@ impl PdfEngine {
 
         let pages = doc.pages();
         let total_pages = pages.len() as usize;
-        let mut page_sizes = Vec::with_capacity(total_pages);
 
-        for index in 0..pages.len() {
-            let page = pages.get(index).map_err(|error| PdfError::Page {
-                page: index as usize + 1,
-                detail: error.to_string(),
-            })?;
-            page_sizes.push(PageSize::new(page.width().value, page.height().value));
-        }
+        // El tamaño de cada hoja se consulta sin cargarla: con 2 000 páginas,
+        // cargarlas solo para medirlas costaba más de tres segundos al abrir.
+        let sizes = pages
+            .page_sizes()
+            .map_err(|error| PdfError::Open(error.to_string()))?;
+        let page_sizes = sizes
+            .iter()
+            .map(|rect| PageSize::new(rect.width().value, rect.height().value))
+            .collect();
         self.current_doc = Some(doc);
 
         Ok(DocumentInfo {
@@ -325,7 +340,10 @@ impl PdfEngine {
     /// Devuelve una caja por cada coincidencia, en orden de página y de lectura.
     /// Las páginas sin capa de texto se saltan. La búsqueda no distingue
     /// mayúsculas, como en el prototipo.
-    pub fn find_text(&self, query: &str) -> Result<Vec<TextHit>, PdfError> {
+    pub fn find_text<F>(&self, query: &str, keep_going: F) -> Result<Vec<TextHit>, PdfError>
+    where
+        F: Fn() -> bool,
+    {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -339,6 +357,12 @@ impl PdfEngine {
         for index in 0..pages.len() {
             if hits.len() >= MAX_TEXT_HITS {
                 break;
+            }
+            // Cada pocas páginas se comprueba si llegó una búsqueda nueva: en un
+            // documento de miles de páginas, una consulta vieja no debe tapar
+            // el render de la página que el usuario está mirando.
+            if index % 8 == 0 && !keep_going() {
+                return Ok(Vec::new());
             }
             let page = pages.get(index).map_err(|error| PdfError::Page {
                 page: index as usize + 1,
@@ -371,6 +395,63 @@ impl PdfEngine {
         }
 
         Ok(hits)
+    }
+
+    /// Extrae los caracteres de una página con su caja, para copiar texto.
+    ///
+    /// PDFium devuelve los caracteres en orden de lectura. Las cajas se convierten
+    /// a coordenadas con el origen arriba a la izquierda, como el resto del
+    /// lector. Los caracteres sin caja utilizable se descartan.
+    pub fn page_text(&self, page_index: usize) -> Result<PageText, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+
+        let page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
+        let height = page.height().value;
+        let Ok(text) = page.text() else {
+            return Ok(PageText::default());
+        };
+
+        let mut chars = Vec::new();
+        for ch in text.chars().iter() {
+            let Some(value) = ch.unicode_char() else {
+                continue;
+            };
+            // El retorno de carro no aporta nada: el salto se deduce al copiar.
+            if value == '\r' {
+                continue;
+            }
+            let Ok(bounds) = ch.loose_bounds() else {
+                continue;
+            };
+            let width = bounds.width().value;
+            // Los espacios sin glifo tienen ancho cero; se conservan porque
+            // separan palabras al copiar.
+            if width <= 0.0 && !value.is_whitespace() {
+                continue;
+            }
+            chars.push(TextChar {
+                ch: value,
+                x: bounds.left().value,
+                y: height - bounds.top().value,
+                width,
+                height: bounds.height().value,
+            });
+        }
+
+        Ok(PageText { chars })
     }
 
     /// Renderiza una miniatura de la primera página sin reemplazar el documento
@@ -428,6 +509,7 @@ pub fn spawn_render_worker(
     responses: Sender<RenderResponse>,
     current_generation: Arc<AtomicU64>,
     visible_range: Arc<AtomicI64>,
+    search_generation: Arc<AtomicU64>,
 ) -> Result<(), PdfError> {
     std::thread::Builder::new()
         .name("pdf-render-worker".to_string())
@@ -443,6 +525,7 @@ pub fn spawn_render_worker(
                     match req {
                         RenderRequest::Open { .. }
                         | RenderRequest::Render { .. }
+                        | RenderRequest::Text { .. }
                         | RenderRequest::Find { .. } => {
                             high_priority.push_back(req);
                         }
@@ -525,9 +608,31 @@ pub fn spawn_render_worker(
                         };
                         let _ = responses.send(response);
                     }
-                    RenderRequest::Find { query, generation } => {
+                    RenderRequest::Text {
+                        page,
+                        generation: request_generation,
+                    } => {
+                        let text = match &engine {
+                            Some(engine) => engine.page_text(page).unwrap_or_default(),
+                            None => PageText::default(),
+                        };
+                        let _ = responses.send(RenderResponse::Text {
+                            generation: request_generation,
+                            page,
+                            text,
+                        });
+                    }
+                    RenderRequest::Find {
+                        query,
+                        generation,
+                        search_id,
+                    } => {
                         let hits = match &engine {
-                            Some(engine) => engine.find_text(&query).unwrap_or_default(),
+                            Some(engine) => engine
+                                .find_text(&query, || {
+                                    search_generation.load(Ordering::Relaxed) == search_id
+                                })
+                                .unwrap_or_default(),
                             None => Vec::new(),
                         };
                         let _ = responses.send(RenderResponse::Found {
@@ -652,6 +757,32 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn extracts_page_text_with_boxes() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path = std::env::temp_dir().join(format!("woffices_text_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_multipage_pdf(2)).expect("Should write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine.open_file(&path).expect("Should open generated PDF");
+
+        let text = engine.page_text(0).expect("Should extract text");
+        assert!(!text.chars.is_empty(), "la hoja tiene texto");
+        let joined = text.text_between(0, text.chars.len() - 1);
+        assert!(joined.contains("PAGINA 1"), "texto extraído: {joined}");
+        assert!(
+            text.chars
+                .iter()
+                .all(|ch| ch.x >= 0.0 && ch.y >= 0.0 && ch.height > 0.0)
+        );
+        // Un punto sobre el texto cae en algún carácter.
+        assert!(text.char_at(80.0, 80.0).is_some());
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

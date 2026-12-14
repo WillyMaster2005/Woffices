@@ -14,7 +14,10 @@ pub mod theme;
 pub use document::{DocumentId, DocumentStatus};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
-pub use page::{DocumentInfo, PageSize, RasterImage, RenderedPage, TextHit};
+pub use page::{
+    DocumentInfo, PageSize, PageText, RasterImage, RenderedPage, TextChar, TextHit, TextPoint,
+    TextSelection,
+};
 pub use paths::strip_verbatim_prefix;
 pub use query::{DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey};
 pub use theme::{ReaderTheme, RenderQuality};

@@ -27,9 +27,9 @@ pub use overlays::{
     render_shortcuts_dialog,
 };
 pub use reader::{
-    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageView,
-    ToolbarAction, render_canvas, render_empty_state, render_find_bar, render_outline,
-    render_toolbar,
+    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageBand,
+    PageView, TextDrag, ToolbarAction, render_canvas, render_empty_state, render_find_bar,
+    render_outline, render_toolbar,
 };
 pub use search::{SEARCH_INPUT_ID, SearchAction, SearchScope, SearchView, render_search};
 pub use settings::{

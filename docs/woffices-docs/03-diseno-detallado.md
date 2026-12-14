@@ -257,17 +257,27 @@ stateDiagram-v2
 
 Se reutiliza el comportamiento de VisorPDF: pasada rápida + pasada nítida, presupuesto de píxeles y cancelación por generación.
 
+Al deslizar, el lienzo solo dibuja las hojas que tocan la ventana (con media ventana de margen): las demás reservan su espacio pero no se pintan. La hoja se sube a la GPU por franjas de 3 millones de píxeles, una por fotograma, para que ningún fotograma gaste más de unos 12 MB copiando una textura; una hoja de 12 M píxeles en un solo fotograma costaba unos 15 ms y se notaba como un tirón.
+
+Cuando llega una pasada nueva (la nítida o una tras cambiar el zoom), la hoja anterior sigue en pantalla hasta que la nueva tiene todas sus franjas. Las franjas se guardan en el trabajo de subida y solo se publican al completarse: antes la primera franja borraba la hoja y esta quedaba en blanco unos fotogramas, que es el parpadeo que se veía.
+
+El texto de cada hoja visible se extrae antes de que haga falta, con `page_text`. Arrastrar sobre una hoja elige el carácter más cercano al puntero en cada fotograma y guarda ancla y foco; `Ctrl+C` copia el rango y reconstruye espacios y saltos de línea con la separación de las cajas. Con el puntero en los 56 px del borde visible, el documento se desplaza solo hasta 14 px por fotograma (unos 840 px por segundo) mientras el botón siga pulsado; la velocidad crece con la profundidad en la banda y el foco se recalcula cada fotograma, así que la selección crece sin soltar. Ancla y foco son puntos con página e índice, así que el arrastre puede cruzar hojas: el lienzo recuerda dónde empezó el gesto y busca la hoja bajo el puntero, y la copia recorre las hojas del rango, tomando enteras las intermedias. El doble clic toma la palabra del carácter pulsado (`word_at`) y el triple clic el renglón (`line_at`); ninguna de las dos cruza de renglón. `Ctrl+A` pone el ancla en el primer carácter y el foco al final del documento, sin conocer el último índice: el rango se recorta al copiar. Si al copiar falta el texto de alguna hoja, la app lo pide y deja la copia en espera; se escribe sola cuando llega la última hoja del rango. Las hojas se piden por tandas: como mucho 8 peticiones en vuelo, en orden, y cada respuesta deja entrar la siguiente. Así `Ctrl+A` en un documento de miles de hojas no deja al lector sin turno. El clic derecho abre un menú con «Copiar» y «Seleccionar todo»; al copiar aparece un aviso «Texto copiado» durante 2,2 s. La selección vive en `woffices-core` (`TextSelection`, `TextPoint`, `PageText`), así que el lienzo solo pinta cajas y la app solo decide el rango.
+
+Al abrir, el motor no carga ninguna hoja: pide a PDFium solo las medidas con `FPDF_GetPageSizeByIndexF`. Así puede reservar el alto de todas las hojas antes de pintar la primera. Cargar cada hoja solo para medirla costaba 4,3 s en un PDF de 2000 hojas; ahora cuesta 80 ms.
+
 Escalas de rasterizado, en píxeles por punto PDF: la pasada rápida usa 1,5 (el 150 % de Windows) y la nítida 2,0, con un tope de 6,5 y 12 millones de píxeles por página. Así una hoja A4 queda nítida hasta el 325 % de zoom; por encima, el tope recorta el detalle para no agotar la memoria de vídeo. La caché de hojas se mide en píxeles (32 millones, unos 128 MB) y no en número de páginas, porque una hoja con zoom alto ocupa mucho más que una vista previa.
 
 ### 5.3 Consulta de búsqueda
 
 | Estado | Entrada | Acción |
 | :--- | :--- | :--- |
-| `Idle` | texto cambia | programar debounce 120 ms |
+| `Idle` | texto cambia | programar debounce 220 ms |
 | `Debouncing` | nuevo texto | reiniciar temporizador |
 | `InFlight` | respuesta con `request_id` actual | mostrar resultados |
 | `InFlight` | respuesta obsoleta | descartar |
 | `Error` | reintento o nuevo texto | volver a `Debouncing` |
+
+La búsqueda en el documento usa 220 ms en vez de los 120 ms de la biblioteca: cada consulta recorre todas las hojas y en un PDF largo eso se nota. El worker comprueba un contador compartido (`search_generation`) cada 8 hojas y corta el recorrido cuando llega una búsqueda nueva, así que el texto viejo no gasta el turno entero.
 
 ## 6. Concurrencia y cancelación
 

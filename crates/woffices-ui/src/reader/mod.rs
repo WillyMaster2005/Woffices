@@ -4,7 +4,10 @@ pub mod find;
 pub mod outline;
 pub mod toolbar;
 
-pub use canvas::{CanvasOutput, PAGE_GAP, PageView, render_canvas};
+pub use canvas::{
+    AUTO_SCROLL_BAND, AUTO_SCROLL_MAX, CanvasOutput, PAGE_GAP, PageBand, PageView, TextClick,
+    TextClickKind, TextDrag, auto_scroll_speed, render_canvas,
+};
 pub use empty::render_empty_state;
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::render_outline;

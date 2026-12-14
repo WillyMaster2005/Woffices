@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
 use woffices_core::{
-    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, ReaderTheme,
-    RenderQuality, TextHit,
+    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, PageText,
+    RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
 };
 use woffices_import::{
     ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
@@ -20,9 +20,9 @@ use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreErro
 use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::paths::Paths;
 use woffices_ui::reader::{
-    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageView,
-    ToolbarAction, render_canvas, render_empty_state, render_find_bar, render_outline,
-    render_toolbar,
+    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageBand,
+    PageView, TextClick, TextClickKind, TextDrag, ToolbarAction, render_canvas, render_empty_state,
+    render_find_bar, render_outline, render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
@@ -43,8 +43,45 @@ const CACHE_PIXEL_BUDGET: usize = 32_000_000;
 const MIN_CACHED_PAGES: usize = 4;
 /// Espera antes de sustituir la pasada rápida por la nítida.
 const SHARP_DELAY: Duration = Duration::from_millis(160);
+/// Espera antes de buscar en el documento: escribir rápido no lanza una
+/// búsqueda por tecla, y en documentos largas cada una recorre todas las hojas.
+const FIND_DEBOUNCE: Duration = Duration::from_millis(220);
 /// Los ajustes se guardan cuando el usuario deja de mover un control.
 const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(400);
+/// Píxeles por franja de subida: unos 12 MB por fotograma como mucho.
+const BAND_PIXELS: usize = 3_000_000;
+/// Franjas máximas por hoja: una hoja enorme llega en trozos pequeños.
+const MAX_BANDS: usize = 8;
+/// Peticiones de texto en vuelo a la vez. Con `Ctrl+A` en un documento de
+/// miles de hojas, pedirlas todas de golpe dejaba al lector sin turno.
+const TEXT_IN_FLIGHT: usize = 8;
+/// Tiempo que se ve el aviso de «Texto copiado».
+const TOAST_DURATION: Duration = Duration::from_millis(2200);
+
+/// Aviso breve en la parte de abajo del lector.
+struct Toast {
+    text: String,
+    since: Instant,
+}
+
+/// Hoja renderizada que espera turno para subirse a la GPU.
+///
+/// Se sube por franjas, una por fotograma: una textura de 12 M píxeles en un
+/// solo fotograma costaba más de 15 ms y se notaba como un tirón al deslizar.
+struct PendingUpload {
+    page: usize,
+    quality: RenderQuality,
+    generation: u64,
+    data: RasterImage,
+    display_width: f32,
+    display_height: f32,
+    /// Franjas en las que se divide la hoja.
+    bands: usize,
+    /// Siguiente franja por subir.
+    next: usize,
+    /// Franjas ya subidas; se publican cuando la pasada está completa.
+    uploaded: Vec<PageBand>,
+}
 
 /// Empaqueta `(primera, última)` página visible en un `AtomicI64`.
 fn pack_range(first: usize, last: usize) -> i64 {
@@ -105,8 +142,28 @@ pub struct WofficesApp {
     page_theme: ReaderTheme,
     sidebar_open: bool,
     page_views: HashMap<usize, PageView>,
+    /// Capa de texto por página, para seleccionar y copiar.
+    page_texts: HashMap<usize, PageText>,
+    /// Páginas cuyo texto se pidió y aún no llegó.
+    texts_pending: HashSet<usize>,
+    /// Texto seleccionado con el puntero, si hay.
+    selection: Option<TextSelection>,
+    /// Copia pedida que espera el texto de alguna hoja.
+    pending_copy: Option<TextSelection>,
+    /// Hojas cuyo texto falta por pedir, en orden.
+    text_queue: VecDeque<usize>,
+    /// Posición del menú del clic derecho, si está abierto.
+    context_menu: Option<egui::Pos2>,
+    /// Aviso breve de la última acción.
+    toast: Option<Toast>,
     /// Calidad pendiente por página (solo una a la vez para evitar carreras).
     pending: HashMap<usize, RenderQuality>,
+    /// Hojas listas que esperan su turno de subida, franja a franja.
+    upload_queue: VecDeque<PendingUpload>,
+    /// Consulta escrita y aún no buscada; se lanza al dejar de escribir.
+    find_due: Option<(String, Instant)>,
+    /// Identificador de la última búsqueda pedida; cancela las anteriores.
+    search_generation: Arc<AtomicU64>,
     page_input: String,
     generation: u64,
     is_loading: bool,
@@ -198,6 +255,7 @@ impl WofficesApp {
 
         let current_generation = Arc::new(AtomicU64::new(0));
         let visible_range = Arc::new(AtomicI64::new(0));
+        let search_generation = Arc::new(AtomicU64::new(0));
 
         let mut init_error = None;
         let engine = match PdfEngine::init() {
@@ -213,6 +271,7 @@ impl WofficesApp {
             response_sender,
             Arc::clone(&current_generation),
             Arc::clone(&visible_range),
+            Arc::clone(&search_generation),
         ) && init_error.is_none()
         {
             init_error = Some(error.to_string());
@@ -258,7 +317,17 @@ impl WofficesApp {
             page_theme,
             sidebar_open: false,
             page_views: HashMap::new(),
+            page_texts: HashMap::new(),
+            texts_pending: HashSet::new(),
+            selection: None,
+            pending_copy: None,
+            text_queue: VecDeque::new(),
+            context_menu: None,
+            toast: None,
             pending: HashMap::new(),
+            upload_queue: VecDeque::new(),
+            find_due: None,
+            search_generation,
             page_input: "1".to_string(),
             generation: 0,
             is_loading: false,
@@ -765,7 +834,17 @@ impl WofficesApp {
         self.screen = Screen::Reader;
         self.bump_generation();
         self.page_views.clear();
+        self.page_texts.clear();
+        self.texts_pending.clear();
+        self.selection = None;
+        self.pending_copy = None;
+        self.text_queue.clear();
+        self.context_menu = None;
+        self.toast = None;
         self.pending.clear();
+        self.upload_queue.clear();
+        self.find_due = None;
+        self.search_generation.fetch_add(1, Ordering::Relaxed);
         self.visible_range
             .store(pack_range(0, 0), Ordering::Relaxed);
         self.total_pages = 0;
@@ -1502,6 +1581,7 @@ impl WofficesApp {
     fn invalidate_render_cache(&mut self) {
         self.bump_generation();
         self.pending.clear();
+        self.upload_queue.clear();
         for view in self.page_views.values_mut() {
             view.generation = 0;
         }
@@ -1571,9 +1651,19 @@ impl WofficesApp {
     ///
     /// El worker recibe una petición por texto distinto; las respuestas de una
     /// consulta vieja se ignoran al comparar el texto.
-    fn sync_find(&mut self) {
-        if !self.find.open || self.total_pages == 0 || self.screen != Screen::Reader {
+    fn sync_find(&mut self, ctx: &egui::Context) {
+        let visible = self.find.open && self.total_pages > 0 && self.screen == Screen::Reader;
+        let query = if visible {
+            self.find.query.trim().to_owned()
+        } else {
+            String::new()
+        };
+
+        // Cerrar la barra o borrar la consulta cancela la búsqueda en curso.
+        if query.is_empty() {
+            self.find_due = None;
             if self.find_requested.take().is_some() {
+                self.search_generation.fetch_add(1, Ordering::Relaxed);
                 self.find_hits.clear();
                 self.find.hits = 0;
                 self.find.active = 0;
@@ -1582,22 +1672,39 @@ impl WofficesApp {
             return;
         }
 
-        let query = self.find.query.trim().to_owned();
         if self.find_requested.as_deref() == Some(query.as_str()) {
-            return;
-        }
-        self.find_requested = Some(query.clone());
-        self.find_hits.clear();
-        self.find.hits = 0;
-        self.find.active = 0;
-        self.find.searching = !query.is_empty();
-        if query.is_empty() {
+            self.find_due = None;
             return;
         }
 
+        // Se espera a que el usuario deje de escribir: una búsqueda en un PDF
+        // largo recorre cientos de hojas y taparía el render.
+        match &self.find_due {
+            Some((pending, since)) if pending == &query => {
+                let elapsed = since.elapsed();
+                if elapsed < FIND_DEBOUNCE {
+                    ctx.request_repaint_after(FIND_DEBOUNCE - elapsed);
+                    return;
+                }
+            }
+            _ => {
+                self.find_due = Some((query, Instant::now()));
+                self.find_hits.clear();
+                self.find.hits = 0;
+                self.find.active = 0;
+                self.find.searching = true;
+                ctx.request_repaint_after(FIND_DEBOUNCE);
+                return;
+            }
+        }
+
+        self.find_due = None;
+        self.find_requested = Some(query.clone());
+        let search_id = self.search_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.requests.send(RenderRequest::Find {
             query,
             generation: self.generation,
+            search_id,
         });
     }
 
@@ -1670,37 +1777,58 @@ impl WofficesApp {
                         && view.generation == generation
                         && view.quality == RenderQuality::Sharp
                     {
+                        if self.pending.get(&page) == Some(&quality) {
+                            self.pending.remove(&page);
+                        }
                         continue;
                     }
 
-                    self.pending.remove(&page);
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [data.image.width, data.image.height],
-                        &data.image.rgba,
-                    );
-                    let display_size = Vec2::new(data.display_width, data.display_height);
-
-                    if let Some(view) = self.page_views.get_mut(&page) {
-                        view.texture.set(image, egui::TextureOptions::LINEAR);
-                        view.display_size = display_size;
-                        view.quality = quality;
-                        view.generation = generation;
-                    } else {
-                        let texture = ctx.load_texture(
-                            format!("pdf_page_{page}"),
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        self.page_views.insert(
+                    // La subida se reparte en franjas para no parar el hilo de
+                    // interfaz mientras el usuario desliza.
+                    let pixels = data.image.width * data.image.height;
+                    let bands = pixels.div_ceil(BAND_PIXELS).clamp(1, MAX_BANDS);
+                    self.upload_queue.push_back(PendingUpload {
+                        page,
+                        quality,
+                        generation,
+                        data: data.image,
+                        display_width: data.display_width,
+                        display_height: data.display_height,
+                        bands,
+                        next: 0,
+                        uploaded: Vec::new(),
+                    });
+                    ctx.request_repaint();
+                }
+                RenderResponse::Text {
+                    generation,
+                    page,
+                    text,
+                } => {
+                    // La página sale de pendientes siempre: si no, una respuesta
+                    // vieja la dejaba marcada y su texto no se volvía a pedir.
+                    self.texts_pending.remove(&page);
+                    if generation == self.generation {
+                        self.page_texts.insert(page, text);
+                        // Una copia en espera se completa al llegar la última
+                        // hoja que le faltaba.
+                        if let Some(selection) = self.pending_copy
+                            && !self.request_missing_text(selection)
+                        {
+                            self.pending_copy = None;
+                            self.write_selection(ctx, selection);
+                        }
+                    } else if page < self.total_pages {
+                        // Documento o generación anteriores: se pide otra vez con
+                        // la generación actual.
+                        self.texts_pending.insert(page);
+                        let _ = self.requests.send(RenderRequest::Text {
                             page,
-                            PageView {
-                                texture,
-                                display_size,
-                                quality,
-                                generation,
-                            },
-                        );
+                            generation: self.generation,
+                        });
                     }
+                    // Al quedar un hueco, entra la siguiente hoja de la cola.
+                    self.pump_text_requests();
                 }
                 RenderResponse::Found {
                     generation,
@@ -1834,6 +1962,330 @@ impl WofficesApp {
         }
     }
 
+    /// Píxeles de las texturas de una hoja, para el presupuesto de la caché.
+    fn view_pixels(view: &PageView) -> usize {
+        view.bands
+            .iter()
+            .map(|band| band.texture.size()[0] * band.texture.size()[1])
+            .sum()
+    }
+
+    /// Convierte el arrastre del puntero en una selección de texto.
+    ///
+    /// Solo trabaja con el texto ya extraído de esa hoja; si aún no llegó, el
+    /// arrastre no selecciona nada y la selección se descarta.
+    fn handle_text_drag(&mut self, drag: TextDrag) {
+        let Some(index) = self
+            .page_texts
+            .get(&drag.page)
+            .and_then(|text| text.char_at(drag.position.x, drag.position.y))
+        else {
+            return;
+        };
+
+        let point = TextPoint::new(drag.page, index);
+        // El ancla se queda donde empezó el gesto aunque el arrastre siga en
+        // otra hoja; solo se reinicia cuando empieza un gesto nuevo.
+        if drag.started || self.selection.is_none() {
+            self.selection = Some(TextSelection {
+                anchor: point,
+                focus: point,
+            });
+        } else if let Some(selection) = &mut self.selection {
+            selection.focus = point;
+        }
+    }
+
+    /// Selecciona la palabra o el renglón de un doble o triple clic.
+    fn handle_text_click(&mut self, click: TextClick) {
+        let Some(text) = self.page_texts.get(&click.page) else {
+            return;
+        };
+        let Some(index) = text.char_at(click.position.x, click.position.y) else {
+            return;
+        };
+        let range = match click.kind {
+            TextClickKind::Word => text.word_at(index),
+            TextClickKind::Line => text.line_at(index),
+        };
+        let Some((from, to)) = range else {
+            return;
+        };
+        self.selection = Some(TextSelection {
+            anchor: TextPoint::new(click.page, from),
+            focus: TextPoint::new(click.page, to),
+        });
+    }
+
+    /// Selecciona todo el documento.
+    fn select_all_text(&mut self) {
+        if self.total_pages == 0 {
+            return;
+        }
+        // El último índice no se conoce hasta tener el texto de esa hoja; el
+        // rango se recorta al copiar, así que basta con un valor alto.
+        self.selection = Some(TextSelection {
+            anchor: TextPoint::new(0, 0),
+            focus: TextPoint::new(self.total_pages - 1, usize::MAX),
+        });
+    }
+
+    /// Copia al portapapeles el texto seleccionado.
+    ///
+    /// Si falta el texto de alguna hoja, lo pide y deja la copia en espera: se
+    /// hace sola cuando llega la última hoja del rango.
+    fn copy_selection(&mut self, ctx: &egui::Context) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        if self.request_missing_text(selection) {
+            self.pending_copy = Some(selection);
+            return;
+        }
+        self.write_selection(ctx, selection);
+    }
+
+    /// Pide el texto de las hojas del rango que aún no esté cargado.
+    ///
+    /// Devuelve `true` si falta alguna, es decir, si la copia debe esperar.
+    /// Las hojas se encolan y se piden por tandas, nunca todas de golpe.
+    fn request_missing_text(&mut self, selection: TextSelection) -> bool {
+        let (start, end) = selection.ordered();
+        let mut missing = false;
+        for page in start.page..=end.page {
+            if self.page_texts.contains_key(&page) {
+                continue;
+            }
+            missing = true;
+            self.queue_text(page);
+        }
+        self.pump_text_requests();
+        missing
+    }
+
+    /// Apunta una hoja para pedir su texto, sin repetirla.
+    fn queue_text(&mut self, page: usize) {
+        if self.page_texts.contains_key(&page)
+            || self.texts_pending.contains(&page)
+            || self.text_queue.contains(&page)
+        {
+            return;
+        }
+        self.text_queue.push_back(page);
+    }
+
+    /// Envía peticiones de texto hasta llenar el cupo en vuelo.
+    fn pump_text_requests(&mut self) {
+        while self.texts_pending.len() < TEXT_IN_FLIGHT {
+            let Some(page) = self.text_queue.pop_front() else {
+                break;
+            };
+            if self.page_texts.contains_key(&page) {
+                continue;
+            }
+            self.texts_pending.insert(page);
+            let _ = self.requests.send(RenderRequest::Text {
+                page,
+                generation: self.generation,
+            });
+        }
+    }
+
+    /// Menú pequeño del clic derecho sobre una hoja.
+    fn render_context_menu(&mut self, ctx: &egui::Context) {
+        let Some(pos) = self.context_menu else {
+            return;
+        };
+        let mut close = false;
+        let area = egui::Area::new(egui::Id::new("reader_context_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(150.0);
+                    if ui
+                        .add_enabled(self.selection.is_some(), egui::Button::new("Copiar"))
+                        .clicked()
+                    {
+                        self.copy_selection(ctx);
+                        close = true;
+                    }
+                    if ui.button("Seleccionar todo").clicked() {
+                        self.select_all_text();
+                        close = true;
+                    }
+                });
+            });
+
+        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if close || escape || area.response.clicked_elsewhere() {
+            self.context_menu = None;
+        }
+    }
+
+    /// Aviso breve abajo, centrado, que se va solo.
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        let elapsed = toast.since.elapsed();
+        if elapsed >= TOAST_DURATION {
+            self.toast = None;
+            return;
+        }
+        let text = toast.text.clone();
+
+        egui::Area::new(egui::Id::new("reader_toast"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -56.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(Theme::bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(egui::Rounding::same(18.0))
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(text)
+                                .size(12.0)
+                                .color(Theme::text_primary()),
+                        );
+                    });
+            });
+
+        ctx.request_repaint_after(TOAST_DURATION - elapsed);
+    }
+
+    /// Escribe en el portapapeles el texto de una selección ya cargada.
+    fn write_selection(&mut self, ctx: &egui::Context, selection: TextSelection) {
+        let (start, end) = selection.ordered();
+        let mut parts: Vec<String> = Vec::new();
+        for page in start.page..=end.page {
+            let Some(text) = self.page_texts.get(&page) else {
+                continue;
+            };
+            let Some((from, to)) = selection.range_in(page, text.chars.len()) else {
+                continue;
+            };
+            let part = text.text_between(from, to);
+            if !part.trim().is_empty() {
+                parts.push(part);
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        ctx.copy_text(parts.join("\n"));
+        self.toast = Some(Toast {
+            text: "Texto copiado".to_string(),
+            since: Instant::now(),
+        });
+    }
+
+    /// Sube una sola franja por fotograma.
+    ///
+    /// Una textura de hoja completa bloqueaba el hilo de interfaz decenas de
+    /// milisegundos y se sentía como un tirón al deslizar. Al trocearla, el
+    /// peor fotograma cuesta una fracción y la hoja aparece mientras llega.
+    fn upload_pending_bands(&mut self, ctx: &egui::Context) {
+        // Descartar lo que llegó de una generación anterior (zoom o tema nuevos).
+        loop {
+            let stale = self
+                .upload_queue
+                .front()
+                .is_some_and(|job| job.generation != self.generation);
+            if !stale {
+                break;
+            }
+            if let Some(job) = self.upload_queue.pop_front()
+                && self.pending.get(&job.page) == Some(&job.quality)
+            {
+                self.pending.remove(&job.page);
+            }
+        }
+
+        let mut finished = false;
+        let mut more = false;
+        if let Some(job) = self.upload_queue.front_mut() {
+            // Una pasada rápida que llegó tarde no debe pisar la nítida.
+            let superseded = job.quality == RenderQuality::Fast
+                && self.page_views.get(&job.page).is_some_and(|view| {
+                    view.generation == self.generation && view.quality == RenderQuality::Sharp
+                });
+
+            let width = job.data.width;
+            let total_rows = job.data.height;
+            if superseded || width == 0 || total_rows == 0 {
+                finished = true;
+            } else {
+                let rows = total_rows.div_ceil(job.bands).max(1);
+                let start = job.next * rows;
+                let end = (start + rows).min(total_rows);
+                let band_height = job.display_height * (end - start) as f32 / total_rows as f32;
+                let slice = &job.data.rgba[start * width * 4..end * width * 4];
+                let image = egui::ColorImage::from_rgba_unmultiplied([width, end - start], slice);
+                let texture = ctx.load_texture(
+                    format!("pdf_page_{}_b{}", job.page, job.next),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+
+                let display_size = Vec2::new(job.display_width, job.display_height);
+                // La hoja anterior sigue en pantalla hasta que la pasada nueva
+                // está completa. Antes la primera franja la borraba y la hoja
+                // quedaba en blanco unos fotogramas: eso era el parpadeo.
+                let has_view = self.page_views.contains_key(&job.page);
+                job.uploaded.push(PageBand {
+                    texture,
+                    height: band_height,
+                });
+                job.next += 1;
+
+                if job.next >= job.bands {
+                    finished = true;
+                    let bands = std::mem::take(&mut job.uploaded);
+                    self.page_views.insert(
+                        job.page,
+                        PageView {
+                            bands,
+                            display_size,
+                            quality: job.quality,
+                            generation: job.generation,
+                            complete: true,
+                        },
+                    );
+                } else if !has_view {
+                    // Primera vez que se ve esta hoja: se muestra ya la primera
+                    // franja en vez de esperar a tenerla entera.
+                    self.page_views.insert(
+                        job.page,
+                        PageView {
+                            bands: job.uploaded.clone(),
+                            display_size,
+                            quality: job.quality,
+                            generation: job.generation,
+                            complete: false,
+                        },
+                    );
+                    more = true;
+                } else {
+                    more = true;
+                }
+            }
+        }
+
+        if finished
+            && let Some(job) = self.upload_queue.pop_front()
+            && self.pending.get(&job.page) == Some(&job.quality)
+        {
+            self.pending.remove(&job.page);
+        }
+        if more {
+            ctx.request_repaint();
+        }
+    }
+
     /// Pasada rápida para lo visible ya; pasada nítida cuando el usuario se detiene.
     fn request_visible_pages(&mut self) {
         if self.total_pages == 0 || self.page_sizes.len() != self.total_pages {
@@ -1874,13 +2326,15 @@ impl WofficesApp {
         self.pending
             .retain(|&page, _| (keep_min..=keep_max).contains(&page));
 
+        // El texto de las hojas visibles se pide también: hace falta para
+        // seleccionar y copiar en cuanto el usuario arrastra.
+        for page in from..=to {
+            self.queue_text(page);
+        }
+
         // Se descartan las páginas más lejanas hasta caber en el presupuesto.
         // Las visibles se quedan: son las que el usuario está mirando.
-        let mut used: usize = self
-            .page_views
-            .values()
-            .map(|view| view.texture.size()[0] * view.texture.size()[1])
-            .sum();
+        let mut used: usize = self.page_views.values().map(Self::view_pixels).sum();
         if used > CACHE_PIXEL_BUDGET && self.page_views.len() > MIN_CACHED_PAGES {
             let center = (first + last) / 2;
             let mut keys: Vec<usize> = self.page_views.keys().copied().collect();
@@ -1893,7 +2347,7 @@ impl WofficesApp {
                     continue;
                 }
                 if let Some(view) = self.page_views.remove(&page) {
-                    used -= view.texture.size()[0] * view.texture.size()[1];
+                    used -= Self::view_pixels(&view);
                 }
             }
         }
@@ -1901,24 +2355,26 @@ impl WofficesApp {
         let idle = self.last_interaction.elapsed() >= SHARP_DELAY;
         let generation = self.generation;
         let mut wanted: Vec<(usize, usize, RenderQuality)> = Vec::new(); // (prioridad, página, calidad)
+        let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
 
         for page in from..=to {
             let view_state = self.page_views.get(&page);
 
             let needs_fast = match view_state {
                 None => true,
-                Some(view) => view.generation != generation,
+                Some(view) => view.generation != generation || !view.complete,
             };
 
             if needs_fast {
-                if self.pending.get(&page) != Some(&RenderQuality::Fast) {
+                if self.pending.get(&page) != Some(&RenderQuality::Fast) && !queued.contains(&page)
+                {
                     wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Fast));
                 }
                 continue;
             }
 
             let is_fast = view_state.is_some_and(|view| view.quality == RenderQuality::Fast);
-            if is_fast && idle && !self.pending.contains_key(&page) {
+            if is_fast && idle && !self.pending.contains_key(&page) && !queued.contains(&page) {
                 wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Sharp));
             }
         }
@@ -1944,7 +2400,11 @@ impl WofficesApp {
         }
         let editing_page =
             ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
+        // Con un campo de texto enfocado, egui ya atiende el copiar.
+        let editing_text = ctx.memory(|memory| memory.focused().is_some());
         let mut consume_wheel = false;
+        let mut copy_selection = false;
+        let mut select_all = false;
 
         ctx.input(|input| {
             if self.total_pages == 0 {
@@ -1979,6 +2439,20 @@ impl WofficesApp {
             if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
                 self.find.open = true;
                 self.find.focus = true;
+            }
+
+            // `Ctrl+C` llega como `Event::Copy`, no como tecla: lo traduce así
+            // la capa de ventana. Con un campo de texto enfocado, no se toca.
+            let copy_command = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy));
+            if copy_command && !editing_text {
+                copy_selection = true;
+            }
+
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::A) && !editing_text {
+                select_all = true;
             }
 
             if input.key_pressed(egui::Key::I) && !input.modifiers.ctrl {
@@ -2019,6 +2493,13 @@ impl WofficesApp {
                 self.goto_page(page);
             }
         });
+
+        if select_all {
+            self.select_all_text();
+        }
+        if copy_selection {
+            self.copy_selection(ctx);
+        }
 
         if consume_wheel {
             // Evita que la rueda con Ctrl también desplace el ScrollArea.
@@ -2121,7 +2602,7 @@ impl WofficesApp {
         }
 
         self.handle_shortcuts(ctx);
-        self.sync_find();
+        self.sync_find(ctx);
 
         let has_document = self.total_pages > 0;
         let doc_name = self
@@ -2248,6 +2729,7 @@ impl WofficesApp {
 
         // Calcular visibilidad con el viewport de la última frame; se corrige abajo.
         self.request_visible_pages();
+        self.pump_text_requests();
 
         let scroll_to = self.desired_scroll_offset.take();
         egui::CentralPanel::default()
@@ -2259,19 +2741,51 @@ impl WofficesApp {
                         &self.page_sizes,
                         self.zoom,
                         &self.page_views,
+                        &self.page_texts,
+                        self.selection,
                         self.current_page,
                         self.total_pages,
                         scroll_to,
                         &self.find_hits,
                         (self.find.open && !self.find_hits.is_empty()).then_some(self.find.active),
+                        self.scroll_offset,
+                        self.viewport_height,
                     );
                     self.scroll_offset = output.scroll_offset;
                     self.viewport_height = output.viewport_height;
                     self.viewport_width = output.viewport_width;
+                    if let Some(drag) = output.text_drag {
+                        self.handle_text_drag(drag);
+                    }
+                    if let Some(click) = output.text_click {
+                        self.handle_text_click(click);
+                    }
+                    if let Some(pos) = output.context_menu {
+                        self.context_menu = Some(pos);
+                    }
+                    // Con el puntero en el borde, el documento se desplaza solo
+                    // mientras se arrastra: así se selecciona más texto sin
+                    // soltar el botón.
+                    if let Some(delta) = output.auto_scroll {
+                        let total: f32 = self
+                            .page_sizes
+                            .iter()
+                            .map(|size| size.y * self.zoom + PAGE_GAP)
+                            .sum();
+                        let max_offset = (total - self.viewport_height).max(0.0);
+                        let next = (self.scroll_offset + delta).clamp(0.0, max_offset);
+                        if (next - self.scroll_offset).abs() > 0.01 {
+                            self.desired_scroll_offset = Some(next);
+                            ctx.request_repaint();
+                        }
+                    }
                 } else if render_empty_state(ui) {
                     self.open_file_dialog();
                 }
             });
+
+        self.render_context_menu(ctx);
+        self.render_toast(ctx);
 
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport.
         if has_document && scroll_to.is_none() {
@@ -2667,6 +3181,7 @@ impl eframe::App for WofficesApp {
         }
 
         self.drain_responses(ctx);
+        self.upload_pending_bands(ctx);
         self.drain_import_events();
         self.tick_reconcile();
         self.handle_global_shortcuts(ctx);
