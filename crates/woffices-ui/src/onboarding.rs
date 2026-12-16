@@ -92,7 +92,7 @@ pub fn render_onboarding(
             egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-                .rounding(Rounding::same(12.0))
+                .rounding(Rounding::same(crate::theme::RADIUS_PANEL))
                 .inner_margin(egui::Margin::same(0.0))
                 .show(ui, |ui| {
                     ui.set_width(card_width);
@@ -226,11 +226,14 @@ fn feature(ui: &mut egui::Ui, title: &str, body: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, Rounding::same(3.0), Theme::accent_subtle());
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(crate::theme::RADIUS_SM),
+            Theme::accent_subtle(),
+        );
         ui.painter().rect_stroke(
             rect,
-            Rounding::same(3.0),
+            Rounding::same(crate::theme::RADIUS_SM),
             Stroke::new(1.0_f32, Theme::accent()),
         );
         ui.vertical(|ui| {
@@ -266,7 +269,7 @@ fn covers(ui: &mut egui::Ui) {
         let cover = Rect::from_min_size(rect.min + offset, Vec2::new(width, height));
         let tint = tint_for(id);
         let painter = ui.painter();
-        painter.rect_filled(cover, Rounding::same(3.0), tint.paper);
+        painter.rect_filled(cover, Rounding::same(crate::theme::RADIUS_SM), tint.paper);
         painter.rect_filled(
             Rect::from_min_size(cover.min, Vec2::new(5.0, cover.height())),
             Rounding::ZERO,
@@ -396,7 +399,7 @@ fn folders_step(
             )
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(7.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CARD));
             if ui.add_sized([ui.available_width(), 36.0], add).clicked() {
                 *action = Some(OnboardingAction::AddFolder);
             }
@@ -441,7 +444,7 @@ fn folders_step(
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(6.0)),
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
             )
             .clicked()
         {
@@ -468,7 +471,7 @@ fn folders_step(
             } else {
                 Theme::bg_subtle()
             })
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add_enabled(enabled, scan).clicked() {
                 *action = Some(OnboardingAction::Scan);
             }
@@ -486,7 +489,7 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        Rounding::same(7.0),
+        Rounding::same(crate::theme::RADIUS_CARD),
         if folder.selected {
             Theme::accent_subtle()
         } else if response.hovered() {
@@ -497,7 +500,7 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
     );
     painter.rect_stroke(
         rect,
-        Rounding::same(7.0),
+        Rounding::same(crate::theme::RADIUS_CARD),
         Stroke::new(
             1.0_f32,
             if folder.selected {
@@ -511,7 +514,7 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
     let check = Rect::from_min_size(rect.min + Vec2::new(12.0, 17.0), Vec2::splat(18.0));
     painter.rect_filled(
         check,
-        Rounding::same(4.0),
+        Rounding::same(crate::theme::RADIUS_SM),
         if folder.selected {
             Theme::accent_fill()
         } else {
@@ -520,7 +523,7 @@ fn folder_row(ui: &mut egui::Ui, folder: &OnboardingFolder) -> egui::Response {
     );
     painter.rect_stroke(
         check,
-        Rounding::same(4.0),
+        Rounding::same(crate::theme::RADIUS_SM),
         Stroke::new(
             1.0_f32,
             if folder.selected {
@@ -617,7 +620,7 @@ fn indexing_step(
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(6.0)),
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
             )
             .clicked()
         {
@@ -709,7 +712,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(6.0)),
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
             )
             .clicked()
         {
@@ -723,7 +726,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
                     .color(Color32::WHITE),
             )
             .fill(Theme::accent_fill())
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(enter).clicked() {
                 *action = Some(OnboardingAction::Enter);
             }
@@ -735,7 +738,7 @@ fn stat(ui: &mut egui::Ui, width: f32, value: &str, label: &str) {
     egui::Frame::none()
         .fill(Theme::bg_card())
         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(7.0))
+        .rounding(Rounding::same(crate::theme::RADIUS_CARD))
         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
             ui.set_width(width.min(170.0));

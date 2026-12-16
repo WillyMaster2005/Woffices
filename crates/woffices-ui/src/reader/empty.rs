@@ -12,7 +12,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
         let outer_frame = egui::Frame::none()
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-            .rounding(Rounding::same(16.0))
+            .rounding(Rounding::same(crate::theme::RADIUS_LG))
             .shadow(egui::Shadow {
                 offset: egui::vec2(0.0, 10.0),
                 blur: 24.0_f32,
@@ -27,7 +27,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
             let badge_frame = egui::Frame::none()
                 .fill(Theme::badge_bg())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(20.0))
+                .rounding(Rounding::same(crate::theme::RADIUS_PILL))
                 .inner_margin(Margin::symmetric(12.0, 4.0));
 
             badge_frame.show(ui, |ui| {
@@ -44,7 +44,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
             let icon_circle = egui::Frame::none()
                 .fill(Theme::accent_subtle())
                 .stroke(Stroke::new(1.5_f32, Theme::accent()))
-                .rounding(Rounding::same(36.0))
+                .rounding(Rounding::same(crate::theme::RADIUS_PILL))
                 .inner_margin(Margin::same(16.0));
 
             // Tamaño fijo: sin él, la etiqueta ocupa todo el ancho y el
@@ -88,7 +88,7 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
                     .strong(),
             )
             .fill(Theme::accent_fill())
-            .rounding(Rounding::same(8.0))
+            .rounding(Rounding::same(crate::theme::RADIUS_CARD))
             .min_size(egui::vec2(240.0, 42.0));
 
             if ui
@@ -143,7 +143,7 @@ fn render_shortcut_pill(ui: &mut egui::Ui, key: &str, action: &str) {
         let kbd_frame = egui::Frame::none()
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(4.0))
+            .rounding(Rounding::same(crate::theme::RADIUS_SM))
             .inner_margin(Margin::symmetric(6.0, 2.0));
 
         kbd_frame.show(ui, |ui| {

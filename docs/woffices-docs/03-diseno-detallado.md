@@ -267,7 +267,15 @@ Al abrir, el motor no carga ninguna hoja: pide a PDFium solo las medidas con `FP
 
 Escalas de rasterizado, en píxeles por punto PDF: la pasada rápida usa 1,5 (el 150 % de Windows) y la nítida 2,0, con un tope de 6,5 y 12 millones de píxeles por página. Así una hoja A4 queda nítida hasta el 325 % de zoom; por encima, el tope recorta el detalle para no agotar la memoria de vídeo. La caché de hojas se mide en píxeles (32 millones, unos 128 MB) y no en número de páginas, porque una hoja con zoom alto ocupa mucho más que una vista previa.
 
-### 5.3 Consulta de búsqueda
+### 5.3 Pestañas del lector
+
+Una pestaña guarda solo su ruta y la posición de lectura (página, zoom y desplazamiento). Como el worker tiene un documento abierto a la vez, solo la pestaña activa conserva texturas, textos y búsqueda; al cambiar se guarda la posición de la actual, se tira todo eso y se abre el archivo de la destino con su posición. El máximo son 20 pestañas.
+
+La barra de pestañas va debajo de la barra del lector. Cada pestaña muestra su nombre recortado y un botón de cerrar; la activa se distingue por fondo y subrayado, no solo por color. Un botón `+` a la derecha abre un PDF en una pestaña nueva. El componente vive en `woffices-ui::reader::tabs` y solo recibe títulos y rutas: no conoce archivos ni el estado del lector.
+
+La lista se guarda en `[reader] open_tabs` y `active_tab` de `config.toml`. Al arrancar se cargan las rutas que aún existen, sin abrir ninguna: la app sigue en la biblioteca. `Ctrl+Tab` pasa a la siguiente pestaña y `Ctrl+W` cierra la activa; si era la última, vuelve a la biblioteca.
+
+### 5.4 Consulta de búsqueda
 
 | Estado | Entrada | Acción |
 | :--- | :--- | :--- |

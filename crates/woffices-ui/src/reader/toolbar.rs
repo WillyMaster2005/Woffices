@@ -12,7 +12,6 @@ const GROUP_SEPARATOR: f32 = 13.0;
 pub enum ToolbarAction {
     /// Vuelve a la biblioteca sin cerrar el documento.
     Back,
-    OpenFile,
     ToggleSidebar,
     /// Muestra u oculta la barra de búsqueda del documento.
     ToggleFind,
@@ -69,7 +68,6 @@ pub fn render_toolbar(
         ui.horizontal(|ui| {
             ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
             keep(&mut action, back_button(ui));
-            keep(&mut action, open_button(ui));
         });
         return action;
     }
@@ -157,7 +155,6 @@ fn render_group(
     match group {
         Group::Docs => {
             let mut action = back_button(ui);
-            keep(&mut action, open_button(ui));
             keep(&mut action, sidebar_button(ui, input.sidebar_open));
             keep(&mut action, find_button(ui));
             action
@@ -176,26 +173,11 @@ fn back_button(ui: &mut egui::Ui) -> Option<ToolbarAction> {
     )
     .fill(Theme::bg_card())
     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-    .rounding(Rounding::same(6.0));
+    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
     ui.add(button)
         .on_hover_text("Volver a la biblioteca (Esc)")
         .clicked()
         .then_some(ToolbarAction::Back)
-}
-
-fn open_button(ui: &mut egui::Ui) -> Option<ToolbarAction> {
-    let button = egui::Button::new(
-        egui::RichText::new("Abrir PDF")
-            .size(13.0)
-            .color(Color32::WHITE)
-            .strong(),
-    )
-    .fill(Theme::accent_fill())
-    .rounding(Rounding::same(6.0));
-    ui.add(button)
-        .on_hover_text("Abrir archivo PDF (Ctrl+O)")
-        .clicked()
-        .then_some(ToolbarAction::OpenFile)
 }
 
 fn sidebar_button(ui: &mut egui::Ui, sidebar_open: bool) -> Option<ToolbarAction> {
@@ -227,7 +209,7 @@ fn sidebar_button(ui: &mut egui::Ui, sidebar_open: bool) -> Option<ToolbarAction
     )
     .fill(fill)
     .stroke(stroke)
-    .rounding(Rounding::same(6.0));
+    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
 
     ui.add(button)
         .clicked()
@@ -243,7 +225,7 @@ fn find_button(ui: &mut egui::Ui) -> Option<ToolbarAction> {
     )
     .fill(Theme::bg_card())
     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-    .rounding(Rounding::same(6.0));
+    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
 
     ui.add(button)
         .on_hover_text("Buscar en el documento (Ctrl F)")
@@ -265,7 +247,7 @@ fn pager(
 
         let first = egui::Button::new(icons::CARET_DOUBLE_LEFT)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add_enabled(current_page > 0, first)
             .on_hover_text("Primera página (Home)")
@@ -276,7 +258,7 @@ fn pager(
 
         let previous = egui::Button::new(icons::CARET_LEFT)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add_enabled(current_page > 0, previous)
             .on_hover_text("Página anterior (← / RePág)")
@@ -288,7 +270,7 @@ fn pager(
         let badge = egui::Frame::none()
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(5.0))
+            .rounding(Rounding::same(crate::theme::RADIUS_SM))
             .inner_margin(Margin::symmetric(8.0, 3.0));
 
         badge.show(ui, |ui| {
@@ -324,7 +306,7 @@ fn pager(
 
         let next = egui::Button::new(icons::CARET_RIGHT)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add_enabled(current_page + 1 < total_pages, next)
             .on_hover_text("Página siguiente (→ / AvPág)")
@@ -335,7 +317,7 @@ fn pager(
 
         let last = egui::Button::new(icons::CARET_DOUBLE_RIGHT)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add_enabled(current_page + 1 < total_pages, last)
             .on_hover_text("Última página (End)")
@@ -356,7 +338,7 @@ fn zoom_buttons(ui: &mut egui::Ui, zoom: f32) -> Option<ToolbarAction> {
 
         let zoom_out = egui::Button::new(icons::MINUS)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add(zoom_out)
             .on_hover_text("Reducir zoom (Ctrl −)")
@@ -373,7 +355,7 @@ fn zoom_buttons(ui: &mut egui::Ui, zoom: f32) -> Option<ToolbarAction> {
                 .color(Theme::text_primary()),
         )
         .fill(Theme::bg_card())
-        .rounding(Rounding::same(4.0));
+        .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add(reset)
             .on_hover_text("Restablecer zoom al 100 % (Ctrl 0)")
@@ -384,7 +366,7 @@ fn zoom_buttons(ui: &mut egui::Ui, zoom: f32) -> Option<ToolbarAction> {
 
         let zoom_in = egui::Button::new(icons::PLUS)
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add(zoom_in)
             .on_hover_text("Aumentar zoom (Ctrl +)")
@@ -397,7 +379,7 @@ fn zoom_buttons(ui: &mut egui::Ui, zoom: f32) -> Option<ToolbarAction> {
         // archivo; con texto, «Sepia» quedaba tapado.
         let fit = egui::Button::new(egui::RichText::new(icons::ARROWS_HORIZONTAL).size(13.0))
             .fill(Theme::bg_card())
-            .rounding(Rounding::same(4.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_SM));
         if ui
             .add(fit)
             .on_hover_text("Ajustar al ancho de la ventana")
@@ -440,7 +422,7 @@ fn theme_buttons(ui: &mut egui::Ui, current_theme: ReaderTheme) -> Option<Toolba
             )
             .fill(fill)
             .stroke(stroke)
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
 
             if ui.add(button).clicked() && !is_active {
                 action = Some(ToolbarAction::ChangeTheme(theme_variant));
@@ -455,7 +437,7 @@ fn doc_badge(ui: &mut egui::Ui, name: &str) {
     let frame = egui::Frame::none()
         .fill(Theme::bg_card())
         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(10.0, 4.0));
 
     frame.show(ui, |ui| {
@@ -511,9 +493,16 @@ fn group_width(ui: &egui::Ui, group: Group, input: &ToolbarInput<'_>) -> f32 {
         Group::Docs => {
             let back = format!("{}  Biblioteca", icons::ARROW_LEFT);
             let outline = format!("{}  Índice", icons::LIST);
-            text_buttons_width(ui, &[&back, "Abrir PDF", &outline], 12.5)
-                + icon_buttons_width(ui, 1)
-                + 16.0
+            let sidebar = format!(
+                "{}  {}",
+                icons::LIST,
+                if input.sidebar_open {
+                    "Ocultar índice"
+                } else {
+                    "Índice"
+                }
+            );
+            text_buttons_width(ui, &[&back, &outline, &sidebar], 12.5) + 16.0
         }
         Group::Pager => {
             let badge = format!("/ {}", input.total_pages);

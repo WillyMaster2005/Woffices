@@ -1,0 +1,254 @@
+//! Pestañas del lector.
+//!
+//! Solo hay un documento abierto a la vez en el worker de PDFium, así que una
+//! pestaña guarda lo mínimo para volver a abrir su archivo y la posición de
+//! lectura. Al cambiar de pestaña, la app guarda la posición de la actual y
+//! limpia sus texturas antes de abrir la siguiente.
+
+use std::path::PathBuf;
+
+/// Pestañas abiertas a la vez, para que un `config.toml` editado a mano no
+/// llene la interfaz de pestañas.
+pub const MAX_TABS: usize = 20;
+
+/// Posición de lectura dentro de una pestaña.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TabPosition {
+    /// Página, desde cero.
+    pub page: usize,
+    pub zoom: f32,
+    pub scroll: f32,
+}
+
+/// Documento abierto en una pestaña.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tab {
+    pub path: PathBuf,
+    /// Última posición conocida; `None` si aún no se abrió.
+    pub position: Option<TabPosition>,
+}
+
+impl Tab {
+    /// Pestaña cerrada, sin posición guardada.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            position: None,
+        }
+    }
+
+    /// Nombre corto para la pestaña: el archivo sin la carpeta.
+    #[must_use]
+    pub fn title(&self) -> String {
+        self.path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
+
+/// Lista de pestañas y cuál está activa.
+#[derive(Clone, Debug, Default)]
+pub struct Tabs {
+    items: Vec<Tab>,
+    active: usize,
+}
+
+impl Tabs {
+    /// Lista a partir de rutas, sin repetir y sin pasar del tope. Las rutas
+    /// ausentes las descarta quien llama.
+    #[must_use]
+    pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut list = Self::default();
+        for path in paths {
+            list.push(Tab::new(path));
+        }
+        list.active = 0;
+        list
+    }
+
+    #[must_use]
+    pub fn items(&self) -> &[Tab] {
+        &self.items
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Índice de la pestaña activa. Sin pestañas devuelve 0.
+    #[must_use]
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    #[must_use]
+    pub fn active(&self) -> Option<&Tab> {
+        self.items.get(self.active)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Tab> {
+        self.items.get_mut(self.active)
+    }
+
+    /// Añade una pestaña al final y la activa. Devuelve `None` si ya está en la
+    /// lista o se alcanzó el tope.
+    pub fn push(&mut self, tab: Tab) -> Option<usize> {
+        if self.items.len() >= MAX_TABS || self.items.iter().any(|open| open.path == tab.path) {
+            return None;
+        }
+        self.items.push(tab);
+        self.active = self.items.len() - 1;
+        Some(self.active)
+    }
+
+    /// Cambia la pestaña activa. Devuelve `false` si el índice no existe o ya
+    /// era la activa.
+    pub fn set_active(&mut self, index: usize) -> bool {
+        if index >= self.items.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        true
+    }
+
+    /// Cierra una pestaña y devuelve cuál queda activa, si queda alguna.
+    ///
+    /// Al cerrar la activa pasa a ocupar su lugar la siguiente, o la anterior
+    /// si era la última.
+    pub fn close(&mut self, index: usize) -> Option<usize> {
+        if index >= self.items.len() {
+            return None;
+        }
+        self.items.remove(index);
+        if self.items.is_empty() {
+            self.active = 0;
+            return None;
+        }
+        if index < self.active {
+            self.active -= 1;
+        } else if index == self.active {
+            self.active = self.active.min(self.items.len() - 1);
+        }
+        Some(self.active)
+    }
+
+    /// Reemplaza la pestaña activa por otra; si no hay ninguna, la añade.
+    pub fn replace_active(&mut self, tab: Tab) {
+        if self.items.is_empty() {
+            self.items.push(tab);
+            self.active = 0;
+            return;
+        }
+        if let Some(slot) = self.items.get_mut(self.active) {
+            *slot = tab;
+        }
+    }
+
+    /// Rutas en orden, para guardarlas en la configuración.
+    #[must_use]
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.items.iter().map(|tab| tab.path.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TABS, Tab, Tabs};
+    use std::path::PathBuf;
+
+    fn path(name: &str) -> PathBuf {
+        PathBuf::from(format!("C:/docs/{name}.pdf"))
+    }
+
+    fn tabs(names: &[&str]) -> Tabs {
+        Tabs::from_paths(names.iter().map(|name| path(name)))
+    }
+
+    #[test]
+    fn pushes_and_activates_in_order() {
+        let mut list = tabs(&["a", "b"]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.active_index(), 0);
+
+        assert_eq!(list.push(Tab::new(path("c"))), Some(2));
+        assert_eq!(list.active_index(), 2);
+        // Repetir la misma ruta no crea otra pestaña.
+        assert_eq!(list.push(Tab::new(path("a"))), None);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list.paths(), vec![path("a"), path("b"), path("c")]);
+    }
+
+    #[test]
+    fn closes_the_active_tab_and_picks_a_neighbour() {
+        let mut list = tabs(&["a", "b", "c"]);
+        list.set_active(1);
+        assert_eq!(list.close(1), Some(1));
+        assert_eq!(list.active().map(|tab| tab.path.clone()), Some(path("c")));
+        assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn closing_the_last_tab_leaves_the_previous_one_active() {
+        let mut list = tabs(&["a", "b"]);
+        list.set_active(1);
+        assert_eq!(list.close(1), Some(0));
+        assert_eq!(list.active_index(), 0);
+        assert_eq!(list.paths(), vec![path("a")]);
+    }
+
+    #[test]
+    fn closing_a_tab_before_the_active_one_keeps_the_same_document() {
+        let mut list = tabs(&["a", "b", "c"]);
+        list.set_active(2);
+        assert_eq!(list.close(0), Some(1));
+        assert_eq!(list.active().map(|tab| tab.path.clone()), Some(path("c")));
+    }
+
+    #[test]
+    fn closing_the_only_tab_empties_the_list() {
+        let mut list = tabs(&["a"]);
+        assert_eq!(list.close(0), None);
+        assert!(list.is_empty());
+        assert_eq!(list.active_index(), 0);
+        assert_eq!(list.close(0), None);
+    }
+
+    #[test]
+    fn invalid_indexes_do_not_change_the_active_tab() {
+        let mut list = tabs(&["a"]);
+        assert!(!list.set_active(3));
+        assert!(!list.set_active(0));
+        assert_eq!(list.close(9), None);
+        assert_eq!(list.active_index(), 0);
+    }
+
+    #[test]
+    fn replace_active_keeps_the_position_free() {
+        let mut list = tabs(&["a"]);
+        list.replace_active(Tab::new(path("b")));
+        assert_eq!(list.paths(), vec![path("b")]);
+        assert_eq!(list.active().and_then(|tab| tab.position), None);
+
+        let mut empty = Tabs::default();
+        empty.replace_active(Tab::new(path("z")));
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty.active_index(), 0);
+    }
+
+    #[test]
+    fn repeated_paths_and_the_cap_are_respected() {
+        let names: Vec<String> = (0..MAX_TABS + 5).map(|index| format!("d{index}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let list = tabs(&refs);
+        assert_eq!(list.len(), MAX_TABS);
+    }
+}

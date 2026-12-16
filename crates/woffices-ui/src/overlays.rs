@@ -254,7 +254,7 @@ pub fn render_palette(
                 egui::Frame::none()
                     .fill(Theme::bg_surface())
                     .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-                    .rounding(Rounding::same(10.0))
+                    .rounding(Rounding::same(crate::theme::RADIUS_CARD))
                     .show(ui, |ui| {
                         ui.set_width(PALETTE_WIDTH);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -428,7 +428,7 @@ pub(crate) fn keycap(ui: &mut egui::Ui, text: &str) {
     egui::Frame::none()
         .fill(Theme::bg_card())
         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::same(crate::theme::RADIUS_SM))
         .inner_margin(egui::Margin::symmetric(5.0, 2.0))
         .show(ui, |ui| {
             ui.label(
@@ -502,7 +502,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
             egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-                .rounding(Rounding::same(10.0))
+                .rounding(Rounding::same(crate::theme::RADIUS_CARD))
                 .inner_margin(egui::Margin::same(20.0))
                 .show(ui, |ui| {
                     ui.set_width(640.0);
@@ -530,7 +530,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                     )
                                     .fill(Theme::bg_card())
                                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                                    .rounding(Rounding::same(6.0)),
+                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
                                 )
                                 .clicked()
                             {
@@ -572,7 +572,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                         .color(Color32::WHITE),
                                 )
                                 .fill(Theme::accent_fill())
-                                .rounding(Rounding::same(6.0)),
+                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
                             )
                             .clicked()
                         {

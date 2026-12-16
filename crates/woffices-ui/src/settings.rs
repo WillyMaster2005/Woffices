@@ -97,6 +97,7 @@ pub struct SettingsModel {
     pub scan_on_startup: bool,
     pub rescan_minutes: u32,
     pub roots: Vec<String>,
+    pub reduce_motion: bool,
 }
 
 impl Default for SettingsModel {
@@ -107,6 +108,7 @@ impl Default for SettingsModel {
             scan_on_startup: true,
             rescan_minutes: 360,
             roots: Vec::new(),
+            reduce_motion: false,
         }
     }
 }
@@ -182,7 +184,7 @@ pub fn render_settings(
                             )
                             .fill(Theme::bg_card())
                             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                            .rounding(Rounding::same(6.0)),
+                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
                         )
                         .clicked()
                     {
@@ -260,7 +262,7 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
                 } else {
                     Stroke::NONE
                 })
-                .rounding(Rounding::same(6.0));
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                 if ui.add_sized([width, 30.0], button).clicked() {
                     state.section = section;
                 }
@@ -291,7 +293,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(Theme::bg_card())
         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::same(crate::theme::RADIUS_CARD))
         .inner_margin(egui::Margin::symmetric(16.0, 12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -361,7 +363,7 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        Rounding::same(11.0),
+        Rounding::same(crate::theme::RADIUS_CARD),
         if on {
             Theme::accent_fill()
         } else {
@@ -370,7 +372,7 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
     );
     painter.rect_stroke(
         rect,
-        Rounding::same(11.0),
+        Rounding::same(crate::theme::RADIUS_CARD),
         Stroke::new(
             1.0_f32,
             if on {
@@ -447,8 +449,19 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
                 )
                 .fill(Theme::bg_subtle())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(5.0));
+                .rounding(Rounding::same(crate::theme::RADIUS_SM));
                 ui.add_enabled(false, label);
+            },
+        );
+    });
+
+    card(ui, |ui| {
+        setting_row(
+            ui,
+            "Reducir animaciones",
+            "Desactiva las transiciones suaves de la interfaz.",
+            |ui| {
+                toggle(ui, &mut model.reduce_motion);
             },
         );
     });
@@ -519,7 +532,7 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             )
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(add).clicked() {
                 *action = Some(SettingsAction::AddRoot);
             }
@@ -530,7 +543,7 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             )
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(reconcile).clicked() {
                 *action = Some(SettingsAction::Reconcile);
             }
@@ -646,7 +659,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
                 )
                 .fill(Theme::bg_subtle())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(6.0));
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                 if ui.add(reconcile).clicked() {
                     *action = Some(SettingsAction::Reconcile);
                 }
@@ -664,7 +677,7 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
             )
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(open).clicked() {
                 *action = Some(SettingsAction::OpenDataFolder);
             }
@@ -797,7 +810,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
             )
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(shortcuts).clicked() {
                 *action = Some(SettingsAction::ShowShortcuts);
             }

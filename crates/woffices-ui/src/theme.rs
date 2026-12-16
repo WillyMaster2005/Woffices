@@ -11,12 +11,16 @@ pub const SERIF_FAMILY: &str = "serif";
 /// epaint, así que la comprobación es obligatoria.
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
-/// Radio de los controles: un solo valor para los dos temas.
-///
-/// Antes el tema oscuro usaba 7 y el claro 6, así que el mismo botón cambiaba
-/// de forma al cambiar de tema.
-const RADIUS_CONTROL: f32 = 6.0;
+/// Radios de la interfaz. Unificados para evitar mezclar formas entre temas.
+pub const RADIUS_XS: f32 = 2.0;
+pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_CONTROL: f32 = 6.0;
+pub const RADIUS_CARD: f32 = 10.0;
+pub const RADIUS_PANEL: f32 = 12.0;
+pub const RADIUS_LG: f32 = 16.0;
+pub const RADIUS_PILL: f32 = 999.0;
 
 /// Tokens visuales de Woffices Docs.
 ///
@@ -26,30 +30,30 @@ const RADIUS_CONTROL: f32 = 6.0;
 pub struct Theme;
 
 impl Theme {
-    pub const BG_CANVAS: Color32 = Color32::from_rgb(13, 14, 18);
-    pub const BG_SURFACE: Color32 = Color32::from_rgb(22, 24, 30);
-    pub const BG_CARD: Color32 = Color32::from_rgb(28, 31, 39);
-    pub const BG_SUBTLE: Color32 = Color32::from_rgb(36, 40, 51);
-    pub const BG_HOVER: Color32 = Color32::from_rgb(48, 54, 69);
-    pub const BG_ACTIVE: Color32 = Color32::from_rgb(52, 59, 74);
-    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(42, 47, 60);
-    pub const BORDER_CARD: Color32 = Color32::from_rgb(52, 58, 74);
-    pub const BORDER_STRONG: Color32 = Color32::from_rgb(70, 80, 102);
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 244, 246);
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(180, 186, 196);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(140, 147, 160);
+    pub const BG_CANVAS: Color32 = Color32::from_rgb(11, 13, 18);
+    pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 23, 30);
+    pub const BG_CARD: Color32 = Color32::from_rgb(27, 31, 40);
+    pub const BG_SUBTLE: Color32 = Color32::from_rgb(35, 40, 52);
+    pub const BG_HOVER: Color32 = Color32::from_rgb(45, 52, 67);
+    pub const BG_ACTIVE: Color32 = Color32::from_rgb(50, 58, 76);
+    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(46, 52, 66);
+    pub const BORDER_CARD: Color32 = Color32::from_rgb(58, 66, 84);
+    pub const BORDER_STRONG: Color32 = Color32::from_rgb(80, 94, 120);
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 247);
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(184, 190, 200);
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(144, 152, 166);
     /// Foco, selección y enlaces. Nunca lleva texto blanco encima.
     pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
     /// Relleno de la acción primaria; blanco encima cumple AA (5,17:1).
     pub const ACCENT_FILL: Color32 = Color32::from_rgb(37, 99, 235);
     pub const ACCENT_FILL_HOVER: Color32 = Color32::from_rgb(29, 78, 216);
     /// Texto de acento sobre fondo oscuro.
-    pub const ACCENT_TEXT: Color32 = Color32::from_rgb(96, 165, 250);
+    pub const ACCENT_TEXT: Color32 = Color32::from_rgb(110, 170, 252);
     pub const FOCUS: Color32 = Color32::from_rgb(147, 197, 253);
-    // `from_rgba_unmultiplied` no es const en egui 0.29; el alfa 35/255
-    // premultiplicado de #3b82f6 da (8, 18, 34).
-    pub const ACCENT_SUBTLE: Color32 = Color32::from_rgba_premultiplied(8, 18, 34, 35);
-    pub const BADGE_BG: Color32 = Color32::from_rgb(30, 34, 45);
+    // `from_rgba_unmultiplied` no es const en egui 0.29; el alfa 44/255
+    // premultiplicado de #3b82f6 da (10, 22, 42).
+    pub const ACCENT_SUBTLE: Color32 = Color32::from_rgba_premultiplied(10, 22, 42, 44);
+    pub const BADGE_BG: Color32 = Color32::from_rgb(30, 35, 46);
     pub const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
     pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
     pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
@@ -90,6 +94,21 @@ impl Theme {
     #[must_use]
     pub fn is_light_mode() -> bool {
         LIGHT_MODE.load(Ordering::Relaxed)
+    }
+
+    pub fn set_reduce_motion(reduce: bool) {
+        REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn reduce_motion() -> bool {
+        REDUCE_MOTION.load(Ordering::Relaxed)
+    }
+
+    /// Duración de animación; 0 cuando el usuario pide reducir movimiento.
+    #[must_use]
+    pub fn anim_time(normal: f32) -> f32 {
+        if Self::reduce_motion() { 0.0 } else { normal }
     }
 
     /// Paleta activa. Todas las vistas leen sus colores de aquí; nunca de las
@@ -266,11 +285,19 @@ impl Theme {
         // Color de los enlaces, por ejemplo «Continuar en la página n».
         visuals.hyperlink_color = Self::ACCENT_TEXT;
         visuals.popup_shadow = egui::Shadow {
-            offset: egui::vec2(0.0, 6.0),
-            blur: 18.0,
+            offset: egui::vec2(0.0, 8.0),
+            blur: 24.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(120),
+        };
+        visuals.window_shadow = egui::Shadow {
+            offset: egui::vec2(0.0, 10.0),
+            blur: 28.0,
             spread: 0.0,
             color: Color32::from_black_alpha(110),
         };
+        visuals.window_rounding = egui::Rounding::same(RADIUS_PANEL);
+        visuals.menu_rounding = egui::Rounding::same(RADIUS_CARD);
 
         ctx.set_visuals(visuals);
         Self::apply_style(ctx);
@@ -344,11 +371,19 @@ impl Theme {
         // En claro la sombra pesa menos: el fondo ya es luminoso.
         visuals.hyperlink_color = Self::accent_text();
         visuals.popup_shadow = egui::Shadow {
-            offset: egui::vec2(0.0, 6.0),
-            blur: 16.0,
+            offset: egui::vec2(0.0, 8.0),
+            blur: 20.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(40),
+            color: Color32::from_black_alpha(35),
         };
+        visuals.window_shadow = egui::Shadow {
+            offset: egui::vec2(0.0, 10.0),
+            blur: 24.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(28),
+        };
+        visuals.window_rounding = egui::Rounding::same(RADIUS_PANEL);
+        visuals.menu_rounding = egui::Rounding::same(RADIUS_CARD);
 
         ctx.set_visuals(visuals);
         Self::apply_style(ctx);
@@ -448,25 +483,25 @@ pub(crate) const DARK_TOKENS: Tokens = Tokens {
 /// Paleta clara. Mantiene los mismos pares de contraste que la oscura.
 pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
     // Valores de `04-ui-ux.md` §4.2: lienzo cálido, no blanco puro.
-    bg_canvas: Color32::from_rgb(0xf5, 0xf4, 0xf1),
-    bg_surface: Color32::from_rgb(0xff, 0xff, 0xff),
-    bg_card: Color32::from_rgb(0xfb, 0xfa, 0xf8),
-    bg_subtle: Color32::from_rgb(0xec, 0xeb, 0xe7),
-    bg_hover: Color32::from_rgb(0xe2, 0xe0, 0xda),
-    bg_active: Color32::from_rgb(0xdb, 0xd8, 0xd1),
-    border_subtle: Color32::from_rgb(0xd9, 0xd6, 0xcf),
-    border_card: Color32::from_rgb(0xc9, 0xc5, 0xbc),
-    border_strong: Color32::from_rgb(0xb3, 0xae, 0xa4),
-    text_primary: Color32::from_rgb(0x1b, 0x1c, 0x1f),
-    text_secondary: Color32::from_rgb(0x4a, 0x4c, 0x52),
-    text_muted: Color32::from_rgb(0x6f, 0x72, 0x7a),
+    bg_canvas: Color32::from_rgb(0xf6, 0xf5, 0xf2),
+    bg_surface: Color32::from_rgb(0xff, 0xff, 0xfe),
+    bg_card: Color32::from_rgb(0xfc, 0xfb, 0xf9),
+    bg_subtle: Color32::from_rgb(0xee, 0xed, 0xe9),
+    bg_hover: Color32::from_rgb(0xe6, 0xe4, 0xde),
+    bg_active: Color32::from_rgb(0xdd, 0xda, 0xd2),
+    border_subtle: Color32::from_rgb(0xdd, 0xda, 0xd3),
+    border_card: Color32::from_rgb(0xce, 0xca, 0xc1),
+    border_strong: Color32::from_rgb(0xb0, 0xab, 0xa0),
+    text_primary: Color32::from_rgb(0x1a, 0x1c, 0x20),
+    text_secondary: Color32::from_rgb(0x4a, 0x4d, 0x55),
+    text_muted: Color32::from_rgb(0x6a, 0x6e, 0x77),
     accent: Color32::from_rgb(0x25, 0x63, 0xeb),
     accent_fill: Color32::from_rgb(0x25, 0x63, 0xeb),
     accent_fill_hover: Color32::from_rgb(0x1d, 0x4e, 0xd8),
     accent_text: Color32::from_rgb(0x1d, 0x4e, 0xd8),
-    accent_subtle: Color32::from_rgba_premultiplied(4, 10, 24, 26),
+    accent_subtle: Color32::from_rgba_premultiplied(4, 10, 24, 30),
     focus: Color32::from_rgb(0x1d, 0x4e, 0xd8),
-    badge_bg: Color32::from_rgb(0xec, 0xeb, 0xe7),
+    badge_bg: Color32::from_rgb(0xee, 0xed, 0xe9),
     success: Color32::from_rgb(0x04, 0x78, 0x57),
     warning: Color32::from_rgb(0x92, 0x40, 0x0e),
     danger: Color32::from_rgb(0xb9, 0x1c, 0x1c),
@@ -482,6 +517,19 @@ pub const fn reader_theme_label(theme: ReaderTheme) -> &'static str {
         ReaderTheme::DarkInverted => "Oscuro invertido",
         ReaderTheme::Sepia => "Sepia cálido",
     }
+}
+
+/// Mezcla lineal entre dos colores (0.0 = `a`, 1.0 = `b`).
+#[must_use]
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (f32::from(a.r()) * inv + f32::from(b.r()) * t).round() as u8,
+        (f32::from(a.g()) * inv + f32::from(b.g()) * t).round() as u8,
+        (f32::from(a.b()) * inv + f32::from(b.b()) * t).round() as u8,
+        (f32::from(a.a()) * inv + f32::from(b.a()) * t).round() as u8,
+    )
 }
 
 /// Contraste WCAG entre dos colores opacos, de 1.0 a 21.0.

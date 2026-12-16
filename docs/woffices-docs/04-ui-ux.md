@@ -121,6 +121,7 @@ Vistas principales:
 - Barra compacta de 52 px que se oculta al hacer scroll y reaparece al mover el ratón al borde superior.
 - La barra tiene cuatro bloques: acciones del documento, páginas, zoom y tema de hoja. Si no caben en una fila, los últimos pasan a la siguiente en vez de cortarse por el borde; el nombre del archivo se dibuja al final solo si sobra sitio.
 - Índice lateral opcional (280 px) que se abre con `I`; `Tab` sigue moviendo el foco entre controles.
+- **Pestañas:** debajo de la barra del lector hay una barra de pestañas, una por PDF abierto. La activa lleva fondo de tarjeta y subrayado de acento; las demás, texto atenuado. El título se recorta con puntos suspensivos y el tooltip muestra la ruta completa. A la derecha, el botón `+` abre un PDF en una pestaña nueva. La `X` de cada pestaña la cierra; al cerrar la última, se vuelve a la biblioteca. Con muchas pestañas, la barra se desplaza en horizontal y `+` no se mueve. `Ctrl+Tab` pasa a la siguiente y `Ctrl+W` cierra la activa.
 - **Seleccionar y copiar texto:** arrastrar con el botón izquierdo sobre una hoja selecciona sus caracteres y los marca con el color de acento; `Ctrl+C` copia la selección como texto normal, con espacios y saltos de línea reconstruidos. La selección puede cruzar a las hojas siguientes o anteriores: las hojas intermedias se copian enteras y cada hoja empieza en un renglón nuevo. Si el puntero llega al borde de arriba o de abajo mientras se arrastra, el documento se desplaza solo y la selección sigue creciendo; al soltar, se detiene. El doble clic elige la palabra y el triple clic el renglón. `Ctrl+A` selecciona todo el documento y su texto se pide por tandas, sin bloquear el lector. El clic derecho abre un menú pequeño con «Copiar» y «Seleccionar todo». Al copiar aparece un aviso breve abajo, «Texto copiado», que se va solo. Las hojas escaneadas sin OCR no tienen texto que copiar. La rueda sigue desplazando el documento; el arrastre sobre la hoja ya no lo desplaza.
 - **Buscar en el documento:** `Ctrl F` abre una barra bajo la barra del lector con lupa, campo, contador, anterior, siguiente y cerrar. La búsqueda no distingue mayúsculas y cuenta las coincidencias del documento abierto («3 de 17», «Sin resultados», «Buscando…»). `Intro` salta a la siguiente y `Mayús+Intro` a la anterior mientras el campo tiene el foco; al llegar al final, sigue por el principio. Cada salto lleva la página de la coincidencia a la vista y la marca sobre la hoja; todas las coincidencias de la página se resaltan y la activa lleva un borde. `Esc` cierra la barra antes de volver a la biblioteca.
 - La hoja conserva la sombra suave y el fondo que acompaña su tonalidad ([estudio de apariencia](diseno/estudio-apariencia.md#44-papel-del-lector)).
@@ -291,6 +292,8 @@ La serif **Georgia** se reserva para el contenido editorial (títulos, portadas,
 | `Ctrl+F` | Buscar en el documento o en la biblioteca |
 | `Ctrl+C` | Copiar el texto seleccionado (lector) |
 | `Ctrl+A` | Seleccionar todo el documento (lector) |
+| `Ctrl+Tab` | Pestaña siguiente (lector) |
+| `Ctrl+W` | Cerrar la pestaña activa (lector) |
 | `/` | Ir a la búsqueda |
 | `F1` | Ayuda de atajos |
 | `F5` | Reconciliar biblioteca |

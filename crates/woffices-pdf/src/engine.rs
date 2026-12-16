@@ -12,17 +12,17 @@ use woffices_core::{
 use crate::error::PdfError;
 use crate::filters::apply_page_theme;
 
-/// Píxeles por punto PDF de la pasada rápida, la vista previa inmediata.
+/// Factor de calidad de la pasada rápida (vista previa inmediata).
 ///
-/// Coincide con el 150 % de Windows: así incluso la primera pasada se ve
-/// legible mientras se desplaza, antes de la pasada nítida.
-pub const RENDER_SCALE: f32 = 1.5;
-/// Píxeles por punto PDF de la pasada nítida.
+/// Se multiplica por `zoom * pixels_per_point` para obtener la resolución
+/// física objetivo.
+pub const RENDER_SCALE: f32 = 1.0;
+/// Factor de calidad de la pasada nítida.
 ///
-/// Windows dibuja en píxeles físicos: a 150 % una hoja de 1000 puntos ocupa
-/// 1500 px. Con escala 2.0 una hoja A4 sale nítida hasta un zoom del 325 %; por
-/// encima, el presupuesto de píxeles recorta el detalle en vez de dar un error.
-pub const SHARP_SCALE: f32 = 2.0;
+/// Se multiplica por `zoom * pixels_per_point`. A 1.0 la textura sale a
+/// resolución nativa de pantalla (1:1); valores mayores sobreamuestrean.
+/// El presupuesto de píxeles recorta el detalle en zooms extremos.
+pub const SHARP_SCALE: f32 = 1.5;
 /// Evita texturas gigantes que puedan agotar la VRAM en zooms altos.
 const MAX_TEXTURE_DIM: f32 = 8192.0;
 /// Presupuesto de píxeles por pasada: limita el coste de PDFium en zooms altos
@@ -45,6 +45,9 @@ pub enum RenderRequest {
     Render {
         page: usize,
         zoom: f32,
+        /// Puntos lógicos a píxeles físicos (HiDPI). La textura se renderiza a
+        /// `page_points * zoom * pixels_per_point` para verse nítida en pantalla.
+        pixels_per_point: f32,
         theme: ReaderTheme,
         quality: RenderQuality,
         generation: u64,
@@ -275,6 +278,7 @@ impl PdfEngine {
         &self,
         page_index: usize,
         zoom: f32,
+        pixels_per_point: f32,
         theme: ReaderTheme,
         quality: RenderQuality,
     ) -> Result<RenderedPage, PdfError> {
@@ -299,14 +303,17 @@ impl PdfEngine {
         let base_width = page.width().value.max(1.0);
         let base_height = page.height().value.max(1.0);
         let clamped_zoom = zoom.clamp(0.25, 4.0);
+        let ppp = pixels_per_point.clamp(0.5, 4.0);
 
-        // Limitamos la resolución interna para no crear texturas descomunales.
+        // Render en píxeles físicos (zoom * HiDPI) para que el texto se vea
+        // nítido en pantalla. El tamaño lógico se mantiene en puntos*zoom.
         let (quality_scale, pixel_budget) = match quality {
             RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
             RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
         };
+        let effective_zoom = clamped_zoom * ppp;
         let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
-        let scale = (quality_scale * clamped_zoom)
+        let scale = (quality_scale * effective_zoom)
             .min(MAX_TEXTURE_DIM / base_width)
             .min(budget_scale);
         let target_width = (base_width * scale).round().max(1.0) as i32;
@@ -318,23 +325,20 @@ impl PdfEngine {
                 detail: error.to_string(),
             })?;
 
-        let mut rgba_image = bitmap.as_image().into_rgba8();
-        let width = rgba_image.width() as usize;
-        let height = rgba_image.height() as usize;
+        let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
 
-        apply_page_theme(rgba_image.as_mut(), theme);
+        apply_page_theme(&mut rgba, theme);
 
         Ok(RenderedPage {
             image: RasterImage {
                 width,
                 height,
-                rgba: rgba_image.into_raw(),
+                rgba,
             },
             display_width: base_width * clamped_zoom,
             display_height: base_height * clamped_zoom,
         })
     }
-
     /// Busca `query` en el texto del documento abierto.
     ///
     /// Devuelve una caja por cada coincidencia, en orden de página y de lectura.
@@ -488,16 +492,51 @@ impl PdfEngine {
                 detail: error.to_string(),
             })?;
 
-        let mut rgba_image = bitmap.as_image().into_rgba8();
-        let width = rgba_image.width() as usize;
-        let height = rgba_image.height() as usize;
-        apply_page_theme(rgba_image.as_mut(), theme);
+        let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
+        apply_page_theme(&mut rgba, theme);
 
         Ok(RasterImage {
             width,
             height,
-            rgba: rgba_image.into_raw(),
+            rgba,
         })
+    }
+}
+
+/// Convierte un `PdfBitmap` a RGBA8.
+///
+/// Ruta rápida para el caso por defecto: `PdfRenderConfig::new()` activa
+/// `reverse_byte_order` (`FPDF_REVERSE_BYTE_ORDER`), así que PDFium ya entrega
+/// RGBA en memoria. En ese caso devolvemos el buffer crudo sin copiar ni
+/// permutar canales (la permutación extra era la causa de los colores alterados).
+///
+/// Para formatos no empaquetados en 4 bytes (BGR/Gray) se delega a
+/// `as_rgba_bytes()`, que maneja stride y expansión.
+fn bitmap_to_rgba(bitmap: &PdfBitmap<'_>) -> (usize, usize, Vec<u8>) {
+    let width = bitmap.width() as usize;
+    let height = bitmap.height() as usize;
+    let format = bitmap.format().unwrap_or(PdfBitmapFormat::BGRA);
+
+    match format {
+        #[allow(deprecated)]
+        PdfBitmapFormat::BGRA | PdfBitmapFormat::BGRx | PdfBitmapFormat::BRGx => {
+            // Con reverse_byte_order=true (default de nuestro render config)
+            // los bytes ya están en orden RGBA. No tocar.
+            (width, height, bitmap.as_raw_bytes())
+        }
+        _ => {
+            let bytes = bitmap.as_rgba_bytes();
+            let rgba = if bytes.len() == width * height {
+                let mut rgba = Vec::with_capacity(width * height * 4);
+                for gray in bytes {
+                    rgba.extend_from_slice(&[gray, gray, gray, 255]);
+                }
+                rgba
+            } else {
+                bytes
+            };
+            (width, height, rgba)
+        }
     }
 }
 
@@ -511,38 +550,90 @@ pub fn spawn_render_worker(
     visible_range: Arc<AtomicI64>,
     search_generation: Arc<AtomicU64>,
 ) -> Result<(), PdfError> {
+    let has_engine = engine.is_some();
+    let (bg_tx, bg_rx) = std::sync::mpsc::channel::<RenderRequest>();
+    let bg_responses = responses.clone();
+    std::thread::Builder::new()
+        .name("pdf-background-worker".to_string())
+        .spawn(move || {
+            let bg_engine = if has_engine {
+                PdfEngine::init().ok()
+            } else {
+                None
+            };
+            while let Ok(req) = bg_rx.recv() {
+                match req {
+                    RenderRequest::Probe { document_id, path } => {
+                        let response = match &bg_engine {
+                            Some(eng) => match eng.inspect_file(&path) {
+                                Ok(metadata) => RenderResponse::Probed {
+                                    document_id,
+                                    metadata,
+                                },
+                                Err(error) => RenderResponse::ProbeFailed {
+                                    document_id,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::ProbeFailed {
+                                document_id,
+                                message: "el motor PDFium no está disponible".to_string(),
+                            },
+                        };
+                        let _ = bg_responses.send(response);
+                    }
+                    RenderRequest::Thumbnail {
+                        document_id,
+                        path,
+                        max_width,
+                        max_height,
+                        theme,
+                    } => {
+                        let response = match &bg_engine {
+                            Some(eng) => {
+                                match eng.render_thumbnail(&path, max_width, max_height, theme) {
+                                    Ok(image) => RenderResponse::Thumbnail { document_id, image },
+                                    Err(_) => RenderResponse::ThumbnailFailed { document_id },
+                                }
+                            }
+                            None => RenderResponse::ThumbnailFailed { document_id },
+                        };
+                        let _ = bg_responses.send(response);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .map_err(|error| PdfError::Init(error.to_string()))?;
+
     std::thread::Builder::new()
         .name("pdf-render-worker".to_string())
         .spawn(move || {
             let mut engine = engine;
             let mut high_priority = std::collections::VecDeque::new();
-            let mut low_priority = std::collections::VecDeque::new();
 
             loop {
-                // Drenamos todas las peticiones pendientes para priorizar Open/Render
-                // frente a Probe/Thumbnail en segundo plano.
                 while let Ok(req) = requests.try_recv() {
                     match req {
-                        RenderRequest::Open { .. }
-                        | RenderRequest::Render { .. }
-                        | RenderRequest::Text { .. }
-                        | RenderRequest::Find { .. } => {
-                            high_priority.push_back(req);
-                        }
                         RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
-                            low_priority.push_back(req);
+                            let _ = bg_tx.send(req);
+                        }
+                        _ => {
+                            high_priority.push_back(req);
                         }
                     }
                 }
 
-                let next = high_priority
-                    .pop_front()
-                    .or_else(|| low_priority.pop_front());
-
-                let request = match next {
+                let request = match high_priority.pop_front() {
                     Some(req) => req,
                     None => match requests.recv() {
-                        Ok(req) => req,
+                        Ok(req) => match req {
+                            RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
+                                let _ = bg_tx.send(req);
+                                continue;
+                            }
+                            other => other,
+                        },
                         Err(_) => break,
                     },
                 };
@@ -644,6 +735,7 @@ pub fn spawn_render_worker(
                     RenderRequest::Render {
                         page,
                         zoom,
+                        pixels_per_point,
                         theme,
                         quality,
                         generation: request_generation,
@@ -668,7 +760,9 @@ pub fn spawn_render_worker(
                         }
 
                         let result = match &engine {
-                            Some(engine) => engine.render_page(page, zoom, theme, quality),
+                            Some(engine) => {
+                                engine.render_page(page, zoom, pixels_per_point, theme, quality)
+                            }
                             None => Err(PdfError::Init(
                                 "el motor PDFium no está disponible".to_string(),
                             )),
@@ -733,7 +827,7 @@ mod tests {
         );
 
         let rendered = engine
-            .render_page(0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Sharp)
+            .render_page(0, 1.0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Sharp)
             .expect("Should render dark page");
         assert!(rendered.image.width > 0 && rendered.image.height > 0);
         assert_eq!(
@@ -743,7 +837,7 @@ mod tests {
         assert!(rendered.display_width > 0.0 && rendered.display_height > 0.0);
 
         let inverted = engine
-            .render_page(0, 1.0, ReaderTheme::DarkInverted, RenderQuality::Sharp)
+            .render_page(0, 1.0, 1.0, ReaderTheme::DarkInverted, RenderQuality::Sharp)
             .expect("Should render inverted");
         assert_eq!(inverted.image.rgba.len(), rendered.image.rgba.len());
 
@@ -751,6 +845,7 @@ mod tests {
             engine
                 .render_page(
                     info.total_pages,
+                    1.0,
                     1.0,
                     ReaderTheme::Light,
                     RenderQuality::Fast
@@ -806,7 +901,7 @@ mod tests {
         // El documento abierto sigue siendo el del lector.
         assert!(
             engine
-                .render_page(0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Fast)
+                .render_page(0, 1.0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Fast)
                 .is_ok()
         );
 
@@ -881,7 +976,7 @@ mod tests {
             for zoom in [0.5_f32, 1.0, 2.0] {
                 let start = std::time::Instant::now();
                 let page = engine
-                    .render_page(0, zoom, ReaderTheme::DarkSoft, quality)
+                    .render_page(0, zoom, 1.0, ReaderTheme::DarkSoft, quality)
                     .expect("Should render");
                 println!(
                     "{quality:?} zoom {zoom:.1}: {}x{} en {:?}",
@@ -913,7 +1008,7 @@ mod tests {
         );
 
         let last = engine
-            .render_page(2, 1.0, ReaderTheme::Light, RenderQuality::Sharp)
+            .render_page(2, 1.0, 1.0, ReaderTheme::Light, RenderQuality::Sharp)
             .expect("Should render last page");
         assert_eq!(
             last.image.rgba.len(),

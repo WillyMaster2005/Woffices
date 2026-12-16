@@ -188,6 +188,8 @@ pub struct Ui {
     pub page_theme: PageTheme,
     /// Vista inicial.
     pub start_view: StartView,
+    /// Reduce animaciones de la interfaz.
+    pub reduce_motion: bool,
 }
 
 /// Sección `[search]`.
@@ -251,6 +253,11 @@ pub struct Reader {
     pub default_zoom: ZoomMode,
     /// Si se restaura la última página leída.
     pub restore_position: bool,
+    /// Pestañas abiertas al cerrar la app. Las rutas ausentes se descartan y
+    /// una lista larga se recorta.
+    pub open_tabs: Vec<std::path::PathBuf>,
+    /// Índice de la pestaña activa dentro de `open_tabs`.
+    pub active_tab: usize,
 }
 
 impl Default for Reader {
@@ -258,6 +265,8 @@ impl Default for Reader {
         Self {
             default_zoom: ZoomMode::FitWidth,
             restore_position: true,
+            open_tabs: Vec::new(),
+            active_tab: 0,
         }
     }
 }
@@ -368,6 +377,24 @@ impl Config {
             "library.rescan_interval_minutes",
             warnings,
         );
+
+        if self.reader.open_tabs.len() > crate::tabs::MAX_TABS {
+            warnings.push(format!(
+                "«reader.open_tabs» tiene {} rutas y el máximo es {}; se recorta.",
+                self.reader.open_tabs.len(),
+                crate::tabs::MAX_TABS
+            ));
+            self.reader.open_tabs.truncate(crate::tabs::MAX_TABS);
+        }
+        if !self.reader.open_tabs.is_empty()
+            && self.reader.active_tab >= self.reader.open_tabs.len()
+        {
+            warnings.push(
+                "«reader.active_tab» apunta fuera de la lista; se abre la primera pestaña."
+                    .to_owned(),
+            );
+            self.reader.active_tab = 0;
+        }
 
         for (enabled, key) in [
             (&mut self.privacy.telemetry, "privacy.telemetry"),
@@ -518,7 +545,14 @@ const LIBRARY_KEYS: [&str; 6] = [
     "rescan_interval_minutes",
     "ignore_network_paths",
 ];
-const UI_KEYS: [&str; 5] = ["theme", "density", "language", "page_theme", "start_view"];
+const UI_KEYS: [&str; 6] = [
+    "theme",
+    "density",
+    "language",
+    "page_theme",
+    "start_view",
+    "reduce_motion",
+];
 const SEARCH_KEYS: [&str; 4] = [
     "debounce_ms",
     "page_size",
@@ -532,7 +566,12 @@ const INGEST_KEYS: [&str; 5] = [
     "thumbnails",
     "watch",
 ];
-const READER_KEYS: [&str; 2] = ["default_zoom", "restore_position"];
+const READER_KEYS: [&str; 4] = [
+    "default_zoom",
+    "restore_position",
+    "open_tabs",
+    "active_tab",
+];
 const PRIVACY_KEYS: [&str; 2] = ["telemetry", "update_check"];
 const ADVANCED_KEYS: [&str; 2] = ["log_level", "pdfium_path"];
 
@@ -643,6 +682,7 @@ density = "comfortable"
 language = "es"
 page_theme = "dark-soft"
 start_view = "recent"
+reduce_motion = false
 
 [search]
 debounce_ms = 120
@@ -660,6 +700,8 @@ watch = true
 [reader]
 default_zoom = "fit-width"
 restore_position = true
+open_tabs = ["C:\\Users\\ana\\Documents\\informe.pdf"]
+active_tab = 0
 
 [privacy]
 telemetry = false
@@ -680,6 +722,27 @@ pdfium_path = ""
         assert_eq!(loaded.config.ui.page_theme, PageTheme::DarkSoft);
         assert_eq!(loaded.config.search.page_size, 200);
         assert_eq!(loaded.config.library.roots.len(), 1);
+        assert_eq!(loaded.config.reader.open_tabs.len(), 1);
+        assert_eq!(loaded.config.reader.active_tab, 0);
+    }
+
+    #[test]
+    fn tab_list_is_capped_and_the_active_index_is_fixed() {
+        let mut config = Config::default();
+        for index in 0..crate::tabs::MAX_TABS + 3 {
+            config
+                .reader
+                .open_tabs
+                .push(std::path::PathBuf::from(format!("C:/docs/{index}.pdf")));
+        }
+        config.reader.active_tab = 99;
+
+        let mut warnings = Vec::new();
+        config.normalize(&mut warnings);
+
+        assert_eq!(config.reader.open_tabs.len(), crate::tabs::MAX_TABS);
+        assert_eq!(config.reader.active_tab, 0);
+        assert_eq!(warnings.len(), 2);
     }
 
     #[test]

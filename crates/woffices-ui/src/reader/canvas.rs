@@ -64,7 +64,7 @@ pub struct TextClick {
 }
 
 pub struct CanvasOutput {
-    pub scroll_offset: f32,
+    pub scroll_offset: egui::Vec2,
     pub viewport_height: f32,
     pub viewport_width: f32,
     /// Arrastre de texto de este fotograma, si lo hubo.
@@ -113,16 +113,17 @@ pub fn render_canvas(
     selection: Option<TextSelection>,
     current_page: usize,
     total_pages: usize,
-    scroll_to_offset: Option<f32>,
+    scroll_to_offset: Option<egui::Vec2>,
     find_hits: &[TextHit],
     find_active: Option<usize>,
-    scroll_top: f32,
-    viewport: f32,
+    scroll_top: egui::Vec2,
+    viewport: egui::Vec2,
+    scroll_velocity: f32,
 ) -> CanvasOutput {
     let canvas_frame = egui::Frame::none().fill(Theme::bg_canvas());
 
     let mut result = CanvasOutput {
-        scroll_offset: 0.0,
+        scroll_offset: egui::Vec2::ZERO,
         viewport_height: ui.available_height(),
         viewport_width: ui.available_width(),
         text_drag: None,
@@ -131,17 +132,24 @@ pub fn render_canvas(
         auto_scroll: None,
     };
 
+    // Sin hojas no hay nada que repartir: evita indexar una lista vacía.
+    if total_pages == 0 {
+        return result;
+    }
+
     canvas_frame.show(ui, |ui| {
-        let mut scroll = egui::ScrollArea::vertical()
+        // El arrastre con ratón es para seleccionar texto, no para desplazar:
+        // `drag_to_scroll(true)` añadía inercia cinética al soltar el botón.
+        let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .drag_to_scroll(true);
+            .drag_to_scroll(false);
 
         if let Some(offset) = scroll_to_offset {
-            scroll = scroll.scroll_offset(egui::vec2(0.0, offset.max(0.0)));
+            scroll = scroll.scroll_offset(egui::vec2(offset.x.max(0.0), offset.y.max(0.0)));
         }
 
         let output = scroll.show(ui, |ui| {
-            ui.vertical_centered(|ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.add_space(18.0);
 
                 // Fila fija bajo cada hoja: aire de 8 px y la pastilla de 24.
@@ -155,6 +163,14 @@ pub fn render_canvas(
                     )
                 };
 
+                let max_w = (0..total_pages)
+                    .map(&page_size)
+                    .fold(0.0_f32, |acc, size| acc.max(size.x));
+                let content_w = max_w + 36.0;
+                let viewport_w = ui.available_width();
+                // Asegura ancho desplazable; el margen izquierdo se calcula por fila.
+                ui.set_min_width(content_w.max(viewport_w));
+
                 // Un documento largo tiene cientos o miles de hojas. Se calcula
                 // dónde empieza cada una y solo se construyen las que tocan la
                 // ventana: antes se montaba el bloque de todas en cada fotograma.
@@ -166,8 +182,8 @@ pub fn render_canvas(
                 }
                 let total_height = y + 18.0;
 
-                let window_start = scroll_top - viewport;
-                let window_end = scroll_top + viewport * 2.0;
+                let window_start = scroll_top.y - viewport.y;
+                let window_end = scroll_top.y + viewport.y * 2.0;
                 let mut first = 0;
                 while first + 1 < total_pages && tops[first + 1] + page_size(first).y < window_start
                 {
@@ -192,121 +208,135 @@ pub fn render_canvas(
 
                 for page in first..=last {
                     let size = page_size(page);
-                    let page_frame = egui::Frame::none()
-                        .rounding(Rounding::same(6.0))
-                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                        .shadow(Shadow {
-                            offset: egui::vec2(0.0, 8.0),
-                            blur: 28.0,
-                            spread: 4.0,
-                            color: egui::Color32::from_black_alpha(150),
-                        });
+                    let avail_w = viewport_w.max(size.x + 36.0);
+                    let left = ((avail_w - size.x) / 2.0).max(18.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(left);
+                        ui.vertical(|ui| {
+                            ui.set_min_width(size.x);
+                            ui.set_max_width(size.x);
+                            let page_frame = egui::Frame::none()
+                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                .shadow(Shadow {
+                                    offset: egui::vec2(0.0, 8.0),
+                                    blur: 28.0,
+                                    spread: 4.0,
+                                    color: egui::Color32::from_black_alpha(150),
+                                });
 
-                    page_frame.show(ui, |ui| {
-                        let (rect, response) =
-                            ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-                        page_rects.push((page, rect));
-                        if pointer_pressed && response.is_pointer_button_down_on() {
-                            ui.data_mut(|data| data.insert_temp(drag_origin_id, page));
-                        }
-                        if response.secondary_clicked()
-                            && let Some(pos) = response.interact_pointer_pos()
-                        {
-                            result.context_menu = Some(pos);
-                        }
-                        if (response.double_clicked() || response.triple_clicked())
-                            && let Some(pos) = response.interact_pointer_pos()
-                        {
-                            let local = pos - rect.min;
-                            result.text_click = Some(TextClick {
-                                page,
-                                position: egui::pos2(local.x / zoom, local.y / zoom),
-                                kind: if response.triple_clicked() {
-                                    TextClickKind::Line
+                            page_frame.show(ui, |ui| {
+                                let (rect, response) =
+                                    ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                                page_rects.push((page, rect));
+                                if pointer_pressed && response.is_pointer_button_down_on() {
+                                    ui.data_mut(|data| data.insert_temp(drag_origin_id, page));
+                                }
+                                if response.secondary_clicked()
+                                    && let Some(pos) = response.interact_pointer_pos()
+                                {
+                                    result.context_menu = Some(pos);
+                                }
+                                if (response.double_clicked() || response.triple_clicked())
+                                    && let Some(pos) = response.interact_pointer_pos()
+                                {
+                                    let local = pos - rect.min;
+                                    result.text_click = Some(TextClick {
+                                        page,
+                                        position: egui::pos2(local.x / zoom, local.y / zoom),
+                                        kind: if response.triple_clicked() {
+                                            TextClickKind::Line
+                                        } else {
+                                            TextClickKind::Word
+                                        },
+                                    });
+                                }
+
+                                if let Some(view) = views.get(&page) {
+                                    let mut top = rect.min.y;
+                                    for band in &view.bands {
+                                        let band_rect = egui::Rect::from_min_size(
+                                            egui::pos2(rect.min.x, top),
+                                            egui::vec2(size.x, band.height),
+                                        );
+                                        ui.painter().image(
+                                            band.texture.id(),
+                                            band_rect,
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
+                                        );
+                                        top += band.height;
+                                    }
+                                    if let Some(selected) = selection
+                                        && let Some(text) = texts.get(&page)
+                                        && let Some((from, to)) =
+                                            selected.range_in(page, text.chars.len())
+                                    {
+                                        paint_selection(ui, rect, text, from, to, zoom);
+                                    }
+                                    paint_find_hits(ui, page, zoom, find_hits, find_active);
                                 } else {
-                                    TextClickKind::Word
-                                },
+                                    let spinner_rect = egui::Rect::from_center_size(
+                                        rect.center(),
+                                        egui::vec2(24.0, 24.0),
+                                    );
+                                    ui.put(spinner_rect, egui::Spinner::new());
+                                    let text_rect = egui::Rect::from_center_size(
+                                        rect.center() + egui::vec2(0.0, 30.0),
+                                        egui::vec2(rect.width().min(240.0), 18.0),
+                                    );
+                                    ui.put(
+                                        text_rect,
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "Preparando la página {}…",
+                                                page + 1
+                                            ))
+                                            .size(11.0)
+                                            .color(Theme::text_muted()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                }
                             });
-                        }
 
-                        if let Some(view) = views.get(&page) {
-                            let mut top = rect.min.y;
-                            for band in &view.bands {
-                                let band_rect = egui::Rect::from_min_size(
-                                    egui::pos2(rect.min.x, top),
-                                    egui::vec2(size.x, band.height),
+                            // La pastilla se pinta dentro de una fila fija: así el alto
+                            // de cada bloque no depende del texto y el scroll no salta.
+                            ui.add_space(PAGE_AIR);
+                            let row = ui.cursor();
+                            ui.add_space(PAGE_ROW);
+                            if page == current_page {
+                                let text = format!(
+                                    "Página {} de {}  ·  {} %",
+                                    page + 1,
+                                    total_pages,
+                                    (zoom * 100.0).round() as i32
                                 );
-                                ui.painter().image(
-                                    band.texture.id(),
-                                    band_rect,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    Color32::WHITE,
+                                let font = egui::FontId::monospace(11.5);
+                                let galley =
+                                    ui.painter().layout_no_wrap(text, font, Theme::text_muted());
+                                let pill = egui::Rect::from_center_size(
+                                    row.center(),
+                                    galley.size() + egui::vec2(28.0, 6.0),
                                 );
-                                top += band.height;
+                                ui.painter().rect(
+                                    pill,
+                                    Rounding::same(crate::theme::RADIUS_PILL),
+                                    Theme::bg_card(),
+                                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                                );
+                                ui.painter().galley(
+                                    pill.center() - galley.size() / 2.0,
+                                    galley,
+                                    Theme::text_muted(),
+                                );
                             }
-                            if let Some(selected) = selection
-                                && let Some(text) = texts.get(&page)
-                                && let Some((from, to)) = selected.range_in(page, text.chars.len())
-                            {
-                                paint_selection(ui, rect, text, from, to, zoom);
-                            }
-                            paint_find_hits(ui, page, zoom, find_hits, find_active);
-                        } else {
-                            let spinner_rect =
-                                egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
-                            ui.put(spinner_rect, egui::Spinner::new());
-                            let text_rect = egui::Rect::from_center_size(
-                                rect.center() + egui::vec2(0.0, 30.0),
-                                egui::vec2(rect.width().min(240.0), 18.0),
-                            );
-                            ui.put(
-                                text_rect,
-                                egui::Label::new(
-                                    egui::RichText::new(format!(
-                                        "Preparando la página {}…",
-                                        page + 1
-                                    ))
-                                    .size(11.0)
-                                    .color(Theme::text_muted()),
-                                )
-                                .selectable(false),
-                            );
-                        }
-                    });
-
-                    // La pastilla se pinta dentro de una fila fija: así el alto
-                    // de cada bloque no depende del texto y el scroll no salta.
-                    ui.add_space(PAGE_AIR);
-                    let row = ui.cursor();
-                    ui.add_space(PAGE_ROW);
-                    if page == current_page {
-                        let text = format!(
-                            "Página {} de {}  ·  {} %",
-                            page + 1,
-                            total_pages,
-                            (zoom * 100.0).round() as i32
-                        );
-                        let font = egui::FontId::monospace(11.5);
-                        let galley = ui.painter().layout_no_wrap(text, font, Theme::text_muted());
-                        let pill = egui::Rect::from_center_size(
-                            row.center(),
-                            galley.size() + egui::vec2(28.0, 6.0),
-                        );
-                        ui.painter().rect(
-                            pill,
-                            Rounding::same(20.0),
-                            Theme::bg_card(),
-                            Stroke::new(1.0_f32, Theme::border_subtle()),
-                        );
-                        ui.painter().galley(
-                            pill.center() - galley.size() / 2.0,
-                            galley,
-                            Theme::text_muted(),
-                        );
-                    }
+                        }); // vertical
+                    }); // horizontal
                 }
 
                 // Hueco de las hojas de abajo, también en un solo salto.
@@ -342,10 +372,30 @@ pub fn render_canvas(
                         result.auto_scroll = Some(speed);
                     }
                 }
+                if !Theme::reduce_motion() && scroll_velocity.abs() > 120.0 {
+                    let intensity = ((scroll_velocity.abs() - 120.0) / 2200.0).clamp(0.0, 1.0);
+                    let dir = scroll_velocity.signum();
+                    let painter = ui.painter();
+                    let base_color = Theme::bg_canvas();
+                    for &(_, rect) in &page_rects {
+                        for step in 1..=3 {
+                            let step_f = step as f32;
+                            let offset_y = -dir * step_f * (4.0 + 10.0 * intensity);
+                            let alpha = ((0.12 * intensity) / step_f).clamp(0.0, 0.14);
+                            let color = base_color.linear_multiply(alpha);
+                            let blur_rect = rect.translate(egui::vec2(0.0, offset_y));
+                            painter.rect_filled(
+                                blur_rect,
+                                Rounding::same(crate::theme::RADIUS_CONTROL),
+                                color,
+                            );
+                        }
+                    }
+                }
             });
         });
 
-        result.scroll_offset = output.state.offset.y;
+        result.scroll_offset = output.state.offset;
         result.viewport_height = output.inner_rect.height();
         result.viewport_width = output.inner_rect.width();
     });
@@ -374,7 +424,7 @@ fn paint_selection(
             rect.min + egui::vec2(x * zoom, y * zoom),
             egui::vec2(width * zoom, height * zoom),
         );
-        painter.rect_filled(box_rect, Rounding::same(2.0), color);
+        painter.rect_filled(box_rect, Rounding::same(crate::theme::RADIUS_XS), color);
     }
 }
 
@@ -403,11 +453,15 @@ fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], acti
         let alpha = if is_active { 110 } else { 55 };
         painter.rect_filled(
             rect,
-            Rounding::same(2.0),
+            Rounding::same(crate::theme::RADIUS_XS),
             Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
         );
         if is_active {
-            painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, accent));
+            painter.rect_stroke(
+                rect,
+                Rounding::same(crate::theme::RADIUS_XS),
+                Stroke::new(1.0_f32, accent),
+            );
         }
     }
 }

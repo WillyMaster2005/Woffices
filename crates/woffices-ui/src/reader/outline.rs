@@ -56,7 +56,7 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
                     let card_frame = egui::Frame::none()
                         .fill(background)
                         .stroke(border)
-                        .rounding(Rounding::same(6.0))
+                        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
                         .inner_margin(Margin::symmetric(10.0, 8.0));
 
                     let response = card_frame.show(ui, |ui| {

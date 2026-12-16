@@ -1,6 +1,6 @@
 //! Tema y componentes de Woffices Docs.
 //!
-//! La UI no conoce adaptadores ni `std::fs`: recibe datos y envía comandos.
+//! La UI no conoce adaptadores ni `std::fs`: recibe datos y envÃ­a comandos.
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
@@ -28,8 +28,8 @@ pub use overlays::{
 };
 pub use reader::{
     CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageBand,
-    PageView, TextDrag, ToolbarAction, render_canvas, render_empty_state, render_find_bar,
-    render_outline, render_toolbar,
+    PageView, RecentTabItem, TabAction, TabView, TextDrag, ToolbarAction, render_canvas,
+    render_empty_state, render_find_bar, render_outline, render_tabs, render_toolbar,
 };
 pub use search::{SEARCH_INPUT_ID, SearchAction, SearchScope, SearchView, render_search};
 pub use settings::{

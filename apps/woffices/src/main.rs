@@ -8,6 +8,7 @@ mod config;
 mod fonts;
 mod paths;
 mod platform;
+mod tabs;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

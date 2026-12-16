@@ -48,22 +48,22 @@ La metáfora da temperatura; no debe convertirse en skeuomorfismo.
 
 | Token | Valor | Uso |
 | :--- | :--- | :--- |
-| `--bg-canvas` | `#0d0e12` | Fondo de la aplicación |
-| `--bg-surface` | `#16181e` | Barras y paneles |
-| `--bg-card` | `#1c1f27` | Tarjetas y superficies elevadas |
-| `--bg-subtle` | `#242833` | Inputs, chips, esqueletos |
-| `--bg-hover` | `#303645` | Hover de controles |
-| `--bg-active` | `#343b4a` | Estado pulsado |
-| `--border-subtle` | `#2a2f3c` | Separadores |
-| `--border-card` | `#343a4a` | Bordes de tarjeta |
-| `--border-strong` | `#465066` | Bordes enfocados o énfasis |
-| `--text-primary` | `#f3f4f6` | Títulos y texto principal |
-| `--text-secondary` | `#b4bac4` | Autor, metadatos |
-| `--text-muted` | `#8c93a0` | Ayudas y etiquetas |
+| `--bg-canvas` | `#0b0d12` | Fondo de la aplicación |
+| `--bg-surface` | `#14171e` | Barras y paneles |
+| `--bg-card` | `#1b1f28` | Tarjetas y superficies elevadas |
+| `--bg-subtle` | `#232834` | Inputs, chips, esqueletos |
+| `--bg-hover` | `#2d3443` | Hover de controles |
+| `--bg-active` | `#323a4c` | Estado pulsado |
+| `--border-subtle` | `#2e3442` | Separadores |
+| `--border-card` | `#3a4254` | Bordes de tarjeta |
+| `--border-strong` | `#505e78` | Bordes enfocados o énfasis |
+| `--text-primary` | `#f4f5f7` | Títulos y texto principal |
+| `--text-secondary` | `#b8bec8` | Autor, metadatos |
+| `--text-muted` | `#9098a6` | Ayudas y etiquetas |
 | `--accent` | `#3b82f6` | Foco, selección, enlaces |
 | `--accent-fill` | `#2563eb` | Relleno de acción primaria |
 | `--accent-fill-hover` | `#1d4ed8` | Hover de acción primaria |
-| `--accent-text` | `#60a5fa` | Texto de acento sobre fondo oscuro |
+| `--accent-text` | `#6eaafc` | Texto de acento sobre fondo oscuro |
 | `--focus` | `#93c5fd` | Anillo de foco |
 | `--success` | `#34d399` | Indexado, completado |
 | `--warning` | `#fbbf24` | Extrayendo, sin texto |
@@ -74,18 +74,18 @@ La metáfora da temperatura; no debe convertirse en skeuomorfismo.
 
 | Token | Valor | Uso |
 | :--- | :--- | :--- |
-| `--bg-canvas` | `#f5f4f1` | Fondo cálido, nunca blanco puro |
-| `--bg-surface` | `#ffffff` | Barras y paneles |
-| `--bg-card` | `#fbfaf8` | Tarjetas |
-| `--bg-subtle` | `#ecebe7` | Inputs y chips |
-| `--bg-hover` | `#e2e0da` | Hover |
-| `--bg-active` | `#dcd8d0` | Pulsado |
-| `--border-subtle` | `#d9d6cf` | Separadores |
-| `--border-card` | `#c9c5bc` | Bordes |
-| `--border-strong` | `#aaa69c` | Énfasis |
-| `--text-primary` | `#1b1c1f` | Títulos |
-| `--text-secondary` | `#4a4c52` | Metadatos |
-| `--text-muted` | `#6f727a` | Ayudas |
+| `--bg-canvas` | `#f6f5f2` | Fondo cálido, nunca blanco puro |
+| `--bg-surface` | `#fffffe` | Barras y paneles |
+| `--bg-card` | `#fcfbf9` | Tarjetas |
+| `--bg-subtle` | `#eeede9` | Inputs y chips |
+| `--bg-hover` | `#e6e4de` | Hover |
+| `--bg-active` | `#dddad2` | Pulsado |
+| `--border-subtle` | `#dddad3` | Separadores |
+| `--border-card` | `#cecac1` | Bordes |
+| `--border-strong` | `#b0aba0` | Énfasis |
+| `--text-primary` | `#1a1c20` | Títulos |
+| `--text-secondary` | `#4a4d55` | Metadatos |
+| `--text-muted` | `#6a6e77` | Ayudas |
 | `--accent` | `#2563eb` | Acento y acción primaria |
 | `--accent-fill` | `#2563eb` | Relleno de acción primaria |
 | `--accent-fill-hover` | `#1d4ed8` | Hover |
@@ -173,7 +173,7 @@ Las versalitas se construyen con mayúsculas, `letter-spacing` y tamaño reducid
 ## 6. Espacio, radios y elevación
 
 - Escala base 4: `4, 6, 8, 12, 16, 20, 24, 32, 48`.
-- Radios: `3` detalles, `5` controles, `7` tarjetas, `10` paneles, `999` píldoras.
+- Radios: `4` detalles, `8` controles, `10` tarjetas, `12` paneles, `999` píldoras.
 - Bordes: 1 px; el énfasis se logra con contraste, no con grosor.
 - Densidad cómoda por defecto; la compacta reduce altura de fila y separación, no el tamaño del texto.
 

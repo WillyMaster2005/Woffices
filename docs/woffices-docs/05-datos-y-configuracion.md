@@ -286,6 +286,8 @@ watch = true
 [reader]
 default_zoom = "fit-width"  # fit-width | fit-page | numeric
 restore_position = true
+open_tabs = []             # rutas de las pestañas abiertas, máximo 20
+active_tab = 0             # índice de la pestaña activa
 
 [privacy]
 # No hay telemetría. La clave se conserva por compatibilidad y siempre es false.
@@ -303,6 +305,7 @@ pdfium_path = ""          # vacío = junto al ejecutable o extraído
 - Los cambios de `ui` y `search` se aplican en caliente; los de `library` disparan reconciliación.
 - La configuración se escribe de forma atómica (temporal + rename) y se conserva una copia `config.toml.bak`.
 - `version` permite migraciones de formato; si es mayor que la soportada, la app arranca en modo solo lectura con aviso.
+- `reader.open_tabs` guarda las rutas de las pestañas abiertas y `reader.active_tab` cuál estaba activa. El máximo son 20 rutas; una lista más larga se recorta con aviso. Al arrancar se descartan las rutas que ya no existen y no se abre ningún documento: la app sigue en la biblioteca.
 
 ## 6. Migraciones
 

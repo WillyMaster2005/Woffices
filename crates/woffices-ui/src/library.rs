@@ -26,9 +26,9 @@ pub const TAG_INPUT_ID: &str = "details_tag_input";
 const TAGS_VISIBLE: usize = 7;
 const CARD_PAD: f32 = 10.0;
 const GRID_GAP: f32 = 16.0;
-const MIN_CELL: f32 = 208.0;
+const MIN_CELL: f32 = 232.0;
 /// Relación alto/ancho de la portada (papel algo más alto que ancho).
-const COVER_RATIO: f32 = 1.3;
+const COVER_RATIO: f32 = 1.38;
 /// Alto reservado bajo la portada para título, metadatos y estado.
 const CARD_TEXT_HEIGHT: f32 = 52.0;
 
@@ -142,12 +142,15 @@ pub enum LibraryAction {
     ToggleUiTheme,
     /// Abre la pantalla de ajustes.
     OpenSettings,
+    /// Vuelve al documento que ya estaba abierto en el lector.
+    ContinueReading,
 }
 
 /// Dibuja el shell completo de la biblioteca y devuelve la acción elegida.
 ///
 /// `documents` llega ya filtrado y ordenado por el catálogo; `counts` describe
-/// la biblioteca completa para la barra lateral y la de estado.
+/// la biblioteca completa para la barra lateral y la de estado. `continue_reading`
+/// es el título del documento abierto en el lector, si lo hay.
 pub fn render_library(
     ctx: &egui::Context,
     view: &mut LibraryView,
@@ -155,6 +158,7 @@ pub fn render_library(
     counts: &LibraryCounts,
     importing: bool,
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    continue_reading: Option<&str>,
 ) -> Option<LibraryAction> {
     let mut action = None;
 
@@ -165,7 +169,7 @@ pub fn render_library(
     }
 
     render_sidebar(ctx, view, counts);
-    render_details(ctx, view, documents, &counts.tags, &mut action);
+    render_details(ctx, view, documents, &counts.tags, thumbnails, &mut action);
 
     egui::TopBottomPanel::top("library_topbar")
         .frame(
@@ -188,16 +192,27 @@ pub fn render_library(
                 } else {
                     format!("{}  Importar carpeta", icons::FOLDER_PLUS)
                 };
+                let continue_label = continue_reading.map(|title| {
+                    let short = if title.chars().count() > 28 {
+                        let mut t: String = title.chars().take(27).collect();
+                        t.push('…');
+                        t
+                    } else {
+                        title.to_owned()
+                    };
+                    format!("{}  Seguir leyendo: {short}", icons::ARROW_LEFT)
+                });
                 // Solo con el texto completo se sabe si los botones dejan sitio al
                 // buscador; si no lo dejan, se muestran como icono con tooltip.
-                let compact = !topbar_buttons_fit(
-                    ui,
-                    &[
-                        format!("{theme_icon}  {theme_label}"),
-                        format!("{}  Ajustes", icons::GEAR),
-                        import_label.clone(),
-                    ],
-                );
+                let mut labels = vec![
+                    format!("{theme_icon}  {theme_label}"),
+                    format!("{}  Ajustes", icons::GEAR),
+                    import_label.clone(),
+                ];
+                if let Some(label) = &continue_label {
+                    labels.push(label.clone());
+                }
+                let compact = !topbar_buttons_fit(ui, &labels);
 
                 let label = if importing {
                     import_label
@@ -213,7 +228,7 @@ pub fn render_library(
                         .color(Color32::WHITE),
                 )
                 .fill(Theme::accent_fill())
-                .rounding(Rounding::same(6.0));
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                 if ui
                     .add_enabled(!importing, import)
                     .on_hover_text("Importar carpeta")
@@ -244,6 +259,21 @@ pub fn render_library(
                     .on_hover_text(format!("Cambiar a modo {}", theme_label.to_lowercase()));
                 if theme_resp.clicked() {
                     action = Some(LibraryAction::ToggleUiTheme);
+                }
+
+                if let Some(label) = continue_label {
+                    let text = if compact {
+                        icons::ARROW_LEFT.to_owned()
+                    } else {
+                        label
+                    };
+                    let tooltip = continue_reading
+                        .map(|title| format!("Volver al PDF: {title}"))
+                        .unwrap_or_else(|| "Volver al PDF".to_owned());
+                    let resp = ui.button(text).on_hover_text(tooltip);
+                    if resp.clicked() {
+                        action = Some(LibraryAction::ContinueReading);
+                    }
                 }
 
                 // En el layout de derecha a izquierda queda este hueco a la izquierda
@@ -522,7 +552,7 @@ fn sidebar_row(
             } else {
                 Theme::bg_hover()
             };
-            painter.rect_filled(rect, Rounding::same(5.0), fill);
+            painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CONTROL), fill);
         }
         if selected {
             painter.rect_filled(
@@ -530,7 +560,7 @@ fn sidebar_row(
                     egui::pos2(rect.left(), rect.top() + 6.0),
                     Vec2::new(2.0, rect.height() - 12.0),
                 ),
-                Rounding::same(1.0),
+                Rounding::same(crate::theme::RADIUS_XS),
                 Theme::accent(),
             );
         }
@@ -784,7 +814,17 @@ fn document_card(
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let hovered = response.hovered();
-    let rounding = Rounding::same(7.0);
+    let rounding = Rounding::same(crate::theme::RADIUS_CARD);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        hovered || selected,
+        crate::theme::Theme::anim_time(0.14),
+    );
+    let select_t = ui.ctx().animate_bool_with_time(
+        response.id.with("selected"),
+        selected,
+        crate::theme::Theme::anim_time(0.16),
+    );
 
     if ui.is_rect_visible(rect) {
         let cover = Rect::from_min_size(
@@ -793,24 +833,23 @@ fn document_card(
         );
         {
             let painter = ui.painter();
-            let fill = if selected {
-                Theme::accent_subtle()
-            } else if hovered {
-                Theme::bg_hover()
-            } else {
-                Theme::bg_card()
-            };
+            let base =
+                crate::theme::lerp_color(Theme::bg_card(), Theme::bg_hover(), hover_t * 0.55);
+            let fill = crate::theme::lerp_color(base, Theme::accent_subtle(), select_t);
             painter.rect_filled(rect, rounding, fill);
-            let stroke = if selected {
-                Theme::accent()
-            } else if hovered {
-                Theme::border_card()
-            } else {
-                Theme::border_subtle()
-            };
+            let border_base =
+                crate::theme::lerp_color(Theme::border_subtle(), Theme::border_card(), hover_t);
+            let stroke = crate::theme::lerp_color(border_base, Theme::accent(), select_t);
             painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, stroke));
 
-            paint_cover_or_thumbnail(painter, cover, Rounding::same(3.0), &doc.id, 7.0, thumbnail);
+            paint_cover_or_thumbnail(
+                painter,
+                cover,
+                Rounding::same(crate::theme::RADIUS_SM),
+                &doc.id,
+                7.0,
+                thumbnail,
+            );
         }
 
         let text_rect = Rect::from_min_max(
@@ -965,6 +1004,7 @@ fn render_details(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     available_tags: &[(String, usize)],
+    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
     // Un documento puede desaparecer de la lista por un filtro o por la
@@ -1027,16 +1067,16 @@ fn render_details(
                         Vec2::new(cover_width, cover_width * COVER_RATIO),
                         egui::Sense::hover(),
                     );
-                    let tint = tint_for(&selected.id);
                     {
                         let painter = ui.painter();
-                        painter.rect_filled(cover, Rounding::same(3.0), tint.paper);
-                        painter.rect_filled(
-                            Rect::from_min_size(cover.min, Vec2::new(7.0, cover.height())),
-                            Rounding::ZERO,
-                            tint.spine,
+                        paint_cover_or_thumbnail(
+                            painter,
+                            cover,
+                            Rounding::same(crate::theme::RADIUS_SM),
+                            &selected.id,
+                            7.0,
+                            thumbnails.get(&selected.id).copied(),
                         );
-                        paint_cover_facsimile(painter, cover, tint.spine);
                     }
 
                     ui.add_space(12.0);
@@ -1103,7 +1143,7 @@ fn render_details(
                             .color(Color32::WHITE),
                     )
                     .fill(Theme::accent_fill())
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 30.0], open).clicked() {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
                     }
@@ -1116,7 +1156,7 @@ fn render_details(
                     )
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 28.0], secondary).clicked() {
                         ui.ctx().copy_text(selected.path.clone());
                     }
@@ -1129,7 +1169,7 @@ fn render_details(
                     )
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 28.0], reveal).clicked() {
                         *action = Some(LibraryAction::Reveal(selected.id.clone()));
                     }
@@ -1147,7 +1187,7 @@ fn render_details(
                     )
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 28.0], favorite).clicked() {
                         *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
                     }
@@ -1272,7 +1312,7 @@ fn render_bulk_details(
                     .color(Color32::WHITE),
             )
             .fill(Theme::accent_fill())
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add_sized([width, 30.0], open).clicked() {
                 *action = Some(LibraryAction::Open(first.id.clone()));
                 close = true;
@@ -1286,7 +1326,7 @@ fn render_bulk_details(
             )
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(6.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add_sized([width, 28.0], clear).clicked() {
                 close = true;
             }
@@ -1439,7 +1479,7 @@ fn tags_field(
             )
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(10.0));
+            .rounding(Rounding::same(crate::theme::RADIUS_CARD));
             if ui.add(chip).on_hover_text("Quitar la etiqueta").clicked() {
                 remove = Some(tag.clone());
             }
@@ -1528,6 +1568,16 @@ fn list_row(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 67.0), egui::Sense::click());
     let hovered = response.hovered();
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        hovered || selected,
+        crate::theme::Theme::anim_time(0.14),
+    );
+    let select_t = ui.ctx().animate_bool_with_time(
+        response.id.with("selected"),
+        selected,
+        crate::theme::Theme::anim_time(0.16),
+    );
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -1539,21 +1589,25 @@ fn list_row(
     );
     {
         let painter = ui.painter();
-        let fill = if selected {
-            Theme::accent_subtle()
-        } else if hovered {
-            Theme::bg_hover()
-        } else {
-            Theme::bg_card()
-        };
-        painter.rect_filled(rect, Rounding::same(7.0), fill);
-        let stroke = if selected {
-            Theme::accent()
-        } else {
-            Theme::border_subtle()
-        };
-        painter.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, stroke));
-        paint_cover_or_thumbnail(painter, thumb, Rounding::same(2.0), &doc.id, 4.0, thumbnail);
+        let base = crate::theme::lerp_color(Theme::bg_card(), Theme::bg_hover(), hover_t * 0.55);
+        let fill = crate::theme::lerp_color(base, Theme::accent_subtle(), select_t);
+        painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CARD), fill);
+        let border_base =
+            crate::theme::lerp_color(Theme::border_subtle(), Theme::border_card(), hover_t);
+        let stroke = crate::theme::lerp_color(border_base, Theme::accent(), select_t);
+        painter.rect_stroke(
+            rect,
+            Rounding::same(crate::theme::RADIUS_CARD),
+            Stroke::new(1.0_f32, stroke),
+        );
+        paint_cover_or_thumbnail(
+            painter,
+            thumb,
+            Rounding::same(crate::theme::RADIUS_XS),
+            &doc.id,
+            4.0,
+            thumbnail,
+        );
     }
 
     let text_left = thumb.right() + 14.0;
@@ -1643,7 +1697,7 @@ fn render_empty_library(
                 .color(Color32::WHITE),
         )
         .fill(Theme::accent_fill())
-        .rounding(Rounding::same(6.0));
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
         if ui.add_enabled(!importing, import).clicked() {
             *action = Some(LibraryAction::Import);
         }
@@ -1862,6 +1916,7 @@ mod tests {
                 &counts,
                 false,
                 &std::collections::HashMap::new(),
+                None,
             );
         });
 
@@ -1893,6 +1948,7 @@ mod tests {
                 &counts,
                 false,
                 &std::collections::HashMap::new(),
+                None,
             );
         });
 
@@ -1932,6 +1988,7 @@ mod tests {
                 &counts,
                 false,
                 &std::collections::HashMap::new(),
+                None,
             );
         });
 
@@ -1967,6 +2024,7 @@ mod tests {
                     &counts,
                     false,
                     &std::collections::HashMap::new(),
+                    None,
                 );
             };
             // Dos pasadas: la primera fija el tamaño de los widgets.
@@ -2038,6 +2096,7 @@ mod tests {
                 &counts,
                 false,
                 &std::collections::HashMap::new(),
+                None,
             );
         });
 
@@ -2075,7 +2134,7 @@ mod tests {
 
         // Primera pasada: dibujar y localizar el texto del enlace.
         let mut draw = |ctx: &egui::Context| {
-            let _ = render_library(ctx, &mut view, &documents, &counts, false, &empty());
+            let _ = render_library(ctx, &mut view, &documents, &counts, false, &empty(), None);
         };
         let _ = ctx.run(input(Vec::new()), &mut draw);
         let output = ctx.run(input(Vec::new()), &mut draw);
@@ -2112,7 +2171,7 @@ mod tests {
 
         let mut action = None;
         let mut click = |ctx: &egui::Context| {
-            action = render_library(ctx, &mut view, &documents, &counts, false, &empty());
+            action = render_library(ctx, &mut view, &documents, &counts, false, &empty(), None);
         };
         let _ = ctx.run(input(vec![release]), &mut click);
 
@@ -2132,7 +2191,14 @@ mod tests {
         let mut action = None;
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            render_details(ctx, &mut view, &[], &[], &mut action);
+            render_details(
+                ctx,
+                &mut view,
+                &[],
+                &[],
+                &std::collections::HashMap::new(),
+                &mut action,
+            );
         });
         assert!(view.selection.is_empty());
     }

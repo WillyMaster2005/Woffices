@@ -142,7 +142,7 @@ fn render_top(
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(6.0));
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                 if ui
                     .add(back)
                     .on_hover_text("Volver a la biblioteca (Esc)")
@@ -233,7 +233,7 @@ fn render_preview(
                         crate::library::paint_cover_or_thumbnail(
                             painter,
                             cover,
-                            Rounding::same(3.0),
+                            Rounding::same(crate::theme::RADIUS_SM),
                             &doc.id,
                             6.0,
                             thumbnails.get(&doc.id).copied(),
@@ -269,7 +269,7 @@ fn render_preview(
                             .color(Color32::WHITE),
                     )
                     .fill(Theme::accent_fill())
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 30.0], open).clicked() {
                         *action = Some(SearchAction::Open(doc.id.clone()));
                     }
@@ -287,7 +287,7 @@ fn render_preview(
                     )
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 28.0], favorite).clicked() {
                         *action = Some(SearchAction::ToggleFavorite(doc.id.clone()));
                     }
@@ -300,7 +300,7 @@ fn render_preview(
                     )
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
                     if ui.add_sized([width, 28.0], reveal).clicked() {
                         *action = Some(SearchAction::Reveal(doc.id.clone()));
                     }
@@ -453,14 +453,18 @@ fn result_row(ui: &mut egui::Ui, doc: &LibraryDocument, active: bool) -> egui::R
         } else {
             Theme::bg_card()
         };
-        painter.rect_filled(rect, Rounding::same(7.0), fill);
+        painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CARD), fill);
         let stroke = if active {
             Theme::accent()
         } else {
             Theme::border_subtle()
         };
-        painter.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0_f32, stroke));
-        painter.rect_filled(thumb, Rounding::same(2.0), tint.paper);
+        painter.rect_stroke(
+            rect,
+            Rounding::same(crate::theme::RADIUS_CARD),
+            Stroke::new(1.0_f32, stroke),
+        );
+        painter.rect_filled(thumb, Rounding::same(crate::theme::RADIUS_XS), tint.paper);
         painter.rect_filled(
             Rect::from_min_size(thumb.min, Vec2::new(4.0, 52.0)),
             Rounding::ZERO,

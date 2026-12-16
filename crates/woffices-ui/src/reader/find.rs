@@ -118,7 +118,7 @@ pub fn render_find_bar(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindA
                 egui::Button::new(egui::RichText::new(icons::X).size(12.0))
                     .fill(Theme::bg_card())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(6.0)),
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
             )
             .on_hover_text("Cerrar la búsqueda (Esc)")
             .clicked()
@@ -149,7 +149,7 @@ fn arrow_button(ui: &mut egui::Ui, icon: &str, enabled: bool) -> egui::Response 
     }))
     .fill(Theme::bg_card())
     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-    .rounding(Rounding::same(6.0));
+    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
 
     ui.add_enabled(enabled, button)
 }

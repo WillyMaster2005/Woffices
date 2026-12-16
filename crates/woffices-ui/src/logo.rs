@@ -1,13 +1,13 @@
 //! Logotipo de Woffices Docs.
 //!
-//! La imagen viaja dentro del binario (`assets/logo-woffices.webp`) y se
+//! La imagen viaja dentro del binario (`assets/logo-woffices.png`) y se
 //! decodifica una sola vez por proceso: no se lee ningún archivo en tiempo de
 //! ejecución, así que la UI sigue sin conocer el sistema de archivos.
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
-/// WebP del logotipo, embebido en el binario al compilar.
-const LOGO_WEBP: &[u8] = include_bytes!("../../../assets/logo-woffices.webp");
+/// Imagen del logotipo, embebida en el binario al compilar.
+const LOGO_BYTES: &[u8] = include_bytes!("../../../assets/logo-woffices.png");
 
 /// Identificador de la textura cacheada en el contexto.
 const LOGO_ID: &str = "woffices-logo";
@@ -29,7 +29,7 @@ const MAX_LOGO_SIDE: u32 = 256;
 /// Devuelve un texto si la imagen embebida no se puede decodificar; el fallo es
 /// de compilación y no debería ocurrir en una build válida.
 pub fn logo_rgba() -> Result<(Vec<u8>, u32, u32), String> {
-    let decoded = image::load_from_memory_with_format(LOGO_WEBP, image::ImageFormat::WebP)
+    let decoded = image::load_from_memory(LOGO_BYTES)
         .map_err(|error| format!("no se pudo decodificar el logotipo: {error}"))?;
     let decoded = if decoded.width() > MAX_LOGO_SIDE || decoded.height() > MAX_LOGO_SIDE {
         decoded.thumbnail(MAX_LOGO_SIDE, MAX_LOGO_SIDE)
