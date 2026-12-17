@@ -13,13 +13,13 @@ static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
-/// Radios de la interfaz. Unificados para evitar mezclar formas entre temas.
-pub const RADIUS_XS: f32 = 2.0;
-pub const RADIUS_SM: f32 = 4.0;
-pub const RADIUS_CONTROL: f32 = 6.0;
-pub const RADIUS_CARD: f32 = 10.0;
-pub const RADIUS_PANEL: f32 = 12.0;
-pub const RADIUS_LG: f32 = 16.0;
+/// Radios de la interfaz. Escala contemporánea armónica (6 / 8 / 12 / 14 / 999).
+pub const RADIUS_XS: f32 = 3.0;
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_CARD: f32 = 12.0;
+pub const RADIUS_PANEL: f32 = 14.0;
+pub const RADIUS_LG: f32 = 18.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
 /// Tokens visuales de Woffices Docs.
@@ -31,6 +31,7 @@ pub struct Theme;
 
 impl Theme {
     pub const BG_CANVAS: Color32 = Color32::from_rgb(11, 13, 18);
+    pub const BG_READER: Color32 = Color32::from_rgb(8, 10, 14);
     pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 23, 30);
     pub const BG_CARD: Color32 = Color32::from_rgb(27, 31, 40);
     pub const BG_SUBTLE: Color32 = Color32::from_rgb(35, 40, 52);
@@ -125,6 +126,12 @@ impl Theme {
     #[must_use]
     pub fn bg_canvas() -> Color32 {
         Self::tokens().bg_canvas
+    }
+
+    /// Fondo de mesa de lectura, ligeramente más profundo que el lienzo general.
+    #[must_use]
+    pub fn bg_reader() -> Color32 {
+        Self::tokens().bg_reader
     }
 
     #[must_use]
@@ -360,12 +367,12 @@ impl Theme {
         visuals.widgets.inactive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.hovered.bg_fill = Self::bg_hover();
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::accent());
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
-        visuals.widgets.active.bg_fill = Self::ACCENT_FILL;
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT_FILL_HOVER);
+        visuals.widgets.active.bg_fill = Self::accent_fill();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::accent_fill_hover());
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
         // En claro la sombra pesa menos: el fondo ya es luminoso.
@@ -423,12 +430,23 @@ pub fn right_rule(ui: &egui::Ui, margin: egui::Vec2) {
     );
 }
 
+/// Regla de 1 px en el borde izquierdo de un panel derecho.
+pub fn left_rule(ui: &egui::Ui, margin: egui::Vec2) {
+    let full = ui.max_rect().expand2(margin);
+    ui.painter().vline(
+        full.left() + 0.5,
+        full.y_range(),
+        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
+}
+
 /// Colores de una paleta completa.
 ///
 /// Existe dos veces, clara y oscura, para que ninguna vista tenga que saber en
 /// qué tema está: pide el token y recibe el color correcto.
 pub struct Tokens {
     pub bg_canvas: Color32,
+    pub bg_reader: Color32,
     pub bg_surface: Color32,
     pub bg_card: Color32,
     pub bg_subtle: Color32,
@@ -456,6 +474,7 @@ pub struct Tokens {
 /// Paleta oscura, la del estudio de apariencia.
 pub(crate) const DARK_TOKENS: Tokens = Tokens {
     bg_canvas: Theme::BG_CANVAS,
+    bg_reader: Theme::BG_READER,
     bg_surface: Theme::BG_SURFACE,
     bg_card: Theme::BG_CARD,
     bg_subtle: Theme::BG_SUBTLE,
@@ -482,8 +501,9 @@ pub(crate) const DARK_TOKENS: Tokens = Tokens {
 
 /// Paleta clara. Mantiene los mismos pares de contraste que la oscura.
 pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
-    // Valores de `04-ui-ux.md` §4.2: lienzo cálido, no blanco puro.
+    // Valores de `estudio-apariencia.md` §4.2: lienzo cálido, no blanco puro.
     bg_canvas: Color32::from_rgb(0xf6, 0xf5, 0xf2),
+    bg_reader: Color32::from_rgb(0xeb, 0xe7, 0xdf),
     bg_surface: Color32::from_rgb(0xff, 0xff, 0xfe),
     bg_card: Color32::from_rgb(0xfc, 0xfb, 0xf9),
     bg_subtle: Color32::from_rgb(0xee, 0xed, 0xe9),
@@ -499,7 +519,7 @@ pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
     accent_fill: Color32::from_rgb(0x25, 0x63, 0xeb),
     accent_fill_hover: Color32::from_rgb(0x1d, 0x4e, 0xd8),
     accent_text: Color32::from_rgb(0x1d, 0x4e, 0xd8),
-    accent_subtle: Color32::from_rgba_premultiplied(4, 10, 24, 30),
+    accent_subtle: Color32::from_rgba_premultiplied(4, 12, 28, 30),
     focus: Color32::from_rgb(0x1d, 0x4e, 0xd8),
     badge_bg: Color32::from_rgb(0xee, 0xed, 0xe9),
     success: Color32::from_rgb(0x04, 0x78, 0x57),
@@ -517,6 +537,185 @@ pub const fn reader_theme_label(theme: ReaderTheme) -> &'static str {
         ReaderTheme::DarkInverted => "Oscuro invertido",
         ReaderTheme::Sepia => "Sepia cálido",
     }
+}
+
+/// Par `(papel, borde)` representativo de cada tema de lectura para muestras y esqueletos.
+#[must_use]
+pub const fn paper_swatch(theme: ReaderTheme) -> (Color32, Color32) {
+    match theme {
+        ReaderTheme::Light => (
+            Color32::from_rgb(0xf8, 0xf6, 0xf1),
+            Color32::from_rgb(0xd8, 0xd3, 0xc8),
+        ),
+        ReaderTheme::Sepia => (
+            Color32::from_rgb(0xef, 0xdf, 0xc2),
+            Color32::from_rgb(0xc9, 0xb5, 0x91),
+        ),
+        ReaderTheme::DarkSoft => (
+            Color32::from_rgb(0x22, 0x25, 0x2b),
+            Color32::from_rgb(0x3a, 0x40, 0x4c),
+        ),
+        ReaderTheme::DarkInverted => (
+            Color32::from_rgb(0x10, 0x12, 0x17),
+            Color32::from_rgb(0x2e, 0x34, 0x42),
+        ),
+    }
+}
+
+/// Dibuja el anillo de foco accesible de 2 px cuando un control tiene el foco de teclado.
+pub fn paint_focus_ring(painter: &egui::Painter, rect: egui::Rect, rounding: egui::Rounding) {
+    painter.rect_stroke(
+        rect.expand(1.5),
+        rounding,
+        egui::Stroke::new(2.0_f32, Theme::focus()),
+    );
+}
+
+/// Botón estilizado sin borde ni caja pesada en reposo (*ghost button*).
+///
+/// Muestra superficie al pasar el cursor, estado activo con tinte de acento y
+/// anillo de foco de 2 px al navegar con `Tab`.
+pub fn ghost_button(ui: &mut egui::Ui, label: impl Into<String>, active: bool) -> egui::Response {
+    let text_color = if active {
+        Theme::accent_text()
+    } else {
+        Theme::text_primary()
+    };
+    let fill = if active {
+        Theme::accent_subtle()
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active {
+        egui::Stroke::new(1.0_f32, Theme::accent())
+    } else {
+        egui::Stroke::NONE
+    };
+    let button = egui::Button::new(egui::RichText::new(label).size(12.0).color(text_color))
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(egui::Rounding::same(RADIUS_CONTROL));
+    let response = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.has_focus() {
+        paint_focus_ring(
+            ui.painter(),
+            response.rect,
+            egui::Rounding::same(RADIUS_CONTROL),
+        );
+    }
+    response
+}
+
+/// Insignia monoespaciada discreta para atajos de teclado (`Ctrl K`, `Esc`).
+pub fn kbd_pill(ui: &mut egui::Ui, shortcut: &str) {
+    egui::Frame::none()
+        .fill(Theme::bg_card())
+        .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+        .rounding(egui::Rounding::same(RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(5.0, 1.5))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(shortcut)
+                    .size(9.5)
+                    .monospace()
+                    .color(Theme::text_muted()),
+            );
+        });
+}
+
+/// Marco estilizado para menús contextuales flotantes.
+pub fn context_menu_frame() -> egui::Frame {
+    let shadow_color = if Theme::is_light_mode() {
+        Color32::from_rgba_unmultiplied(36, 30, 22, 32)
+    } else {
+        Color32::from_black_alpha(140)
+    };
+    egui::Frame::none()
+        .fill(Theme::bg_surface())
+        .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+        .rounding(egui::Rounding::same(RADIUS_CARD))
+        .shadow(egui::Shadow {
+            offset: egui::vec2(0.0, 8.0),
+            blur: 22.0,
+            spread: 0.0,
+            color: shadow_color,
+        })
+        .inner_margin(egui::Margin::same(6.0))
+}
+
+/// Fila de menú contextual con icono Phosphor, etiqueta y atajo opcional.
+pub fn context_menu_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> bool {
+    let width = ui.available_width().max(196.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), sense);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if enabled && response.hovered() {
+            painter.rect_filled(
+                rect,
+                egui::Rounding::same(RADIUS_CONTROL),
+                Theme::bg_hover(),
+            );
+        }
+        if enabled && response.has_focus() {
+            paint_focus_ring(painter, rect, egui::Rounding::same(RADIUS_CONTROL));
+        }
+
+        let icon_color = if enabled {
+            Theme::text_secondary()
+        } else {
+            Theme::text_muted()
+        };
+        let text_color = if enabled {
+            Theme::text_primary()
+        } else {
+            Theme::text_muted()
+        };
+
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::proportional(13.5),
+            icon_color,
+        );
+        painter.text(
+            egui::pos2(rect.left() + 32.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.5),
+            text_color,
+        );
+        if let Some(keys) = shortcut {
+            painter.text(
+                egui::pos2(rect.right() - 10.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                keys,
+                egui::FontId::monospace(10.0),
+                Theme::text_muted(),
+            );
+        }
+    }
+
+    enabled && response.clicked()
 }
 
 /// Mezcla lineal entre dos colores (0.0 = `a`, 1.0 = `b`).

@@ -11,6 +11,7 @@ woffices-core.workspace = true
 woffices-pdf.workspace = true
 woffices-ui.workspace = true
 woffices-store.workspace = true
+woffices-search.workspace = true
 woffices-import.workspace = true
 eframe.workspace = true
 rfd.workspace = true

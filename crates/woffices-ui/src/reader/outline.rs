@@ -1,96 +1,439 @@
-use egui::{self, Margin, Rounding, Stroke};
+//! Panel lateral derecho de índice del lector: capítulos reales del PDF y vista de páginas.
 
-use crate::theme::Theme;
+use std::collections::HashMap;
 
-const ROW_HEIGHT: f32 = 44.0;
+use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use woffices_core::OutlineItem;
 
+use crate::icons;
+use crate::reader::canvas::PageView;
+use crate::theme::{RADIUS_CONTROL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, paint_focus_ring};
+
+const CHAPTER_ROW_HEIGHT: f32 = 30.0;
+const THUMB_ROW_HEIGHT: f32 = 54.0;
+
+/// Pestaña activa dentro del panel lateral de índice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutlineTab {
+    #[default]
+    Chapters,
+    Pages,
+}
+
+/// Estado efímero del panel de índice.
+#[derive(Clone, Debug, Default)]
+pub struct OutlineState {
+    pub tab: OutlineTab,
+    pub initialized_for_doc: bool,
+}
+
+/// Acción devuelta por el panel lateral de índice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlineAction {
+    /// Navega a la página indicada (base 0).
+    SelectPage(usize),
+    /// Cierra el panel de índice.
+    Close,
+}
+
+/// Dibuja el panel de índice simple (compatibilidad directa).
 pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize) -> Option<usize> {
-    let mut selected_page = None;
+    let mut state = OutlineState {
+        tab: OutlineTab::Pages,
+        initialized_for_doc: true,
+    };
+    let empty_views = HashMap::new();
+    match render_outline_panel(ui, &mut state, &[], total_pages, current_page, &empty_views) {
+        Some(OutlineAction::SelectPage(page)) => Some(page),
+        _ => None,
+    }
+}
+
+/// Dibuja el panel derecho de índice con pestañas `Capítulos` y `Páginas`.
+pub fn render_outline_panel(
+    ui: &mut egui::Ui,
+    state: &mut OutlineState,
+    outline: &[OutlineItem],
+    total_pages: usize,
+    current_page: usize,
+    page_views: &HashMap<usize, PageView>,
+) -> Option<OutlineAction> {
+    if !state.initialized_for_doc {
+        state.tab = if outline.is_empty() {
+            OutlineTab::Pages
+        } else {
+            OutlineTab::Chapters
+        };
+        state.initialized_for_doc = true;
+    }
+
+    let mut action = None;
 
     ui.vertical(|ui| {
-        ui.add_space(8.0);
+        ui.add_space(4.0);
 
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("ÍNDICE")
-                    .size(11.0)
+                RichText::new("ÍNDICE")
+                    .size(10.0)
                     .strong()
                     .color(Theme::text_muted()),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_button(ui, icons::X, false)
+                    .on_hover_text("Cerrar índice (I)")
+                    .clicked()
+                {
+                    action = Some(OutlineAction::Close);
+                }
                 ui.label(
-                    egui::RichText::new(format!("{total_pages} págs"))
-                        .size(11.0)
+                    RichText::new(format!("{total_pages} págs."))
+                        .size(10.5)
+                        .monospace()
                         .color(Theme::text_muted()),
                 );
             });
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        segmented_outline_tabs(ui, state, outline.len());
+        ui.add_space(6.0);
         ui.separator();
         ui.add_space(4.0);
 
-        // Solo se construyen las filas visibles: escala bien con PDFs grandes.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, total_pages, |ui, row_range| {
-                ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 4.0);
+        if total_pages == 0 {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Sin páginas")
+                    .size(12.0)
+                    .color(Theme::text_muted()),
+            );
+            return;
+        }
 
-                for page in row_range {
-                    let is_current = page == current_page;
-
-                    let (background, border, text_color) = if is_current {
-                        (
-                            Theme::accent_subtle(),
-                            Stroke::new(1.5_f32, Theme::accent()),
-                            Theme::text_primary(),
-                        )
-                    } else {
-                        (
-                            Theme::bg_card(),
-                            Stroke::new(1.0_f32, Theme::border_subtle()),
-                            Theme::text_secondary(),
-                        )
-                    };
-
-                    let card_frame = egui::Frame::none()
-                        .fill(background)
-                        .stroke(border)
-                        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-                        .inner_margin(Margin::symmetric(10.0, 8.0));
-
-                    let response = card_frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(if is_current { "›" } else { "·" })
-                                    .size(11.0)
-                                    .color(if is_current {
-                                        Theme::accent_text()
-                                    } else {
-                                        Theme::text_muted()
-                                    }),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("Página {:02}", page + 1))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(text_color),
-                            );
-                        });
-                    });
-
-                    let card_response = ui.interact(
-                        response.response.rect,
-                        ui.id().with(page),
-                        egui::Sense::click(),
-                    );
-
-                    if card_response.clicked() {
-                        selected_page = Some(page);
-                    }
+        match state.tab {
+            OutlineTab::Chapters => {
+                if outline.is_empty() {
+                    render_no_chapters(ui, state);
+                } else {
+                    action = render_chapters_list(ui, outline, current_page).or(action);
                 }
-            });
+            }
+            OutlineTab::Pages => {
+                action = render_pages_list(ui, total_pages, current_page, page_views).or(action);
+            }
+        }
     });
 
-    selected_page
+    action
+}
+
+fn segmented_outline_tabs(ui: &mut egui::Ui, state: &mut OutlineState, chapter_count: usize) {
+    let width = ui.available_width();
+    let half = ((width - 6.0) * 0.5).max(60.0);
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .rounding(Rounding::same(RADIUS_CONTROL))
+        .inner_margin(egui::Margin::same(3.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let chapters_label = if chapter_count > 0 {
+                    format!("Capítulos ({chapter_count})")
+                } else {
+                    "Capítulos".to_owned()
+                };
+                if tab_pill(ui, &chapters_label, state.tab == OutlineTab::Chapters, half) {
+                    state.tab = OutlineTab::Chapters;
+                }
+                if tab_pill(ui, "Páginas", state.tab == OutlineTab::Pages, half) {
+                    state.tab = OutlineTab::Pages;
+                }
+            });
+        });
+}
+
+fn tab_pill(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if active {
+            painter.rect(
+                rect,
+                Rounding::same(RADIUS_SM),
+                Theme::bg_card(),
+                Stroke::new(1.0_f32, Theme::border_subtle()),
+            );
+        } else if response.hovered() {
+            painter.rect_filled(rect, Rounding::same(RADIUS_SM), Theme::bg_hover());
+        }
+        if response.has_focus() {
+            paint_focus_ring(painter, rect, Rounding::same(RADIUS_SM));
+        }
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.0),
+            if active {
+                Theme::text_primary()
+            } else {
+                Theme::text_secondary()
+            },
+        );
+    }
+    response.clicked()
+}
+
+fn render_no_chapters(ui: &mut egui::Ui, state: &mut OutlineState) {
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new("Este PDF no incluye capítulos")
+                .size(12.0)
+                .color(Theme::text_secondary()),
+        );
+        ui.add_space(6.0);
+        if ghost_button(ui, "Ver páginas", false).clicked() {
+            state.tab = OutlineTab::Pages;
+        }
+    });
+}
+
+fn render_chapters_list(
+    ui: &mut egui::Ui,
+    outline: &[OutlineItem],
+    current_page: usize,
+) -> Option<OutlineAction> {
+    let mut action = None;
+    let active_idx = outline
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, item)| item.page.is_some_and(|p| p <= current_page))
+        .map(|(idx, _)| idx);
+
+    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+    egui::ScrollArea::vertical()
+        .id_salt("outline_chapters_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, CHAPTER_ROW_HEIGHT, outline.len(), |ui, row_range| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            for idx in row_range {
+                let item = &outline[idx];
+                let is_current = active_idx == Some(idx);
+                let width = ui.available_width();
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, CHAPTER_ROW_HEIGHT), Sense::click());
+                let response = if item.page.is_some() {
+                    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+                } else {
+                    response
+                };
+
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter();
+                    let hovered = response.hovered() && item.page.is_some();
+                    if is_current || hovered {
+                        painter.rect_filled(
+                            rect,
+                            Rounding::same(RADIUS_CONTROL),
+                            if is_current {
+                                Theme::accent_subtle()
+                            } else {
+                                Theme::bg_hover()
+                            },
+                        );
+                    }
+                    if is_current {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                egui::pos2(rect.left(), rect.top() + 6.0),
+                                Vec2::new(3.0, rect.height() - 12.0),
+                            ),
+                            Rounding::same(RADIUS_XS),
+                            Theme::accent(),
+                        );
+                    }
+                    if response.has_focus() {
+                        paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
+                    }
+
+                    let indent = (item.depth.min(4) as f32) * 11.0;
+                    let page_str = item.page.map(|p| format!("{}", p + 1)).unwrap_or_default();
+                    let right_reserve = if page_str.is_empty() { 8.0 } else { 36.0 };
+                    let text_max_w = (rect.width() - 12.0 - indent - right_reserve).max(40.0);
+                    let title_color = if is_current || hovered {
+                        Theme::text_primary()
+                    } else if item.depth == 0 {
+                        Theme::text_secondary()
+                    } else {
+                        Theme::text_muted()
+                    };
+                    let font = FontId::proportional(if item.depth == 0 { 12.0 } else { 11.5 });
+                    let galley = painter.layout(item.title.clone(), font, title_color, text_max_w);
+                    let text_y = rect.center().y - galley.size().y.min(rect.height() - 6.0) * 0.5;
+                    painter.galley(
+                        egui::pos2(rect.left() + 10.0 + indent, text_y),
+                        galley,
+                        title_color,
+                    );
+
+                    if !page_str.is_empty() {
+                        painter.text(
+                            egui::pos2(rect.right() - 8.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            page_str,
+                            FontId::monospace(10.5),
+                            if is_current {
+                                Theme::accent_text()
+                            } else {
+                                Theme::text_muted()
+                            },
+                        );
+                    }
+                }
+
+                if response.clicked()
+                    && let Some(page) = item.page
+                {
+                    action = Some(OutlineAction::SelectPage(page));
+                }
+            }
+        });
+
+    action
+}
+
+fn render_pages_list(
+    ui: &mut egui::Ui,
+    total_pages: usize,
+    current_page: usize,
+    page_views: &HashMap<usize, PageView>,
+) -> Option<OutlineAction> {
+    let mut action = None;
+    ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+    egui::ScrollArea::vertical()
+        .id_salt("outline_pages_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, THUMB_ROW_HEIGHT, total_pages, |ui, row_range| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+
+            for page in row_range {
+                let is_current = page == current_page;
+                let width = ui.available_width();
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter();
+                    let hovered = response.hovered();
+                    if is_current || hovered {
+                        painter.rect_filled(
+                            rect,
+                            Rounding::same(RADIUS_CONTROL),
+                            if is_current {
+                                Theme::accent_subtle()
+                            } else {
+                                Theme::bg_hover()
+                            },
+                        );
+                    }
+                    if is_current {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                egui::pos2(rect.left(), rect.top() + 8.0),
+                                Vec2::new(3.0, rect.height() - 16.0),
+                            ),
+                            Rounding::same(RADIUS_XS),
+                            Theme::accent(),
+                        );
+                    }
+                    if response.has_focus() {
+                        paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
+                    }
+
+                    // Miniatura en caché si existe, o hoja esquemática limpia.
+                    let thumb_rect = Rect::from_min_size(
+                        egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
+                        Vec2::new(32.0, THUMB_ROW_HEIGHT - 10.0),
+                    );
+                    if let Some(view) = page_views.get(&page)
+                        && let Some(band) = view.bands.first()
+                    {
+                        painter.image(
+                            band.texture.id(),
+                            thumb_rect,
+                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        painter.rect_stroke(
+                            thumb_rect,
+                            Rounding::same(2.0),
+                            Stroke::new(
+                                1.0_f32,
+                                if is_current {
+                                    Theme::accent()
+                                } else {
+                                    Theme::border_subtle()
+                                },
+                            ),
+                        );
+                    } else {
+                        painter.rect(
+                            thumb_rect,
+                            Rounding::same(2.0),
+                            Theme::bg_card(),
+                            Stroke::new(
+                                1.0_f32,
+                                if is_current {
+                                    Theme::accent()
+                                } else {
+                                    Theme::border_subtle()
+                                },
+                            ),
+                        );
+                        painter.text(
+                            thumb_rect.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{}", page + 1),
+                            FontId::monospace(9.5),
+                            Theme::text_muted(),
+                        );
+                    }
+
+                    let title_color = if is_current || hovered {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_secondary()
+                    };
+                    painter.text(
+                        egui::pos2(thumb_rect.right() + 10.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("Página {}", page + 1),
+                        FontId::proportional(12.0),
+                        title_color,
+                    );
+                    painter.text(
+                        egui::pos2(rect.right() - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        format!("{:02}", page + 1),
+                        FontId::monospace(10.5),
+                        if is_current {
+                            Theme::accent_text()
+                        } else {
+                            Theme::text_muted()
+                        },
+                    );
+                }
+
+                if response.clicked() {
+                    action = Some(OutlineAction::SelectPage(page));
+                }
+            }
+        });
+
+    action
 }

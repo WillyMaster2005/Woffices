@@ -7,32 +7,34 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
 use woffices_core::{
-    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, PageText,
-    RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
+    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, OutlineItem,
+    PageText, RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
 };
 use woffices_import::{
     ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
     document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
-use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError};
+use woffices_search::{SearchIndex, parse_query};
+use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore};
 
 use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::paths::Paths;
 use crate::tabs::{Tab, TabPosition, Tabs};
 use woffices_ui::reader::{
-    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, PAGE_GAP, PAGE_INPUT_ID, PageBand,
-    PageView, RecentTabItem, TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction,
-    render_canvas, render_empty_state, render_find_bar, render_outline, render_tabs,
-    render_toolbar,
+    CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
+    OutlineAction, OutlineState, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, RecentTabItem,
+    SPREAD_GAP, TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction,
+    render_canvas, render_empty_state, render_find_bar, render_outline_panel, render_reader_hud,
+    render_tabs, render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
     OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep, PALETTE_INPUT_ID,
-    PaletteAction, PaletteState, SEARCH_INPUT_ID, SearchAction, SearchView, SettingsAction,
-    SettingsModel, SettingsSection, SettingsState, Theme, ZoomPreference, reader_theme_label,
-    render_library, render_onboarding, render_palette, render_search, render_settings,
-    render_shortcuts_dialog,
+    PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction, SearchResultItem,
+    SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection, SettingsState, Theme,
+    ZoomPreference, render_library, render_onboarding, render_palette, render_search,
+    render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto de pÃ­xeles en cachÃ© (4 bytes por pÃ­xel: ~192 MB en GPU).
@@ -122,6 +124,14 @@ fn clamp_position(
     Some((page, zoom, scroll))
 }
 
+/// Geometría previa de la ventana para restaurarla al salir de `F11`.
+#[derive(Clone, Copy, Debug)]
+struct SavedWindowState {
+    outer_pos: Option<egui::Pos2>,
+    inner_size: Option<egui::Vec2>,
+    maximized: bool,
+}
+
 /// Vista activa de la aplicaciÃ³n.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
@@ -146,9 +156,13 @@ pub struct WofficesApp {
     current_page: usize,
     total_pages: usize,
     page_sizes: Vec<Vec2>,
+    outline: Vec<OutlineItem>,
+    outline_state: OutlineState,
     zoom: f32,
     page_theme: ReaderTheme,
     sidebar_open: bool,
+    show_minimap: bool,
+    two_page: bool,
     page_views: HashMap<usize, PageView>,
     /// Capa de texto por pÃ¡gina, para seleccionar y copiar.
     page_texts: HashMap<usize, PageText>,
@@ -187,9 +201,17 @@ pub struct WofficesApp {
     wheel_target: Option<egui::Vec2>,
     /// Velocidad vertical de desplazamiento en px/s para el efecto de motion blur.
     scroll_velocity: f32,
+    /// Instante en que el zoom se considera estabilizado para re-renderizar.
+    zoom_settle_deadline: Option<Instant>,
     last_interaction: Instant,
+    fullscreen: bool,
+    saved_window: Option<SavedWindowState>,
+    last_fullscreen_toggle: Option<Instant>,
+    hud_last_active: Instant,
     screen: Screen,
     catalog: Option<Arc<CatalogStore>>,
+    texts: Option<Arc<TextStore>>,
+    search_index: Option<Arc<SearchIndex>>,
     catalog_error: Option<String>,
     /// Avisos de `config.toml`, ya juntos para mostrarlos una vez.
     config_warnings: Option<String>,
@@ -230,7 +252,9 @@ pub struct WofficesApp {
     /// Biblioteca completa, sin filtrar: la usa la paleta de comandos.
     all_documents: Vec<LibraryDocument>,
     search_view: SearchView,
-    search_results: Vec<LibraryDocument>,
+    search_results: Vec<SearchResultItem>,
+    extracting_text: HashSet<String>,
+    indexed_docs: HashSet<String>,
     /// Consulta con la que se calcularon los resultados de bÃºsqueda; `None`
     /// fuerza una consulta nueva tras cualquier cambio en el catÃ¡logo.
     search_filter: Option<DocumentFilter>,
@@ -293,6 +317,12 @@ impl WofficesApp {
         }
 
         let (catalog, catalog_error) = open_catalog(&paths.catalog);
+        let texts = TextStore::open(&paths.texts).ok().map(Arc::new);
+        let search_index = SearchIndex::open(&paths.index).ok().map(Arc::new);
+        let indexed_docs = texts
+            .as_ref()
+            .and_then(|store| store.indexed_document_ids().ok())
+            .unwrap_or_default();
         let (import_sender, import_receiver) = channel();
 
         let LoadedConfig { config, warnings } = loaded;
@@ -330,9 +360,13 @@ impl WofficesApp {
             current_page: 0,
             total_pages: 0,
             page_sizes: Vec::new(),
+            outline: Vec::new(),
+            outline_state: OutlineState::default(),
             zoom: 1.0,
             page_theme,
             sidebar_open: false,
+            show_minimap: false,
+            two_page: false,
             page_views: HashMap::new(),
             page_texts: HashMap::new(),
             texts_pending: HashSet::new(),
@@ -357,9 +391,16 @@ impl WofficesApp {
             desired_scroll_offset: None,
             wheel_target: None,
             scroll_velocity: 0.0,
+            zoom_settle_deadline: None,
             last_interaction: Instant::now(),
+            fullscreen: false,
+            saved_window: None,
+            last_fullscreen_toggle: None,
+            hud_last_active: Instant::now(),
             screen,
             catalog,
+            texts,
+            search_index,
             catalog_error,
             config_warnings: (!warnings.is_empty()).then(|| warnings.join(" Â· ")),
             library_error: None,
@@ -388,6 +429,8 @@ impl WofficesApp {
             all_documents: Vec::new(),
             search_view: SearchView::default(),
             search_results: Vec::new(),
+            extracting_text: HashSet::new(),
+            indexed_docs,
             search_filter: None,
             palette: PaletteState::default(),
             show_shortcuts: false,
@@ -612,6 +655,9 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
         if record.favorite {
             counts.favorites += 1;
         }
+        if record.scanned {
+            counts.scanned += 1;
+        }
         if record.last_opened_at.is_some() {
             counts.recent += 1;
         } else {
@@ -641,8 +687,8 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
 fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
     states
         .into_iter()
-        .filter(|state| state.page > 1)
-        .map(|state| (state.document_id, state.page))
+        .filter(|state| state.page > 0)
+        .map(|state| (state.document_id, state.page + 1))
         .collect()
 }
 
@@ -660,6 +706,7 @@ fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> Li
         added_at: record.added_at.clone(),
         tags: record.tags.clone(),
         reading_page,
+        scanned: record.scanned,
     }
 }
 
@@ -885,6 +932,8 @@ impl WofficesApp {
             .store(pack_range(0, 0), Ordering::Relaxed);
         self.total_pages = 0;
         self.page_sizes.clear();
+        self.outline.clear();
+        self.outline_state = OutlineState::default();
         self.current_page = 0;
         self.page_input = "1".to_string();
         self.scroll_offset = egui::Vec2::ZERO;
@@ -1107,7 +1156,16 @@ impl WofficesApp {
             .unwrap_or_default();
         match catalog.list_documents() {
             Ok(records) => {
-                self.counts = library_counts(&records);
+                let mut counts = library_counts(&records);
+                for record in &records {
+                    if record.status == DocumentStatus::Ready {
+                        counts.indexing_total += 1;
+                        if self.indexed_docs.contains(&record.id) {
+                            counts.indexing_done += 1;
+                        }
+                    }
+                }
+                self.counts = counts;
                 self.all_documents = records
                     .iter()
                     .map(|record| to_library_document(record, self.page_for(&record.id)))
@@ -1151,6 +1209,59 @@ impl WofficesApp {
         if self.search_filter.as_ref() == Some(&query) {
             return;
         }
+
+        let raw_query = self.search_view.query.trim();
+        let parsed = match parse_query(raw_query) {
+            Ok(parsed) => {
+                self.search_view.query_error = None;
+                parsed
+            }
+            Err(error) => {
+                self.search_view.query_error = Some(error.to_string());
+                self.search_results.clear();
+                self.search_filter = Some(query);
+                return;
+            }
+        };
+
+        let use_full_text = matches!(
+            self.search_view.scope,
+            SearchScope::All | SearchScope::Content
+        ) && parsed.has_text_terms();
+        if use_full_text
+            && let Some(index) = self.search_index.as_ref()
+            && let Ok(hits) = index.search(&parsed, 200)
+        {
+            let mut items = Vec::with_capacity(hits.len());
+            for hit in hits {
+                let Some(record) = self.records.iter().find(|r| r.id == hit.doc_id) else {
+                    continue;
+                };
+                let snippet = self
+                    .texts
+                    .as_ref()
+                    .and_then(|store| store.get_page(&hit.doc_id, hit.page).ok().flatten())
+                    .and_then(|text| {
+                        woffices_core::build_snippet(
+                            &text,
+                            &hit.matched_terms,
+                            woffices_core::DEFAULT_SNIPPET_CHARS,
+                        )
+                    });
+                items.push(SearchResultItem {
+                    doc: to_library_document(record, self.page_for(&record.id)),
+                    matched_page: Some(hit.page),
+                    snippet,
+                });
+            }
+            self.search_results = items;
+            self.search_filter = Some(query);
+            if self.search_view.active >= self.search_results.len() {
+                self.search_view.active = self.search_results.len().saturating_sub(1);
+            }
+            return;
+        }
+
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
             return;
         };
@@ -1158,7 +1269,11 @@ impl WofficesApp {
             Ok(records) => {
                 self.search_results = records
                     .iter()
-                    .map(|record| to_library_document(record, self.page_for(&record.id)))
+                    .map(|record| SearchResultItem {
+                        doc: to_library_document(record, self.page_for(&record.id)),
+                        matched_page: None,
+                        snippet: None,
+                    })
                     .collect();
                 self.search_filter = Some(query);
                 if self.search_view.active >= self.search_results.len() {
@@ -1311,7 +1426,18 @@ impl WofficesApp {
         }
     }
 
-    fn handle_palette_action(&mut self, action: PaletteAction) {
+    fn toggle_ui_theme(&mut self, ctx: &egui::Context) {
+        let next = !woffices_ui::Theme::is_light_mode();
+        woffices_ui::Theme::set_light_mode(next);
+        woffices_ui::Theme::apply(ctx);
+        // La preferencia sobrevive al cierre, como el resto de ajustes.
+        self.config.ui.theme = if next { UiTheme::Light } else { UiTheme::Dark };
+        if let Err(error) = crate::config::save(&self.config_file, &self.config) {
+            self.library_error = Some(error);
+        }
+    }
+
+    fn handle_palette_action(&mut self, ctx: &egui::Context, action: PaletteAction) {
         match action {
             PaletteAction::Import => self.import_folder(),
             PaletteAction::Search => {
@@ -1337,6 +1463,13 @@ impl WofficesApp {
             }
             PaletteAction::Reconcile => self.start_reconcile(),
             PaletteAction::Shortcuts => self.show_shortcuts = true,
+            PaletteAction::ToggleUiTheme => self.toggle_ui_theme(ctx),
+            PaletteAction::SetPageTheme(theme) => {
+                self.handle_toolbar_action(ctx, ToolbarAction::ChangeTheme(theme));
+            }
+            PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            PaletteAction::CloseTab => self.close_active_tab(),
+            PaletteAction::GotoPage(page) => self.goto_page(page),
             PaletteAction::Open(id) => self.open_document_by_id(&id),
         }
     }
@@ -1447,6 +1580,7 @@ impl WofficesApp {
             .with_sort(self.library_view.sort)
             .with_status(self.library_view.status)
             .with_tag(self.library_view.tag.clone())
+            .with_scanned(self.library_view.only_scanned.then_some(true))
     }
 
     fn open_document_by_id(&mut self, id: &str) {
@@ -1457,6 +1591,17 @@ impl WofficesApp {
             PathBuf::from(&record.path)
         };
         self.open_file(path);
+        self.touch_opened(id);
+    }
+
+    fn open_document_in_new_tab(&mut self, id: &str) {
+        let path = {
+            let Some(record) = self.records.iter().find(|record| record.id == id) else {
+                return;
+            };
+            PathBuf::from(&record.path)
+        };
+        self.open_in_new_tab(path);
         self.touch_opened(id);
     }
 
@@ -1677,11 +1822,18 @@ impl WofficesApp {
     /// el archivo cambiado.
     fn probe_unresolved(&mut self) {
         let mut pending = Vec::new();
+        let mut to_extract = Vec::new();
         for record in &self.records {
-            if self.probing.contains(&record.id) || !needs_probe(record.status) {
-                continue;
+            if needs_probe(record.status) {
+                if !self.probing.contains(&record.id) {
+                    pending.push((record.id.clone(), PathBuf::from(&record.path)));
+                }
+            } else if record.status == DocumentStatus::Ready
+                && !self.indexed_docs.contains(&record.id)
+                && !self.extracting_text.contains(&record.id)
+            {
+                to_extract.push((record.id.clone(), PathBuf::from(&record.path)));
             }
-            pending.push((record.id.clone(), PathBuf::from(&record.path)));
         }
 
         for (document_id, path) in pending {
@@ -1694,6 +1846,19 @@ impl WofficesApp {
                 .is_ok()
             {
                 self.probing.insert(document_id);
+            }
+        }
+
+        for (document_id, path) in to_extract.into_iter().take(4) {
+            if self
+                .requests
+                .send(RenderRequest::ExtractText {
+                    document_id: document_id.clone(),
+                    path,
+                })
+                .is_ok()
+            {
+                self.extracting_text.insert(document_id);
             }
         }
     }
@@ -1810,7 +1975,7 @@ impl WofficesApp {
             return;
         }
 
-        let _ratio = next_zoom / old_zoom.max(0.001);
+        let ratio = next_zoom / old_zoom.max(0.001);
         let (local_x, local_y) = if let Some(pos) = anchor_screen {
             let local = pos - self.canvas_rect.min;
             (
@@ -1834,22 +1999,59 @@ impl WofficesApp {
             if let Some(size) = self.page_sizes.get(page) {
                 view.display_size = *size * next_zoom;
             }
+            for band in &mut view.bands {
+                band.height *= ratio;
+            }
         }
-        self.invalidate_render_cache();
+        self.zoom_settle_deadline = Some(Instant::now() + Duration::from_millis(140));
+    }
+
+    fn row_count(&self) -> usize {
+        if self.two_page {
+            self.total_pages.div_ceil(2)
+        } else {
+            self.total_pages
+        }
+    }
+
+    fn row_pages(&self, row: usize) -> (usize, Option<usize>) {
+        if self.two_page {
+            let left = row * 2;
+            let right = (left + 1 < self.total_pages).then_some(left + 1);
+            (left, right)
+        } else {
+            (row, None)
+        }
+    }
+
+    fn page_row(&self, page: usize) -> usize {
+        if self.two_page { page / 2 } else { page }
+    }
+
+    fn row_size(&self, row: usize, zoom: f32) -> Vec2 {
+        let (left, right) = self.row_pages(row);
+        let ls = self.page_sizes.get(left).copied().unwrap_or(Vec2::ZERO) * zoom;
+        if let Some(rp) = right {
+            let rs = self.page_sizes.get(rp).copied().unwrap_or(Vec2::ZERO) * zoom;
+            Vec2::new(ls.x + SPREAD_GAP + rs.x, ls.y.max(rs.y))
+        } else {
+            ls
+        }
+    }
+
+    fn total_content_height(&self, zoom: f32) -> f32 {
+        let rows_h: f32 = (0..self.row_count())
+            .map(|row| self.row_size(row, zoom).y + PAGE_GAP)
+            .sum();
+        CANVAS_TOP_MARGIN + rows_h + CANVAS_BOTTOM_MARGIN
     }
 
     /// Recorta un desplazamiento a los límites del documento en el zoom actual.
     fn clamp_scroll_offset(&self, offset: egui::Vec2) -> egui::Vec2 {
-        let total: f32 = self
-            .page_sizes
-            .iter()
-            .map(|size| size.y * self.zoom + PAGE_GAP)
-            .sum();
+        let total = self.total_content_height(self.zoom);
         let max_y = (total - self.viewport_height).max(0.0);
-        let max_width = self
-            .page_sizes
-            .iter()
-            .map(|size| size.x * self.zoom)
+        let max_width = (0..self.row_count())
+            .map(|row| self.row_size(row, self.zoom).x)
             .fold(0.0_f32, f32::max);
         let max_x = (max_width + 36.0 - self.viewport_width).max(0.0);
         egui::vec2(offset.x.clamp(0.0, max_x), offset.y.clamp(0.0, max_y))
@@ -1886,11 +2088,14 @@ impl WofficesApp {
     }
 
     fn page_top(&self, page: usize, zoom: f32) -> f32 {
-        self.page_sizes
-            .iter()
-            .take(page)
-            .map(|size| size.y * zoom + PAGE_GAP)
-            .sum()
+        let target_row = self.page_row(page);
+        if target_row == 0 {
+            return 0.0;
+        }
+        let sum: f32 = (0..target_row)
+            .map(|row| self.row_size(row, zoom).y + PAGE_GAP)
+            .sum();
+        (CANVAS_TOP_MARGIN + sum - 12.0).max(0.0)
     }
 
     fn goto_page(&mut self, page: usize) {
@@ -1997,11 +2202,7 @@ impl WofficesApp {
         self.current_page = hit.page;
         self.page_input = (hit.page + 1).to_string();
         let top = self.page_top(hit.page, self.zoom);
-        let whole: f32 = self
-            .page_sizes
-            .iter()
-            .map(|size| size.y * self.zoom + PAGE_GAP)
-            .sum();
+        let whole = self.total_content_height(self.zoom);
         let max_offset = (whole - self.viewport_height).max(0.0);
         // La coincidencia queda a un tercio de la ventana, no pegada al borde.
         let target = top + hit.y * self.zoom - self.viewport_height * 0.3;
@@ -2022,6 +2223,8 @@ impl WofficesApp {
                         .into_iter()
                         .map(|size| Vec2::new(size.width, size.height))
                         .collect();
+                    self.outline = info.outline;
+                    self.outline_state = OutlineState::default();
                     self.current_page = 0;
                     self.page_input = "1".to_string();
                     self.scroll_offset = egui::Vec2::ZERO;
@@ -2156,6 +2359,46 @@ impl WofficesApp {
                     self.mark_probe_failed(&document_id, &message);
                     self.refresh_library();
                 }
+                RenderResponse::ExtractedText {
+                    document_id,
+                    extracted,
+                } => {
+                    self.extracting_text.remove(&document_id);
+                    self.indexed_docs.insert(document_id.clone());
+                    let now = crate::clock::now_rfc3339();
+                    if let Some(texts) = self.texts.as_ref() {
+                        let _ = texts.put_document(
+                            &document_id,
+                            &extracted.pages,
+                            extracted.scanned,
+                            &now,
+                        );
+                    }
+                    if let Some(catalog) = self.catalog.as_ref()
+                        && let Ok(Some(mut record)) = catalog.get_document(&document_id)
+                    {
+                        record.text_chars = extracted.total_chars;
+                        record.scanned = extracted.scanned;
+                        record.updated_at = now;
+                        let _ = catalog.upsert_document(&record);
+                        if let Some(index) = self.search_index.as_ref() {
+                            let pages = extracted.pages.iter().map(|p| (p.page, p.text.as_str()));
+                            let _ = index.index_document(
+                                &record.id,
+                                &record.title,
+                                &record.tags,
+                                pages,
+                                true,
+                            );
+                        }
+                    }
+                    self.refresh_library();
+                }
+                RenderResponse::ExtractFailed { document_id, .. } => {
+                    self.extracting_text.remove(&document_id);
+                    self.indexed_docs.insert(document_id);
+                    self.refresh_library();
+                }
                 RenderResponse::Thumbnail { document_id, image } => {
                     self.pending_thumbnails.remove(&document_id);
                     let color_image = egui::ColorImage::from_rgba_unmultiplied(
@@ -2195,10 +2438,10 @@ impl WofficesApp {
             return;
         }
 
-        let docs = if from_library {
-            &self.visible
+        let docs: Vec<&LibraryDocument> = if from_library {
+            self.visible.iter().collect()
         } else {
-            &self.search_results
+            self.search_results.iter().map(|item| &item.doc).collect()
         };
 
         let mut sent = 0;
@@ -2362,27 +2605,93 @@ impl WofficesApp {
         }
     }
 
-    /// MenÃº pequeÃ±o del clic derecho sobre una hoja.
+    /// Extrae el texto actualmente seleccionado (si ya está cargado y no está vacío).
+    fn selected_text_snippet(&self) -> Option<String> {
+        let selection = self.selection?;
+        let (start, end) = selection.ordered();
+        let mut parts: Vec<String> = Vec::new();
+        for page in start.page..=end.page {
+            let Some(text) = self.page_texts.get(&page) else {
+                continue;
+            };
+            let Some((from, to)) = selection.range_in(page, text.chars.len()) else {
+                continue;
+            };
+            let part = text.text_between(from, to);
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_owned());
+            }
+            if parts.iter().map(String::len).sum::<usize>() >= 80 {
+                break;
+            }
+        }
+        let joined = parts.join(" ");
+        let clean: String = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            None
+        } else {
+            Some(clean.chars().take(80).collect())
+        }
+    }
+
+    /// Menú contextual estilizado del clic derecho sobre una hoja.
     fn render_context_menu(&mut self, ctx: &egui::Context) {
         let Some(pos) = self.context_menu else {
             return;
         };
         let mut close = false;
+        let has_selection = self.selection.is_some();
+        let selection_query = self.selected_text_snippet();
         let area = egui::Area::new(egui::Id::new("reader_context_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(150.0);
-                    if ui
-                        .add_enabled(self.selection.is_some(), egui::Button::new("Copiar"))
-                        .clicked()
-                    {
+                woffices_ui::context_menu_frame().show(ui, |ui| {
+                    ui.set_min_width(228.0);
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::CLIPBOARD,
+                        "Copiar",
+                        Some("Ctrl C"),
+                        has_selection,
+                    ) {
                         self.copy_selection(ctx);
                         close = true;
                     }
-                    if ui.button("Seleccionar todo").clicked() {
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::MAGNIFYING_GLASS,
+                        "Buscar en biblioteca",
+                        None,
+                        selection_query.is_some(),
+                    ) && let Some(query) = selection_query
+                    {
+                        self.search_view.query = query;
+                        self.search_filter = None;
+                        self.go_to(Screen::Search);
+                        self.focus_search = true;
+                        close = true;
+                    }
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::CHECK,
+                        "Seleccionar todo",
+                        Some("Ctrl A"),
+                        self.total_pages > 0,
+                    ) {
                         self.select_all_text();
+                        close = true;
+                    }
+                    ui.separator();
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::ARROWS_HORIZONTAL,
+                        "Ajustar al ancho",
+                        None,
+                        self.total_pages > 0,
+                    ) {
+                        self.handle_toolbar_action(ctx, ToolbarAction::FitWidth);
                         close = true;
                     }
                 });
@@ -2396,7 +2705,11 @@ impl WofficesApp {
 
     /// Aviso breve abajo, centrado, que se va solo.
     fn render_minimap(&mut self, ctx: &egui::Context) {
-        if self.total_pages == 0 || self.page_sizes.is_empty() || self.screen != Screen::Reader {
+        if !self.show_minimap
+            || self.total_pages == 0
+            || self.page_sizes.is_empty()
+            || self.screen != Screen::Reader
+        {
             return;
         }
         let total_h: f32 = self
@@ -2411,8 +2724,8 @@ impl WofficesApp {
             .map(|s| s.x * self.zoom)
             .fold(1.0_f32, f32::max);
 
-        let map_w = 120.0_f32;
-        let map_h = 170.0_f32.clamp(90.0, self.viewport_height * 0.35);
+        let map_w = 112.0_f32;
+        let map_h = 160.0_f32.clamp(90.0, self.viewport_height * 0.35);
         let scale = (map_w / max_w).min(map_h / total_h).min(0.25);
         let draw_w = (max_w * scale).max(40.0);
         let draw_h = (total_h * scale).max(40.0);
@@ -2424,7 +2737,7 @@ impl WofficesApp {
         let margin = 14.0;
         let origin = egui::pos2(
             canvas.right() - draw_w - margin - 10.0,
-            canvas.bottom() - draw_h - margin - 10.0,
+            canvas.bottom() - draw_h - margin - 64.0,
         );
 
         let area_id = egui::Id::new("reader_minimap");
@@ -2440,7 +2753,7 @@ impl WofficesApp {
                 painter.rect_filled(
                     rect,
                     egui::Rounding::same(woffices_ui::theme::RADIUS_CARD),
-                    egui::Color32::from_black_alpha(120),
+                    Theme::bg_surface(),
                 );
                 painter.rect_stroke(
                     rect,
@@ -2448,32 +2761,40 @@ impl WofficesApp {
                     egui::Stroke::new(1.0_f32, Theme::border_card()),
                 );
 
-                // Páginas.
-                let mut y = 0.0_f32;
-                for (i, size) in self.page_sizes.iter().enumerate() {
-                    let ph = size.y * self.zoom * scale;
-                    let pw = size.x * self.zoom * scale;
-                    let px = inner.left() + ((inner.width() - pw) / 2.0).max(0.0);
-                    let page_rect = egui::Rect::from_min_size(
-                        egui::pos2(px, inner.top() + y),
-                        egui::vec2(pw, ph.max(1.0)),
-                    );
-                    let fill = if i == self.current_page {
-                        Theme::bg_subtle()
-                    } else {
-                        Theme::bg_card()
-                    };
+                // Páginas (pista proporcional si el documento supera 80 páginas).
+                if self.total_pages <= 80 {
+                    let mut y = 0.0_f32;
+                    for (i, size) in self.page_sizes.iter().enumerate() {
+                        let ph = size.y * self.zoom * scale;
+                        let pw = size.x * self.zoom * scale;
+                        let px = inner.left() + ((inner.width() - pw) / 2.0).max(0.0);
+                        let page_rect = egui::Rect::from_min_size(
+                            egui::pos2(px, inner.top() + y),
+                            egui::vec2(pw, ph.max(1.0)),
+                        );
+                        let fill = if i == self.current_page {
+                            Theme::bg_subtle()
+                        } else {
+                            Theme::bg_card()
+                        };
+                        painter.rect_filled(
+                            page_rect,
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            fill,
+                        );
+                        painter.rect_stroke(
+                            page_rect,
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            egui::Stroke::new(0.5_f32, Theme::border_subtle()),
+                        );
+                        y += ph + PAGE_GAP * scale;
+                    }
+                } else {
                     painter.rect_filled(
-                        page_rect,
+                        inner.shrink2(egui::vec2(4.0, 0.0)),
                         egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
-                        fill,
+                        Theme::bg_card(),
                     );
-                    painter.rect_stroke(
-                        page_rect,
-                        egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
-                        egui::Stroke::new(0.5_f32, Theme::border_subtle()),
-                    );
-                    y += ph + PAGE_GAP * scale;
                 }
 
                 // Viewport.
@@ -2609,10 +2930,14 @@ impl WofficesApp {
             if superseded || width == 0 || total_rows == 0 {
                 finished = true;
             } else {
+                let display_size = self.page_sizes.get(job.page).map_or_else(
+                    || Vec2::new(job.display_width, job.display_height),
+                    |s| *s * self.zoom,
+                );
                 let rows = total_rows.div_ceil(job.bands).max(1);
                 let start = job.next * rows;
                 let end = (start + rows).min(total_rows);
-                let band_height = job.display_height * (end - start) as f32 / total_rows as f32;
+                let band_height = display_size.y * (end - start) as f32 / total_rows as f32;
                 let slice = &job.data.rgba[start * width * 4..end * width * 4];
                 let image = egui::ColorImage::from_rgba_unmultiplied([width, end - start], slice);
                 let texture = ctx.load_texture(
@@ -2620,8 +2945,6 @@ impl WofficesApp {
                     image,
                     egui::TextureOptions::LINEAR,
                 );
-
-                let display_size = Vec2::new(job.display_width, job.display_height);
                 // La hoja anterior sigue en pantalla hasta que la pasada nueva
                 // estÃ¡ completa. Antes la primera franja la borraba y la hoja
                 // quedaba en blanco unos fotogramas: eso era el parpadeo.
@@ -2684,24 +3007,26 @@ impl WofficesApp {
 
         let viewport = self.viewport_height.max(200.0);
         let offset = self.scroll_offset.y.max(0.0);
-        let mut first = None;
-        let mut last = 0usize;
-        let mut y = 0.0;
+        let rows = self.row_count();
+        let mut first_row = None;
+        let mut last_row = 0usize;
+        let mut y = CANVAS_TOP_MARGIN;
 
-        for page in 0..self.total_pages {
-            let height = self.page_sizes[page].y * self.zoom;
-            if first.is_none() && y + height >= offset {
-                first = Some(page);
+        for row in 0..rows {
+            let height = self.row_size(row, self.zoom).y;
+            if first_row.is_none() && y + height >= offset {
+                first_row = Some(row);
             }
             if y <= offset + viewport {
-                last = page;
+                last_row = row;
             }
             y += height + PAGE_GAP;
         }
 
-        let first = first
-            .unwrap_or(self.total_pages - 1)
-            .min(self.total_pages - 1);
+        let first_row = first_row.unwrap_or(rows.saturating_sub(1)).min(rows - 1);
+        let first = self.row_pages(first_row).0;
+        let (last_left, last_right) = self.row_pages(last_row);
+        let last = last_right.unwrap_or(last_left);
         let keep_min = first.saturating_sub(3);
         let keep_max = (last + 3).min(self.total_pages - 1);
         let from = first.saturating_sub(1);
@@ -2799,6 +3124,8 @@ impl WofficesApp {
         let mut close_tab = false;
         let mut next_tab = false;
 
+        let mut toggle_two_page = false;
+
         ctx.input(|input| {
             if self.total_pages == 0 {
                 return;
@@ -2826,7 +3153,7 @@ impl WofficesApp {
                 self.set_zoom(1.0, None);
             }
 
-            if editing_page {
+            if editing_page || editing_text {
                 return;
             }
 
@@ -2861,13 +3188,15 @@ impl WofficesApp {
             if input.key_pressed(egui::Key::I) && !input.modifiers.ctrl {
                 self.sidebar_open = !self.sidebar_open;
             }
+            if input.key_pressed(egui::Key::M) && !input.modifiers.ctrl {
+                self.show_minimap = !self.show_minimap;
+            }
+            if input.key_pressed(egui::Key::D) && !input.modifiers.ctrl {
+                toggle_two_page = true;
+            }
 
             if input.key_pressed(egui::Key::Space) {
-                let total: f32 = self
-                    .page_sizes
-                    .iter()
-                    .map(|size| size.y * self.zoom + PAGE_GAP)
-                    .sum();
+                let total = self.total_content_height(self.zoom);
                 let max_offset = (total - self.viewport_height).max(0.0);
                 let direction = if input.modifiers.shift { -1.0 } else { 1.0 };
                 let target = (self.scroll_offset.y + direction * self.viewport_height * 0.85)
@@ -2909,31 +3238,159 @@ impl WofficesApp {
             self.next_tab();
         }
 
+        if toggle_two_page {
+            self.toggle_two_page();
+        }
         if consume_wheel {
             // Evita que la rueda con Ctrl tambiÃ©n desplace el ScrollArea.
             ctx.input_mut(|input| {
                 input.smooth_scroll_delta = Vec2::ZERO;
             });
         }
-
-        ctx.input(|input| {
-            if let Some(file) = input.raw.dropped_files.first()
-                && let Some(path) = &file.path
-            {
-                let is_pdf = path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-                if is_pdf {
-                    self.open_file(path);
-                } else {
-                    self.error_message = Some("El archivo soltado no es un PDF (.pdf)".to_string());
-                }
-            }
-        });
     }
 
-    fn handle_toolbar_action(&mut self, action: ToolbarAction) {
+    fn toggle_two_page(&mut self) {
+        self.two_page = !self.two_page;
+        let anchor_page = self.current_page;
+        self.fit_current_width();
+        self.desired_scroll_offset = Some(egui::vec2(0.0, self.page_top(anchor_page, self.zoom)));
+        self.mark_interacted();
+    }
+
+    fn fit_current_width(&mut self) {
+        let row = self.page_row(self.current_page);
+        let (left, right) = self.row_pages(row);
+        let Some(ls) = self.page_sizes.get(left) else {
+            return;
+        };
+        let (base_width, gap) = if let Some(rp) = right
+            && let Some(rs) = self.page_sizes.get(rp)
+        {
+            (ls.x + rs.x, SPREAD_GAP)
+        } else {
+            (ls.x, 0.0)
+        };
+        let available = (self.viewport_width - 80.0 - gap).max(200.0);
+        let zoom = available / base_width.max(1.0);
+        self.set_zoom(zoom, None);
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        if self
+            .last_fullscreen_toggle
+            .is_some_and(|since| since.elapsed() < Duration::from_millis(220))
+        {
+            return;
+        }
+        self.last_fullscreen_toggle = Some(Instant::now());
+        self.hud_last_active = Instant::now();
+
+        if !self.fullscreen {
+            let (outer_rect, inner_rect, maximized, monitor_size, ppp) = ctx.input(|input| {
+                let vp = input.viewport();
+                (
+                    vp.outer_rect,
+                    vp.inner_rect,
+                    vp.maximized.unwrap_or(false),
+                    vp.monitor_size,
+                    input.pixels_per_point().max(1.0),
+                )
+            });
+
+            self.saved_window = Some(SavedWindowState {
+                outer_pos: (!maximized).then(|| outer_rect.map(|r| r.min)).flatten(),
+                inner_size: (!maximized).then(|| inner_rect.map(|r| r.size())).flatten(),
+                maximized,
+            });
+            self.fullscreen = true;
+
+            // En Windows + OpenGL (WGL), `ViewportCommand::Fullscreen(true)` crea una
+            // superficie sin bordes del tamaño exacto del monitor, lo que hace que el
+            // driver gráfico conmute a Exclusive Fullscreen / DirectFlip y provoque un
+            // parpadeo negro de pantalla. Añadiendo 1 px físico al alto permanecemos
+            // en DWM Composed cubriendo el 100 % del monitor y la barra de tareas sin
+            // ningún parpadeo.
+            if let Some(monitor) = monitor_size
+                && monitor.x > 100.0
+                && monitor.y > 100.0
+            {
+                let origin = outer_rect.map_or(egui::Pos2::ZERO, |rect| {
+                    let c = rect.center();
+                    egui::pos2(
+                        (c.x / monitor.x).floor() * monitor.x,
+                        (c.y / monitor.y).floor() * monitor.y,
+                    )
+                });
+                let one_physical_px = (1.0 / ppp).max(0.5);
+                if maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(origin));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    monitor.x,
+                    monitor.y + one_physical_px,
+                )));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            }
+        } else {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            if let Some(saved) = self.saved_window.take() {
+                if let Some(size) = saved.inner_size {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                if let Some(pos) = saved.outer_pos {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+                if saved.maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+            }
+        }
+    }
+
+    fn reader_hud_opacity(&mut self, ctx: &egui::Context, has_document: bool) -> f32 {
+        if !has_document {
+            return 0.0;
+        }
+        let page_focused =
+            ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
+        let pointer_active = ctx.input(|input| {
+            input.pointer.delta().length_sq() > 0.5
+                || input.pointer.any_down()
+                || input.pointer.hover_pos().is_some_and(|pos| {
+                    pos.y >= self.canvas_rect.bottom() - 84.0 && self.canvas_rect.contains(pos)
+                })
+        });
+        if page_focused || pointer_active || self.find.open {
+            self.hud_last_active = Instant::now();
+        }
+        let timeout = if self.fullscreen {
+            Duration::from_millis(2400)
+        } else {
+            Duration::from_millis(3800)
+        };
+        let elapsed = self.hud_last_active.elapsed();
+        if elapsed < timeout {
+            ctx.request_repaint_after(timeout - elapsed);
+            1.0
+        } else if Theme::reduce_motion() {
+            0.0
+        } else {
+            let fade = (elapsed - timeout).as_secs_f32() / 0.25;
+            if fade < 1.0 {
+                ctx.request_repaint();
+                (1.0 - fade).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+    }
+
+    fn handle_toolbar_action(&mut self, ctx: &egui::Context, action: ToolbarAction) {
         match action {
             ToolbarAction::Back => {
                 self.save_reading_state();
@@ -2971,13 +3428,9 @@ impl WofficesApp {
             }
             ToolbarAction::ResetZoom => self.set_zoom(1.0, None),
             ToolbarAction::FitWidth => {
-                if let Some(width) = self.page_sizes.get(self.current_page) {
-                    let available = (self.viewport_width - 80.0).max(200.0);
-                    let zoom = available / width.x.max(1.0);
-                    self.set_zoom(zoom, None);
-                    self.desired_scroll_offset =
-                        Some(egui::vec2(0.0, self.page_top(self.current_page, self.zoom)));
-                }
+                self.fit_current_width();
+                self.desired_scroll_offset =
+                    Some(egui::vec2(0.0, self.page_top(self.current_page, self.zoom)));
             }
             ToolbarAction::ChangeTheme(theme) => {
                 self.page_theme = theme;
@@ -2985,6 +3438,8 @@ impl WofficesApp {
                 let _ = crate::config::save(&self.config_file, &self.config);
                 self.invalidate_render_cache();
             }
+            ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
         }
     }
 }
@@ -3020,34 +3475,36 @@ impl WofficesApp {
             .and_then(|name| name.to_str())
             .map(str::to_string);
 
-        let action = egui::TopBottomPanel::top("top_toolbar")
-            .frame(
-                egui::Frame::none()
-                    .fill(Theme::bg_surface())
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                woffices_ui::bottom_rule(ui, egui::vec2(14.0, 10.0));
-                render_toolbar(
-                    ui,
-                    has_document,
-                    doc_name.as_deref(),
-                    self.current_page,
-                    self.total_pages,
-                    self.zoom,
-                    self.page_theme,
-                    self.sidebar_open,
-                    &mut self.page_input,
+        if !self.fullscreen {
+            let action = egui::TopBottomPanel::top("top_toolbar")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Theme::bg_surface())
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
                 )
-            })
-            .inner;
+                .show(ctx, |ui| {
+                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 8.0));
+                    render_toolbar(
+                        ui,
+                        has_document,
+                        doc_name.as_deref(),
+                        self.current_page,
+                        self.total_pages,
+                        self.page_theme,
+                        self.sidebar_open,
+                        self.find.open,
+                        self.fullscreen,
+                    )
+                })
+                .inner;
 
-        if let Some(action) = action {
-            self.handle_toolbar_action(action);
+            if let Some(action) = action {
+                self.handle_toolbar_action(ctx, action);
+            }
         }
 
         // Barra de pestaÃ±as, debajo de la barra del lector.
-        if has_document && !self.tabs.is_empty() {
+        if !self.fullscreen && has_document && !self.tabs.is_empty() {
             let tab_action = egui::TopBottomPanel::top("reader_tabs")
                 .frame(
                     egui::Frame::none()
@@ -3070,16 +3527,27 @@ impl WofficesApp {
                         })
                         .collect();
 
-                    let recent_entries: Vec<(String, String)> = self
+                    let mut recent_docs: Vec<&LibraryDocument> = self
                         .all_documents
                         .iter()
                         .filter(|doc| {
-                            !self
-                                .tabs
-                                .items()
-                                .iter()
-                                .any(|tab| tab.path.display().to_string() == doc.path)
+                            !self.tabs.items().iter().any(|tab| {
+                                tab.path
+                                    .display()
+                                    .to_string()
+                                    .eq_ignore_ascii_case(&doc.path)
+                            })
                         })
+                        .collect();
+                    recent_docs.sort_by(|a, b| {
+                        b.last_opened_at
+                            .is_some()
+                            .cmp(&a.last_opened_at.is_some())
+                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                            .then_with(|| b.added_at.cmp(&a.added_at))
+                    });
+                    let recent_entries: Vec<(String, String)> = recent_docs
+                        .iter()
                         .take(5)
                         .map(|doc| (doc.title.clone(), doc.path.clone()))
                         .collect();
@@ -3100,18 +3568,26 @@ impl WofficesApp {
                 Some(TabAction::Close(index)) => self.close_tab_at(index),
                 Some(TabAction::OpenFile) => self.open_in_new_tab_dialog(),
                 Some(TabAction::OpenRecent(index)) => {
-                    if let Some(doc) = self
+                    let mut recent_docs: Vec<&LibraryDocument> = self
                         .all_documents
                         .iter()
                         .filter(|doc| {
-                            !self
-                                .tabs
-                                .items()
-                                .iter()
-                                .any(|tab| tab.path.display().to_string() == doc.path)
+                            !self.tabs.items().iter().any(|tab| {
+                                tab.path
+                                    .display()
+                                    .to_string()
+                                    .eq_ignore_ascii_case(&doc.path)
+                            })
                         })
-                        .nth(index)
-                    {
+                        .collect();
+                    recent_docs.sort_by(|a, b| {
+                        b.last_opened_at
+                            .is_some()
+                            .cmp(&a.last_opened_at.is_some())
+                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                            .then_with(|| b.added_at.cmp(&a.added_at))
+                    });
+                    if let Some(doc) = recent_docs.get(index) {
                         let path = doc.path.clone();
                         self.open_in_new_tab(path);
                     }
@@ -3123,91 +3599,28 @@ impl WofficesApp {
             }
         }
 
-        if self.find.open {
-            let find_action = egui::TopBottomPanel::top("reader_find")
-                .frame(
-                    egui::Frame::none()
-                        .fill(Theme::bg_surface())
-                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
-                )
-                .show(ctx, |ui| {
-                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 8.0));
-                    render_find_bar(ui, &mut self.find)
-                })
-                .inner;
-
-            match find_action {
-                Some(FindAction::Close) => self.find.close(),
-                Some(FindAction::Next) => self.step_find(1),
-                Some(FindAction::Previous) => self.step_find(-1),
-                None => {}
-            }
-        }
-
-        egui::TopBottomPanel::bottom("bottom_status_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(Theme::bg_surface())
-                    .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
-            )
-            .show(ctx, |ui| {
-                woffices_ui::top_rule(ui, egui::vec2(14.0, 6.0));
-                ui.horizontal(|ui| {
-                    if let Some(error) =
-                        self.init_error.as_deref().or(self.error_message.as_deref())
-                    {
-                        ui.colored_label(Theme::DANGER, error);
-                    } else if self.is_loading {
-                        ui.label(
-                            egui::RichText::new("Abriendo el documentoâ€¦")
-                                .size(11.5)
-                                .color(Theme::text_secondary()),
-                        );
-                    } else if has_document {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Desplazamiento continuo  Â·  PÃ¡gina {} de {}  Â·  Zoom {} %",
-                                self.current_page + 1,
-                                self.total_pages,
-                                (self.zoom * 100.0).round() as i32
-                            ))
-                            .size(11.5)
-                            .color(Theme::text_secondary()),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "PDFium 64 bits  Â·  {}",
-                                    reader_theme_label(self.page_theme)
-                                ))
-                                .size(11.0)
-                                .color(Theme::TEXT_MUTED),
-                            );
-                        });
-                    } else {
-                        ui.label(
-                            egui::RichText::new("Listo  Â·  Esperando un documento PDF")
-                                .size(11.5)
-                                .color(Theme::TEXT_MUTED),
-                        );
-                    }
-                });
-            });
-
         if has_document && self.sidebar_open {
-            egui::SidePanel::left("left_sidebar")
+            egui::SidePanel::right("reader_outline")
                 .resizable(false)
-                .default_width(170.0)
+                .exact_width(236.0)
                 .frame(
                     egui::Frame::none()
                         .fill(Theme::bg_surface())
-                        .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
-                        .inner_margin(egui::Margin::symmetric(8.0, 8.0)),
+                        .inner_margin(egui::Margin::symmetric(12.0, 10.0)),
                 )
                 .show(ctx, |ui| {
-                    if let Some(selected) = render_outline(ui, self.total_pages, self.current_page)
-                    {
-                        self.goto_page(selected);
+                    woffices_ui::left_rule(ui, egui::vec2(12.0, 10.0));
+                    match render_outline_panel(
+                        ui,
+                        &mut self.outline_state,
+                        &self.outline,
+                        self.total_pages,
+                        self.current_page,
+                        &self.page_views,
+                    ) {
+                        Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
+                        Some(OutlineAction::Close) => self.sidebar_open = false,
+                        None => {}
                     }
                 });
         }
@@ -3220,6 +3633,16 @@ impl WofficesApp {
             self.invalidate_render_cache();
         }
 
+        if let Some(deadline) = self.zoom_settle_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                self.zoom_settle_deadline = None;
+                self.invalidate_render_cache();
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+
         // Calcular visibilidad con el viewport de la Ãºltima frame; se corrige abajo.
         self.request_visible_pages();
         self.pump_text_requests();
@@ -3230,7 +3653,7 @@ impl WofficesApp {
             self.scroll_velocity = 0.0;
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Theme::bg_canvas()))
+            .frame(egui::Frame::none().fill(Theme::bg_reader()))
             .show(ctx, |ui| {
                 // Se vuelve a mirar: una acciÃ³n de esta misma frame (cambiar o
                 // cerrar una pestaÃ±a) puede haber dejado el documento a cero.
@@ -3266,6 +3689,7 @@ impl WofficesApp {
                         }
                     }
                     let animated = self.step_wheel_scroll(ctx);
+                    let target_scroll = scroll_to.or(animated);
                     let output: CanvasOutput = render_canvas(
                         ui,
                         &self.page_sizes,
@@ -3275,10 +3699,12 @@ impl WofficesApp {
                         self.selection,
                         self.current_page,
                         self.total_pages,
-                        scroll_to.or(animated),
+                        self.page_theme,
+                        self.two_page,
+                        target_scroll,
                         &self.find_hits,
                         (self.find.open && !self.find_hits.is_empty()).then_some(self.find.active),
-                        self.scroll_offset,
+                        target_scroll.unwrap_or(self.scroll_offset),
                         egui::vec2(self.viewport_width, self.viewport_height),
                         self.scroll_velocity,
                     );
@@ -3299,11 +3725,7 @@ impl WofficesApp {
                     // mientras se arrastra: asÃ­ se selecciona mÃ¡s texto sin
                     // soltar el botÃ³n.
                     if let Some(delta) = output.auto_scroll {
-                        let total: f32 = self
-                            .page_sizes
-                            .iter()
-                            .map(|size| size.y * self.zoom + PAGE_GAP)
-                            .sum();
+                        let total = self.total_content_height(self.zoom);
                         let max_offset = (total - self.viewport_height).max(0.0);
                         let next = (self.scroll_offset.y + delta).clamp(0.0, max_offset);
                         if (next - self.scroll_offset.y).abs() > 0.01 {
@@ -3317,6 +3739,32 @@ impl WofficesApp {
                 }
             });
 
+        if self.find.open {
+            match render_find_bar(ctx, self.canvas_rect, &mut self.find) {
+                Some(FindAction::Close) => self.find.close(),
+                Some(FindAction::Next) => self.step_find(1),
+                Some(FindAction::Previous) => self.step_find(-1),
+                None => {}
+            }
+        }
+
+        let hud_opacity = self.reader_hud_opacity(ctx, has_document);
+        if let Some(hud_action) = render_reader_hud(
+            ctx,
+            self.canvas_rect,
+            has_document,
+            self.is_loading,
+            self.init_error.as_deref().or(self.error_message.as_deref()),
+            self.current_page,
+            self.total_pages,
+            self.zoom,
+            self.two_page,
+            &mut self.page_input,
+            hud_opacity,
+        ) {
+            self.handle_toolbar_action(ctx, hud_action);
+        }
+
         self.render_context_menu(ctx);
         self.render_toast(ctx);
         self.render_minimap(ctx);
@@ -3324,11 +3772,11 @@ impl WofficesApp {
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport.
         if has_document && scroll_to.is_none() {
             let mut visible_page = self.current_page;
-            let mut y = 0.0;
-            for page in 0..self.total_pages {
-                let height = self.page_sizes[page].y * self.zoom;
+            let mut y = CANVAS_TOP_MARGIN;
+            for row in 0..self.row_count() {
+                let height = self.row_size(row, self.zoom).y;
                 if y + height > self.scroll_offset.y + 4.0 {
-                    visible_page = page;
+                    visible_page = self.row_pages(row).0;
                     break;
                 }
                 y += height + PAGE_GAP;
@@ -3367,20 +3815,12 @@ impl WofficesApp {
             continue_reading,
         ) {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
+            Some(LibraryAction::OpenInNewTab(id)) => self.open_document_in_new_tab(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
             Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
-            Some(LibraryAction::ToggleUiTheme) => {
-                let next = !woffices_ui::Theme::is_light_mode();
-                woffices_ui::Theme::set_light_mode(next);
-                woffices_ui::Theme::apply(ctx);
-                // La preferencia sobrevive al cierre, como el resto de ajustes.
-                self.config.ui.theme = if next { UiTheme::Light } else { UiTheme::Dark };
-                if let Err(error) = crate::config::save(&self.config_file, &self.config) {
-                    self.library_error = Some(error);
-                }
-            }
+            Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
             Some(LibraryAction::OpenSettings) => self.open_settings(),
             Some(LibraryAction::ContinueReading) => self.continue_reading(),
             None => {}
@@ -3412,6 +3852,10 @@ impl WofficesApp {
             }
             match action {
                 SearchAction::Open(id) => self.open_document_by_id(&id),
+                SearchAction::OpenAtPage(id, page) => {
+                    self.open_document_by_id(&id);
+                    self.goto_page(page as usize);
+                }
                 SearchAction::ToggleFavorite(id) => self.toggle_favorite(&id),
                 SearchAction::Reveal(id) => self.reveal_document(&id),
                 SearchAction::Back => self.screen = Screen::Library,
@@ -3562,6 +4006,7 @@ impl WofficesApp {
         let mut import_folder = false;
         let mut reconcile = false;
         let mut shortcuts = false;
+        let mut toggle_fullscreen = false;
         let mut leave = false;
         let mut close_find = false;
 
@@ -3585,6 +4030,32 @@ impl WofficesApp {
             if input.key_pressed(egui::Key::F5) {
                 reconcile = true;
             }
+            let f11_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F11,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            let esc_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+
+            if f11_pressed {
+                toggle_fullscreen = true;
+            }
             // `Ctrl O` abre un PDF suelto fuera de la biblioteca; dentro, el
             // atajo importa una carpeta y lo atiende la propia biblioteca.
             if input.modifiers.ctrl
@@ -3593,13 +4064,12 @@ impl WofficesApp {
             {
                 import_folder = true;
             }
-            // `Esc` cierra primero la bÃºsqueda del documento.
-            if input.key_pressed(egui::Key::Escape)
-                && self.screen == Screen::Reader
-                && self.find.open
-            {
+            // `Esc` cierra primero la bÃºsqueda del documento, luego pantalla completa.
+            if esc_pressed && self.screen == Screen::Reader && self.find.open {
                 close_find = true;
-            } else if input.key_pressed(egui::Key::Escape) && self.screen != Screen::Library {
+            } else if esc_pressed && self.fullscreen {
+                toggle_fullscreen = true;
+            } else if esc_pressed && self.screen != Screen::Library {
                 leave = true;
             }
         });
@@ -3620,6 +4090,9 @@ impl WofficesApp {
         if shortcuts {
             self.show_shortcuts = true;
         }
+        if toggle_fullscreen {
+            self.toggle_fullscreen(ctx);
+        }
         if import_folder {
             self.open_file_dialog();
         }
@@ -3637,10 +4110,103 @@ impl WofficesApp {
     }
 
     fn render_layers(&mut self, ctx: &egui::Context) {
-        if let Some(action) = render_palette(ctx, &mut self.palette, &self.all_documents) {
-            self.handle_palette_action(action);
+        let palette_ctx = PaletteContext {
+            in_reader: self.screen == Screen::Reader && self.total_pages > 0,
+            total_pages: self.total_pages,
+            fullscreen: self.fullscreen,
+        };
+        if let Some(action) =
+            render_palette(ctx, &mut self.palette, &self.all_documents, palette_ctx)
+        {
+            self.handle_palette_action(ctx, action);
         }
         render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+
+        let hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        if hovering_files {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("global_drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        screen,
+                        egui::Rounding::ZERO,
+                        egui::Color32::from_black_alpha(120),
+                    );
+                    let box_rect =
+                        egui::Rect::from_center_size(screen.center(), egui::vec2(340.0, 148.0));
+                    painter.rect(
+                        box_rect,
+                        egui::Rounding::same(woffices_ui::theme::RADIUS_PANEL),
+                        Theme::bg_card(),
+                        egui::Stroke::new(2.0_f32, Theme::accent()),
+                    );
+                    painter.text(
+                        egui::pos2(box_rect.center().x, box_rect.center().y - 22.0),
+                        egui::Align2::CENTER_CENTER,
+                        woffices_ui::icons::FOLDER_PLUS,
+                        egui::FontId::proportional(28.0),
+                        Theme::accent_text(),
+                    );
+                    painter.text(
+                        egui::pos2(box_rect.center().x, box_rect.center().y + 16.0),
+                        egui::Align2::CENTER_CENTER,
+                        "Suelta archivos o carpetas PDF aquí",
+                        egui::FontId::proportional(14.5),
+                        Theme::text_primary(),
+                    );
+                });
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut folders = Vec::new();
+        let mut pdfs = Vec::new();
+        for path in dropped {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                pdfs.push(path);
+            }
+        }
+        let had_folders = !folders.is_empty();
+        if had_folders {
+            self.start_import_folders(folders);
+        }
+        if let Some(first_pdf) = pdfs.first() {
+            if self.screen == Screen::Reader {
+                for pdf in pdfs {
+                    self.open_in_new_tab(pdf);
+                }
+            } else {
+                self.open_file(first_pdf);
+            }
+        } else if !had_folders {
+            let msg = "El archivo soltado no es un PDF (.pdf) ni una carpeta.".to_owned();
+            if self.screen == Screen::Reader {
+                self.error_message = Some(msg);
+            } else {
+                self.library_error = Some(msg);
+            }
+        }
     }
 
     fn render_library_notice(&mut self, ctx: &egui::Context) {
@@ -3681,9 +4247,9 @@ impl WofficesApp {
             return;
         };
         let color = if error.is_some() {
-            Theme::DANGER
+            Theme::danger()
         } else if warning.is_some() && status.is_none() {
-            Theme::WARNING
+            Theme::warning()
         } else {
             Theme::text_secondary()
         };
@@ -3731,6 +4297,7 @@ impl eframe::App for WofficesApp {
         self.drain_import_events();
         self.tick_reconcile();
         self.handle_global_shortcuts(ctx);
+        self.handle_dropped_files(ctx);
 
         match self.screen {
             Screen::Reader => self.update_reader(ctx),

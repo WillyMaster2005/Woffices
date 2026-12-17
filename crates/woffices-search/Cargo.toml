@@ -1,0 +1,14 @@
+[package]
+name = "woffices-search"
+description = "Índice full-text por página con Tantivy y parser de consultas para Woffices Docs (M2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tantivy.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -31,6 +31,14 @@ pub struct PaletteState {
     pub active: usize,
 }
 
+/// Contexto actual de la aplicación para ofrecer comandos relevantes en la paleta.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaletteContext {
+    pub in_reader: bool,
+    pub total_pages: usize,
+    pub fullscreen: bool,
+}
+
 /// Acción elegida en la paleta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -52,6 +60,16 @@ pub enum PaletteAction {
     Reconcile,
     /// Muestra el diálogo de atajos.
     Shortcuts,
+    /// Alterna entre modo claro y oscuro de la interfaz.
+    ToggleUiTheme,
+    /// Cambia la apariencia del papel en el lector.
+    SetPageTheme(ReaderTheme),
+    /// Alterna el modo lectura inmersivo en pantalla completa.
+    ToggleFullscreen,
+    /// Cierra la pestaña activa del lector.
+    CloseTab,
+    /// Salta a una página concreta (base 0) dentro del documento abierto.
+    GotoPage(usize),
     /// Abre un documento por su identificador.
     Open(String),
 }
@@ -115,7 +133,7 @@ impl Command {
     const fn subtitle(self) -> &'static str {
         match self {
             Self::Import => "Añadir PDF a la biblioteca",
-            Self::Search => "Título o autor; el contenido llegará con el índice",
+            Self::Search => "Título, autor o contenido indexado",
             Self::Library => "Todos los documentos",
             Self::Recent => "Últimos abiertos",
             Self::Favorites => "Marcados con estrella",
@@ -153,6 +171,7 @@ impl Command {
 }
 
 struct Item {
+    group: &'static str,
     action: PaletteAction,
     icon: &'static str,
     label: String,
@@ -160,21 +179,129 @@ struct Item {
     keys: &'static str,
 }
 
-fn items(query: &str, documents: &[LibraryDocument]) -> Vec<Item> {
+fn push_if_matches(items: &mut Vec<Item>, needle: &str, item: Item) {
+    let haystack = format!("{} {}", item.label, item.subtitle).to_lowercase();
+    if needle.is_empty() || haystack.contains(needle) {
+        items.push(item);
+    }
+}
+
+fn parse_page_jump(query: &str, total_pages: usize) -> Option<usize> {
+    if total_pages == 0 {
+        return None;
+    }
+    let trimmed = query.trim();
+    let digits = trimmed
+        .strip_prefix('#')
+        .or_else(|| trimmed.strip_prefix('p'))
+        .or_else(|| trimmed.strip_prefix('P'))?;
+    let page: usize = digits.trim().parse().ok()?;
+    (1..=total_pages).contains(&page).then_some(page - 1)
+}
+
+fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) -> Vec<Item> {
     let needle = query.trim().to_lowercase();
     let mut items = Vec::new();
 
+    if context.in_reader
+        && let Some(page_idx) = parse_page_jump(query, context.total_pages)
+    {
+        items.push(Item {
+            group: "LECTOR",
+            action: PaletteAction::GotoPage(page_idx),
+            icon: icons::BOOK_OPEN,
+            label: format!("Ir a la página {}", page_idx + 1),
+            subtitle: format!("Salto directo de 1 a {}", context.total_pages),
+            keys: "Enter",
+        });
+    }
+
+    if context.in_reader {
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: "LECTOR",
+                action: PaletteAction::ToggleFullscreen,
+                icon: icons::CORNERS_OUT,
+                label: if context.fullscreen {
+                    "Salir de modo lectura inmersivo"
+                } else {
+                    "Modo lectura inmersivo"
+                }
+                .to_owned(),
+                subtitle: "Pantalla completa sin distracciones".to_owned(),
+                keys: "F11",
+            },
+        );
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: "LECTOR",
+                action: PaletteAction::CloseTab,
+                icon: icons::X,
+                label: "Cerrar pestaña actual".to_owned(),
+                subtitle: "Cierra el documento abierto en esta pestaña".to_owned(),
+                keys: "Ctrl W",
+            },
+        );
+        for (theme, title) in [
+            (ReaderTheme::Light, "Papel claro"),
+            (ReaderTheme::Sepia, "Papel sepia cálido"),
+            (ReaderTheme::DarkSoft, "Papel oscuro suave"),
+            (ReaderTheme::DarkInverted, "Papel alto contraste"),
+        ] {
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: "APARIENCIA",
+                    action: PaletteAction::SetPageTheme(theme),
+                    icon: icons::SWATCHES,
+                    label: title.to_owned(),
+                    subtitle: "Cambia el tono de las hojas del lector".to_owned(),
+                    keys: "",
+                },
+            );
+        }
+    }
+
+    let theme_label = if Theme::is_light_mode() {
+        "Cambiar a tema oscuro"
+    } else {
+        "Cambiar a tema claro"
+    };
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: "APARIENCIA",
+            action: PaletteAction::ToggleUiTheme,
+            icon: if Theme::is_light_mode() {
+                icons::MOON
+            } else {
+                icons::SUN
+            },
+            label: theme_label.to_owned(),
+            subtitle: "Alterna la apariencia general de la interfaz".to_owned(),
+            keys: "",
+        },
+    );
+
     for command in Command::ALL {
-        let haystack = format!("{} {}", command.label(), command.subtitle()).to_lowercase();
-        if needle.is_empty() || haystack.contains(&needle) {
-            items.push(Item {
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: "NAVEGACIÓN",
                 action: command.action(),
                 icon: command.icon(),
                 label: command.label().to_owned(),
                 subtitle: command.subtitle().to_owned(),
                 keys: command.keys(),
-            });
-        }
+            },
+        );
     }
 
     let mut shown = 0;
@@ -189,6 +316,7 @@ fn items(query: &str, documents: &[LibraryDocument]) -> Vec<Item> {
         }
         shown += 1;
         items.push(Item {
+            group: "DOCUMENTOS",
             action: PaletteAction::Open(doc.id.clone()),
             icon: icons::FILE_PDF,
             label: format!("Abrir «{}»", doc.title),
@@ -208,12 +336,13 @@ pub fn render_palette(
     ctx: &egui::Context,
     state: &mut PaletteState,
     documents: &[LibraryDocument],
+    context: PaletteContext,
 ) -> Option<PaletteAction> {
     if !state.open {
         return None;
     }
 
-    let entries = items(&state.query, documents);
+    let entries = items(&state.query, documents, context);
     if entries.is_empty() {
         state.active = 0;
     } else if state.active >= entries.len() {
@@ -285,7 +414,22 @@ pub fn render_palette(
                             .max_height(360.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                let mut last_group = "";
                                 for (index, item) in entries.iter().enumerate() {
+                                    if item.group != last_group {
+                                        last_group = item.group;
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(16.0);
+                                            ui.label(
+                                                RichText::new(item.group)
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(Theme::text_muted()),
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                    }
                                     let response = palette_row(ui, item, index == state.active);
                                     if response.hovered() {
                                         state.active = index;
@@ -456,6 +600,8 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Ajustes", "Ctrl ,"),
             ("Buscar en la biblioteca", "Ctrl F"),
             ("Reconciliar biblioteca", "F5"),
+            ("Modo lectura inmersivo", "F11"),
+            ("Vista a doble página", "D"),
             ("Atajos de teclado", "F1"),
             ("Cerrar capa o volver", "Esc"),
         ],

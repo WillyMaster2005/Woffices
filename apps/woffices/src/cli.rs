@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 use woffices_core::{DocumentFilter, DocumentStatus};
+use woffices_search::{SearchIndex, parse_query};
 use woffices_store::{CatalogStore, SCHEMA_VERSION, StoreError};
 use woffices_ui::library::status_label;
 
@@ -147,10 +148,7 @@ pub fn run_import(folder: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Busca por título o autor y escribe las coincidencias.
-///
-/// La búsqueda por contenido llega con el índice de M2; hoy solo mira los
-/// metadatos que ya están en el catálogo.
+/// Busca por título, autor o contenido indexado y escribe las coincidencias.
 ///
 /// # Errors
 ///
@@ -160,14 +158,33 @@ pub fn run_import(folder: &Path) -> Result<(), CliError> {
 pub fn run_search(query: &str) -> Result<(), CliError> {
     let paths = Paths::resolve()?;
     let catalog = CatalogStore::open(&paths.catalog)?;
-    let documents = catalog.query(&DocumentFilter::new().with_search(query))?;
-
     let mut out = std::io::stdout().lock();
+
+    if let Ok(parsed) = parse_query(query.trim())
+        && parsed.has_text_terms()
+        && let Ok(index) = SearchIndex::open(&paths.index)
+        && let Ok(hits) = index.search(&parsed, 50)
+        && !hits.is_empty()
+    {
+        writeln!(out, "{} coincidencia(s) en contenido:", hits.len())?;
+        for hit in hits {
+            if let Ok(Some(document)) = catalog.get_document(&hit.doc_id) {
+                writeln!(
+                    out,
+                    "  {} · Pág. {} · {} · {}",
+                    document.title,
+                    hit.page + 1,
+                    status_label(document.status),
+                    document.display_path
+                )?;
+            }
+        }
+        return Ok(());
+    }
+
+    let documents = catalog.query(&DocumentFilter::new().with_search(query))?;
     if documents.is_empty() {
-        writeln!(
-            out,
-            "Sin coincidencias. Solo se busca en título y autor; el contenido llega con el índice."
-        )?;
+        writeln!(out, "Sin coincidencias.")?;
         return Ok(());
     }
 

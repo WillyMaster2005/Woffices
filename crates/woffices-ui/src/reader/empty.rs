@@ -1,134 +1,94 @@
-use egui::{self, Color32, Margin, Rounding, Stroke};
+//! Estado vacío editorial del lector (sin tarjetas anidadas).
+
+use egui::{Color32, Margin, RichText, Rounding, Stroke};
 
 use crate::icons;
-use crate::theme::Theme;
+use crate::theme::{RADIUS_CARD, RADIUS_CONTROL, Theme, kbd_pill, paint_focus_ring};
 
+/// Dibuja la pantalla vacía del lector y devuelve `true` si se pidió abrir un PDF.
 pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
     let mut open_clicked = false;
 
     ui.vertical_centered(|ui| {
-        ui.add_space(60.0);
+        ui.add_space((ui.available_height() * 0.16).clamp(36.0, 96.0));
 
-        let outer_frame = egui::Frame::none()
-            .fill(Theme::bg_card())
-            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-            .rounding(Rounding::same(crate::theme::RADIUS_LG))
-            .shadow(egui::Shadow {
-                offset: egui::vec2(0.0, 10.0),
-                blur: 24.0_f32,
-                spread: 0.0_f32,
-                color: Color32::from_black_alpha(120),
-            })
-            .inner_margin(Margin::symmetric(48.0, 40.0));
+        let card = egui::Frame::none()
+            .fill(Theme::bg_surface())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(RADIUS_CARD))
+            .inner_margin(Margin::symmetric(44.0, 36.0));
 
-        outer_frame.show(ui, |ui| {
-            ui.set_max_width(560.0);
-
-            let badge_frame = egui::Frame::none()
-                .fill(Theme::badge_bg())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(crate::theme::RADIUS_PILL))
-                .inner_margin(Margin::symmetric(12.0, 4.0));
-
-            badge_frame.show(ui, |ui| {
+        card.show(ui, |ui| {
+            ui.set_max_width(480.0);
+            ui.vertical_centered(|ui| {
                 ui.label(
-                    egui::RichText::new("WOFFICES DOCS · LECTOR LOCAL")
-                        .size(10.0)
-                        .strong()
+                    RichText::new(icons::BOOK_OPEN)
+                        .size(28.0)
                         .color(Theme::accent_text()),
                 );
-            });
-
-            ui.add_space(20.0);
-
-            let icon_circle = egui::Frame::none()
-                .fill(Theme::accent_subtle())
-                .stroke(Stroke::new(1.5_f32, Theme::accent()))
-                .rounding(Rounding::same(crate::theme::RADIUS_PILL))
-                .inner_margin(Margin::same(16.0));
-
-            // Tamaño fijo: sin él, la etiqueta ocupa todo el ancho y el
-            // círculo se convierte en una píldora.
-            icon_circle.show(ui, |ui| {
-                ui.add_sized(
-                    egui::Vec2::splat(38.0),
-                    egui::Label::new(
-                        egui::RichText::new(icons::FILE_PDF)
-                            .size(30.0)
-                            .color(Theme::text_primary()),
-                    ),
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("SALA DE LECTURA LOCAL")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::text_muted()),
                 );
-            });
+                ui.add_space(6.0);
+                ui.label(
+                    Theme::display("Abrir un documento", 26.0)
+                        .strong()
+                        .color(Theme::text_primary()),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Lectura continua, apariencia de papel calibrada y privacidad total. \
+                         Los PDFs permanecen en su carpeta original.",
+                    )
+                    .size(13.0)
+                    .color(Theme::text_secondary()),
+                );
+                ui.add_space(24.0);
 
-            ui.add_space(16.0);
-
-            ui.label(
-                egui::RichText::new("Abrir un documento")
-                    .size(24.0)
-                    .strong()
-                    .color(Theme::text_primary()),
-            );
-
-            ui.add_space(8.0);
-
-            ui.label(
-                egui::RichText::new(
-                    "Lectura continua, temas de hoja y render nativo. Los archivos se leen en su sitio: no se copian ni se envían a ningún servidor.",
+                let btn = egui::Button::new(
+                    RichText::new(format!("{}  Seleccionar archivo PDF", icons::FOLDER_OPEN))
+                        .size(13.0)
+                        .strong()
+                        .color(Color32::WHITE),
                 )
-                .size(14.0)
-                .color(Theme::text_muted()),
-            );
+                .fill(Theme::accent_fill())
+                .rounding(Rounding::same(RADIUS_CONTROL))
+                .min_size(egui::vec2(224.0, 38.0));
 
-            ui.add_space(28.0);
+                let resp = ui
+                    .add(btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Abrir el selector nativo de archivos (Ctrl O)");
+                if resp.has_focus() {
+                    paint_focus_ring(ui.painter(), resp.rect, Rounding::same(RADIUS_CONTROL));
+                }
+                if resp.clicked() {
+                    open_clicked = true;
+                }
 
-            let btn = egui::Button::new(
-                egui::RichText::new("Seleccionar archivo PDF")
-                    .size(14.0)
-                    .color(Color32::WHITE)
-                    .strong(),
-            )
-            .fill(Theme::accent_fill())
-            .rounding(Rounding::same(crate::theme::RADIUS_CARD))
-            .min_size(egui::vec2(240.0, 42.0));
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("o arrastra un PDF directamente sobre la ventana")
+                        .size(11.5)
+                        .color(Theme::text_muted()),
+                );
 
-            if ui
-                .add(btn)
-                .on_hover_text("Abrir el selector nativo de Windows")
-                .clicked()
-            {
-                open_clicked = true;
-            }
+                ui.add_space(24.0);
+                ui.separator();
+                ui.add_space(14.0);
 
-            ui.add_space(12.0);
-
-            ui.label(
-                egui::RichText::new("o arrastra y suelta el archivo aquí")
-                    .size(12.0)
-                    .italics()
-                    .color(Theme::text_muted()),
-            );
-
-            ui.add_space(32.0);
-            ui.separator();
-            ui.add_space(20.0);
-
-            ui.label(
-                egui::RichText::new("ATAJOS DE LECTURA")
-                    .size(10.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-
-            ui.add_space(8.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.style_mut().spacing.item_spacing = egui::vec2(12.0, 6.0);
-
-                render_shortcut_pill(ui, "Ctrl + O", "Abrir");
-                render_shortcut_pill(ui, "Ctrl +/−", "Zoom");
-                render_shortcut_pill(ui, "Ctrl + 0", "100 %");
-                render_shortcut_pill(ui, "← / →", "Páginas");
-                render_shortcut_pill(ui, "Home / End", "Inicio / fin");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);
+                    shortcut_hint(ui, "Ctrl O", "Abrir");
+                    shortcut_hint(ui, "Ctrl F", "Buscar");
+                    shortcut_hint(ui, "Ctrl +/−", "Zoom");
+                    shortcut_hint(ui, "I", "Índice");
+                });
             });
         });
     });
@@ -136,30 +96,10 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
     open_clicked
 }
 
-fn render_shortcut_pill(ui: &mut egui::Ui, key: &str, action: &str) {
+fn shortcut_hint(ui: &mut egui::Ui, key: &str, action: &str) {
     ui.horizontal(|ui| {
-        ui.style_mut().spacing.item_spacing = egui::vec2(4.0, 0.0);
-
-        let kbd_frame = egui::Frame::none()
-            .fill(Theme::bg_subtle())
-            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(crate::theme::RADIUS_SM))
-            .inner_margin(Margin::symmetric(6.0, 2.0));
-
-        kbd_frame.show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(key)
-                    .size(11.0)
-                    .monospace()
-                    .strong()
-                    .color(Theme::text_primary()),
-            );
-        });
-
-        ui.label(
-            egui::RichText::new(action)
-                .size(11.5)
-                .color(Theme::text_muted()),
-        );
+        ui.spacing_mut().item_spacing.x = 5.0;
+        kbd_pill(ui, key);
+        ui.label(RichText::new(action).size(11.0).color(Theme::text_muted()));
     });
 }

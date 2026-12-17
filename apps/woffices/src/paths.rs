@@ -17,6 +17,10 @@ pub struct Paths {
     pub config_file: PathBuf,
     /// Catálogo local.
     pub catalog: PathBuf,
+    /// Almacén de texto extraído comprimido.
+    pub texts: PathBuf,
+    /// Directorio del índice Tantivy.
+    pub index: PathBuf,
 }
 
 /// Fallo al resolver las rutas del perfil.
@@ -57,6 +61,8 @@ impl Paths {
 
         Ok(Self {
             catalog: data_dir.join("catalog.redb"),
+            texts: data_dir.join("texts.redb"),
+            index: data_dir.join("index"),
             data_dir,
             config_file,
         })

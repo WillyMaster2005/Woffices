@@ -284,6 +284,8 @@ impl LegacyDocument {
             failure,
             favorite: self.favorite,
             tags: self.tags,
+            text_chars: 0,
+            scanned: false,
         }
     }
 }
@@ -508,6 +510,8 @@ mod tests {
             failure: None,
             favorite: false,
             tags: Vec::new(),
+            text_chars: 0,
+            scanned: false,
         }
     }
 

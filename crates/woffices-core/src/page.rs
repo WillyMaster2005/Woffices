@@ -12,11 +12,22 @@ impl PageSize {
     }
 }
 
+/// Entrada del índice de capítulos (marcador) de un documento PDF.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OutlineItem {
+    pub title: String,
+    /// Índice de la página destino (base 0), si el marcador apunta a una página.
+    pub page: Option<usize>,
+    /// Nivel de profundidad en el árbol (0 = raíz).
+    pub depth: usize,
+}
+
 /// Información obtenida al abrir un documento.
 #[derive(Clone, PartialEq, Debug)]
 pub struct DocumentInfo {
     pub total_pages: usize,
     pub page_sizes: Vec<PageSize>,
+    pub outline: Vec<OutlineItem>,
 }
 
 impl DocumentInfo {

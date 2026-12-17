@@ -70,22 +70,24 @@ pub trait QueryDocument {
     fn tags(&self) -> &[String];
     /// Estado de ingesta del documento.
     fn status(&self) -> DocumentStatus;
+    /// `true` si el documento fue detectado como escaneado («Sin texto»).
+    fn scanned(&self) -> bool {
+        false
+    }
 }
 
-/// Campo del documento sobre el que actúa el texto de búsqueda.
-///
-/// La búsqueda por contenido llegará con el índice de texto (M2); mientras
-/// tanto la vista de búsqueda puede acotar a título o a autor sin inventar
-/// resultados que el catálogo no puede dar.
+/// Campo del documento sobre el que actúa el texto de búsqueda en el catálogo.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SearchField {
-    /// Título y autor.
+    /// Título, autor y etiquetas.
     #[default]
     All,
     /// Solo el título visible.
     Title,
     /// Solo el autor; los documentos sin autor nunca coinciden.
     Author,
+    /// Solo las etiquetas del usuario.
+    Tags,
 }
 
 /// Consulta de la biblioteca: ámbito, búsqueda y orden.
@@ -103,6 +105,8 @@ pub struct DocumentFilter {
     pub status: Option<DocumentStatus>,
     /// Etiqueta concreta que se quiere ver; `None` admite todas.
     pub tag: Option<String>,
+    /// Filtra por documentos escaneados (`Some(true)`) o con texto (`Some(false)`).
+    pub scanned: Option<bool>,
 }
 
 impl DocumentFilter {
@@ -157,6 +161,13 @@ impl DocumentFilter {
         self
     }
 
+    /// Filtra por documentos escaneados («Sin texto»), o quita el filtro con `None`.
+    #[must_use]
+    pub fn with_scanned(mut self, scanned: Option<bool>) -> Self {
+        self.scanned = scanned;
+        self
+    }
+
     /// `true` si el documento entra en el ámbito y el estado, sin mirar la
     /// búsqueda.
     #[must_use]
@@ -164,6 +175,12 @@ impl DocumentFilter {
         if self
             .status
             .is_some_and(|status| document.status() != status)
+        {
+            return false;
+        }
+        if self
+            .scanned
+            .is_some_and(|scanned| document.scanned() != scanned)
         {
             return false;
         }
@@ -212,10 +229,17 @@ fn matches_search<D: QueryDocument + ?Sized>(
             .author()
             .is_some_and(|author| author.to_lowercase().contains(needle))
     };
+    let tags = || {
+        document
+            .tags()
+            .iter()
+            .any(|tag| tag.to_lowercase().contains(needle))
+    };
     match field {
-        SearchField::All => title() || author(),
+        SearchField::All => title() || author() || tags(),
         SearchField::Title => title(),
         SearchField::Author => author(),
+        SearchField::Tags => tags(),
     }
 }
 

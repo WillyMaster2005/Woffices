@@ -9,15 +9,20 @@ pub mod metadata;
 pub mod page;
 pub mod paths;
 pub mod query;
+pub mod text;
 pub mod theme;
 
 pub use document::{DocumentId, DocumentStatus};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{
-    DocumentInfo, PageSize, PageText, RasterImage, RenderedPage, TextChar, TextHit, TextPoint,
-    TextSelection,
+    DocumentInfo, OutlineItem, PageSize, PageText, RasterImage, RenderedPage, TextChar, TextHit,
+    TextPoint, TextSelection,
 };
 pub use paths::strip_verbatim_prefix;
 pub use query::{DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey};
+pub use text::{
+    DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, TextSnippet,
+    build_snippet, is_scanned_document, normalize_page_text,
+};
 pub use theme::{ReaderTheme, RenderQuality};

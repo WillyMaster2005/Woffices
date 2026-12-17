@@ -34,8 +34,9 @@ pub fn load() -> Option<FontDefinitions> {
         loaded = true;
     }
 
-    // Segoe UI: texto y controles.
-    if let Some(sans) = read(&dir, "segoeui.ttf") {
+    // Segoe UI Variable en Windows 11; fallback a Segoe UI clásica en Windows 10.
+    let sans = read(&dir, "SegUIVar.ttf").or_else(|| read(&dir, "segoeui.ttf"));
+    if let Some(sans) = sans {
         fonts
             .font_data
             .insert("woffices-sans".to_owned(), FontData::from_owned(sans));
@@ -43,8 +44,10 @@ pub fn load() -> Option<FontDefinitions> {
         loaded = true;
     }
 
-    // Consolas si existe (Cascadia Mono no siempre está en Fuentes).
-    let mono = read(&dir, "consola.ttf").or_else(|| read(&dir, "CascadiaMono.ttf"));
+    // Cascadia Mono primero (estudio-apariencia.md §5); Consolas como respaldo.
+    let mono = read(&dir, "CascadiaMono.ttf")
+        .or_else(|| read(&dir, "CascadiaCode.ttf"))
+        .or_else(|| read(&dir, "consola.ttf"));
     if let Some(mono) = mono {
         fonts
             .font_data

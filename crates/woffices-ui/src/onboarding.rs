@@ -275,7 +275,7 @@ fn covers(ui: &mut egui::Ui) {
             Rounding::ZERO,
             tint.spine,
         );
-        paint_cover_facsimile(painter, cover, tint.spine);
+        paint_cover_facsimile(painter, cover, tint.spine, id);
     }
 }
 
@@ -464,7 +464,11 @@ fn folders_step(
                 ))
                 .size(12.0)
                 .strong()
-                .color(Color32::WHITE),
+                .color(if enabled {
+                    Color32::WHITE
+                } else {
+                    Theme::text_muted()
+                }),
             )
             .fill(if enabled {
                 Theme::accent_fill()

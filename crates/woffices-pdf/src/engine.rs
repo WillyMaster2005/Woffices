@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, PageSize, PageText, RasterImage, ReaderTheme, RenderQuality,
-    RenderedPage, TextChar, TextHit,
+    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageSize,
+    PageText, RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit,
 };
 
 use crate::error::PdfError;
@@ -22,13 +22,13 @@ pub const RENDER_SCALE: f32 = 1.0;
 /// Se multiplica por `zoom * pixels_per_point`. A 1.0 la textura sale a
 /// resolución nativa de pantalla (1:1); valores mayores sobreamuestrean.
 /// El presupuesto de píxeles recorta el detalle en zooms extremos.
-pub const SHARP_SCALE: f32 = 1.5;
+pub const SHARP_SCALE: f32 = 2.0;
 /// Evita texturas gigantes que puedan agotar la VRAM en zooms altos.
 const MAX_TEXTURE_DIM: f32 = 8192.0;
 /// Presupuesto de píxeles por pasada: limita el coste de PDFium en zooms altos
 /// sin cambiar el tamaño lógico con el que se dibuja la hoja.
 const MAX_PIXELS_FAST: f32 = 6_500_000.0;
-const MAX_PIXELS_SHARP: f32 = 12_000_000.0;
+const MAX_PIXELS_SHARP: f32 = 16_000_000.0;
 /// Tope de coincidencias por búsqueda: evita listas enormes con una palabra
 /// común en un PDF largo. La barra muestra el recorte como tope.
 const MAX_TEXT_HITS: usize = 500;
@@ -70,6 +70,11 @@ pub enum RenderRequest {
         page: usize,
         generation: u64,
     },
+    /// Extrae metadatos y texto normalizado página a página para indexar en M2.
+    ExtractText {
+        document_id: String,
+        path: PathBuf,
+    },
     /// Busca un texto en el documento abierto en el lector.
     Find {
         query: String,
@@ -103,6 +108,16 @@ pub enum RenderResponse {
         metadata: DocumentMetadata,
     },
     ProbeFailed {
+        document_id: String,
+        message: String,
+    },
+    /// Texto normalizado por página y metadatos listos para `texts.redb` y Tantivy.
+    ExtractedText {
+        document_id: String,
+        extracted: ExtractedDocument,
+    },
+    /// Error al extraer texto de un documento en segundo plano.
+    ExtractFailed {
         document_id: String,
         message: String,
     },
@@ -208,6 +223,44 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
     bindings.map_err(|error| PdfError::Init(error.to_string()))
 }
 
+const MAX_OUTLINE_DEPTH: usize = 8;
+const MAX_OUTLINE_ITEMS: usize = 2000;
+
+fn extract_outline(doc: &PdfDocument<'_>) -> Vec<OutlineItem> {
+    let mut items = Vec::new();
+    let Some(root) = doc.bookmarks().root() else {
+        return items;
+    };
+    collect_bookmark(&root, 0, &mut items);
+    items
+}
+
+fn collect_bookmark(bookmark: &PdfBookmark<'_>, depth: usize, out: &mut Vec<OutlineItem>) {
+    let mut current = Some(bookmark.clone());
+    while let Some(bm) = current {
+        if out.len() >= MAX_OUTLINE_ITEMS {
+            return;
+        }
+        let title = bm
+            .title()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Sección".to_owned());
+        let page = bm
+            .destination()
+            .and_then(|dest| dest.page_index().ok())
+            .map(|idx| idx as usize);
+        out.push(OutlineItem { title, page, depth });
+
+        if depth + 1 < MAX_OUTLINE_DEPTH
+            && let Some(child) = bm.first_child()
+        {
+            collect_bookmark(&child, depth + 1, out);
+        }
+        current = bm.next_sibling();
+    }
+}
+
 impl PdfEngine {
     pub fn init() -> Result<Self, PdfError> {
         let pdfium = match SHARED_PDFIUM.get_or_init(|| {
@@ -243,11 +296,13 @@ impl PdfEngine {
             .iter()
             .map(|rect| PageSize::new(rect.width().value, rect.height().value))
             .collect();
+        let outline = extract_outline(&doc);
         self.current_doc = Some(doc);
 
         Ok(DocumentInfo {
             total_pages,
             page_sizes,
+            outline,
         })
     }
 
@@ -317,7 +372,9 @@ impl PdfEngine {
             .min(MAX_TEXTURE_DIM / base_width)
             .min(budget_scale);
         let target_width = (base_width * scale).round().max(1.0) as i32;
-        let render_config = PdfRenderConfig::new().set_target_width(target_width);
+        let render_config = PdfRenderConfig::new()
+            .set_target_width(target_width)
+            .use_lcd_text_rendering(true);
         let bitmap = page
             .render_with_config(&render_config)
             .map_err(|error| PdfError::Render {
@@ -484,7 +541,9 @@ impl PdfEngine {
         let scale = scale_w.min(scale_h);
         let target_width = (base_width * scale).round().max(1.0) as i32;
 
-        let render_config = PdfRenderConfig::new().set_target_width(target_width);
+        let render_config = PdfRenderConfig::new()
+            .set_target_width(target_width)
+            .use_lcd_text_rendering(true);
         let bitmap = page
             .render_with_config(&render_config)
             .map_err(|error| PdfError::Render {
@@ -500,6 +559,36 @@ impl PdfEngine {
             height,
             rgba,
         })
+    }
+
+    /// Extrae metadatos y texto normalizado de todas las páginas de `path` sin
+    /// reemplazar el documento abierto en el lector.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve [`PdfError::Open`] si el archivo no se puede abrir o
+    /// [`PdfError::Page`] si falla el acceso a alguna página.
+    pub fn extract_document_text(&self, path: &Path) -> Result<ExtractedDocument, PdfError> {
+        let doc = self
+            .pdfium
+            .load_pdf_from_file(path, None)
+            .map_err(|error| PdfError::Open(error.to_string()))?;
+
+        let pages_ref = doc.pages();
+        let total = pages_ref.len();
+        let metadata = self.inspect_file(path)?;
+        let mut extracted_pages = Vec::with_capacity(usize::from(total));
+
+        for index in 0..total {
+            let page = pages_ref.get(index).map_err(|error| PdfError::Page {
+                page: usize::from(index) + 1,
+                detail: error.to_string(),
+            })?;
+            let raw = page.text().map(|text| text.all()).unwrap_or_default();
+            extracted_pages.push(ExtractedPage::from_raw(u32::from(index), &raw));
+        }
+
+        Ok(ExtractedDocument::new(metadata, extracted_pages))
     }
 }
 
@@ -562,7 +651,7 @@ pub fn spawn_render_worker(
                 None
             };
             while let Ok(req) = bg_rx.recv() {
-                match req {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
                     RenderRequest::Probe { document_id, path } => {
                         let response = match &bg_engine {
                             Some(eng) => match eng.inspect_file(&path) {
@@ -576,6 +665,25 @@ pub fn spawn_render_worker(
                                 },
                             },
                             None => RenderResponse::ProbeFailed {
+                                document_id,
+                                message: "el motor PDFium no está disponible".to_string(),
+                            },
+                        };
+                        let _ = bg_responses.send(response);
+                    }
+                    RenderRequest::ExtractText { document_id, path } => {
+                        let response = match &bg_engine {
+                            Some(eng) => match eng.extract_document_text(&path) {
+                                Ok(extracted) => RenderResponse::ExtractedText {
+                                    document_id,
+                                    extracted,
+                                },
+                                Err(error) => RenderResponse::ExtractFailed {
+                                    document_id,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::ExtractFailed {
                                 document_id,
                                 message: "el motor PDFium no está disponible".to_string(),
                             },
@@ -601,7 +709,7 @@ pub fn spawn_render_worker(
                         let _ = bg_responses.send(response);
                     }
                     _ => {}
-                }
+                }));
             }
         })
         .map_err(|error| PdfError::Init(error.to_string()))?;
@@ -615,7 +723,9 @@ pub fn spawn_render_worker(
             loop {
                 while let Ok(req) = requests.try_recv() {
                     match req {
-                        RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
+                        RenderRequest::Probe { .. }
+                        | RenderRequest::ExtractText { .. }
+                        | RenderRequest::Thumbnail { .. } => {
                             let _ = bg_tx.send(req);
                         }
                         _ => {
@@ -628,7 +738,9 @@ pub fn spawn_render_worker(
                     Some(req) => req,
                     None => match requests.recv() {
                         Ok(req) => match req {
-                            RenderRequest::Probe { .. } | RenderRequest::Thumbnail { .. } => {
+                            RenderRequest::Probe { .. }
+                            | RenderRequest::ExtractText { .. }
+                            | RenderRequest::Thumbnail { .. } => {
                                 let _ = bg_tx.send(req);
                                 continue;
                             }
@@ -782,6 +894,7 @@ pub fn spawn_render_worker(
                         };
                         let _ = responses.send(response);
                     }
+                    RenderRequest::ExtractText { .. } => {}
                 }
             }
         })

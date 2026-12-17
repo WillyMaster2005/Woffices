@@ -3,16 +3,18 @@
 //! La vista solo dibuja y devuelve la acción pedida; el anfitrión guarda la
 //! consulta, pide las coincidencias al motor y mueve la página.
 
-use egui::{Color32, Rounding, Stroke};
+use egui::{Align, Color32, Margin, Rect, RichText, Rounding, Shadow, Stroke, Vec2};
 
 use crate::icons;
-use crate::theme::Theme;
+use crate::theme::{
+    RADIUS_CONTROL, RADIUS_PANEL, RADIUS_SM, Theme, ghost_button, paint_focus_ring,
+};
 
 /// Identificador del campo de búsqueda del lector.
 pub const FIND_INPUT_ID: &str = "reader_find_input";
 
 /// Ancho del contador, fijo para que la barra no salte al escribir.
-const COUNTER_WIDTH: f32 = 96.0;
+const COUNTER_WIDTH: f32 = 88.0;
 
 /// Estado de la barra de búsqueda del lector.
 #[derive(Clone, Debug, Default)]
@@ -53,105 +55,166 @@ pub enum FindAction {
     Previous,
 }
 
-/// Dibuja la barra: campo, contador, anterior, siguiente y cerrar.
+/// Dibuja la cápsula flotante de búsqueda en la esquina superior derecha del lienzo.
 ///
-/// `Intro` salta a la siguiente coincidencia y `Mayús+Intro` a la anterior
-/// mientras el campo tiene el foco.
-pub fn render_find_bar(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindAction> {
+/// No empuja el documento hacia abajo. `Intro` salta a la siguiente coincidencia
+/// y `Mayús+Intro` a la anterior mientras el campo tiene el foco.
+pub fn render_find_bar(
+    ctx: &egui::Context,
+    canvas_rect: Rect,
+    state: &mut FindState,
+) -> Option<FindAction> {
+    if !state.open {
+        return None;
+    }
+
     let mut action = None;
+    let shadow_color = if Theme::is_light_mode() {
+        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
+    } else {
+        Color32::from_black_alpha(135)
+    };
+    let frame = egui::Frame::none()
+        .fill(Theme::bg_surface())
+        .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+        .rounding(Rounding::same(RADIUS_PANEL))
+        .shadow(Shadow {
+            offset: Vec2::new(0.0, 6.0),
+            blur: 20.0,
+            spread: 0.0,
+            color: shadow_color,
+        })
+        .inner_margin(Margin::symmetric(12.0, 6.0));
 
-    ui.horizontal(|ui| {
-        ui.style_mut().spacing.item_spacing = egui::vec2(6.0, 0.0);
+    egui::Area::new(egui::Id::new("reader_floating_find"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, 12.0))
+        .constrain_to(canvas_rect)
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
 
-        ui.label(
-            egui::RichText::new(icons::MAGNIFYING_GLASS)
-                .size(13.0)
-                .color(Theme::text_muted()),
-        );
+                    let input_frame = egui::Frame::none()
+                        .fill(Theme::bg_subtle())
+                        .rounding(Rounding::same(RADIUS_SM))
+                        .inner_margin(Margin::symmetric(8.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(icons::MAGNIFYING_GLASS)
+                                    .size(13.0)
+                                    .color(Theme::text_muted()),
+                            );
+                            let input = egui::TextEdit::singleline(&mut state.query)
+                                .id(egui::Id::new(FIND_INPUT_ID))
+                                .frame(false)
+                                .hint_text("Buscar en el documento…")
+                                .desired_width(185.0);
+                            ui.add(input)
+                        });
+                    if input_frame.inner.has_focus() {
+                        paint_focus_ring(
+                            ui.painter(),
+                            input_frame.response.rect,
+                            Rounding::same(RADIUS_SM),
+                        );
+                    }
 
-        let input = egui::TextEdit::singleline(&mut state.query)
-            .id(egui::Id::new(FIND_INPUT_ID))
-            .hint_text("Buscar en el documento…")
-            .desired_width(210.0);
-        ui.add(input);
+                    if state.focus {
+                        ui.memory_mut(|memory| memory.request_focus(egui::Id::new(FIND_INPUT_ID)));
+                        state.focus = false;
+                    }
 
-        if state.focus {
-            ui.memory_mut(|memory| memory.request_focus(egui::Id::new(FIND_INPUT_ID)));
-            state.focus = false;
-        }
+                    let counter = if state.query.trim().is_empty() {
+                        String::new()
+                    } else if state.searching {
+                        "Buscando…".to_owned()
+                    } else if state.hits == 0 {
+                        "Sin resultados".to_owned()
+                    } else {
+                        format!("{} de {}", state.active + 1, state.hits)
+                    };
+                    let counter_color =
+                        if !state.searching && !state.query.trim().is_empty() && state.hits == 0 {
+                            Theme::warning()
+                        } else {
+                            Theme::text_secondary()
+                        };
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.set_max_width(COUNTER_WIDTH + 96.0);
+                        ui.spacing_mut().item_spacing.x = 3.0;
 
-        let counter = if state.query.trim().is_empty() {
-            String::new()
-        } else if state.searching {
-            "Buscando…".to_owned()
-        } else if state.hits == 0 {
-            "Sin resultados".to_owned()
-        } else {
-            format!("{} de {}", state.active + 1, state.hits)
-        };
-        ui.add_sized(
-            [COUNTER_WIDTH, 18.0],
-            egui::Label::new(
-                egui::RichText::new(counter)
-                    .size(11.5)
-                    .color(Theme::text_secondary()),
-            )
-            .truncate(),
-        );
+                        if ghost_button(ui, icons::X, false)
+                            .on_hover_text("Cerrar la búsqueda (Esc)")
+                            .clicked()
+                        {
+                            action = Some(FindAction::Close);
+                        }
 
-        let enabled = state.hits > 0 && !state.searching;
-        if arrow_button(ui, icons::ARROW_UP, enabled)
-            .on_hover_text("Coincidencia anterior (Mayús+Intro)")
-            .clicked()
-        {
-            action = Some(FindAction::Previous);
-        }
-        if arrow_button(ui, icons::ARROW_DOWN, enabled)
-            .on_hover_text("Coincidencia siguiente (Intro)")
-            .clicked()
-        {
-            action = Some(FindAction::Next);
-        }
+                        let enabled = state.hits > 0 && !state.searching;
+                        if arrow_button(ui, icons::ARROW_DOWN, enabled)
+                            .on_hover_text("Coincidencia siguiente (Intro)")
+                            .clicked()
+                        {
+                            action = Some(FindAction::Next);
+                        }
+                        if arrow_button(ui, icons::ARROW_UP, enabled)
+                            .on_hover_text("Coincidencia anterior (Mayús+Intro)")
+                            .clicked()
+                        {
+                            action = Some(FindAction::Previous);
+                        }
 
-        if ui
-            .add(
-                egui::Button::new(egui::RichText::new(icons::X).size(12.0))
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-            )
-            .on_hover_text("Cerrar la búsqueda (Esc)")
-            .clicked()
-        {
-            action = Some(FindAction::Close);
-        }
+                        let (_, sep) = ui.allocate_space(Vec2::new(6.0, 16.0));
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.y_range(),
+                            Stroke::new(1.0_f32, Theme::border_subtle()),
+                        );
 
-        let focused = ui.memory(|memory| memory.focused() == Some(egui::Id::new(FIND_INPUT_ID)));
-        if focused && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            let backwards = ui.input(|input| input.modifiers.shift);
-            action = Some(if backwards {
-                FindAction::Previous
-            } else {
-                FindAction::Next
+                        ui.add_sized(
+                            [COUNTER_WIDTH, 18.0],
+                            egui::Label::new(
+                                RichText::new(counter)
+                                    .size(11.0)
+                                    .monospace()
+                                    .color(counter_color),
+                            )
+                            .truncate(),
+                        );
+                    });
+
+                    let focused =
+                        ui.memory(|memory| memory.focused() == Some(egui::Id::new(FIND_INPUT_ID)));
+                    if focused && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        let backwards = ui.input(|input| input.modifiers.shift);
+                        action = Some(if backwards {
+                            FindAction::Previous
+                        } else {
+                            FindAction::Next
+                        });
+                    }
+                });
             });
-        }
-    });
+        });
 
     action
 }
 
-/// Botón de flecha pequeño, desactivado cuando no hay coincidencias.
+/// Botón de flecha *ghost*, desactivado cuando no hay coincidencias.
 fn arrow_button(ui: &mut egui::Ui, icon: &str, enabled: bool) -> egui::Response {
-    let button = egui::Button::new(egui::RichText::new(icon).size(12.0).color(if enabled {
+    let button = egui::Button::new(RichText::new(icon).size(12.5).color(if enabled {
         Theme::text_primary()
     } else {
-        Color32::from_gray(120)
+        Theme::text_muted()
     }))
-    .fill(Theme::bg_card())
-    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(RADIUS_CONTROL));
 
     ui.add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
@@ -170,9 +233,9 @@ mod tests {
             ..egui::RawInput::default()
         };
         let mut draw = |ctx: &egui::Context| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let _ = render_find_bar(ui, state);
-            });
+            let canvas_rect =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0));
+            let _ = render_find_bar(ctx, canvas_rect, state);
         };
         let _ = ctx.run(input(), &mut draw);
         let output = ctx.run(input(), &mut draw);

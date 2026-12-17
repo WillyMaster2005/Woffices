@@ -700,10 +700,11 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
         );
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "La búsqueda por contenido llegará con el índice de texto (M2). Mientras \
-                     tanto, la vista de búsqueda filtra por título y autor sobre el catálogo.",
-                )
+                RichText::new(format!(
+                    "Índice Tantivy por página activo en disco junto con el almacén comprimido de \
+                     texto. Documentos detectados sin capa de texto (escaneados): {}.",
+                    counts.scanned
+                ))
                 .size(10.5)
                 .color(Theme::text_secondary()),
             )

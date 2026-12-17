@@ -44,6 +44,12 @@ pub struct DocumentRecord {
     /// existieran las etiquetas sin migrar el archivo.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Caracteres totales extraídos y normalizados en el documento (M2).
+    #[serde(default)]
+    pub text_chars: u64,
+    /// `true` si el documento fue clasificado como escaneado («Sin texto», M2).
+    #[serde(default)]
+    pub scanned: bool,
 }
 
 impl DocumentRecord {
@@ -83,6 +89,8 @@ impl DocumentRecord {
             failure: None,
             favorite: false,
             tags: Vec::new(),
+            text_chars: 0,
+            scanned: false,
         }
     }
 }
@@ -128,6 +136,10 @@ impl QueryDocument for DocumentRecord {
 
     fn status(&self) -> DocumentStatus {
         self.status
+    }
+
+    fn scanned(&self) -> bool {
+        self.scanned
     }
 }
 
