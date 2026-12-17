@@ -12,11 +12,13 @@ pub(crate) const DOCUMENTS_BY_PATH: TableDefinition<&str, &str> =
     TableDefinition::new("documents_by_path");
 pub(crate) const READING_STATE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("reading_state");
+pub(crate) const READING_STATS: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("reading_stats");
 pub(crate) const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// Versión de esquema que entiende este binario. Cada incremento exige un paso
 /// nuevo en [`migrations::MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 pub(crate) const SCHEMA_KEY: &str = "schema_version";
 
 /// Registro persistido de un documento. Los campos reflejan el modelo de M1.
@@ -151,6 +153,15 @@ pub struct ReadingStateRecord {
     pub scroll_offset: f32,
     pub zoom: f32,
     pub updated_at: String,
+}
+
+/// Estadísticas locales de lectura por documento.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingStatsRecord {
+    pub document_id: String,
+    pub seconds_read: u64,
+    pub pages_seen: Vec<u8>,
 }
 
 /// Catálogo local respaldado por redb.
@@ -436,6 +447,115 @@ impl CatalogStore {
         let record = serde_json::from_slice(value.value())
             .map_err(|error| StoreError::Decode(error.to_string()))?;
         Ok(Some(record))
+    }
+
+    /// Guarda o actualiza las estadísticas de lectura de un documento.
+    pub fn save_reading_stats(&self, stats: &ReadingStatsRecord) -> Result<(), StoreError> {
+        let encoded =
+            serde_json::to_vec(stats).map_err(|error| StoreError::Encode(error.to_string()))?;
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(READING_STATS)
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+            table
+                .insert(stats.document_id.as_str(), encoded.as_slice())
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
+    }
+
+    /// Obtiene las estadísticas de lectura de un documento.
+    pub fn get_reading_stats(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<ReadingStatsRecord>, StoreError> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let table = tx
+            .open_table(READING_STATS)
+            .map_err(|error| table_error(READING_STATS.name(), error))?;
+        let Some(value) = table
+            .get(document_id)
+            .map_err(|error| table_error(READING_STATS.name(), error))?
+        else {
+            return Ok(None);
+        };
+        let record = serde_json::from_slice(value.value())
+            .map_err(|error| StoreError::Decode(error.to_string()))?;
+        Ok(Some(record))
+    }
+
+    /// Lista todas las estadísticas de lectura guardadas.
+    pub fn list_reading_stats(&self) -> Result<Vec<ReadingStatsRecord>, StoreError> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let table = tx
+            .open_table(READING_STATS)
+            .map_err(|error| table_error(READING_STATS.name(), error))?;
+        let mut out = Vec::new();
+        let iter = table
+            .iter()
+            .map_err(|error| table_error(READING_STATS.name(), error))?;
+        for entry in iter {
+            let (_key, value) = entry.map_err(|error| table_error(READING_STATS.name(), error))?;
+            let record: ReadingStatsRecord = serde_json::from_slice(value.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            out.push(record);
+        }
+        Ok(out)
+    }
+
+    /// Borra las estadísticas de un documento concreto.
+    pub fn delete_reading_stats(&self, document_id: &str) -> Result<(), StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(READING_STATS)
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+            table
+                .remove(document_id)
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
+    }
+
+    /// Reinicia todas las estadísticas de lectura sin tocar documentos ni posiciones.
+    pub fn reset_reading_stats(&self) -> Result<(), StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(READING_STATS)
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+            let keys: Vec<String> = table
+                .iter()
+                .map_err(|error| table_error(READING_STATS.name(), error))?
+                .filter_map(Result::ok)
+                .map(|(k, _)| k.value().to_owned())
+                .collect();
+            for key in keys {
+                table
+                    .remove(key.as_str())
+                    .map_err(|error| table_error(READING_STATS.name(), error))?;
+            }
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
     }
 
     fn update_document(

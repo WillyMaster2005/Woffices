@@ -415,6 +415,10 @@ pub struct LibraryCounts {
     pub indexing_done: usize,
     /// Total de documentos listos candidatos a indexación de contenido (M2).
     pub indexing_total: usize,
+    /// Páginas distintas leídas acumuladas en `reading_stats`.
+    pub reading_pages_total: u64,
+    /// Segundos aproximados de lectura acumulados en `reading_stats`.
+    pub reading_seconds_total: u64,
     pub pages: u64,
     pub size: u64,
     /// Etiquetas de toda la biblioteca con su número de documentos, por nombre.

@@ -20,6 +20,7 @@ use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreErro
 
 use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::paths::Paths;
+use crate::stats::{ReadingSession, summarize_stats};
 use crate::tabs::{Tab, TabPosition, Tabs};
 use woffices_ui::reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
@@ -204,6 +205,8 @@ pub struct WofficesApp {
     /// Instante en que el zoom se considera estabilizado para re-renderizar.
     zoom_settle_deadline: Option<Instant>,
     last_interaction: Instant,
+    reading_session: ReadingSession,
+    last_stats_flush: Instant,
     fullscreen: bool,
     saved_window: Option<SavedWindowState>,
     last_fullscreen_toggle: Option<Instant>,
@@ -393,6 +396,8 @@ impl WofficesApp {
             scroll_velocity: 0.0,
             zoom_settle_deadline: None,
             last_interaction: Instant::now(),
+            reading_session: ReadingSession::default(),
+            last_stats_flush: Instant::now(),
             fullscreen: false,
             saved_window: None,
             last_fullscreen_toggle: None,
@@ -950,6 +955,9 @@ impl WofficesApp {
             .iter()
             .find(|record| record.path == canonical_path(path))
             .map(|record| record.id.clone());
+        self.reading_session
+            .reset_for(self.current_document_id.clone());
+        self.last_stats_flush = Instant::now();
         // La posiciÃ³n de la pestaÃ±a manda; si no hay, la Ãºltima lectura del
         // catÃ¡logo. El ajuste `restore_position` desactiva las dos.
         self.pending_restore = if self.config.reader.restore_position {
@@ -1164,6 +1172,11 @@ impl WofficesApp {
                             counts.indexing_done += 1;
                         }
                     }
+                }
+                if let Ok(stats_list) = catalog.list_reading_stats() {
+                    let summary = summarize_stats(&stats_list);
+                    counts.reading_pages_total = summary.total_pages_read;
+                    counts.reading_seconds_total = summary.total_seconds;
                 }
                 self.counts = counts;
                 self.all_documents = records
@@ -1524,11 +1537,9 @@ impl WofficesApp {
         ))
     }
 
-    /// Guarda pÃ¡gina, desplazamiento y zoom del documento abierto.
-    ///
-    /// Se llama al volver a la biblioteca, al abrir otro documento y al cerrar
-    /// la ventana. El catÃ¡logo conserva el Ãºltimo estado de cada documento.
-    fn save_reading_state(&self) {
+    /// Guarda página, desplazamiento, zoom y estadísticas del documento abierto.
+    fn save_reading_state(&mut self) {
+        self.flush_reading_stats();
         if !self.config.reader.restore_position || self.total_pages == 0 {
             return;
         }
@@ -1546,6 +1557,53 @@ impl WofficesApp {
             updated_at: crate::clock::now_rfc3339(),
         };
         let _ = catalog.save_reading_state(&state);
+    }
+
+    fn flush_reading_stats(&mut self) {
+        if !self.reading_session.dirty {
+            return;
+        }
+        let Some(id) = self.reading_session.document_id.as_deref() else {
+            return;
+        };
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let existing = match catalog.get_reading_stats(id) {
+            Ok(val) => val,
+            Err(error) => {
+                self.error_message = Some(error.to_string());
+                return;
+            }
+        };
+        if let Some(merged) = self.reading_session.merge_into_record(existing) {
+            if let Err(error) = catalog.save_reading_stats(&merged) {
+                self.error_message = Some(error.to_string());
+                return;
+            }
+            self.reading_session.mark_flushed();
+            self.last_stats_flush = Instant::now();
+        }
+    }
+
+    fn tick_reading_stats(&mut self, ctx: &egui::Context, has_document: bool) {
+        if !has_document {
+            return;
+        }
+        let (dt, focused) =
+            ctx.input(|input| (input.stable_dt, input.viewport().focused.unwrap_or(true)));
+        let recently_active = self.last_interaction.elapsed() < Duration::from_secs(60);
+        let right_page = if self.two_page && self.current_page + 1 < self.total_pages {
+            Some(self.current_page + 1)
+        } else {
+            None
+        };
+        self.reading_session
+            .tick(dt, focused, recently_active, self.current_page, right_page);
+        if self.reading_session.dirty && self.last_stats_flush.elapsed() >= Duration::from_secs(60)
+        {
+            self.flush_reading_stats();
+        }
     }
 
     /// Aplica la posiciÃ³n guardada; el zoom guardado manda sobre el inicial.
@@ -3468,6 +3526,7 @@ impl WofficesApp {
         self.sync_find(ctx);
 
         let has_document = self.total_pages > 0;
+        self.tick_reading_stats(ctx, has_document);
         let doc_name = self
             .current_path
             .as_ref()
@@ -3901,6 +3960,18 @@ impl WofficesApp {
                     self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
                 }
                 SettingsAction::ShowShortcuts => self.show_shortcuts = true,
+                SettingsAction::ResetStats => {
+                    if let Some(catalog) = self.catalog.as_ref() {
+                        match catalog.reset_reading_stats() {
+                            Ok(()) => {
+                                self.reading_session.mark_flushed();
+                                self.refresh_library();
+                                self.settings.notice = None;
+                            }
+                            Err(error) => self.settings.notice = Some(error.to_string()),
+                        }
+                    }
+                }
             }
         }
 

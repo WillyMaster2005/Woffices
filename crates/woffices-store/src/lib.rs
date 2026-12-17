@@ -15,5 +15,7 @@ pub mod schema;
 pub mod texts;
 
 pub use error::StoreError;
-pub use schema::{CatalogStore, DocumentRecord, ReadingStateRecord, SCHEMA_VERSION};
+pub use schema::{
+    CatalogStore, DocumentRecord, ReadingStateRecord, ReadingStatsRecord, SCHEMA_VERSION,
+};
 pub use texts::{TextStatsRecord, TextStore};

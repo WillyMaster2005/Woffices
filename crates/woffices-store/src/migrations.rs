@@ -36,6 +36,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 3,
         apply: strip_verbatim_paths,
     },
+    Migration {
+        version: 4,
+        apply: create_reading_stats,
+    },
 ];
 
 /// Lleva el catálogo de `db` hasta [`SCHEMA_VERSION`].
@@ -144,6 +148,13 @@ fn normalize_documents(tx: &WriteTransaction) -> Result<(), StoreError> {
 /// `std::fs::canonicalize`. El prefijo sobraba en la biblioteca, en
 /// `--search` y al comparar con una ruta escrita a mano. La ruta sigue siendo
 /// la canónica: solo cambia su forma de texto.
+/// v4: crea la tabla `reading_stats` para estadísticas locales de lectura.
+fn create_reading_stats(tx: &WriteTransaction) -> Result<(), StoreError> {
+    tx.open_table(crate::schema::READING_STATS)
+        .map_err(|error| table_error(crate::schema::READING_STATS.name(), error))?;
+    Ok(())
+}
+
 fn strip_verbatim_paths(tx: &WriteTransaction) -> Result<(), StoreError> {
     let mut records = Vec::new();
     {

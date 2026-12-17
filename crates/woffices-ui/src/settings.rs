@@ -119,6 +119,8 @@ pub struct SettingsState {
     pub section: SettingsSection,
     /// Aviso del anfitrión (por ejemplo, un fallo al guardar).
     pub notice: Option<String>,
+    /// Pide confirmación antes de reiniciar las estadísticas locales.
+    pub confirm_reset_stats: bool,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -134,6 +136,8 @@ pub enum SettingsAction {
     OpenDataFolder,
     /// Muestra el diálogo de atajos.
     ShowShortcuts,
+    /// Reinicia todas las estadísticas locales de lectura.
+    ResetStats,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -215,7 +219,7 @@ pub fn render_settings(
                         SettingsSection::Appearance => appearance(ui, model),
                         SettingsSection::Library => library(ui, model, &mut action),
                         SettingsSection::Reader => reader(ui, model),
-                        SettingsSection::Index => index(ui, counts, &mut action),
+                        SettingsSection::Index => index(ui, state, counts, &mut action),
                         SettingsSection::Shortcuts => shortcuts(ui),
                         SettingsSection::About => about(ui, &mut action),
                     }
@@ -618,7 +622,12 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
     });
 }
 
-fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<SettingsAction>) {
+fn index(
+    ui: &mut egui::Ui,
+    state: &mut SettingsState,
+    counts: &LibraryCounts,
+    action: &mut Option<SettingsAction>,
+) {
     section_head(
         ui,
         "Índice",
@@ -711,6 +720,74 @@ fn index(ui: &mut egui::Ui, counts: &LibraryCounts, action: &mut Option<Settings
             .wrap(),
         );
     });
+
+    ui.add_space(12.0);
+    card(ui, |ui| {
+        ui.label(
+            RichText::new("ESTADÍSTICAS LOCALES DE LECTURA")
+                .size(9.5)
+                .strong()
+                .color(Theme::text_muted()),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            stat_metric(
+                ui,
+                "Páginas leídas",
+                &counts.reading_pages_total.to_string(),
+            );
+            stat_metric(
+                ui,
+                "Tiempo aproximado",
+                &format_approx_duration(counts.reading_seconds_total),
+            );
+            stat_metric(ui, "Sin abrir", &counts.unread.to_string());
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if state.confirm_reset_stats {
+                ui.label(
+                    RichText::new("¿Reiniciar las estadísticas guardadas?")
+                        .size(11.0)
+                        .color(Theme::warning()),
+                );
+                if ui.button("Sí, reiniciar").clicked() {
+                    state.confirm_reset_stats = false;
+                    *action = Some(SettingsAction::ResetStats);
+                }
+                if ui.button("Cancelar").clicked() {
+                    state.confirm_reset_stats = false;
+                }
+            } else if ui.button("Reiniciar estadísticas").clicked() {
+                state.confirm_reset_stats = true;
+            }
+        });
+    });
+}
+
+fn stat_metric(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.vertical(|ui| {
+        ui.label(
+            RichText::new(value)
+                .size(16.0)
+                .strong()
+                .monospace()
+                .color(Theme::text_primary()),
+        );
+        ui.label(RichText::new(label).size(10.5).color(Theme::text_muted()));
+    });
+}
+
+fn format_approx_duration(seconds: u64) -> String {
+    let mins = seconds / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours > 0 {
+        format!("≈ {hours} h {rem_mins} min")
+    } else {
+        format!("≈ {mins} min")
+    }
 }
 
 fn shortcuts(ui: &mut egui::Ui) {
