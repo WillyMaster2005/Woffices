@@ -15,6 +15,7 @@ woffices-ui = { path = "crates/woffices-ui" }
 woffices-store = { path = "crates/woffices-store" }
 woffices-search = { path = "crates/woffices-search" }
 woffices-import = { path = "crates/woffices-import" }
+woffices-pdf-edit = { path = "crates/woffices-pdf-edit" }
 eframe = "0.29"
 egui = "0.29"
 egui-phosphor = "0.7.3"
@@ -30,6 +31,8 @@ tantivy = { version = "0.27", default-features = false, features = ["mmap", "sto
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 # Solo para decodificar el logotipo embebido.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Escritura/overlay de PDFs (MVP edición). Rust puro.
+lopdf = "0.34"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,0 +1,15 @@
+[package]
+name = "woffices-pdf-edit"
+description = "Escritura y overlay de PDFs para Woffices Docs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+lopdf.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

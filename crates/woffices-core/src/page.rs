@@ -76,6 +76,17 @@ pub struct TextChar {
     pub height: f32,
 }
 
+/// Bloque de texto (línea) detectado sobre una página para edición directa.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextBlock {
+    /// Caja ajustada de la línea en puntos PDF (origen arriba-izquierda).
+    pub rect: crate::PdfRect,
+    /// Texto reconstruido con espacios entre palabras.
+    pub text: String,
+    /// Tamaño estimado de la fuente en puntos PDF.
+    pub font_size: f32,
+}
+
 /// Capa de texto de una página, en orden de lectura.
 ///
 /// Se usa para seleccionar y copiar. Una hoja escaneada sin OCR no tiene
@@ -164,6 +175,70 @@ impl PageText {
         out
     }
 
+    /// Agrupa los caracteres en líneas editables con su caja y texto reconstruido.
+    #[must_use]
+    pub fn text_blocks(&self) -> Vec<TextBlock> {
+        let mut blocks = Vec::new();
+        let mut current_text = String::new();
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut previous: Option<&TextChar> = None;
+
+        let flush = |blocks: &mut Vec<TextBlock>,
+                     text: &mut String,
+                     min_x: f32,
+                     min_y: f32,
+                     max_x: f32,
+                     max_y: f32| {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && max_x > min_x && max_y > min_y {
+                let width = max_x - min_x;
+                let height = max_y - min_y;
+                blocks.push(TextBlock {
+                    rect: crate::PdfRect::new(min_x, min_y, width, height),
+                    text: trimmed.to_owned(),
+                    font_size: (height * 0.9).clamp(6.0, 72.0),
+                });
+            }
+            text.clear();
+        };
+
+        for ch in &self.chars {
+            if matches!(ch.ch, '\n' | '\r' | '\t')
+                || (ch.ch.is_control() && ch.ch != ' ')
+                || (ch.width <= 0.0 && ch.height <= 0.0)
+            {
+                continue;
+            }
+            if let Some(prev) = previous {
+                let line = prev.height.max(ch.height).max(1.0);
+                if (ch.y - prev.y).abs() > line * 0.55 {
+                    flush(&mut blocks, &mut current_text, min_x, min_y, max_x, max_y);
+                    min_x = f32::INFINITY;
+                    min_y = f32::INFINITY;
+                    max_x = f32::NEG_INFINITY;
+                    max_y = f32::NEG_INFINITY;
+                } else if ch.x > prev.x + prev.width + line * 0.25
+                    && !ch.ch.is_whitespace()
+                    && !current_text.ends_with(' ')
+                    && !current_text.is_empty()
+                {
+                    current_text.push(' ');
+                }
+            }
+            min_x = min_x.min(ch.x);
+            min_y = min_y.min(ch.y);
+            max_x = max_x.max(ch.x + ch.width.max(0.5));
+            max_y = max_y.max(ch.y + ch.height.max(0.5));
+            current_text.push(ch.ch);
+            previous = Some(ch);
+        }
+        flush(&mut blocks, &mut current_text, min_x, min_y, max_x, max_y);
+        blocks
+    }
+
     /// Rango de la palabra que contiene un carácter, ambos incluidos.
     ///
     /// Si el carácter no es una letra ni un número (un espacio o un signo), el
@@ -233,6 +308,15 @@ impl PageText {
 
         let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
         for ch in chars {
+            // Los saltos de línea y caracteres de control suelen traer cajas 0×0:
+            // incluirlos creaba una caja de 0.5 px en la que se fusionaba la
+            // primera palabra de la línea siguiente.
+            if ch.ch.is_control() {
+                continue;
+            }
+            if ch.width <= 0.0 && ch.height <= 0.0 {
+                continue;
+            }
             if let Some(last) = boxes.last_mut() {
                 let line = ch.height.max(last.3).max(1.0);
                 let same_line = (ch.y - last.1).abs() <= line * 0.5;
@@ -240,7 +324,12 @@ impl PageText {
                 // más ancho suele ser otra columna y no se une.
                 let touches = ch.x <= last.0 + last.2 + line * 1.5;
                 if same_line && touches {
-                    last.2 = (ch.x + ch.width).max(last.0 + last.2) - last.0;
+                    let right = (ch.x + ch.width).max(last.0 + last.2);
+                    let top = ch.y.min(last.1);
+                    let bottom = (ch.y + ch.height).max(last.1 + last.3);
+                    last.1 = top;
+                    last.2 = right - last.0;
+                    last.3 = (bottom - top).max(0.5);
                     continue;
                 }
             }
@@ -308,6 +397,62 @@ impl TextSelection {
 }
 
 /// Página rasterizada lista para dibujar.
+/// Clase de objeto visible dentro de una página PDF.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageObjectKind {
+    /// Imagen raster embebida.
+    Image,
+    /// Form XObject (contenido vectorial reutilizable).
+    FormXObject,
+    /// Trazado vectorial.
+    Path,
+    /// Sombreado/patrón.
+    Shading,
+    /// Otro tipo no clasificado.
+    Other,
+}
+
+/// Objeto visible de una página, con bounds en coordenadas PDF (origen arriba-izquierda).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PageObject {
+    /// Índice local estable dentro de la página (orden de enumeración).
+    pub index: usize,
+    pub kind: PageObjectKind,
+    /// Rectángulo envolvente en puntos PDF.
+    pub bounds: crate::PdfRect,
+    /// Ancho en píxeles de origen cuando aplica (imágenes).
+    pub pixel_width: Option<u32>,
+    /// Alto en píxeles de origen cuando aplica (imágenes).
+    pub pixel_height: Option<u32>,
+}
+
+/// Objetos visibles de una página.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct PageObjects {
+    pub items: Vec<PageObject>,
+}
+
+impl PageObjects {
+    /// Devuelve los objetos cuya envolvente intersecta el rectángulo dado.
+    #[must_use]
+    pub fn intersecting(&self, rect: crate::PdfRect) -> Vec<PageObject> {
+        self.items
+            .iter()
+            .copied()
+            .filter(|object| rects_intersect(object.bounds, rect))
+            .collect()
+    }
+}
+
+fn rects_intersect(a: crate::PdfRect, b: crate::PdfRect) -> bool {
+    let ax1 = a.x + a.width;
+    let ay1 = a.y + a.height;
+    let bx1 = b.x + b.width;
+    let by1 = b.y + b.height;
+    a.x < bx1 && b.x < ax1 && a.y < by1 && b.y < ay1
+}
+
+/// Pǭgina rasterizada lista para dibujar.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RenderedPage {
     pub image: RasterImage,
@@ -430,5 +575,42 @@ mod tests {
         let boxes = text.selection_boxes(0, 4);
         assert_eq!(boxes.len(), 2);
         assert!((boxes[1].1 - 20.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn selection_boxes_ignore_zero_height_newlines_before_next_line() {
+        let text = PageText {
+            chars: vec![
+                ch('A', 10.0, 10.0, 6.0, 10.0),
+                ch('\n', 10.0, 25.0, 0.0, 0.0),
+                ch('B', 10.0, 25.0, 6.0, 10.0),
+                ch('C', 16.0, 25.0, 6.0, 10.0),
+            ],
+        };
+        let boxes = text.selection_boxes(0, 3);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[1], (10.0, 25.0, 12.0, 10.0));
+    }
+
+    #[test]
+    fn text_blocks_groups_same_line_and_splits_lines() {
+        let page = PageText {
+            chars: vec![
+                ch('H', 10.0, 20.0, 6.0, 12.0),
+                ch('i', 16.0, 20.0, 4.0, 12.0),
+                ch('!', 26.0, 20.0, 3.0, 12.0),
+                ch('\n', 0.0, 0.0, 0.0, 0.0),
+                ch('O', 10.0, 40.0, 7.0, 12.0),
+                ch('k', 17.0, 40.0, 6.0, 12.0),
+            ],
+        };
+
+        let blocks = page.text_blocks();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "Hi !");
+        assert_eq!(blocks[0].rect.x, 10.0);
+        assert_eq!(blocks[0].rect.y, 20.0);
+        assert_eq!(blocks[1].text, "Ok");
+        assert_eq!(blocks[1].rect.y, 40.0);
     }
 }

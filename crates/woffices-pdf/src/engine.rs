@@ -5,8 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageSize,
-    PageText, RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit,
+    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageObject,
+    PageObjectKind, PageObjects, PageSize, PageText, PdfRect, RasterImage, ReaderTheme,
+    RenderQuality, RenderedPage, TextChar, TextHit,
 };
 
 use crate::error::PdfError;
@@ -65,9 +66,36 @@ pub enum RenderRequest {
         max_height: u32,
         theme: ReaderTheme,
     },
+    /// Renderiza una miniatura de una página del documento abierto en el lector.
+    PageThumbnail {
+        page: usize,
+        max_width: u32,
+        max_height: u32,
+        theme: ReaderTheme,
+        generation: u64,
+    },
     /// Extrae la capa de texto de una página para seleccionar y copiar.
     Text {
         page: usize,
+        generation: u64,
+    },
+    /// Enumera objetos visibles de una pagina (imagenes, trazados, XObjects).
+    PageObjects {
+        page: usize,
+        generation: u64,
+    },
+    /// Extrae una imagen de una pagina como bitmap RGBA.
+    ExtractImage {
+        page: usize,
+        object_index: usize,
+        generation: u64,
+    },
+    /// Renderiza una región de página como imagen (exportación raster).
+    ExportRegion {
+        page: usize,
+        rect: PdfRect,
+        scale: f32,
+        theme: ReaderTheme,
         generation: u64,
     },
     /// Extrae metadatos y texto normalizado página a página para indexar en M2.
@@ -128,11 +156,54 @@ pub enum RenderResponse {
     ThumbnailFailed {
         document_id: String,
     },
+    PageThumbnail {
+        generation: u64,
+        page: usize,
+        image: RasterImage,
+    },
+    PageThumbnailFailed {
+        generation: u64,
+        page: usize,
+    },
     /// Capa de texto de una página; vacía en hojas escaneadas sin OCR.
     Text {
         generation: u64,
         page: usize,
         text: PageText,
+    },
+    /// Objetos visibles de una pagina (imagenes, trazados, XObjects).
+    PageObjects {
+        generation: u64,
+        page: usize,
+        objects: PageObjects,
+    },
+    /// Imagen extraida de una pagina.
+    ExtractedImage {
+        generation: u64,
+        page: usize,
+        object_index: usize,
+        image: RasterImage,
+    },
+    /// Error al extraer una imagen.
+    ExtractImageFailed {
+        generation: u64,
+        page: usize,
+        object_index: usize,
+        message: String,
+    },
+    /// Región exportada como imagen.
+    ExportedRegion {
+        generation: u64,
+        page: usize,
+        rect: PdfRect,
+        image: RasterImage,
+    },
+    /// Error al exportar región.
+    ExportRegionFailed {
+        generation: u64,
+        page: usize,
+        rect: PdfRect,
+        message: String,
     },
     /// Resultado de una búsqueda dentro del documento.
     Found {
@@ -515,6 +586,167 @@ impl PdfEngine {
         Ok(PageText { chars })
     }
 
+    /// Enumera objetos visibles de una pagina (imagenes, XObjects, trazados, etc.).
+    pub fn page_objects(&self, page_index: usize) -> Result<PageObjects, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+
+        let page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
+        let page_height = page.height().value;
+
+        let mut items = Vec::new();
+        for (index, object) in page.objects().iter().enumerate() {
+            let kind = match object.object_type() {
+                PdfPageObjectType::Image => PageObjectKind::Image,
+                PdfPageObjectType::XObjectForm => PageObjectKind::FormXObject,
+                PdfPageObjectType::Path => PageObjectKind::Path,
+                PdfPageObjectType::Shading => PageObjectKind::Shading,
+                _ => PageObjectKind::Other,
+            };
+
+            let Ok(bounds) = object.bounds() else {
+                continue;
+            };
+            let x = bounds.left().value;
+            let y = page_height - bounds.top().value;
+            let width = bounds.width().value;
+            let height = bounds.height().value;
+            if !width.is_finite()
+                || !height.is_finite()
+                || !x.is_finite()
+                || !y.is_finite()
+                || width <= 0.0
+                || height <= 0.0
+            {
+                continue;
+            }
+
+            items.push(PageObject {
+                index,
+                kind,
+                bounds: PdfRect::new(x, y, width, height),
+                pixel_width: None,
+                pixel_height: None,
+            });
+        }
+
+        Ok(PageObjects { items })
+    }
+
+    /// Renderiza una región de la página como imagen RGBA (para exportar objetos).
+    pub fn render_region(
+        &self,
+        page_index: usize,
+        rect: PdfRect,
+        target_scale: f32,
+        theme: ReaderTheme,
+    ) -> Result<RasterImage, PdfError> {
+        let rendered =
+            self.render_page(page_index, target_scale, 1.0, theme, RenderQuality::Sharp)?;
+        let page_w = rendered.display_width.max(1.0);
+        let page_h = rendered.display_height.max(1.0);
+        let img_w = rendered.image.width.max(1);
+        let img_h = rendered.image.height.max(1);
+
+        let scale_x = img_w as f32 / page_w;
+        let scale_y = img_h as f32 / page_h;
+
+        let x0 = (rect.x.max(0.0) * scale_x).floor() as usize;
+        let y0 = (rect.y.max(0.0) * scale_y).floor() as usize;
+        let x1 = ((rect.x + rect.width).max(0.0) * scale_x).ceil() as usize;
+        let y1 = ((rect.y + rect.height).max(0.0) * scale_y).ceil() as usize;
+        let x0 = x0.min(img_w.saturating_sub(1));
+        let y0 = y0.min(img_h.saturating_sub(1));
+        let x1 = x1.clamp(x0 + 1, img_w);
+        let y1 = y1.clamp(y0 + 1, img_h);
+        let out_w = x1 - x0;
+        let out_h = y1 - y0;
+
+        let mut rgba = vec![255_u8; out_w * out_h * 4];
+        for row in 0..out_h {
+            let src_y = y0 + row;
+            let src_start = (src_y * img_w + x0) * 4;
+            let src_end = src_start + out_w * 4;
+            let dst_start = row * out_w * 4;
+            let dst_end = dst_start + out_w * 4;
+            if let (Some(src), Some(dst)) = (
+                rendered.image.rgba.get(src_start..src_end),
+                rgba.get_mut(dst_start..dst_end),
+            ) {
+                dst.copy_from_slice(src);
+            }
+        }
+
+        Ok(RasterImage {
+            width: out_w,
+            height: out_h,
+            rgba,
+        })
+    }
+
+    /// Extrae una imagen de una pagina como bitmap RGBA.
+    pub fn extract_page_image(
+        &self,
+        page_index: usize,
+        object_index: usize,
+    ) -> Result<RasterImage, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+
+        let page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
+
+        let object = page
+            .objects()
+            .iter()
+            .nth(object_index)
+            .ok_or_else(|| PdfError::Page {
+                page: page_index + 1,
+                detail: format!("No se encontró el objeto de imagen #{object_index}."),
+            })?;
+
+        let image_object = object.as_image_object().ok_or_else(|| PdfError::Page {
+            page: page_index + 1,
+            detail: format!("El objeto #{object_index} no es una imagen."),
+        })?;
+
+        let bitmap = image_object
+            .get_raw_bitmap()
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: format!("No se pudo extraer la imagen: {error}"),
+            })?;
+        let (width, height, rgba) = bitmap_to_rgba(&bitmap);
+        Ok(RasterImage {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// Renderiza una miniatura de la primera página sin reemplazar el documento
     /// actualmente abierto en el lector.
     pub fn render_thumbnail(
@@ -534,31 +766,35 @@ impl PdfEngine {
             detail: error.to_string(),
         })?;
 
-        let base_width = page.width().value.max(1.0);
-        let base_height = page.height().value.max(1.0);
-        let scale_w = (max_width.max(1) as f32) / base_width;
-        let scale_h = (max_height.max(1) as f32) / base_height;
-        let scale = scale_w.min(scale_h);
-        let target_width = (base_width * scale).round().max(1.0) as i32;
+        render_page_miniature(&page, 1, max_width, max_height, theme)
+    }
 
-        let render_config = PdfRenderConfig::new()
-            .set_target_width(target_width)
-            .use_lcd_text_rendering(true);
-        let bitmap = page
-            .render_with_config(&render_config)
-            .map_err(|error| PdfError::Render {
-                page: 1,
+    /// Renderiza una miniatura de una página del documento abierto en el lector.
+    pub fn render_page_thumbnail(
+        &self,
+        page_index: usize,
+        max_width: u32,
+        max_height: u32,
+        theme: ReaderTheme,
+    ) -> Result<RasterImage, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+        let page_number = page_index + 1;
+        let page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
+                page: page_number,
                 detail: error.to_string(),
             })?;
 
-        let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
-        apply_page_theme(&mut rgba, theme);
-
-        Ok(RasterImage {
-            width,
-            height,
-            rgba,
-        })
+        render_page_miniature(&page, page_number, max_width, max_height, theme)
     }
 
     /// Extrae metadatos y texto normalizado de todas las páginas de `path` sin
@@ -590,6 +826,41 @@ impl PdfEngine {
 
         Ok(ExtractedDocument::new(metadata, extracted_pages))
     }
+}
+
+/// Renderiza una página como miniatura con el tema de lectura aplicado.
+fn render_page_miniature(
+    page: &PdfPage<'_>,
+    page_number: usize,
+    max_width: u32,
+    max_height: u32,
+    theme: ReaderTheme,
+) -> Result<RasterImage, PdfError> {
+    let base_width = page.width().value.max(1.0);
+    let base_height = page.height().value.max(1.0);
+    let scale_w = (max_width.max(1) as f32) / base_width;
+    let scale_h = (max_height.max(1) as f32) / base_height;
+    let scale = scale_w.min(scale_h);
+    let target_width = (base_width * scale).round().max(1.0) as i32;
+
+    let render_config = PdfRenderConfig::new()
+        .set_target_width(target_width)
+        .use_lcd_text_rendering(true);
+    let bitmap = page
+        .render_with_config(&render_config)
+        .map_err(|error| PdfError::Render {
+            page: page_number,
+            detail: error.to_string(),
+        })?;
+
+    let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
+    apply_page_theme(&mut rgba, theme);
+
+    Ok(RasterImage {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// Convierte un `PdfBitmap` a RGBA8.
@@ -811,6 +1082,41 @@ pub fn spawn_render_worker(
                         };
                         let _ = responses.send(response);
                     }
+                    RenderRequest::PageThumbnail {
+                        page,
+                        max_width,
+                        max_height,
+                        theme,
+                        generation: request_generation,
+                    } => {
+                        if request_generation != current_generation.load(Ordering::Relaxed) {
+                            let _ = responses.send(RenderResponse::PageThumbnailFailed {
+                                generation: request_generation,
+                                page,
+                            });
+                            continue;
+                        }
+                        let response = match &engine {
+                            Some(engine) => match engine
+                                .render_page_thumbnail(page, max_width, max_height, theme)
+                            {
+                                Ok(image) => RenderResponse::PageThumbnail {
+                                    generation: request_generation,
+                                    page,
+                                    image,
+                                },
+                                Err(_) => RenderResponse::PageThumbnailFailed {
+                                    generation: request_generation,
+                                    page,
+                                },
+                            },
+                            None => RenderResponse::PageThumbnailFailed {
+                                generation: request_generation,
+                                page,
+                            },
+                        };
+                        let _ = responses.send(response);
+                    }
                     RenderRequest::Text {
                         page,
                         generation: request_generation,
@@ -824,6 +1130,80 @@ pub fn spawn_render_worker(
                             page,
                             text,
                         });
+                    }
+                    RenderRequest::PageObjects {
+                        page,
+                        generation: request_generation,
+                    } => {
+                        let objects = match &engine {
+                            Some(engine) => engine.page_objects(page).unwrap_or_default(),
+                            None => PageObjects::default(),
+                        };
+                        let _ = responses.send(RenderResponse::PageObjects {
+                            generation: request_generation,
+                            page,
+                            objects,
+                        });
+                    }
+                    RenderRequest::ExtractImage {
+                        page,
+                        object_index,
+                        generation: request_generation,
+                    } => {
+                        let response = match &engine {
+                            Some(engine) => match engine.extract_page_image(page, object_index) {
+                                Ok(image) => RenderResponse::ExtractedImage {
+                                    generation: request_generation,
+                                    page,
+                                    object_index,
+                                    image,
+                                },
+                                Err(error) => RenderResponse::ExtractImageFailed {
+                                    generation: request_generation,
+                                    page,
+                                    object_index,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::ExtractImageFailed {
+                                generation: request_generation,
+                                page,
+                                object_index,
+                                message: "el motor PDFium no está disponible".to_owned(),
+                            },
+                        };
+                        let _ = responses.send(response);
+                    }
+                    RenderRequest::ExportRegion {
+                        page,
+                        rect,
+                        scale,
+                        theme,
+                        generation: request_generation,
+                    } => {
+                        let response = match &engine {
+                            Some(engine) => match engine.render_region(page, rect, scale, theme) {
+                                Ok(image) => RenderResponse::ExportedRegion {
+                                    generation: request_generation,
+                                    page,
+                                    rect,
+                                    image,
+                                },
+                                Err(error) => RenderResponse::ExportRegionFailed {
+                                    generation: request_generation,
+                                    page,
+                                    rect,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::ExportRegionFailed {
+                                generation: request_generation,
+                                page,
+                                rect,
+                                message: "el motor PDFium no está disponible".to_owned(),
+                            },
+                        };
+                        let _ = responses.send(response);
                     }
                     RenderRequest::Find {
                         query,
@@ -989,6 +1369,29 @@ mod tests {
         );
         // Un punto sobre el texto cae en algún carácter.
         assert!(text.char_at(80.0, 80.0).is_some());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lists_page_objects_without_error() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("woffices_objects_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_multipage_pdf(2)).expect("Should write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine.open_file(&path).expect("Should open generated PDF");
+
+        let objects = engine.page_objects(0).expect("Should list page objects");
+        for object in &objects.items {
+            assert!(object.bounds.width > 0.0);
+            assert!(object.bounds.height > 0.0);
+            assert!(object.bounds.x.is_finite());
+            assert!(object.bounds.y.is_finite());
+        }
 
         let _ = std::fs::remove_file(&path);
     }

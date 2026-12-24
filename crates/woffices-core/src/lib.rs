@@ -4,6 +4,7 @@
 //! SQLite, Tantivy ni PDFium: esas dependencias viven en los adaptadores.
 
 pub mod document;
+pub mod edit;
 pub mod error;
 pub mod metadata;
 pub mod page;
@@ -13,11 +14,12 @@ pub mod text;
 pub mod theme;
 
 pub use document::{DocumentId, DocumentStatus};
+pub use edit::{EditDraft, EditOperation, PdfColor, PdfRect};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{
-    DocumentInfo, OutlineItem, PageSize, PageText, RasterImage, RenderedPage, TextChar, TextHit,
-    TextPoint, TextSelection,
+    DocumentInfo, OutlineItem, PageObject, PageObjectKind, PageObjects, PageSize, PageText,
+    RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection,
 };
 pub use paths::strip_verbatim_prefix;
 pub use query::{DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey};

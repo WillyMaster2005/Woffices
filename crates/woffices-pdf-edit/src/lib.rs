@@ -1,0 +1,1521 @@
+//! Adaptador de escritura/overlay de PDF.
+//!
+//! Aplica operaciones visuales sobre un PDF existente y guarda el resultado en
+//! un archivo nuevo. No usa FFI ni red.
+
+#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+
+mod error;
+mod redact;
+
+pub use error::PdfEditError;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use lopdf::{
+    Dictionary, Document, Object, ObjectId, Stream,
+    content::{Content, Operation},
+};
+use woffices_core::{EditOperation, PdfColor, PdfRect};
+
+use crate::redact::UserRect;
+
+/// Resultado de una operación de guardado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditReport {
+    /// Archivo final escrito.
+    pub output: PathBuf,
+    /// Número de operaciones aplicadas.
+    pub operations_applied: usize,
+    /// Número de áreas redactadas (contenido eliminado del PDF).
+    pub redactions_applied: usize,
+}
+
+/// Caja de una página en el espacio de usuario del PDF.
+#[derive(Clone, Copy)]
+struct PageBox {
+    llx: f32,
+    lly: f32,
+    width: f32,
+    height: f32,
+    rotation: i16,
+}
+
+impl PageBox {
+    /// Lee `MediaBox` y `/Rotate` de la página o de alguno de sus ancestros.
+    fn from_doc(doc: &Document, page_id: ObjectId) -> Option<Self> {
+        let mut current = Some(page_id);
+        while let Some(id) = current {
+            let dict = doc.get_object(id).ok()?.as_dict().ok()?;
+            if let Ok(media) = dict.get(b"MediaBox").and_then(Object::as_array)
+                && media.len() == 4
+            {
+                let x0 = media[0].as_float().ok()?;
+                let y0 = media[1].as_float().ok()?;
+                let x1 = media[2].as_float().ok()?;
+                let y1 = media[3].as_float().ok()?;
+                let rotation = dict
+                    .get(b"Rotate")
+                    .and_then(Object::as_i64)
+                    .unwrap_or(0)
+                    .rem_euclid(360) as i16;
+                return Some(Self {
+                    llx: x0.min(x1),
+                    lly: y0.min(y1),
+                    width: (x1 - x0).abs(),
+                    height: (y1 - y0).abs(),
+                    rotation,
+                });
+            }
+            current = dict.get(b"Parent").and_then(Object::as_reference).ok();
+        }
+        None
+    }
+
+    /// Convierte un punto con origen arriba-izquierda de la página mostrada.
+    fn point_to_user(self, x: f32, top_y: f32) -> (f32, f32) {
+        match self.rotation {
+            90 => (self.llx + top_y, self.lly + x),
+            180 => (self.llx + self.width - x, self.lly + top_y),
+            270 => (self.llx + self.width - top_y, self.lly + self.height - x),
+            _ => (self.llx + x, self.lly + self.height - top_y),
+        }
+    }
+
+    fn rect_to_user(self, rect: PdfRect) -> UserRect {
+        let (left, bottom) = self.point_to_user(rect.x, rect.y + rect.height);
+        let (right, top) = self.point_to_user(rect.x + rect.width, rect.y);
+        UserRect {
+            x0: left.min(right),
+            y0: bottom.min(top),
+            x1: left.max(right),
+            y1: bottom.max(top),
+        }
+    }
+
+    /// Ejes `(derecha, arriba_en_pantalla)` en espacio de usuario del PDF.
+    fn screen_axes(self) -> ((f32, f32), (f32, f32)) {
+        match self.rotation {
+            90 => ((0.0, 1.0), (-1.0, 0.0)),
+            180 => ((-1.0, 0.0), (0.0, -1.0)),
+            270 => ((0.0, -1.0), (1.0, 0.0)),
+            _ => ((1.0, 0.0), (0.0, 1.0)),
+        }
+    }
+
+    /// Matriz `Tm` para dibujar texto orientado igual que en el visor.
+    fn text_matrix(self, x: f32, top_y: f32) -> [f32; 6] {
+        let ((rx, ry), (ux, uy)) = self.screen_axes();
+        let (tx, ty) = self.point_to_user(x, top_y);
+        [rx, ry, ux, uy, tx, ty]
+    }
+
+    /// Matriz `cm` para dibujar una imagen orientada igual que en el visor.
+    fn image_matrix(self, rect: PdfRect) -> [f32; 6] {
+        let ((rx, ry), (ux, uy)) = self.screen_axes();
+        let (tx, ty) = self.point_to_user(rect.x, rect.y + rect.height);
+        [
+            rx * rect.width,
+            ry * rect.width,
+            ux * rect.height,
+            uy * rect.height,
+            tx,
+            ty,
+        ]
+    }
+}
+
+struct ImagePlacement {
+    name: Vec<u8>,
+    object_id: ObjectId,
+}
+
+/// Busca el primer nombre libre en una categoría de `Resources` con el prefijo dado.
+fn pick_unique_resource_name(
+    doc: &Document,
+    page_id: ObjectId,
+    category: &[u8],
+    prefix: &str,
+    reserved: &mut Vec<Vec<u8>>,
+) -> Vec<u8> {
+    let mut existing: Vec<Vec<u8>> = Vec::new();
+    let mut current = Some(page_id);
+    while let Some(id) = current {
+        let Ok(page) = doc.get_object(id).and_then(Object::as_dict) else {
+            break;
+        };
+        let resources_dict = match page.get(b"Resources") {
+            Ok(Object::Dictionary(dict)) => Some(dict),
+            Ok(Object::Reference(res_id)) => {
+                doc.get_object(*res_id).ok().and_then(|o| o.as_dict().ok())
+            }
+            _ => None,
+        };
+        if let Some(res) = resources_dict {
+            let subdict = match res.get(category) {
+                Ok(Object::Dictionary(dict)) => Some(dict),
+                Ok(Object::Reference(sub_id)) => {
+                    doc.get_object(*sub_id).ok().and_then(|o| o.as_dict().ok())
+                }
+                _ => None,
+            };
+            if let Some(sub) = subdict {
+                for (key, _) in sub.iter() {
+                    existing.push(key.clone());
+                }
+            }
+        }
+        current = page.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+
+    let mut index: usize = 0;
+    loop {
+        let candidate = format!("{prefix}{index}").into_bytes();
+        if !existing.contains(&candidate) && !reserved.contains(&candidate) {
+            reserved.push(candidate.clone());
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+/// Aplica operaciones de overlay y guarda una copia nueva.
+///
+/// El archivo origen no se modifica. El destino se escribe de forma atómica
+/// (archivo temporal en la misma carpeta + renombre).
+pub fn apply_edits(
+    source: &Path,
+    target: &Path,
+    operations: &[EditOperation],
+) -> Result<EditReport, PdfEditError> {
+    if operations.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no hay operaciones para aplicar".to_owned(),
+        });
+    }
+    if same_path(source, target) {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "el archivo destino debe ser distinto al original; usa «Guardar como»"
+                .to_owned(),
+        });
+    }
+
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+
+    let mut ops_by_page: BTreeMap<usize, Vec<&EditOperation>> = BTreeMap::new();
+    for op in operations {
+        ops_by_page.entry(operation_page(op)).or_default().push(op);
+    }
+
+    let redactions_applied = operations
+        .iter()
+        .filter(|op| matches!(op, EditOperation::RedactRect { .. }))
+        .count();
+    let pages = doc.get_pages();
+    for (page_index, page_ops) in &ops_by_page {
+        let page_number = u32::try_from(page_index.saturating_add(1))
+            .map_err(|_| PdfEditError::MissingPage { page: *page_index })?;
+        let page_id = pages
+            .get(&page_number)
+            .copied()
+            .ok_or(PdfEditError::MissingPage { page: *page_index })?;
+        let page_box = PageBox::from_doc(&doc, page_id)
+            .ok_or(PdfEditError::MissingPageSize { page: *page_index })?;
+
+        apply_page_ops(&mut doc, page_id, *page_index, page_box, page_ops, target)?;
+    }
+
+    save_atomically(&mut doc, target)?;
+
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: operations.len(),
+        redactions_applied,
+    })
+}
+
+fn operation_page(op: &EditOperation) -> usize {
+    match op {
+        EditOperation::CoverRect { page, .. }
+        | EditOperation::RedactRect { page, .. }
+        | EditOperation::ReplaceText { page, .. }
+        | EditOperation::AddText { page, .. }
+        | EditOperation::InsertImage { page, .. } => *page,
+        // EditOperation es #[non_exhaustive]: fallback defensivo.
+        _ => usize::MAX,
+    }
+}
+
+fn apply_page_ops(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page: usize,
+    page_box: PageBox,
+    operations: &[&EditOperation],
+    target: &Path,
+) -> Result<(), PdfEditError> {
+    let replacements: Vec<redact::TextReplacement> = operations
+        .iter()
+        .filter_map(|op| match op {
+            EditOperation::ReplaceText {
+                rect,
+                original,
+                replacement,
+                ..
+            } => {
+                let user = page_box.rect_to_user(*rect);
+                (user.x1 > user.x0 && user.y1 > user.y0).then(|| redact::TextReplacement {
+                    rect: user,
+                    original: original.clone(),
+                    replacement: replacement.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    if !replacements.is_empty() {
+        redact::replace_page_text(doc, page_id, page, &replacements, target)?;
+    }
+
+    let redactions: Vec<UserRect> = operations
+        .iter()
+        .filter_map(|op| match op {
+            EditOperation::RedactRect { rect, .. } => {
+                let user = page_box.rect_to_user(*rect);
+                (user.x1 > user.x0 && user.y1 > user.y0).then_some(user)
+            }
+            _ => None,
+        })
+        .collect();
+    if !redactions.is_empty() {
+        redact::redact_page(doc, page_id, page, &redactions, target)?;
+    }
+
+    let mut content = Content {
+        operations: Vec::new(),
+    };
+    let mut reserved_fonts = Vec::new();
+    let mut reserved_gs = Vec::new();
+    let mut reserved_images = Vec::new();
+    let mut font_name: Option<Vec<u8>> = None;
+    let mut alpha_gs: Option<(Vec<u8>, f32)> = None;
+    let mut image_placements: Vec<ImagePlacement> = Vec::new();
+
+    content.operations.push(Operation::new("q", vec![]));
+
+    for op in operations {
+        match op {
+            EditOperation::RedactRect { .. } | EditOperation::ReplaceText { .. } => {
+                // Ya se aplicó reescribiendo el contenido original de la hoja.
+            }
+            EditOperation::CoverRect { rect, color, .. } => {
+                if !rect.is_visible() {
+                    continue;
+                }
+                let gs_name = if color.a < 1.0 {
+                    let a = color.a.clamp(0.0, 1.0);
+                    Some(match &alpha_gs {
+                        Some((name, _)) => name.clone(),
+                        None => {
+                            let name = pick_unique_resource_name(
+                                doc,
+                                page_id,
+                                b"ExtGState",
+                                "WoffGs",
+                                &mut reserved_gs,
+                            );
+                            alpha_gs = Some((name.clone(), a));
+                            name
+                        }
+                    })
+                } else {
+                    None
+                };
+                push_fill_rect(&mut content, *rect, *color, page_box, gs_name.as_deref());
+            }
+            EditOperation::AddText {
+                x,
+                y,
+                text,
+                font_size,
+                color,
+                ..
+            } => {
+                if text.is_empty() || *font_size <= 0.0 {
+                    continue;
+                }
+                let fname = match &font_name {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = pick_unique_resource_name(
+                            doc,
+                            page_id,
+                            b"Font",
+                            "WoffF",
+                            &mut reserved_fonts,
+                        );
+                        font_name = Some(name.clone());
+                        name
+                    }
+                };
+                let gs_name = if color.a < 1.0 {
+                    let a = color.a.clamp(0.0, 1.0);
+                    Some(match &alpha_gs {
+                        Some((name, _)) => name.clone(),
+                        None => {
+                            let name = pick_unique_resource_name(
+                                doc,
+                                page_id,
+                                b"ExtGState",
+                                "WoffGs",
+                                &mut reserved_gs,
+                            );
+                            alpha_gs = Some((name.clone(), a));
+                            name
+                        }
+                    })
+                } else {
+                    None
+                };
+                push_text(
+                    &mut content,
+                    TextOp {
+                        x: *x,
+                        top_y: *y,
+                        text,
+                        font_size: *font_size,
+                        color: *color,
+                        font_name: &fname,
+                    },
+                    page_box,
+                    gs_name.as_deref(),
+                );
+            }
+            EditOperation::InsertImage {
+                rect,
+                pixels,
+                pixel_width,
+                pixel_height,
+                ..
+            } => {
+                if !rect.is_visible() || *pixel_width == 0 || *pixel_height == 0 {
+                    continue;
+                }
+                let name = pick_unique_resource_name(
+                    doc,
+                    page_id,
+                    b"XObject",
+                    "WoffIm",
+                    &mut reserved_images,
+                );
+                let object_id = add_image_xobject(doc, pixels, *pixel_width, *pixel_height)?;
+                push_image(&mut content, &name, *rect, page_box);
+                image_placements.push(ImagePlacement { name, object_id });
+            }
+            _ => {
+                return Err(PdfEditError::InvalidOperation {
+                    detail: "operación de edición no soportada por este motor".to_owned(),
+                });
+            }
+        }
+    }
+
+    content.operations.push(Operation::new("Q", vec![]));
+
+    let encoded = content.encode().map_err(|detail| PdfEditError::Save {
+        path: target.to_path_buf(),
+        detail,
+    })?;
+    let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
+
+    ensure_page_resources(
+        doc,
+        page_id,
+        font_name.as_deref(),
+        alpha_gs.as_ref().map(|(n, a)| (n.as_slice(), *a)),
+        &image_placements,
+        target,
+    )?;
+    append_content_to_page(doc, page_id, content_id, target)?;
+    Ok(())
+}
+
+fn push_fill_rect(
+    content: &mut Content,
+    rect: PdfRect,
+    color: PdfColor,
+    page_box: PageBox,
+    gs_name: Option<&[u8]>,
+) {
+    let user = page_box.rect_to_user(rect);
+    if let Some(name) = gs_name {
+        content
+            .operations
+            .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
+    }
+    content.operations.push(Operation::new(
+        "rg",
+        vec![color.r.into(), color.g.into(), color.b.into()],
+    ));
+    content.operations.push(Operation::new(
+        "re",
+        vec![
+            user.x0.into(),
+            user.y0.into(),
+            (user.x1 - user.x0).into(),
+            (user.y1 - user.y0).into(),
+        ],
+    ));
+    content.operations.push(Operation::new("f", vec![]));
+}
+
+struct TextOp<'a> {
+    x: f32,
+    top_y: f32,
+    text: &'a str,
+    font_size: f32,
+    color: PdfColor,
+    font_name: &'a [u8],
+}
+
+fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: Option<&[u8]>) {
+    let [a, b, c, d, tx, ty] = page_box.text_matrix(op.x, op.top_y);
+    if let Some(name) = gs_name {
+        content
+            .operations
+            .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
+    }
+    content.operations.push(Operation::new("BT", vec![]));
+    content.operations.push(Operation::new(
+        "rg",
+        vec![op.color.r.into(), op.color.g.into(), op.color.b.into()],
+    ));
+    content.operations.push(Operation::new(
+        "Tf",
+        vec![Object::Name(op.font_name.to_vec()), op.font_size.into()],
+    ));
+    content.operations.push(Operation::new(
+        "Tm",
+        vec![a.into(), b.into(), c.into(), d.into(), tx.into(), ty.into()],
+    ));
+    content.operations.push(Operation::new(
+        "Tj",
+        vec![Object::string_literal(encode_pdf_text(op.text))],
+    ));
+    content.operations.push(Operation::new("ET", vec![]));
+}
+
+fn push_image(content: &mut Content, name: &[u8], rect: PdfRect, page_box: PageBox) {
+    let [a, b, c, d, tx, ty] = page_box.image_matrix(rect);
+    content.operations.push(Operation::new("q", vec![]));
+    content.operations.push(Operation::new(
+        "cm",
+        vec![a.into(), b.into(), c.into(), d.into(), tx.into(), ty.into()],
+    ));
+    content
+        .operations
+        .push(Operation::new("Do", vec![Object::Name(name.to_vec())]));
+    content.operations.push(Operation::new("Q", vec![]));
+}
+
+/// Codifica texto para una fuente Type1 estándar con `WinAnsiEncoding`.
+fn encode_pdf_text(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|ch| match ch {
+            '\u{20AC}' => 0x80, // €
+            '\u{201A}' => 0x82, // ‚
+            '\u{0192}' => 0x83, // ƒ
+            '\u{201E}' => 0x84, // „
+            '\u{2026}' => 0x85, // …
+            '\u{2020}' => 0x86, // †
+            '\u{2021}' => 0x87, // ‡
+            '\u{02C6}' => 0x88, // ˆ
+            '\u{2030}' => 0x89, // ‰
+            '\u{0160}' => 0x8A, // Š
+            '\u{2039}' => 0x8B, // ‹
+            '\u{0152}' => 0x8C, // Œ
+            '\u{017D}' => 0x8E, // Ž
+            '\u{2018}' => 0x91, // ‘
+            '\u{2019}' => 0x92, // ’
+            '\u{201C}' => 0x93, // “
+            '\u{201D}' => 0x94, // ”
+            '\u{2022}' => 0x95, // •
+            '\u{2013}' => 0x96, // –
+            '\u{2014}' => 0x97, // —
+            '\u{02DC}' => 0x98, // ˜
+            '\u{2122}' => 0x99, // ™
+            '\u{0161}' => 0x9A, // š
+            '\u{203A}' => 0x9B, // ›
+            '\u{0153}' => 0x9C, // œ
+            '\u{017E}' => 0x9E, // ž
+            '\u{0178}' => 0x9F, // Ÿ
+            other => {
+                let code = other as u32;
+                if code <= 0xFF { code as u8 } else { b'?' }
+            }
+        })
+        .collect()
+}
+
+fn add_image_xobject(
+    doc: &mut Document,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<ObjectId, PdfEditError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| PdfEditError::InvalidOperation {
+            detail: "tamaño de imagen inválido".to_owned(),
+        })?;
+    if pixels.len() != expected {
+        return Err(PdfEditError::InvalidOperation {
+            detail: format!(
+                "los píxeles de imagen no coinciden (esperado {expected}, recibido {})",
+                pixels.len()
+            ),
+        });
+    }
+
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    let mut alpha = Vec::with_capacity((width as usize) * (height as usize));
+    let mut has_alpha = false;
+    for px in pixels.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&[px[0], px[1], px[2]]);
+        alpha.push(px[3]);
+        if px[3] != 255 {
+            has_alpha = true;
+        }
+    }
+
+    let smask_id = if has_alpha {
+        let mut smask = Dictionary::new();
+        smask.set("Type", Object::Name(b"XObject".to_vec()));
+        smask.set("Subtype", Object::Name(b"Image".to_vec()));
+        smask.set("Width", i64::from(width));
+        smask.set("Height", i64::from(height));
+        smask.set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+        smask.set("BitsPerComponent", 8_i64);
+        let mut stream = Stream::new(smask, alpha);
+        let _ = stream.compress();
+        Some(doc.add_object(stream))
+    } else {
+        None
+    };
+
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"XObject".to_vec()));
+    dict.set("Subtype", Object::Name(b"Image".to_vec()));
+    dict.set("Width", i64::from(width));
+    dict.set("Height", i64::from(height));
+    dict.set("ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
+    dict.set("BitsPerComponent", 8_i64);
+    if let Some(smask_id) = smask_id {
+        dict.set("SMask", Object::Reference(smask_id));
+    }
+    let mut stream = Stream::new(dict, rgb);
+    let _ = stream.compress();
+    Ok(doc.add_object(stream))
+}
+
+fn ensure_page_resources(
+    doc: &mut Document,
+    page_id: ObjectId,
+    font_name: Option<&[u8]>,
+    alpha_gs: Option<(&[u8], f32)>,
+    images: &[ImagePlacement],
+    target: &Path,
+) -> Result<(), PdfEditError> {
+    let resources_id = ensure_resources_dict(doc, page_id, target)?;
+
+    if let Some(name) = font_name {
+        let font_id = find_or_create_helvetica(doc);
+        let font_dict_id = ensure_subdict(doc, resources_id, b"Font", target)?;
+        if let Ok(fonts) = doc
+            .get_object_mut(font_dict_id)
+            .and_then(Object::as_dict_mut)
+        {
+            fonts.set(name.to_vec(), Object::Reference(font_id));
+        }
+    }
+
+    if let Some((name, alpha)) = alpha_gs {
+        let gs_id = find_or_create_alpha_gs(doc, alpha);
+        let ext_id = ensure_subdict(doc, resources_id, b"ExtGState", target)?;
+        if let Ok(ext) = doc.get_object_mut(ext_id).and_then(Object::as_dict_mut) {
+            ext.set(name.to_vec(), Object::Reference(gs_id));
+        }
+    }
+
+    if !images.is_empty() {
+        let xobj_id = ensure_subdict(doc, resources_id, b"XObject", target)?;
+        if let Ok(xobj) = doc.get_object_mut(xobj_id).and_then(Object::as_dict_mut) {
+            for img in images {
+                xobj.set(img.name.clone(), Object::Reference(img.object_id));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn ensure_resources_dict(
+    doc: &mut Document,
+    page_id: ObjectId,
+    target: &Path,
+) -> Result<ObjectId, PdfEditError> {
+    let page = doc
+        .get_object(page_id)
+        .and_then(Object::as_dict)
+        .map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?
+        .clone();
+
+    match page.get(b"Resources") {
+        Ok(Object::Reference(id)) => Ok(*id),
+        Ok(Object::Dictionary(dict)) => {
+            let id = doc.add_object(Object::Dictionary(dict.clone()));
+            if let Ok(page_mut) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
+                page_mut.set("Resources", Object::Reference(id));
+            }
+            Ok(id)
+        }
+        _ => {
+            let id = doc.add_object(Object::Dictionary(Dictionary::new()));
+            if let Ok(page_mut) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
+                page_mut.set("Resources", Object::Reference(id));
+            }
+            Ok(id)
+        }
+    }
+}
+
+fn ensure_subdict(
+    doc: &mut Document,
+    resources_id: ObjectId,
+    key: &[u8],
+    target: &Path,
+) -> Result<ObjectId, PdfEditError> {
+    let resources = doc
+        .get_object(resources_id)
+        .and_then(Object::as_dict)
+        .map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?
+        .clone();
+
+    match resources.get(key) {
+        Ok(Object::Reference(id)) => Ok(*id),
+        Ok(Object::Dictionary(dict)) => {
+            let id = doc.add_object(Object::Dictionary(dict.clone()));
+            if let Ok(res_mut) = doc
+                .get_object_mut(resources_id)
+                .and_then(Object::as_dict_mut)
+            {
+                res_mut.set(key.to_vec(), Object::Reference(id));
+            }
+            Ok(id)
+        }
+        _ => {
+            let id = doc.add_object(Object::Dictionary(Dictionary::new()));
+            if let Ok(res_mut) = doc
+                .get_object_mut(resources_id)
+                .and_then(Object::as_dict_mut)
+            {
+                res_mut.set(key.to_vec(), Object::Reference(id));
+            }
+            Ok(id)
+        }
+    }
+}
+
+fn find_or_create_helvetica(doc: &mut Document) -> ObjectId {
+    for (id, obj) in &doc.objects {
+        if let Ok(dict) = obj.as_dict() {
+            let is_font = dict
+                .get(b"Type")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"Font");
+            let is_type1 = dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"Type1");
+            let is_helvetica = dict
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"Helvetica");
+            if is_font && is_type1 && is_helvetica {
+                return *id;
+            }
+        }
+    }
+
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+    font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+    doc.add_object(Object::Dictionary(font))
+}
+
+fn find_or_create_alpha_gs(doc: &mut Document, alpha: f32) -> ObjectId {
+    let alpha = f64::from(alpha.clamp(0.0, 1.0));
+    for (id, obj) in &doc.objects {
+        if let Ok(dict) = obj.as_dict() {
+            let is_gs = dict
+                .get(b"Type")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"ExtGState");
+            let ca = dict.get(b"ca").and_then(Object::as_float).ok();
+            let ca_upper = dict.get(b"CA").and_then(Object::as_float).ok();
+            if is_gs && ca == Some(alpha as f32) && ca_upper == Some(alpha as f32) {
+                return *id;
+            }
+        }
+    }
+    let mut gs = Dictionary::new();
+    gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+    gs.set("ca", Object::Real(alpha as f32));
+    gs.set("CA", Object::Real(alpha as f32));
+    doc.add_object(Object::Dictionary(gs))
+}
+
+fn append_content_to_page(
+    doc: &mut Document,
+    page_id: ObjectId,
+    content_id: ObjectId,
+    target: &Path,
+) -> Result<(), PdfEditError> {
+    let page = doc
+        .get_object(page_id)
+        .and_then(Object::as_dict)
+        .map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?
+        .clone();
+
+    let new_contents = match page.get(b"Contents") {
+        Ok(Object::Reference(id)) => {
+            Object::Array(vec![Object::Reference(*id), Object::Reference(content_id)])
+        }
+        Ok(Object::Array(arr)) => {
+            let mut arr = arr.clone();
+            arr.push(Object::Reference(content_id));
+            Object::Array(arr)
+        }
+        _ => Object::Reference(content_id),
+    };
+
+    if let Ok(page_mut) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
+        page_mut.set("Contents", new_contents);
+    }
+    Ok(())
+}
+
+fn save_atomically(doc: &mut Document, target: &Path) -> Result<(), PdfEditError> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|detail| PdfEditError::TempWrite {
+        path: parent.to_path_buf(),
+        detail,
+    })?;
+
+    let temp = temp_path(target);
+    doc.save(&temp)
+        .map_err(|detail: std::io::Error| PdfEditError::Save {
+            path: temp.clone(),
+            detail: lopdf::Error::IO(detail),
+        })?;
+
+    if target.exists() {
+        std::fs::remove_file(target).map_err(|detail| PdfEditError::Persist {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+    }
+    std::fs::rename(&temp, target).map_err(|detail| PdfEditError::Persist {
+        path: target.to_path_buf(),
+        detail,
+    })?;
+    Ok(())
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn temp_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("edit.pdf");
+    target.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{Dictionary, Document, Object, Stream};
+    use woffices_core::{EditOperation, PdfColor, PdfRect};
+
+    fn make_test_pdf_with_content(path: &Path, content: &[u8]) {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "F1",
+                Object::Reference(font_id),
+            )])),
+        )]));
+        let content = Stream::new(Dictionary::new(), content.to_vec());
+        let content_id = doc.add_object(content);
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Contents", Object::Reference(content_id)),
+            ("Resources", Object::Reference(resources_id)),
+        ]));
+        let pages = Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+            ("Count", Object::Integer(1)),
+        ]);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(path).expect("guardar pdf de prueba");
+    }
+
+    fn make_test_pdf(path: &Path) {
+        make_test_pdf_with_content(path, b"BT /F1 12 Tf 50 150 Td (Hola) Tj ET");
+    }
+
+    fn output_text(path: &Path) -> String {
+        let doc = Document::load(path).expect("cargar salida");
+        let page_id = *doc.get_pages().get(&1).expect("página 1");
+        let content = doc.get_page_content(page_id).expect("leer contenido");
+        String::from_utf8_lossy(&content).into_owned()
+    }
+
+    #[test]
+    fn applies_overlay_and_writes_new_file() {
+        let dir = std::env::temp_dir().join(format!("woffices_edit_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("overlay.pdf");
+        make_test_pdf(&source);
+
+        let ops = vec![
+            EditOperation::CoverRect {
+                page: 0,
+                rect: PdfRect::new(50.0, 50.0, 120.0, 20.0),
+                color: PdfColor::white(),
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 52.0,
+                y: 65.0,
+                text: "Hola Woffices".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+            },
+        ];
+
+        let report = apply_edits(&source, &out, &ops).expect("debe guardar overlay");
+        assert_eq!(report.operations_applied, 2);
+        assert!(out.exists());
+        let out_bytes = std::fs::read(&out).expect("leer salida");
+        assert!(out_bytes.starts_with(b"%PDF"));
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn rejects_empty_operations() {
+        let dir = std::env::temp_dir().join(format!("woffices_edit_empty_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+        let err = apply_edits(&source, &out, &[]).expect_err("debe fallar");
+        assert!(err.to_string().contains("no hay operaciones"));
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn inserts_image_overlay() {
+        let dir = std::env::temp_dir().join(format!("woffices_edit_img_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("img.pdf");
+        make_test_pdf(&source);
+
+        let pixels = vec![
+            255_u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 128,
+        ];
+        let ops = vec![EditOperation::InsertImage {
+            page: 0,
+            rect: PdfRect::new(10.0, 10.0, 40.0, 40.0),
+            pixels,
+            pixel_width: 2,
+            pixel_height: 2,
+        }];
+
+        let report = apply_edits(&source, &out, &ops).expect("debe insertar imagen");
+        assert_eq!(report.operations_applied, 1);
+        let out_bytes = std::fs::read(&out).expect("leer salida");
+        assert!(out_bytes.starts_with(b"%PDF"));
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn redaction_removes_text_and_leaves_original_untouched() {
+        let dir = std::env::temp_dir().join(format!("woffices_redact_text_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("redacted.pdf");
+        make_test_pdf_with_content(&source, b"BT /F1 12 Tf 50 150 Td (SECRETO) Tj ET");
+        let before = std::fs::read(&source).expect("leer origen");
+
+        let report = apply_edits(
+            &source,
+            &out,
+            &[EditOperation::RedactRect {
+                page: 0,
+                rect: PdfRect::new(45.0, 38.0, 70.0, 18.0),
+            }],
+        )
+        .expect("debe redactar");
+
+        assert_eq!(report.redactions_applied, 1);
+        assert_eq!(std::fs::read(&source).expect("releer origen"), before);
+        let content = output_text(&out);
+        assert!(
+            !content.contains("SECRETO"),
+            "contenido filtrado: {content}"
+        );
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn redaction_removes_only_covered_glyphs() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices_redact_partial_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("partial.pdf");
+        make_test_pdf_with_content(&source, b"BT /F1 12 Tf 50 150 Td (SECRETO) Tj ET");
+
+        apply_edits(
+            &source,
+            &out,
+            &[EditOperation::RedactRect {
+                page: 0,
+                rect: PdfRect::new(50.0, 38.0, 23.3, 18.0),
+            }],
+        )
+        .expect("debe redactar parte del texto");
+
+        let content = output_text(&out);
+        assert!(
+            !content.contains("SECRETO"),
+            "contenido filtrado: {content}"
+        );
+        assert!(content.contains("RETO"), "texto visible perdido: {content}");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn redaction_rejects_partially_covered_image() {
+        let dir = std::env::temp_dir().join(format!(
+            "woffices_redact_partial_img_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("partial.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1)),
+                ("Height", Object::Integer(1)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+            ]),
+            vec![0, 0, 0],
+        ));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "XObject",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "Im1",
+                Object::Reference(image_id),
+            )])),
+        )]));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 10 0 0 10 20 30 cm /Im1 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Contents", Object::Reference(content_id)),
+            ("Resources", Object::Reference(resources_id)),
+        ]));
+        let pages = Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+            ("Count", Object::Integer(1)),
+        ]);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar pdf con imagen");
+
+        let err = apply_edits(
+            &source,
+            &out,
+            &[EditOperation::RedactRect {
+                page: 0,
+                // Cubre solo una parte de la imagen: debe fallar, no guardar.
+                rect: PdfRect::new(20.0, 158.0, 4.0, 12.0),
+            }],
+        )
+        .expect_err("debe rechazar imagen parcial");
+
+        assert!(
+            err.to_string().contains("imagen parcialmente cubierta"),
+            "error inesperado: {err}"
+        );
+        assert!(!out.exists(), "no debe escribir copia insegura");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn redaction_removes_image_and_blanked_xobject() {
+        let dir = std::env::temp_dir().join(format!("woffices_redact_img_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("img.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1)),
+                ("Height", Object::Integer(1)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+            ]),
+            vec![0, 0, 0],
+        ));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "XObject",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "Im1",
+                Object::Reference(image_id),
+            )])),
+        )]));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 10 0 0 10 20 30 cm /Im1 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Contents", Object::Reference(content_id)),
+            ("Resources", Object::Reference(resources_id)),
+        ]));
+        let pages = Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+            ("Count", Object::Integer(1)),
+        ]);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar pdf con imagen");
+
+        apply_edits(
+            &source,
+            &out,
+            &[EditOperation::RedactRect {
+                page: 0,
+                rect: PdfRect::new(20.0, 158.0, 10.0, 12.0),
+            }],
+        )
+        .expect("debe redactar imagen");
+
+        let content = output_text(&out);
+        assert!(!content.contains("/Im1"), "imagen no eliminada: {content}");
+        let result = Document::load(&out).expect("cargar salida");
+        let blank = result
+            .get_object(image_id)
+            .and_then(Object::as_stream)
+            .expect("XObject conservado");
+        assert_eq!(blank.content, vec![255, 255, 255]);
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn unique_resource_names_do_not_collide_with_existing_f1_or_im1() {
+        let dir = std::env::temp_dir().join(format!("woffices_edit_uniq_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let orig_font_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type0".to_vec())),
+            ("BaseFont", Object::Name(b"CustomSubset".to_vec())),
+        ]));
+        let orig_img_id = doc.add_object(Stream::new(
+            Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1)),
+                ("Height", Object::Integer(1)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+            ]),
+            vec![1, 2, 3],
+        ));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![
+            (
+                "Font",
+                Object::Dictionary(Dictionary::from_iter(vec![(
+                    "F1",
+                    Object::Reference(orig_font_id),
+                )])),
+            ),
+            (
+                "XObject",
+                Object::Dictionary(Dictionary::from_iter(vec![(
+                    "Im1",
+                    Object::Reference(orig_img_id),
+                )])),
+            ),
+        ]));
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), Vec::new()));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Contents", Object::Reference(content_id)),
+            ("Resources", Object::Reference(resources_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar origen");
+
+        let ops = vec![
+            EditOperation::AddText {
+                page: 0,
+                x: 20.0,
+                y: 40.0,
+                text: "Nuevo".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+            },
+            EditOperation::InsertImage {
+                page: 0,
+                rect: PdfRect::new(10.0, 10.0, 20.0, 20.0),
+                pixels: vec![255, 0, 0, 255],
+                pixel_width: 1,
+                pixel_height: 1,
+            },
+        ];
+        apply_edits(&source, &out, &ops).expect("debe aplicar sin colisión");
+
+        let result = Document::load(&out).expect("cargar salida");
+        let p_id = *result.get_pages().get(&1).expect("página 1");
+        let res_id = result
+            .get_object(p_id)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"Resources"))
+            .and_then(Object::as_reference)
+            .expect("Resources ref");
+        let res = result
+            .get_object(res_id)
+            .and_then(Object::as_dict)
+            .expect("Resources dict");
+        let font_ref = res
+            .get(b"Font")
+            .and_then(Object::as_reference)
+            .expect("Font ref");
+        let fonts = result
+            .get_object(font_ref)
+            .and_then(Object::as_dict)
+            .expect("Font dict");
+        assert_eq!(
+            fonts.get(b"F1").and_then(Object::as_reference).ok(),
+            Some(orig_font_id)
+        );
+        assert!(fonts.has(b"WoffF0"));
+
+        let xobj_ref = res
+            .get(b"XObject")
+            .and_then(Object::as_reference)
+            .expect("XObject ref");
+        let xobjs = result
+            .get_object(xobj_ref)
+            .and_then(Object::as_dict)
+            .expect("XObject dict");
+        assert_eq!(
+            xobjs.get(b"Im1").and_then(Object::as_reference).ok(),
+            Some(orig_img_id)
+        );
+        assert!(xobjs.has(b"WoffIm0"));
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn rotated_page_and_shifted_mediabox_apply_to_overlays() {
+        let box_90 = PageBox {
+            llx: 10.0,
+            lly: 20.0,
+            width: 200.0,
+            height: 300.0,
+            rotation: 90,
+        };
+        let tm = box_90.text_matrix(30.0, 40.0);
+        assert_eq!(tm, [0.0, 1.0, -1.0, 0.0, 50.0, 50.0]);
+    }
+
+    #[test]
+    fn winansi_encoding_preserves_spanish_punctuation_and_euro() {
+        let encoded = encode_pdf_text("€ “hola” — 100%");
+        assert_eq!(encoded[0], 0x80);
+        assert_eq!(encoded[2], 0x93);
+        assert_eq!(encoded[7], 0x94);
+        assert_eq!(encoded[9], 0x97);
+    }
+
+    #[test]
+    fn redaction_rejects_type0_cid_fonts_explicitly() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices_redact_type0_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type0".to_vec())),
+            ("BaseFont", Object::Name(b"CIDFont".to_vec())),
+        ]));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "F1",
+                Object::Reference(font_id),
+            )])),
+        )]));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 50 150 Td <0041> Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Contents", Object::Reference(content_id)),
+            ("Resources", Object::Reference(resources_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar origen");
+
+        let err = apply_edits(
+            &source,
+            &out,
+            &[EditOperation::RedactRect {
+                page: 0,
+                rect: PdfRect::new(40.0, 30.0, 60.0, 30.0),
+            }],
+        )
+        .expect_err("debe rechazar Type0");
+        assert!(err.to_string().contains("Type0/CID"), "error: {err}");
+        assert!(!out.exists());
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn replace_text_rewrites_tj_and_preserves_font() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices_replace_text_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "F1",
+                Object::Reference(font_id),
+            )])),
+        )]));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 50 150 Td (Hola mundo) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![
+                    Object::Integer(0),
+                    Object::Integer(0),
+                    Object::Integer(200),
+                    Object::Integer(200),
+                ]),
+            ),
+            ("Resources", Object::Reference(resources_id)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar origen");
+
+        let report = apply_edits(
+            &source,
+            &out,
+            &[EditOperation::ReplaceText {
+                page: 0,
+                rect: PdfRect::new(45.0, 38.0, 90.0, 18.0),
+                original: "mundo".to_owned(),
+                replacement: "Woffices".to_owned(),
+            }],
+        )
+        .expect("debe reemplazar el texto nativo");
+
+        assert_eq!(report.operations_applied, 1);
+        let edited = Document::load(&out).expect("leer pdf editado");
+        let page_id = *edited.get_pages().values().next().expect("primera página");
+        let content = edited
+            .get_page_content(page_id)
+            .expect("leer contenido editado");
+        let text = String::from_utf8_lossy(&content);
+        assert!(text.contains("(Hola Woffices) Tj"), "content: {text}");
+        assert!(text.contains("/F1 12 Tf"), "content: {text}");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
