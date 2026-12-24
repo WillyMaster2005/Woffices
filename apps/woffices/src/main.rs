@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod clock;
 mod config;
+mod editor;
 mod fonts;
 mod paths;
 mod platform;
@@ -40,6 +41,8 @@ fn main() -> ExitCode {
         Command::Import(folder) => cli::run_import(&folder),
         Command::Search(query) => cli::run_search(&query),
         Command::Diagnose => cli::run_diagnose(),
+        Command::RegisterPdf => cli::run_pdf_association(true),
+        Command::UnregisterPdf => cli::run_pdf_association(false),
     };
 
     match outcome {

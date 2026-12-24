@@ -67,6 +67,349 @@ pub(crate) fn open_folder(_folder: &Path) -> Result<(), String> {
     Err("Abrir carpetas solo está disponible en Windows.".to_owned())
 }
 
+/// Estado de la asociación opt-in de `.pdf` en el perfil de Windows actual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfAssociation {
+    /// Woffices aparece en «Abrir con» apuntando a este ejecutable y es la app predeterminada.
+    Default,
+    /// Woffices aparece en «Abrir con» apuntando a este ejecutable.
+    Registered,
+    /// Hay una entrada de Woffices, pero apunta a otra instalación.
+    OtherInstallation,
+    /// Woffices no está registrado para `.pdf`.
+    Missing,
+}
+
+/// Lee el estado de la asociación de `.pdf` sin modificar el registro.
+#[cfg(target_os = "windows")]
+pub(crate) fn pdf_association_status() -> PdfAssociation {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    const PROG_ID: &str = "WofficesDocs.pdf";
+    const OPEN_WITH: &str = r"Software\Classes\.pdf\OpenWithProgIds";
+    const USER_CHOICE: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice";
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(open_with) = hkcu.open_subkey_with_flags(OPEN_WITH, KEY_READ) else {
+        return PdfAssociation::Missing;
+    };
+    if open_with.get_value::<String, _>(PROG_ID).is_err() {
+        return PdfAssociation::Missing;
+    }
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return PdfAssociation::OtherInstallation;
+    };
+    let points_here = hkcu
+        .open_subkey_with_flags(
+            format!(r"Software\Classes\{PROG_ID}\shell\open\command"),
+            KEY_READ,
+        )
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("").ok())
+        .and_then(|command| command_exe(&command))
+        .is_some_and(|exe| same_path(&exe, &current_exe));
+    if !points_here {
+        return PdfAssociation::OtherInstallation;
+    }
+
+    let is_default = hkcu
+        .open_subkey_with_flags(USER_CHOICE, KEY_READ)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("ProgId").ok())
+        .is_some_and(|prog_id| prog_id.eq_ignore_ascii_case(PROG_ID));
+
+    if is_default {
+        PdfAssociation::Default
+    } else {
+        PdfAssociation::Registered
+    }
+}
+
+/// Lee el estado de la asociación de `.pdf` fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn pdf_association_status() -> PdfAssociation {
+    PdfAssociation::Missing
+}
+
+/// Extrae la ruta del ejecutable de un comando de shell registrado (`"%1"` incluido).
+#[cfg(target_os = "windows")]
+fn command_exe(command: &str) -> Option<std::path::PathBuf> {
+    let trimmed = command.trim();
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split_once('"').map(|(path, _)| path)
+    } else {
+        trimmed
+            .split_once(" \"%1\"")
+            .map(|(path, _)| path)
+            .or_else(|| trimmed.split_whitespace().next())
+    }?;
+    if exe.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(exe))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Registra Woffices en «Abrir con» para `.pdf` en `HKCU`, sin tocar el valor predeterminado.
+///
+/// # Errors
+///
+/// Devuelve el texto que verá el usuario si no se puede escribir en el registro
+/// o resolver la ruta del ejecutable.
+#[cfg(target_os = "windows")]
+pub(crate) fn register_pdf_association() -> Result<(), String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+
+    const PROG_ID: &str = "WofficesDocs.pdf";
+    const CLASSES: &str = r"Software\Classes";
+    const APP_KEY: &str = r"Software\Classes\Applications\woffices.exe";
+    const CAPABILITIES: &str = r"Software\Woffices\Docs\Capabilities";
+    const REGISTERED_APPS: &str = r"Software\RegisteredApplications";
+    const APP_NAME: &str = "Woffices Docs";
+    const APP_PATHS: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\woffices.exe";
+
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("No se pudo resolver la ruta de Woffices: {error}"))?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+    let create = |key: &RegKey, path: &str, context: &str| {
+        key.create_subkey_with_flags(path, KEY_READ | KEY_WRITE)
+            .map(|(key, _)| key)
+            .map_err(|error| format!("{context}: {error}"))
+    };
+
+    let classes = create(&hkcu, CLASSES, "No se pudo abrir el registro de clases")?;
+    let prog_id = create(&classes, PROG_ID, "No se pudo crear la entrada de Woffices")?;
+    prog_id
+        .set_value("", &"Documento PDF (Woffices Docs)")
+        .map_err(|error| format!("No se pudo escribir la descripción: {error}"))?;
+
+    let doc_icon = exe
+        .parent()
+        .map(|dir| dir.join("pdf-document.ico"))
+        .filter(|path| path.is_file())
+        .map_or_else(
+            || format!("\"{}\",0", exe.display()),
+            |path| format!("\"{}\",0", path.display()),
+        );
+    let icon = create(&prog_id, "DefaultIcon", "No se pudo registrar el icono")?;
+    icon.set_value("", &doc_icon)
+        .map_err(|error| format!("No se pudo registrar el icono: {error}"))?;
+
+    let open = create(
+        &prog_id,
+        r"shell\open",
+        "No se pudo registrar la acción de apertura",
+    )?;
+    open.set_value("", &"Abrir con Woffices Docs")
+        .map_err(|error| format!("No se pudo escribir el nombre de la acción: {error}"))?;
+    let command = create(
+        &open,
+        "command",
+        "No se pudo registrar el comando de apertura",
+    )?;
+    command
+        .set_value("", &format!("\"{}\" \"%1\"", exe.display()))
+        .map_err(|error| format!("No se pudo escribir el comando de apertura: {error}"))?;
+
+    // Anuncia el ProgID en «Abrir con» sin modificar UserChoice (el predeterminado).
+    let open_with = create(
+        &classes,
+        r".pdf\OpenWithProgIds",
+        "No se pudo abrir «Abrir con» para .pdf",
+    )?;
+    open_with
+        .set_value(PROG_ID, &"")
+        .map_err(|error| format!("No se pudo añadir Woffices a «Abrir con»: {error}"))?;
+
+    // Entrada Applications\woffices.exe para aparecer en el diálogo «Abrir con».
+    let app_key = create(
+        &hkcu,
+        APP_KEY,
+        "No se pudo registrar la aplicación en Windows",
+    )?;
+    app_key
+        .set_value("FriendlyAppName", &APP_NAME)
+        .map_err(|error| format!("No se pudo escribir el nombre de la aplicación: {error}"))?;
+    let app_icon = create(
+        &app_key,
+        "DefaultIcon",
+        "No se pudo registrar el icono de la aplicación",
+    )?;
+    app_icon
+        .set_value("", &format!("\"{}\",0", exe.display()))
+        .map_err(|error| format!("No se pudo registrar el icono de la aplicación: {error}"))?;
+    let app_cmd = create(
+        &app_key,
+        r"shell\open\command",
+        "No se pudo registrar el comando de la aplicación",
+    )?;
+    app_cmd
+        .set_value("", &format!("\"{}\" \"%1\"", exe.display()))
+        .map_err(|error| format!("No se pudo escribir el comando de la aplicación: {error}"))?;
+    let supported = create(
+        &app_key,
+        "SupportedTypes",
+        "No se pudo registrar los tipos admitidos",
+    )?;
+    supported
+        .set_value(".pdf", &"")
+        .map_err(|error| format!("No se pudo registrar .pdf como tipo admitido: {error}"))?;
+
+    // Capacidades y RegisteredApplications para aparecer en Configuración > Aplicaciones predeterminadas.
+    let caps = create(&hkcu, CAPABILITIES, "No se pudo registrar las capacidades")?;
+    caps.set_value("ApplicationName", &APP_NAME)
+        .map_err(|error| format!("No se pudo escribir ApplicationName: {error}"))?;
+    caps.set_value(
+        "ApplicationDescription",
+        &"Biblioteca y lector local-first de documentos PDF.",
+    )
+    .map_err(|error| format!("No se pudo escribir ApplicationDescription: {error}"))?;
+    let file_assoc = create(
+        &caps,
+        "FileAssociations",
+        "No se pudo registrar FileAssociations",
+    )?;
+    file_assoc
+        .set_value(".pdf", &PROG_ID)
+        .map_err(|error| format!("No se pudo asociar .pdf en capacidades: {error}"))?;
+    let registered = create(
+        &hkcu,
+        REGISTERED_APPS,
+        "No se pudo abrir RegisteredApplications",
+    )?;
+    registered
+        .set_value(APP_NAME, &CAPABILITIES)
+        .map_err(|error| format!("No se pudo registrar Woffices Docs en Windows: {error}"))?;
+
+    let app_paths = create(&hkcu, APP_PATHS, "No se pudo registrar App Paths")?;
+    app_paths
+        .set_value("", &exe.display().to_string())
+        .map_err(|error| format!("No se pudo escribir App Paths: {error}"))?;
+
+    Ok(())
+}
+
+/// Registra Woffices en «Abrir con» para `.pdf` fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn register_pdf_association() -> Result<(), String> {
+    Err("La asociación de archivos solo está disponible en Windows.".to_owned())
+}
+
+/// Quita solo las entradas propias de Woffices, sin cambiar la app predeterminada.
+///
+/// # Errors
+///
+/// Devuelve el texto que verá el usuario si no se puede acceder al registro.
+#[cfg(target_os = "windows")]
+pub(crate) fn unregister_pdf_association() -> Result<(), String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+
+    const PROG_ID: &str = "WofficesDocs.pdf";
+    const OPEN_WITH: &str = r"Software\Classes\.pdf\OpenWithProgIds";
+    const APP_KEY: &str = r"Software\Classes\Applications\woffices.exe";
+    const CAPABILITIES: &str = r"Software\Woffices\Docs\Capabilities";
+    const REGISTERED_APPS: &str = r"Software\RegisteredApplications";
+    const APP_NAME: &str = "Woffices Docs";
+    const APP_PATHS: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\woffices.exe";
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(open_with) = hkcu.open_subkey_with_flags(OPEN_WITH, KEY_READ | KEY_WRITE) {
+        let _ = open_with.delete_value(PROG_ID);
+    }
+    if let Ok(registered) = hkcu.open_subkey_with_flags(REGISTERED_APPS, KEY_READ | KEY_WRITE) {
+        let _ = registered.delete_value(APP_NAME);
+    }
+    let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{PROG_ID}"));
+    let _ = hkcu.delete_subkey_all(APP_KEY);
+    let _ = hkcu.delete_subkey_all(CAPABILITIES);
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(app_paths) = hkcu.open_subkey_with_flags(APP_PATHS, KEY_READ | KEY_WRITE)
+        && let Ok(value) = app_paths.get_value::<String, _>("")
+        && same_path(Path::new(&value), &exe)
+    {
+        let _ = hkcu.delete_subkey(APP_PATHS);
+    }
+    Ok(())
+}
+
+/// Quita las entradas propias de Woffices fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn unregister_pdf_association() -> Result<(), String> {
+    Err("La asociación de archivos solo está disponible en Windows.".to_owned())
+}
+
+impl From<PdfAssociation> for woffices_ui::FileAssociationStatus {
+    fn from(state: PdfAssociation) -> Self {
+        Self {
+            registered: matches!(state, PdfAssociation::Registered | PdfAssociation::Default),
+            other_installation: state == PdfAssociation::OtherInstallation,
+            is_default: state == PdfAssociation::Default,
+        }
+    }
+}
+
+/// Abre la pantalla de aplicaciones predeterminadas de Windows para que el usuario elija.
+///
+/// # Errors
+///
+/// Devuelve el texto que verá el usuario si el sistema no puede iniciar la configuración.
+#[cfg(target_os = "windows")]
+pub(crate) fn open_default_apps_settings() -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:defaultapps")
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| format!("No se pudo abrir la configuración de Windows: {error}"))
+}
+
+/// Abre la pantalla de aplicaciones predeterminadas fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn open_default_apps_settings() -> Result<(), String> {
+    Err(
+        "La configuración de aplicaciones predeterminadas solo está disponible en Windows."
+            .to_owned(),
+    )
+}
+
+/// Lee `WheelScrollLines` del perfil de Windows (normalmente `3.0`).
+#[cfg(target_os = "windows")]
+pub(crate) fn wheel_scroll_lines() -> f32 {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(desktop) = hkcu.open_subkey_with_flags(r"Control Panel\Desktop", KEY_READ) else {
+        return 3.0;
+    };
+    let Ok(raw) = desktop.get_value::<String, _>("WheelScrollLines") else {
+        return 3.0;
+    };
+    raw.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| *v > 0.0 && v.is_finite())
+        .map_or(3.0, |v| v.clamp(1.0, 10.0))
+}
+
+/// Valor por defecto de líneas por muesca fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn wheel_scroll_lines() -> f32 {
+    3.0
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
@@ -79,5 +422,13 @@ mod tests {
             error.contains("ya no está en su ruta"),
             "mensaje poco claro: {error}"
         );
+    }
+
+    #[test]
+    fn parses_registered_open_command() {
+        let parsed = command_exe(r#""C:\Program Files\Woffices\woffices.exe" "%1""#)
+            .expect("debe extraer el ejecutable");
+        assert_eq!(parsed, Path::new(r"C:\Program Files\Woffices\woffices.exe"));
+        assert_eq!(command_exe(""), None);
     }
 }

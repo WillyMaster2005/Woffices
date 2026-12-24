@@ -26,17 +26,20 @@ pub enum SettingsSection {
     Index,
     /// Atajos de teclado.
     Shortcuts,
+    /// Asociación opt-in de archivos `.pdf`.
+    Files,
     /// Versión y modelo del producto.
     About,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Library,
         Self::Reader,
         Self::Index,
         Self::Shortcuts,
+        Self::Files,
         Self::About,
     ];
 
@@ -47,6 +50,7 @@ impl SettingsSection {
             Self::Reader => "Lector",
             Self::Index => "Índice",
             Self::Shortcuts => "Atajos",
+            Self::Files => "Archivos",
             Self::About => "Acerca de",
         }
     }
@@ -60,8 +64,20 @@ const fn section_icon(section: SettingsSection) -> &'static str {
         SettingsSection::Reader => icons::BOOK_OPEN,
         SettingsSection::Index => icons::LIST,
         SettingsSection::Shortcuts => icons::KEYBOARD,
+        SettingsSection::Files => icons::FILE_PDF,
         SettingsSection::About => icons::INFO,
     }
+}
+
+/// Estado de la asociación opt-in de `.pdf` que muestra la vista.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileAssociationStatus {
+    /// Woffices está en «Abrir con» y apunta a este ejecutable.
+    pub registered: bool,
+    /// Hay una entrada de Woffices que apunta a otra instalación.
+    pub other_installation: bool,
+    /// Woffices es la aplicación predeterminada para `.pdf`.
+    pub is_default: bool,
 }
 
 /// Cómo se abre un documento por primera vez.
@@ -121,6 +137,8 @@ pub struct SettingsState {
     pub notice: Option<String>,
     /// Pide confirmación antes de reiniciar las estadísticas locales.
     pub confirm_reset_stats: bool,
+    /// Estado actual de la asociación de `.pdf` en Windows.
+    pub association: FileAssociationStatus,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -138,6 +156,12 @@ pub enum SettingsAction {
     ShowShortcuts,
     /// Reinicia todas las estadísticas locales de lectura.
     ResetStats,
+    /// Añade Woffices a «Abrir con» para `.pdf` sin cambiar el predeterminado.
+    AssociatePdf,
+    /// Quita la entrada propia de Woffices de «Abrir con» para `.pdf`.
+    UnassociatePdf,
+    /// Abre la configuración de aplicaciones predeterminadas de Windows.
+    OpenDefaultApps,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -221,6 +245,7 @@ pub fn render_settings(
                         SettingsSection::Reader => reader(ui, model),
                         SettingsSection::Index => index(ui, state, counts, &mut action),
                         SettingsSection::Shortcuts => shortcuts(ui),
+                        SettingsSection::Files => file_association(ui, state, &mut action),
                         SettingsSection::About => about(ui, &mut action),
                     }
                 });
@@ -810,6 +835,120 @@ fn shortcuts(ui: &mut egui::Ui) {
             }
             ui.add_space(8.0);
         }
+    });
+}
+
+fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Option<SettingsAction>) {
+    section_head(
+        ui,
+        "Archivos",
+        "Añade Woffices a «Abrir con» para los archivos .pdf sin cambiar la aplicación predeterminada de Windows.",
+    );
+
+    let status = state.association;
+    let (badge_icon, badge_text, badge_color) = if status.is_default && status.registered {
+        (icons::CHECK, "Predeterminada", Theme::success())
+    } else if status.registered {
+        (icons::CHECK, "Disponible en «Abrir con»", Theme::success())
+    } else if status.other_installation {
+        (
+            icons::WARNING,
+            "Otra instalación registrada",
+            Theme::warning(),
+        )
+    } else {
+        (icons::X_CIRCLE, "No registrada", Theme::text_muted())
+    };
+
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("{badge_icon}  {badge_text}"))
+                        .size(12.0)
+                        .strong()
+                        .color(badge_color),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Al registrarlo, clic derecho sobre un PDF > Abrir con > Documento PDF (Woffices Docs).",
+                        )
+                        .size(10.5)
+                        .color(Theme::text_secondary()),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = if status.registered {
+                    egui::Button::new(
+                        RichText::new("Quitar de «Abrir con»")
+                            .size(11.0)
+                            .color(Theme::text_primary()),
+                    )
+                    .fill(Theme::bg_subtle())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                } else {
+                    let label = if status.other_installation {
+                        "Apuntar a esta copia"
+                    } else {
+                        "Añadir a «Abrir con»"
+                    };
+                    egui::Button::new(RichText::new(label).size(11.0).color(Color32::WHITE))
+                        .fill(Theme::accent_fill())
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                };
+                if ui.add(button).clicked() {
+                    *action = Some(if status.registered {
+                        SettingsAction::UnassociatePdf
+                    } else {
+                        SettingsAction::AssociatePdf
+                    });
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let open = egui::Button::new(
+                RichText::new("Elegir como predeterminada en Windows")
+                    .size(11.0)
+                    .color(Theme::text_primary()),
+            )
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui.add(open).clicked() {
+                *action = Some(SettingsAction::OpenDefaultApps);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Decisión de Windows, nunca forzada por la app")
+                        .size(10.0)
+                        .color(Theme::text_muted()),
+                );
+            });
+        });
+    });
+
+    card(ui, |ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "La asociación se guarda solo en tu perfil de Windows (HKCU), sin administrador \
+                     y sin tocar la elección de otro lector. Al abrir un PDF desde el Explorador, \
+                     Woffices abre ese archivo en su ruta original sin copiarlo.",
+                )
+                .size(10.5)
+                .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
     });
 }
 

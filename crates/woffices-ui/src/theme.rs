@@ -653,7 +653,19 @@ pub fn context_menu_item(
     shortcut: Option<&str>,
     enabled: bool,
 ) -> bool {
-    let width = ui.available_width().max(196.0);
+    context_menu_item_tipped(ui, icon, label, shortcut, enabled, None)
+}
+
+/// Fila de menú contextual con explicación opcional al pasar el cursor.
+pub fn context_menu_item_tipped(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+    tooltip: Option<&str>,
+) -> bool {
+    let width = ui.available_width().clamp(196.0, 288.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -662,6 +674,11 @@ pub fn context_menu_item(
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), sense);
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let response = if let Some(text) = tooltip {
+        response.on_hover_text(text)
     } else {
         response
     };

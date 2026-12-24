@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
 use woffices_core::{
-    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, OutlineItem,
-    PageText, RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
+    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, EditDraft,
+    EditOperation, OutlineItem, PageObjects, PageText, PdfColor, PdfRect, RasterImage, ReaderTheme,
+    RenderQuality, TextHit, TextPoint, TextSelection,
 };
 use woffices_import::{
     ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
@@ -19,15 +20,18 @@ use woffices_search::{SearchIndex, parse_query};
 use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore};
 
 use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
+use crate::editor::{DraftStore, EditSaveEvent, EditTextDraft, ReplaceMode, spawn_save_copy};
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
 use crate::tabs::{Tab, TabPosition, Tabs};
+use woffices_ui::messages;
 use woffices_ui::reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
-    OutlineAction, OutlineState, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, RecentTabItem,
-    SPREAD_GAP, TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction,
-    render_canvas, render_empty_state, render_find_bar, render_outline_panel, render_reader_hud,
-    render_tabs, render_toolbar,
+    OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
+    PageBand, PageView, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring, TabAction, TabView,
+    TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput, render_canvas,
+    render_empty_state, render_find_bar, render_outline_panel, render_reader_hud, render_tabs,
+    render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
@@ -38,34 +42,117 @@ use woffices_ui::{
     render_settings, render_shortcuts_dialog,
 };
 
-/// Presupuesto de pÃ­xeles en cachÃ© (4 bytes por pÃ­xel: ~192 MB en GPU).
+/// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
 ///
-/// Se cuentan los pÃ­xeles y no las pÃ¡ginas porque una hoja nÃ­tida con zoom alto
-/// ocupa mucho mÃ¡s que una vista previa.
+/// Se cuentan los píxeles y no las páginas porque una hoja nítida con zoom alto
+/// ocupa mucho más que una vista previa.
 const CACHE_PIXEL_BUDGET: usize = 32_000_000;
-/// PÃ¡ginas que se conservan siempre alrededor de la vista, aunque el
-/// presupuesto ya estÃ© agotado.
+/// Páginas que se conservan siempre alrededor de la vista, aunque el
+/// presupuesto ya esté agotado.
 const MIN_CACHED_PAGES: usize = 4;
-/// Espera antes de sustituir la pasada rÃ¡pida por la nÃ­tida.
+/// Espera antes de sustituir la pasada rápida por la nítida.
 const SHARP_DELAY: Duration = Duration::from_millis(160);
-/// Espera antes de buscar en el documento: escribir rÃ¡pido no lanza una
-/// bÃºsqueda por tecla, y en documentos largas cada una recorre todas las hojas.
+/// Espera antes de buscar en el documento: escribir rápido no lanza una
+/// búsqueda por tecla, y en documentos largas cada una recorre todas las hojas.
 const FIND_DEBOUNCE: Duration = Duration::from_millis(220);
 /// Los ajustes se guardan cuando el usuario deja de mover un control.
 const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(400);
-/// PÃ­xeles por franja de subida: unos 12 MB por fotograma como mucho.
+/// Píxeles por franja de subida: unos 12 MB por fotograma como mucho.
 const BAND_PIXELS: usize = 3_000_000;
-/// Franjas mÃ¡ximas por hoja: una hoja enorme llega en trozos pequeÃ±os.
+/// Franjas máximas por hoja: una hoja enorme llega en trozos pequeños.
 const MAX_BANDS: usize = 8;
 /// Peticiones de texto en vuelo a la vez. Con `Ctrl+A` en un documento de
 /// miles de hojas, pedirlas todas de golpe dejaba al lector sin turno.
 const TEXT_IN_FLIGHT: usize = 8;
-/// Tiempo que se ve el aviso de Â«Texto copiadoÂ».
+/// Tiempo que se ve el aviso de «Texto copiado».
 const TOAST_DURATION: Duration = Duration::from_millis(2200);
-/// Constante de tiempo del suavizado de la rueda, en segundos.
-const WHEEL_SMOOTH_TAU: f32 = 0.09;
-/// Distancia (px) a la que el suavizado de la rueda se da por terminado.
-const WHEEL_SMOOTH_EPSILON: f32 = 0.5;
+/// Paso vertical suave con las flechas Arriba / Abajo del teclado (px lógicos).
+const ARROW_SCROLL_STEP: f32 = 88.0;
+
+// TEMP: traza de diagnóstico del scroll (se retira tras medir).
+fn trace_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("WOFFICES_TRACE").is_some())
+}
+
+fn trace_clock_ms() -> f64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+fn trace_log(line: &str) {
+    use std::io::Write as _;
+    use std::sync::{Mutex, OnceLock};
+    static TRACE: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+    let Some(mutex) = TRACE.get_or_init(|| {
+        let path = std::env::var_os("WOFFICES_TRACE")?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        Some(Mutex::new(std::io::BufWriter::new(file)))
+    }) else {
+        return;
+    };
+    if let Ok(mut file) = mutex.lock() {
+        let _ = writeln!(file, "{} {line}", trace_clock_ms());
+    }
+}
+
+/// Páginas que hay que expulsar de la caché para respetar el presupuesto.
+///
+/// `views` trae `(página, píxeles)` de cada hoja en caché. Nunca se expulsa
+/// ninguna página de `protected` (las vistas y sus vecinas pedidas). Entre las
+/// demás se empieza por las más lejanas al centro de `visible`, y se para en
+/// cuanto el presupuesto cabe o quedan `min_pages` hojas.
+fn plan_evictions(
+    views: &[(usize, usize)],
+    protected: std::ops::RangeInclusive<usize>,
+    visible: std::ops::RangeInclusive<usize>,
+    budget: usize,
+    min_pages: usize,
+) -> Vec<usize> {
+    let mut used: usize = views.iter().map(|&(_, pixels)| pixels).sum();
+    let mut remaining = views.len();
+    if used <= budget || remaining <= min_pages {
+        return Vec::new();
+    }
+    let center = (visible.start() + visible.end()) / 2;
+    let mut candidates: Vec<(usize, usize)> = views
+        .iter()
+        .copied()
+        .filter(|(page, _)| !protected.contains(page))
+        .collect();
+    candidates.sort_by_key(|&(page, _)| std::cmp::Reverse(page.abs_diff(center)));
+    let mut evicted = Vec::new();
+    for (page, pixels) in candidates {
+        if used <= budget || remaining <= min_pages {
+            break;
+        }
+        used = used.saturating_sub(pixels);
+        remaining -= 1;
+        evicted.push(page);
+    }
+    evicted
+}
+
+/// Nuevo objetivo de la rueda tras un evento.
+///
+/// Parte del objetivo pendiente para que varios eventos seguidos se acumulen
+/// aunque la animación aún no haya llegado; solo arranca de la posición visible
+/// cuando no hay animación en curso. El recorte a los límites del documento lo
+/// hace el llamador.
+#[cfg(test)]
+fn accumulate_wheel_target(
+    current: egui::Vec2,
+    pending: Option<egui::Vec2>,
+    raw_delta: egui::Vec2,
+) -> egui::Vec2 {
+    pending.unwrap_or(current) - raw_delta
+}
 
 /// Aviso breve en la parte de abajo del lector.
 struct Toast {
@@ -73,10 +160,38 @@ struct Toast {
     since: Instant,
 }
 
+#[derive(Clone, Debug)]
+struct ObjectSelectionState {
+    page: usize,
+    objects: Vec<woffices_core::PageObject>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingImageSave {
+    page: usize,
+    object_index: usize,
+    path: std::path::PathBuf,
+}
+
+#[derive(Clone, Debug)]
+struct RedactionFallback {
+    source: PathBuf,
+    target: PathBuf,
+    page: usize,
+    detail: String,
+    is_text_edit: bool,
+}
+
+impl ObjectSelectionState {
+    fn rects(&self) -> Vec<PdfRect> {
+        self.objects.iter().map(|object| object.bounds).collect()
+    }
+}
+
 /// Hoja renderizada que espera turno para subirse a la GPU.
 ///
-/// Se sube por franjas, una por fotograma: una textura de 12 M pÃ­xeles en un
-/// solo fotograma costaba mÃ¡s de 15 ms y se notaba como un tirÃ³n al deslizar.
+/// Se sube por franjas, una por fotograma: una textura de 12 M píxeles en un
+/// solo fotograma costaba más de 15 ms y se notaba como un tirón al deslizar.
 struct PendingUpload {
     page: usize,
     quality: RenderQuality,
@@ -88,20 +203,20 @@ struct PendingUpload {
     bands: usize,
     /// Siguiente franja por subir.
     next: usize,
-    /// Franjas ya subidas; se publican cuando la pasada estÃ¡ completa.
+    /// Franjas ya subidas; se publican cuando la pasada está completa.
     uploaded: Vec<PageBand>,
 }
 
-/// Empaqueta `(primera, Ãºltima)` pÃ¡gina visible en un `AtomicI64`.
+/// Empaqueta `(primera, última)` página visible en un `AtomicI64`.
 fn pack_range(first: usize, last: usize) -> i64 {
     ((first as i64) << 32) | (last as i64 & 0xffff_ffff)
 }
 
-/// Ajusta una posiciÃ³n guardada al documento que se acaba de abrir.
+/// Ajusta una posición guardada al documento que se acaba de abrir.
 ///
-/// Descarta valores imposibles (pÃ¡gina fuera del documento, zoom no finito)
-/// para que un catÃ¡logo editado a mano no rompa el lector. El desplazamiento
-/// se valida despuÃ©s, porque depende del zoom ya corregido.
+/// Descarta valores imposibles (página fuera del documento, zoom no finito)
+/// para que un catálogo editado a mano no rompa el lector. El desplazamiento
+/// se valida después, porque depende del zoom ya corregido.
 fn clamp_position(
     page: usize,
     zoom: f32,
@@ -133,7 +248,7 @@ struct SavedWindowState {
     maximized: bool,
 }
 
-/// Vista activa de la aplicaciÃ³n.
+/// Vista activa de la aplicación.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
     Library,
@@ -146,46 +261,80 @@ enum Screen {
 pub struct WofficesApp {
     requests: Sender<RenderRequest>,
     responses: Receiver<RenderResponse>,
-    /// Espejos de los Ã¡tomos compartidos con el hilo de render.
+    /// Espejos de los átomos compartidos con el hilo de render.
     current_generation: Arc<AtomicU64>,
     visible_range: Arc<AtomicI64>,
     init_error: Option<String>,
     error_message: Option<String>,
     current_path: Option<PathBuf>,
-    /// PestaÃ±as del lector; solo la activa tiene documento abierto.
+    /// Pestañas del lector; solo la activa tiene documento abierto.
     tabs: Tabs,
     current_page: usize,
     total_pages: usize,
     page_sizes: Vec<Vec2>,
     outline: Vec<OutlineItem>,
     outline_state: OutlineState,
+    /// Miniaturas de páginas del panel de índice, por página.
+    outline_thumbnails: HashMap<usize, egui::TextureHandle>,
+    /// Miniaturas de índice en cola o renderizándose.
+    outline_thumbnails_pending: HashSet<usize>,
+    /// Páginas cuya miniatura de índice falló para no reintentar en bucle.
+    outline_thumbnails_failed: HashSet<usize>,
     zoom: f32,
     page_theme: ReaderTheme,
     sidebar_open: bool,
     show_minimap: bool,
     two_page: bool,
     page_views: HashMap<usize, PageView>,
-    /// Capa de texto por pÃ¡gina, para seleccionar y copiar.
+    /// Capa de texto por página, para seleccionar y copiar.
     page_texts: HashMap<usize, PageText>,
-    /// PÃ¡ginas cuyo texto se pidiÃ³ y aÃºn no llegÃ³.
+    /// Objetos visibles por pagina (imagenes, trazados, XObjects).
+    page_objects: HashMap<usize, PageObjects>,
+    /// Paginas cuyos objetos se pidieron y aun no llegaron.
+    page_objects_pending: HashSet<usize>,
+    /// Páginas cuyo texto se pidió y aún no llegó.
     texts_pending: HashSet<usize>,
     /// Texto seleccionado con el puntero, si hay.
     selection: Option<TextSelection>,
+    /// Objetos seleccionados (imagenes/trazados) por marquesina Alt+arrastrar.
+    object_selection: Option<ObjectSelectionState>,
+    /// Marquesina activa de seleccion de objetos, en puntos PDF.
+    object_marquee: Option<(usize, PdfRect)>,
+    /// Extracciones de imagen pendientes de guardar al recibir el bitmap.
+    pending_image_saves: Vec<PendingImageSave>,
+    /// Exportación raster pendiente (ruta destino).
+    pending_region_export: Option<std::path::PathBuf>,
+    /// Borrador de edición overlay (no guardado) del documento activo.
+    edit_draft: EditDraft,
+    /// Borradores de edición conservados por ruta al cambiar de pestaña.
+    edit_drafts: DraftStore,
+    /// Canal de resultado del guardado de copia editada en segundo plano.
+    edit_save_sender: Sender<EditSaveEvent>,
+    edit_save_receiver: Receiver<EditSaveEvent>,
+    saving_edit_copy: bool,
+    /// Confirmación pendiente al cerrar una pestaña con cambios sin guardar.
+    pending_close_tab: Option<usize>,
+    /// Respaldo ofrecido cuando no se puede eliminar definitivamente un área.
+    pending_redaction_fallback: Option<RedactionFallback>,
+    /// Diálogo de texto nuevo, si está abierto.
+    edit_text: Option<EditTextDraft>,
+    /// Rectángulos de pantalla de las hojas visibles.
+    edit_page_rects: Vec<(usize, egui::Rect)>,
     /// Copia pedida que espera el texto de alguna hoja.
     pending_copy: Option<TextSelection>,
     /// Hojas cuyo texto falta por pedir, en orden.
     text_queue: VecDeque<usize>,
-    /// PosiciÃ³n del menÃº del clic derecho, si estÃ¡ abierto.
+    /// Posición del menú del clic derecho, si está abierto.
     context_menu: Option<egui::Pos2>,
-    /// Aviso breve de la Ãºltima acciÃ³n.
+    /// Aviso breve de la última acción.
     toast: Option<Toast>,
-    /// Calidad pendiente por pÃ¡gina (solo una a la vez para evitar carreras).
+    /// Calidad pendiente por página (solo una a la vez para evitar carreras).
     pending: HashMap<usize, RenderQuality>,
     /// Hojas listas que esperan su turno de subida, franja a franja.
     upload_queue: VecDeque<PendingUpload>,
-    /// Consulta escrita y aÃºn no buscada; se lanza al dejar de escribir.
+    /// Consulta escrita y aún no buscada; se lanza al dejar de escribir.
     find_due: Option<(String, Instant)>,
-    /// Identificador de la Ãºltima bÃºsqueda pedida; cancela las anteriores.
+    /// Identificador de la última búsqueda pedida; cancela las anteriores.
     search_generation: Arc<AtomicU64>,
     page_input: String,
     generation: u64,
@@ -198,13 +347,19 @@ pub struct WofficesApp {
     pixels_per_point: f32,
     canvas_rect: egui::Rect,
     desired_scroll_offset: Option<egui::Vec2>,
-    /// Objetivo del desplazamiento suavizado con la rueda; `None` sin animación.
-    wheel_target: Option<egui::Vec2>,
-    /// Velocidad vertical de desplazamiento en px/s para el efecto de motion blur.
-    scroll_velocity: f32,
+    /// Animador de desplazamiento con resorte críticamente amortiguado.
+    scroll_spring: ScrollSpring,
+    /// Líneas por muesca de rueda leídas de Windows (`WheelScrollLines`).
+    wheel_scroll_lines: f32,
+    /// Eventos de rueda/touchpad interceptados antes de `egui::InputState::begin_pass`
+    /// para evitar que `unprocessed_scroll_delta` fuerce `ControlFlow::Poll` continuo.
+    pending_wheel_events: Vec<(egui::MouseWheelUnit, Vec2)>,
+    /// Índice espacial cacheado `O(log N)` de filas en el zoom actual.
+    row_layout: RowLayout,
     /// Instante en que el zoom se considera estabilizado para re-renderizar.
     zoom_settle_deadline: Option<Instant>,
     last_interaction: Instant,
+    trace_prev_start: Option<Instant>,
     reading_session: ReadingSession,
     last_stats_flush: Instant,
     fullscreen: bool,
@@ -218,37 +373,37 @@ pub struct WofficesApp {
     catalog_error: Option<String>,
     /// Avisos de `config.toml`, ya juntos para mostrarlos una vez.
     config_warnings: Option<String>,
-    /// Fallo de una acciÃ³n pedida desde la biblioteca.
+    /// Fallo de una acción pedida desde la biblioteca.
     library_error: Option<String>,
     records: Vec<DocumentRecord>,
-    /// PÃ¡gina guardada por documento, para Â«Continuar en la pÃ¡gina nÂ».
+    /// Página guardada por documento, para «Continuar en la página n».
     reading_pages: HashMap<String, u32>,
-    /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catÃ¡logo.
+    /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
     visible: Vec<LibraryDocument>,
     counts: LibraryCounts,
-    /// Consulta con la que se calculÃ³ `visible`; si cambia, se vuelve a pedir.
+    /// Consulta con la que se calculó `visible`; si cambia, se vuelve a pedir.
     active_filter: DocumentFilter,
     library_view: LibraryView,
     import_status: Option<String>,
     import_sender: Sender<ImportEvent>,
     import_receiver: Receiver<ImportEvent>,
     worker: Worker,
-    /// RaÃ­ces de la biblioteca, tomadas de `[library]`.
+    /// Raíces de la biblioteca, tomadas de `[library]`.
     library_roots: Vec<PathBuf>,
     scan_options: ScanOptions,
-    /// Intervalo entre reconciliaciones; `None` cuando estÃ¡ desactivado.
+    /// Intervalo entre reconciliaciones; `None` cuando está desactivado.
     rescan_interval: Option<Duration>,
     last_reconcile: Instant,
     current_document_id: Option<String>,
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
-    /// Miniaturas ya subidas a GPU para biblioteca y bÃºsqueda.
+    /// Miniaturas ya subidas a GPU para biblioteca y búsqueda.
     thumbnails: HashMap<String, egui::TextureHandle>,
-    /// Miniaturas actualmente en cola o renderizÃ¡ndose.
+    /// Miniaturas actualmente en cola o renderizándose.
     pending_thumbnails: HashSet<String>,
-    /// Documentos cuya miniatura fallÃ³ para no reintentar en bucle.
+    /// Documentos cuya miniatura falló para no reintentar en bucle.
     failed_thumbnails: HashSet<String>,
-    /// ConfiguraciÃ³n efectiva; la pantalla de Ajustes la edita y guarda.
+    /// Configuración efectiva; la pantalla de Ajustes la edita y guarda.
     config: Config,
     config_file: PathBuf,
     data_dir: PathBuf,
@@ -258,38 +413,38 @@ pub struct WofficesApp {
     search_results: Vec<SearchResultItem>,
     extracting_text: HashSet<String>,
     indexed_docs: HashSet<String>,
-    /// Consulta con la que se calcularon los resultados de bÃºsqueda; `None`
-    /// fuerza una consulta nueva tras cualquier cambio en el catÃ¡logo.
+    /// Consulta con la que se calcularon los resultados de búsqueda; `None`
+    /// fuerza una consulta nueva tras cualquier cambio en el catálogo.
     search_filter: Option<DocumentFilter>,
     palette: PaletteState,
     show_shortcuts: bool,
     onboarding: OnboardingState,
     settings: SettingsState,
     settings_model: SettingsModel,
-    /// Ãšltimo modelo guardado; si difiere, hay cambios pendientes.
+    /// Último modelo guardado; si difiere, hay cambios pendientes.
     settings_applied: SettingsModel,
     settings_changed_at: Option<Instant>,
-    /// Pide el foco del campo de bÃºsqueda en el siguiente frame.
+    /// Pide el foco del campo de búsqueda en el siguiente frame.
     focus_search: bool,
-    /// El zoom inicial se aplica cuando el lienzo ya midiÃ³ su viewport.
+    /// El zoom inicial se aplica cuando el lienzo ya midió su viewport.
     default_zoom_pending: bool,
-    /// PosiciÃ³n guardada (pÃ¡gina, zoom, desplazamiento) que se aplica cuando
-    /// llega `Opened`, porque antes no se conoce el total de pÃ¡ginas.
+    /// Posición guardada (página, zoom, desplazamiento) que se aplica cuando
+    /// llega `Opened`, porque antes no se conoce el total de páginas.
     pending_restore: Option<(usize, f32, f32)>,
-    /// La ventana se estÃ¡ cerrando: no se lanzan tareas nuevas.
+    /// La ventana se está cerrando: no se lanzan tareas nuevas.
     shutting_down: bool,
-    /// Barra de bÃºsqueda dentro del documento.
+    /// Barra de búsqueda dentro del documento.
     find: FindState,
-    /// Consulta enviada al worker; si el texto difiere, se pide otra bÃºsqueda.
+    /// Consulta enviada al worker; si el texto difiere, se pide otra búsqueda.
     find_requested: Option<String>,
-    /// Coincidencias del documento abierto, en orden de pÃ¡gina.
+    /// Coincidencias del documento abierto, en orden de página.
     find_hits: Vec<TextHit>,
 }
 
 impl WofficesApp {
-    /// Crea la aplicaciÃ³n con la configuraciÃ³n ya validada.
+    /// Crea la aplicación con la configuración ya validada.
     ///
-    /// `paths` trae las rutas del perfil y `loaded` la configuraciÃ³n efectiva
+    /// `paths` trae las rutas del perfil y `loaded` la configuración efectiva
     /// con sus avisos; el arranque no vuelve a leer ni a validar el archivo.
     pub fn new(paths: &Paths, loaded: LoadedConfig) -> Self {
         let (requests, request_receiver) = channel();
@@ -327,6 +482,7 @@ impl WofficesApp {
             .and_then(|store| store.indexed_document_ids().ok())
             .unwrap_or_default();
         let (import_sender, import_receiver) = channel();
+        let (edit_save_sender, edit_save_receiver) = channel();
 
         let LoadedConfig { config, warnings } = loaded;
         let library = &config.library;
@@ -345,7 +501,7 @@ impl WofficesApp {
         let mut onboarding = OnboardingState::default();
         let mut screen = Screen::Library;
         if library.roots.is_empty() {
-            // Primera ejecuciÃ³n: el recorrido explica el producto antes de pedir
+            // Primera ejecución: el recorrido explica el producto antes de pedir
             // permiso para leer carpetas.
             onboarding.folders = suggested_folders();
             screen = Screen::Onboarding;
@@ -365,6 +521,9 @@ impl WofficesApp {
             page_sizes: Vec::new(),
             outline: Vec::new(),
             outline_state: OutlineState::default(),
+            outline_thumbnails: HashMap::new(),
+            outline_thumbnails_pending: HashSet::new(),
+            outline_thumbnails_failed: HashSet::new(),
             zoom: 1.0,
             page_theme,
             sidebar_open: false,
@@ -372,8 +531,23 @@ impl WofficesApp {
             two_page: false,
             page_views: HashMap::new(),
             page_texts: HashMap::new(),
+            page_objects: HashMap::new(),
+            page_objects_pending: HashSet::new(),
             texts_pending: HashSet::new(),
             selection: None,
+            object_selection: None,
+            object_marquee: None,
+            pending_image_saves: Vec::new(),
+            pending_region_export: None,
+            edit_draft: EditDraft::new(),
+            edit_drafts: DraftStore::default(),
+            edit_save_sender,
+            edit_save_receiver,
+            saving_edit_copy: false,
+            pending_close_tab: None,
+            pending_redaction_fallback: None,
+            edit_text: None,
+            edit_page_rects: Vec::new(),
             pending_copy: None,
             text_queue: VecDeque::new(),
             context_menu: None,
@@ -392,10 +566,13 @@ impl WofficesApp {
             pixels_per_point: 1.0,
             canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)),
             desired_scroll_offset: None,
-            wheel_target: None,
-            scroll_velocity: 0.0,
+            scroll_spring: ScrollSpring::new(),
+            wheel_scroll_lines: crate::platform::wheel_scroll_lines(),
+            pending_wheel_events: Vec::new(),
+            row_layout: RowLayout::default(),
             zoom_settle_deadline: None,
             last_interaction: Instant::now(),
+            trace_prev_start: None,
             reading_session: ReadingSession::default(),
             last_stats_flush: Instant::now(),
             fullscreen: false,
@@ -407,7 +584,7 @@ impl WofficesApp {
             texts,
             search_index,
             catalog_error,
-            config_warnings: (!warnings.is_empty()).then(|| warnings.join(" Â· ")),
+            config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
             library_error: None,
             records: Vec::new(),
             reading_pages: HashMap::new(),
@@ -472,10 +649,10 @@ pub(crate) enum LibraryShortcut {
     CloseDetails,
 }
 
-/// Traduce una tecla pulsada a una acciÃ³n de la biblioteca.
+/// Traduce una tecla pulsada a una acción de la biblioteca.
 ///
 /// Con el foco en un campo de texto, `Enter` y `Esc` son del campo: no producen
-/// acciÃ³n. Las combinaciones con `Ctrl` siguen activas mientras se escribe.
+/// acción. Las combinaciones con `Ctrl` siguen activas mientras se escribe.
 #[must_use]
 pub(crate) fn library_shortcut(
     key: egui::Key,
@@ -509,13 +686,13 @@ enum Worker {
     Reconciling,
 }
 
-/// Evento que envÃ­an los hilos de importaciÃ³n y de reconciliaciÃ³n.
+/// Evento que envían los hilos de importación y de reconciliación.
 enum ImportEvent {
     Imported(Result<ImportSummary, String>),
     Reconciled(Result<ReconcileSummary, String>),
 }
 
-/// Resumen de una pasada de importaciÃ³n para la barra de estado.
+/// Resumen de una pasada de importación para la barra de estado.
 #[derive(Default)]
 pub(crate) struct ImportSummary {
     added: usize,
@@ -526,28 +703,11 @@ pub(crate) struct ImportSummary {
 
 impl ImportSummary {
     pub(crate) fn message(&self) -> String {
-        let mut parts = Vec::new();
-        if self.added > 0 {
-            parts.push(format!("{} nuevos", self.added));
-        }
-        if self.updated > 0 {
-            parts.push(format!("{} actualizados", self.updated));
-        }
-        if self.duplicates > 0 {
-            parts.push(format!("{} duplicados", self.duplicates));
-        }
-        if self.unchanged > 0 {
-            parts.push(format!("{} sin cambios", self.unchanged));
-        }
-        if parts.is_empty() {
-            "No se encontraron PDFs en la carpeta.".to_owned()
-        } else {
-            format!("ImportaciÃ³n completada: {}.", parts.join(", "))
-        }
+        messages::import_summary(self.added, self.updated, self.duplicates, self.unchanged)
     }
 }
 
-/// Resumen de una pasada de reconciliaciÃ³n para la barra de estado.
+/// Resumen de una pasada de reconciliación para la barra de estado.
 #[derive(Default)]
 pub(crate) struct ReconcileSummary {
     added: usize,
@@ -559,27 +719,13 @@ pub(crate) struct ReconcileSummary {
 
 impl ReconcileSummary {
     pub(crate) fn message(&self) -> String {
-        let mut parts = Vec::new();
-        if self.added > 0 {
-            parts.push(format!("{} nuevos", self.added));
-        }
-        if self.updated > 0 {
-            parts.push(format!("{} actualizados", self.updated));
-        }
-        if self.moved > 0 {
-            parts.push(format!("{} reenlazados", self.moved));
-        }
-        if self.missing > 0 {
-            parts.push(format!("{} faltantes", self.missing));
-        }
-        if self.stale > 0 {
-            parts.push(format!("{} obsoletos", self.stale));
-        }
-        if parts.is_empty() {
-            "ReconciliaciÃ³n completada: sin cambios.".to_owned()
-        } else {
-            format!("ReconciliaciÃ³n completada: {}.", parts.join(", "))
-        }
+        messages::reconcile_summary(
+            self.added,
+            self.updated,
+            self.moved,
+            self.missing,
+            self.stale,
+        )
     }
 }
 
@@ -590,7 +736,7 @@ fn open_catalog(path: &Path) -> (Option<Arc<CatalogStore>>, Option<String>) {
     }
 }
 
-/// Proyecta la configuraciÃ³n a lo que la pantalla de Ajustes puede editar.
+/// Proyecta la configuración a lo que la pantalla de Ajustes puede editar.
 fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
@@ -622,7 +768,7 @@ const fn zoom_mode(preference: ZoomPreference) -> ZoomMode {
 /// Carpetas habituales del perfil, solo las que existen en este equipo.
 ///
 /// No se inventa un recuento de PDF: la vista de primeros pasos dice que las
-/// cifras aparecerÃ¡n al indexar y el resumen final sale del catÃ¡logo real.
+/// cifras aparecerán al indexar y el resumen final sale del catálogo real.
 fn suggested_folders() -> Vec<OnboardingFolder> {
     let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
         return Vec::new();
@@ -651,8 +797,8 @@ fn suggested_folders() -> Vec<OnboardingFolder> {
 /// Recuentos de la biblioteca completa, en una sola pasada.
 fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     let mut counts = LibraryCounts::default();
-    // Una etiqueta se agrupa sin distinguir mayÃºsculas; se muestra la primera
-    // grafÃ­a encontrada para no reescribir lo que escribiÃ³ el usuario.
+    // Una etiqueta se agrupa sin distinguir mayúsculas; se muestra la primera
+    // grafía encontrada para no reescribir lo que escribió el usuario.
     let mut tags: std::collections::BTreeMap<String, (String, usize)> =
         std::collections::BTreeMap::new();
     for record in records {
@@ -686,9 +832,9 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     counts
 }
 
-/// Fabrica el mapa de pÃ¡ginas guardadas a partir de los estados de lectura.
+/// Fabrica el mapa de páginas guardadas a partir de los estados de lectura.
 ///
-/// La pÃ¡gina 1 no es una continuaciÃ³n Ãºtil, asÃ­ que no entra en el mapa.
+/// La página 1 no es una continuación útil, así que no entra en el mapa.
 fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
     states
         .into_iter()
@@ -715,15 +861,15 @@ fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> Li
     }
 }
 
-/// Si el documento aÃºn necesita una sonda de metadatos.
+/// Si el documento aún necesita una sonda de metadatos.
 ///
-/// `Stale` se incluye: el archivo existe pero cambiÃ³, asÃ­ que hay que releerlo
-/// para volver a `Ready`. `Missing` se reintenta solo con una reconciliaciÃ³n.
+/// `Stale` se incluye: el archivo existe pero cambió, así que hay que releerlo
+/// para volver a `Ready`. `Missing` se reintenta solo con una reconciliación.
 const fn needs_probe(status: DocumentStatus) -> bool {
     matches!(status, DocumentStatus::Pending | DocumentStatus::Stale)
 }
 
-/// ProyecciÃ³n del registro que necesita el planificador de importaciÃ³n.
+/// Proyección del registro que necesita el planificador de importación.
 fn known_document(record: &DocumentRecord) -> KnownDocument {
     KnownDocument {
         id: record.id.clone(),
@@ -734,17 +880,17 @@ fn known_document(record: &DocumentRecord) -> KnownDocument {
     }
 }
 
-/// Cruza las raÃ­ces configuradas con el catÃ¡logo y aplica el resultado.
+/// Cruza las raíces configuradas con el catálogo y aplica el resultado.
 ///
-/// Una raÃ­z que no se puede recorrer se omite: una carpeta desconectada no debe
-/// marcar como faltantes los documentos de las demÃ¡s. Si el archivo se moviÃ³, la
+/// Una raíz que no se puede recorrer se omite: una carpeta desconectada no debe
+/// marcar como faltantes los documentos de las demás. Si el archivo se movió, la
 /// ficha conserva su identificador, sus etiquetas y su progreso: solo cambia la
-/// ruta. Los PDF que aparecieron desde la Ãºltima pasada se indexan y los que
+/// ruta. Los PDF que aparecieron desde la última pasada se indexan y los que
 /// cambiaron de contenido quedan pendientes de releer (RF-BIB-06).
 ///
 /// # Errors
 ///
-/// Devuelve [`StoreError`] si no se puede leer o escribir el catÃ¡logo.
+/// Devuelve [`StoreError`] si no se puede leer o escribir el catálogo.
 pub(crate) fn reconcile_into(
     catalog: &CatalogStore,
     roots: &[PathBuf],
@@ -761,8 +907,8 @@ pub(crate) fn reconcile_into(
     let known: Vec<KnownDocument> = records.iter().map(known_document).collect();
     let plan = plan_reconcile(&candidates, &known);
     // Las altas y los cambios de contenido se resuelven con el mismo plan que
-    // una importaciÃ³n; la reconciliaciÃ³n se queda con faltantes, reenlaces y
-    // obsoletos. Ambos planes se calculan sobre la misma foto del catÃ¡logo.
+    // una importación; la reconciliación se queda con faltantes, reenlaces y
+    // obsoletos. Ambos planes se calculan sobre la misma foto del catálogo.
     let import_plan = plan_import(&candidates, &known);
     let now = crate::clock::now_rfc3339();
     let mut summary = ReconcileSummary::default();
@@ -774,7 +920,7 @@ pub(crate) fn reconcile_into(
                     && record.status != DocumentStatus::Missing
                 {
                     record.status = DocumentStatus::Missing;
-                    record.failure = Some("El archivo ya no estÃ¡ en su ruta.".to_owned());
+                    record.failure = Some(messages::FILE_NOT_IN_PATH.to_owned());
                     record.updated_at = now.clone();
                     catalog.upsert_document(&record)?;
                     summary.missing += 1;
@@ -789,7 +935,7 @@ pub(crate) fn reconcile_into(
                     record.display_path.clone_from(&record.path);
                     record.size_bytes = candidate.size_bytes;
                     record.mtime_unix = candidate.mtime_unix;
-                    // El hash no cambiÃ³: lo que ya estaba listo sigue listo.
+                    // El hash no cambió: lo que ya estaba listo sigue listo.
                     if matches!(
                         record.status,
                         DocumentStatus::Missing | DocumentStatus::Stale
@@ -815,7 +961,7 @@ pub(crate) fn reconcile_into(
         }
     }
 
-    // DespuÃ©s de reenlazar, una importaciÃ³n normal aÃ±ade los PDF nuevos y
+    // Después de reenlazar, una importación normal añade los PDF nuevos y
     // refresca los que cambiaron de contenido.
     let imported = apply_import_plan(catalog, import_plan, &now)?;
     summary.added = imported.added;
@@ -824,7 +970,7 @@ pub(crate) fn reconcile_into(
     Ok(summary)
 }
 
-/// Escribe en el catÃ¡logo el resultado de un plan de importaciÃ³n.
+/// Escribe en el catálogo el resultado de un plan de importación.
 fn apply_import_plan(
     catalog: &CatalogStore,
     actions: Vec<ImportAction>,
@@ -873,7 +1019,7 @@ fn apply_import_plan(
     Ok(summary)
 }
 
-/// Escanea `folder`, decide quÃ© hacer y escribe el resultado en el catÃ¡logo.
+/// Escanea `folder`, decide qué hacer y escribe el resultado en el catálogo.
 pub(crate) fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, String> {
     let candidates =
         scan_pdf_files(folder, &ScanOptions::default()).map_err(|error| error.to_string())?;
@@ -899,7 +1045,7 @@ impl WofficesApp {
         self.last_interaction = Instant::now();
     }
 
-    /// Abre un documento en la pestaÃ±a activa; si no hay pestaÃ±as, crea una.
+    /// Abre un documento en la pestaña activa; si no hay pestañas, crea una.
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) {
         let path = path.as_ref().to_path_buf();
         if self.screen == Screen::Reader {
@@ -914,17 +1060,29 @@ impl WofficesApp {
         self.load_active(&path, None);
     }
 
-    /// Limpia el documento anterior y pide abrir el de la pestaÃ±a activa.
+    /// Limpia el documento anterior y pide abrir el de la pestaña activa.
     ///
-    /// El texto, las texturas y la bÃºsqueda se tiran: solo la pestaÃ±a activa
-    /// tiene documento cargado, asÃ­ que nada de eso sirve para la siguiente.
+    /// El texto, las texturas y la búsqueda se tiran: solo la pestaña activa
+    /// tiene documento cargado, así que nada de eso sirve para la siguiente.
     fn load_active(&mut self, path: &Path, restore: Option<(usize, f32, f32)>) {
         self.screen = Screen::Reader;
         self.bump_generation();
         self.page_views.clear();
         self.page_texts.clear();
+        self.page_objects.clear();
+        self.page_objects_pending.clear();
         self.texts_pending.clear();
         self.selection = None;
+        self.object_selection = None;
+        self.object_marquee = None;
+        if let Some(prev_path) = self.current_path.take() {
+            let prev_draft = std::mem::take(&mut self.edit_draft);
+            self.edit_drafts.store(&prev_path, prev_draft);
+        }
+        let target_key = path.to_path_buf();
+        self.edit_draft = self.edit_drafts.take(&target_key);
+        self.edit_text = None;
+        self.edit_page_rects.clear();
         self.pending_copy = None;
         self.text_queue.clear();
         self.context_menu = None;
@@ -939,13 +1097,14 @@ impl WofficesApp {
         self.page_sizes.clear();
         self.outline.clear();
         self.outline_state = OutlineState::default();
+        self.clear_outline_thumbnails();
         self.current_page = 0;
         self.page_input = "1".to_string();
         self.scroll_offset = egui::Vec2::ZERO;
         self.prev_scroll_offset = egui::Vec2::ZERO;
         self.desired_scroll_offset = Some(egui::Vec2::ZERO);
-        self.wheel_target = None;
-        self.scroll_velocity = 0.0;
+        self.scroll_spring.stop();
+        self.row_layout.invalidate();
         self.is_loading = true;
         self.error_message = None;
         self.default_zoom_pending = true;
@@ -958,8 +1117,8 @@ impl WofficesApp {
         self.reading_session
             .reset_for(self.current_document_id.clone());
         self.last_stats_flush = Instant::now();
-        // La posiciÃ³n de la pestaÃ±a manda; si no hay, la Ãºltima lectura del
-        // catÃ¡logo. El ajuste `restore_position` desactiva las dos.
+        // La posición de la pestaña manda; si no hay, la última lectura del
+        // catálogo. El ajuste `restore_position` desactiva las dos.
         self.pending_restore = if self.config.reader.restore_position {
             restore.or_else(|| self.saved_position())
         } else {
@@ -975,7 +1134,7 @@ impl WofficesApp {
         });
     }
 
-    /// Guarda la posiciÃ³n de la pestaÃ±a activa.
+    /// Guarda la posición de la pestaña activa.
     fn remember_position(&mut self) {
         if self.total_pages == 0 {
             return;
@@ -983,24 +1142,24 @@ impl WofficesApp {
         let position = TabPosition {
             page: self.current_page,
             zoom: self.zoom,
-            scroll: self.scroll_offset.y,
+            scroll: self.saved_scroll_y(),
         };
         if let Some(tab) = self.tabs.active_mut() {
             tab.position = Some(position);
         }
     }
 
-    /// Guarda la lista de pestaÃ±as en `config.toml`.
+    /// Guarda la lista de pestañas en `config.toml`.
     fn persist_tabs(&mut self) {
         self.config.reader.open_tabs = self.tabs.paths();
         self.config.reader.active_tab = self.tabs.active_index();
         let _ = crate::config::save(&self.config_file, &self.config);
     }
 
-    /// Recupera las pestaÃ±as guardadas que aÃºn existen en disco.
+    /// Recupera las pestañas guardadas que aún existen en disco.
     ///
-    /// No abre ningÃºn documento: el arranque sigue en la biblioteca y la
-    /// pestaÃ±a activa se abre al cambiar a ella.
+    /// No abre ningún documento: el arranque sigue en la biblioteca y la
+    /// pestaña activa se abre al cambiar a ella.
     fn restore_tabs(&mut self) {
         let paths: Vec<PathBuf> = self
             .config
@@ -1018,8 +1177,8 @@ impl WofficesApp {
         self.tabs.set_active(active);
     }
 
-    /// Vuelve al lector. Si la pestaÃ±a activa aÃºn no se cargÃ³ (arranque en
-    /// biblioteca), la abre; si ya estÃ¡ cargada, solo cambia de pantalla.
+    /// Vuelve al lector. Si la pestaña activa aún no se cargó (arranque en
+    /// biblioteca), la abre; si ya está cargada, solo cambia de pantalla.
     fn continue_reading(&mut self) {
         let Some(tab) = self.tabs.active() else {
             return;
@@ -1035,8 +1194,8 @@ impl WofficesApp {
         self.load_active(&path, restore);
     }
 
-    /// Cambia de pestaÃ±a: guarda la posiciÃ³n actual, limpia el lienzo y abre
-    /// el documento de la pestaÃ±a destino.
+    /// Cambia de pestaña: guarda la posición actual, limpia el lienzo y abre
+    /// el documento de la pestaña destino.
     fn switch_to_tab(&mut self, index: usize) {
         if index >= self.tabs.len() || index == self.tabs.active_index() {
             return;
@@ -1055,21 +1214,52 @@ impl WofficesApp {
         self.load_active(&path, restore);
     }
 
-    /// Cierra la pestaÃ±a activa; si era la Ãºltima, vuelve a la biblioteca.
+    /// Cierra la pestaña activa; si tiene cambios sin guardar, pide confirmación.
     fn close_active_tab(&mut self) {
         if self.tabs.is_empty() {
             return;
         }
+        if self.edit_draft.is_dirty() {
+            self.pending_close_tab = Some(self.tabs.active_index());
+            return;
+        }
+        self.force_close_tab(self.tabs.active_index());
+    }
+
+    fn force_close_tab(&mut self, index: usize) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        if index != self.tabs.active_index() {
+            let closed_path = self.tabs.items().get(index).map(|tab| tab.path.clone());
+            if self.tabs.close(index).is_some() {
+                if let Some(path) = closed_path.as_ref() {
+                    self.edit_drafts.remove(path);
+                }
+                self.persist_tabs();
+            }
+            return;
+        }
         self.save_reading_state();
-        let index = self.tabs.active_index();
+        if let Some(path) = self.current_path.as_ref() {
+            self.edit_drafts.remove(path);
+        }
         if self.tabs.close(index).is_none() {
             self.screen = Screen::Library;
             self.current_path = None;
             self.current_document_id = None;
             self.total_pages = 0;
             self.page_views.clear();
+            self.clear_outline_thumbnails();
             self.page_texts.clear();
+            self.page_objects.clear();
+            self.page_objects_pending.clear();
             self.selection = None;
+            self.object_selection = None;
+            self.object_marquee = None;
+            self.edit_draft.clear();
+            self.edit_text = None;
+            self.edit_page_rects.clear();
             self.refresh_library();
             self.persist_tabs();
             return;
@@ -1083,7 +1273,7 @@ impl WofficesApp {
         self.load_active(&path, restore);
     }
 
-    /// Pasa a la pestaÃ±a siguiente; con una sola no hace nada.
+    /// Pasa a la pestaña siguiente; con una sola no hace nada.
     fn next_tab(&mut self) {
         if self.tabs.len() < 2 {
             return;
@@ -1094,8 +1284,8 @@ impl WofficesApp {
 
     pub fn open_file_dialog(&mut self) {
         let file = rfd::FileDialog::new()
-            .add_filter("Documento PDF (*.pdf)", &["pdf"])
-            .set_title("Seleccionar documento PDF")
+            .add_filter(messages::PDF_FILTER, &["pdf"])
+            .set_title(messages::SELECT_PDF_TITLE)
             .pick_file();
 
         if let Some(path) = file {
@@ -1103,9 +1293,9 @@ impl WofficesApp {
         }
     }
 
-    /// Abre un documento en una pestaÃ±a nueva y la activa.
+    /// Abre un documento en una pestaña nueva y la activa.
     ///
-    /// Si el documento ya estÃ¡ abierto, solo se activa su pestaÃ±a.
+    /// Si el documento ya está abierto, solo se activa su pestaña.
     pub fn open_in_new_tab<P: AsRef<Path>>(&mut self, path: P) {
         let path = path.as_ref().to_path_buf();
         if let Some(index) = self.tabs.paths().iter().position(|open| *open == path) {
@@ -1120,36 +1310,31 @@ impl WofficesApp {
         }
         self.remember_position();
         if self.tabs.push(Tab::new(path.clone())).is_none() {
-            self.error_message = Some(format!(
-                "No caben mÃ¡s pestaÃ±as: el mÃ¡ximo es {}.",
-                crate::tabs::MAX_TABS
-            ));
+            self.error_message = Some(messages::max_tabs_reached(crate::tabs::MAX_TABS));
             return;
         }
         self.persist_tabs();
         self.load_active(&path, None);
     }
 
-    /// Pide un PDF y lo abre en una pestaÃ±a nueva.
+    /// Pide un PDF y lo abre en una pestaña nueva.
     fn open_in_new_tab_dialog(&mut self) {
         let file = rfd::FileDialog::new()
-            .add_filter("Documento PDF (*.pdf)", &["pdf"])
-            .set_title("Abrir documento en una pestaÃ±a nueva")
+            .add_filter(messages::PDF_FILTER, &["pdf"])
+            .set_title(messages::OPEN_TAB_TITLE)
             .pick_file();
         if let Some(path) = file {
             self.open_in_new_tab(path);
         }
     }
 
-    /// Cierra una pestaÃ±a concreta de la barra.
+    /// Cierra una pestaña concreta de la barra.
     fn close_tab_at(&mut self, index: usize) {
         if index == self.tabs.active_index() {
             self.close_active_tab();
             return;
         }
-        if self.tabs.close(index).is_some() {
-            self.persist_tabs();
-        }
+        self.force_close_tab(index);
     }
 
     fn refresh_library(&mut self) {
@@ -1157,7 +1342,7 @@ impl WofficesApp {
             self.visible.clear();
             return;
         };
-        // La pÃ¡gina donde se quedÃ³ cada lectura se pide una vez por refresco.
+        // La página donde se quedó cada lectura se pide una vez por refresco.
         self.reading_pages = catalog
             .list_reading_states()
             .map(reading_pages)
@@ -1192,11 +1377,11 @@ impl WofficesApp {
             }
         }
         self.refresh_visible();
-        // Cualquier cambio del catÃ¡logo invalida los resultados de bÃºsqueda.
+        // Cualquier cambio del catálogo invalida los resultados de búsqueda.
         self.search_filter = None;
     }
 
-    /// Pide al catÃ¡logo lo que pide la vista; no filtra registros en memoria.
+    /// Pide al catálogo lo que pide la vista; no filtra registros en memoria.
     fn refresh_visible(&mut self) {
         let query = self.document_filter();
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
@@ -1214,7 +1399,7 @@ impl WofficesApp {
         }
     }
 
-    /// Repite la consulta de la vista de bÃºsqueda cuando cambia el filtro.
+    /// Repite la consulta de la vista de búsqueda cuando cambia el filtro.
     fn refresh_search(&mut self) {
         let query = DocumentFilter::new()
             .with_search(self.search_view.query.trim())
@@ -1297,7 +1482,7 @@ impl WofficesApp {
         }
     }
 
-    /// Copia el modelo de Ajustes a `config.toml` y aplica lo que ya estÃ¡ vivo.
+    /// Copia el modelo de Ajustes a `config.toml` y aplica lo que ya está vivo.
     fn save_settings(&mut self) {
         let roots: Vec<PathBuf> = self
             .settings_model
@@ -1321,7 +1506,7 @@ impl WofficesApp {
             Err(error) => self.settings.notice = Some(error),
         }
         self.apply_config_live();
-        // AÃ±adir una carpeta debe indexarla sin obligar a pulsar Â«ReconciliarÂ».
+        // Añadir una carpeta debe indexarla sin obligar a pulsar «Reconciliar».
         if roots_changed {
             self.start_reconcile();
         }
@@ -1336,9 +1521,13 @@ impl WofficesApp {
         }
     }
 
-    /// Refleja en el estado vivo lo que acaba de cambiar en la configuraciÃ³n.
+    /// Refleja en el estado vivo lo que acaba de cambiar en la configuración.
     fn apply_config_live(&mut self) {
-        self.page_theme = self.config.ui.page_theme.reader_theme();
+        let next_theme = self.config.ui.page_theme.reader_theme();
+        if next_theme != self.page_theme {
+            self.page_theme = next_theme;
+            self.clear_outline_thumbnails();
+        }
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
@@ -1350,9 +1539,9 @@ impl WofficesApp {
         });
     }
 
-    /// Abre los ajustes con el modelo sincronizado con la configuraciÃ³n.
+    /// Abre los ajustes con el modelo sincronizado con la configuración.
     fn open_settings(&mut self) {
-        // Si ya estÃ¡ abierta, no se pisa lo que el usuario acaba de cambiar.
+        // Si ya está abierta, no se pisa lo que el usuario acaba de cambiar.
         if self.screen == Screen::Settings {
             return;
         }
@@ -1360,6 +1549,7 @@ impl WofficesApp {
         self.settings_applied = self.settings_model.clone();
         self.settings_changed_at = None;
         self.settings.section = SettingsSection::default();
+        self.settings.association = crate::platform::pdf_association_status().into();
         self.go_to(Screen::Settings);
     }
 
@@ -1388,7 +1578,7 @@ impl WofficesApp {
         }
     }
 
-    /// Cierra el recorrido con las cifras reales que ya tiene el catÃ¡logo.
+    /// Cierra el recorrido con las cifras reales que ya tiene el catálogo.
     fn finish_onboarding(&mut self) {
         self.onboarding.stats = OnboardingStats {
             documents: self.counts.all,
@@ -1406,7 +1596,7 @@ impl WofficesApp {
             return;
         }
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
-            self.onboarding.error = Some("El catÃ¡logo no estÃ¡ disponible.".to_owned());
+            self.onboarding.error = Some(messages::CATALOG_UNAVAILABLE.to_owned());
             return;
         };
 
@@ -1430,11 +1620,10 @@ impl WofficesApp {
         match spawned {
             Ok(_handle) => {
                 self.worker = Worker::Importing;
-                self.import_status = Some("Indexando carpetasâ€¦".to_owned());
+                self.import_status = Some(messages::INDEXING_FOLDERS.to_owned());
             }
             Err(error) => {
-                self.onboarding.error =
-                    Some(format!("No se pudo iniciar la importaciÃ³n: {error}"));
+                self.onboarding.error = Some(messages::import_start_failed(error));
             }
         }
     }
@@ -1511,7 +1700,7 @@ impl WofficesApp {
             Some(egui::vec2(0.0, self.page_top(self.current_page, self.zoom)));
     }
 
-    /// PÃ¡gina guardada de un documento, si Â«Recordar posiciÃ³nÂ» estÃ¡ activo.
+    /// Página guardada de un documento, si «Recordar posición» está activo.
     fn page_for(&self, id: &str) -> Option<u32> {
         if !self.config.reader.restore_position {
             return None;
@@ -1519,10 +1708,10 @@ impl WofficesApp {
         self.reading_pages.get(id).copied()
     }
 
-    /// Devuelve la posiciÃ³n guardada del documento que se acaba de abrir.
+    /// Devuelve la posición guardada del documento que se acaba de abrir.
     ///
-    /// Solo se usa con Â«Recordar posiciÃ³nÂ» activo (RF-LEC-03). La pÃ¡gina y el
-    /// zoom se corrigen al aplicarlos, cuando ya se conoce el total de pÃ¡ginas.
+    /// Solo se usa con «Recordar posición» activo (RF-LEC-03). La página y el
+    /// zoom se corrigen al aplicarlos, cuando ya se conoce el total de páginas.
     fn saved_position(&self) -> Option<(usize, f32, f32)> {
         if !self.config.reader.restore_position {
             return None;
@@ -1552,7 +1741,7 @@ impl WofficesApp {
         let state = ReadingStateRecord {
             document_id: id.to_owned(),
             page: u32::try_from(self.current_page).unwrap_or(u32::MAX),
-            scroll_offset: self.scroll_offset.y,
+            scroll_offset: self.saved_scroll_y(),
             zoom: self.zoom,
             updated_at: crate::clock::now_rfc3339(),
         };
@@ -1606,7 +1795,7 @@ impl WofficesApp {
         }
     }
 
-    /// Aplica la posiciÃ³n guardada; el zoom guardado manda sobre el inicial.
+    /// Aplica la posición guardada; el zoom guardado manda sobre el inicial.
     fn restore_position(&mut self, saved: (usize, f32, f32)) {
         let Some((page, zoom, scroll)) =
             clamp_position(saved.0, saved.1, saved.2, self.total_pages)
@@ -1630,7 +1819,7 @@ impl WofficesApp {
         self.desired_scroll_offset = Some(scroll);
     }
 
-    /// Traduce el estado efÃ­mero de la vista a una consulta del dominio.
+    /// Traduce el estado efímero de la vista a una consulta del dominio.
     fn document_filter(&self) -> DocumentFilter {
         DocumentFilter::new()
             .with_scope(self.library_view.filter)
@@ -1663,9 +1852,9 @@ impl WofficesApp {
         self.touch_opened(id);
     }
 
-    /// Muestra el archivo del catÃ¡logo en el Explorador.
+    /// Muestra el archivo del catálogo en el Explorador.
     ///
-    /// Un fallo se queda en [`Self::library_error`] y la biblioteca lo enseÃ±a
+    /// Un fallo se queda en [`Self::library_error`] y la biblioteca lo enseña
     /// en rojo, con el texto que devuelve la capa de plataforma.
     fn reveal_document(&mut self, id: &str) {
         let Some(path) = self
@@ -1674,8 +1863,7 @@ impl WofficesApp {
             .find(|record| record.id == id)
             .map(|record| PathBuf::from(&record.path))
         else {
-            self.library_error =
-                Some("No se pudo mostrar el archivo: ya no estÃ¡ en la biblioteca.".to_owned());
+            self.library_error = Some(messages::FILE_NOT_IN_LIBRARY.to_owned());
             return;
         };
         self.library_error = crate::platform::reveal_in_explorer(&path).err();
@@ -1699,8 +1887,8 @@ impl WofficesApp {
 
     /// Sustituye las etiquetas de un documento y refresca la lista.
     ///
-    /// Normaliza la entrada: recorta espacios, descarta vacÃ­as y evita
-    /// repetidas sin distinguir mayÃºsculas.
+    /// Normaliza la entrada: recorta espacios, descarta vacías y evita
+    /// repetidas sin distinguir mayúsculas.
     fn set_tags(&mut self, id: &str, tags: Vec<String>) {
         let mut clean: Vec<String> = Vec::new();
         for tag in tags {
@@ -1736,7 +1924,7 @@ impl WofficesApp {
         self.refresh_library();
     }
 
-    /// Refleja en el catÃ¡logo que el documento abierto tiene `total_pages`.
+    /// Refleja en el catálogo que el documento abierto tiene `total_pages`.
     fn note_opened(&mut self, total_pages: u32) {
         let Some(id) = self.current_document_id.clone() else {
             return;
@@ -1759,7 +1947,7 @@ impl WofficesApp {
         self.refresh_library();
     }
 
-    /// Lanza una pasada de reconciliaciÃ³n en segundo plano.
+    /// Lanza una pasada de reconciliación en segundo plano.
     fn start_reconcile(&mut self) {
         if self.shutting_down || self.worker != Worker::Idle || self.library_roots.is_empty() {
             return;
@@ -1783,16 +1971,15 @@ impl WofficesApp {
             Ok(_handle) => {
                 self.worker = Worker::Reconciling;
                 self.last_reconcile = Instant::now();
-                self.import_status = Some("Reconciliando bibliotecaâ€¦".to_owned());
+                self.import_status = Some(messages::RECONCILING_LIBRARY.to_owned());
             }
             Err(error) => {
-                self.import_status =
-                    Some(format!("No se pudo iniciar la reconciliaciÃ³n: {error}"));
+                self.import_status = Some(messages::reconcile_start_failed(error));
             }
         }
     }
 
-    /// Repite la reconciliaciÃ³n cada `library.rescan_interval_minutes`.
+    /// Repite la reconciliación cada `library.rescan_interval_minutes`.
     fn tick_reconcile(&mut self) {
         let Some(interval) = self.rescan_interval else {
             return;
@@ -1808,14 +1995,14 @@ impl WofficesApp {
         }
 
         let Some(folder) = rfd::FileDialog::new()
-            .set_title("Importar carpeta con PDFs")
+            .set_title(messages::IMPORT_FOLDER_TITLE)
             .pick_folder()
         else {
             return;
         };
 
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
-            self.import_status = Some("El catÃ¡logo no estÃ¡ disponible.".to_owned());
+            self.import_status = Some(messages::CATALOG_UNAVAILABLE.to_owned());
             return;
         };
 
@@ -1830,15 +2017,15 @@ impl WofficesApp {
         match spawned {
             Ok(_handle) => {
                 self.worker = Worker::Importing;
-                self.import_status = Some("Importando carpetaâ€¦".to_owned());
+                self.import_status = Some(messages::IMPORTING_FOLDER.to_owned());
             }
             Err(error) => {
-                self.import_status = Some(format!("No se pudo iniciar la importaciÃ³n: {error}"));
+                self.import_status = Some(messages::import_start_failed(error));
             }
         }
     }
 
-    /// Recoge el resultado de la importaciÃ³n en segundo plano.
+    /// Recoge el resultado de la importación en segundo plano.
     fn drain_import_events(&mut self) {
         loop {
             match self.import_receiver.try_recv() {
@@ -1875,7 +2062,7 @@ impl WofficesApp {
 
     /// Encola una sonda de metadatos por cada documento sin resolver.
     ///
-    /// La sonda corre en el hilo de PDFium, asÃ­ que la UI nunca toca FFI. Una
+    /// La sonda corre en el hilo de PDFium, así que la UI nunca toca FFI. Una
     /// ficha obsoleta vuelve a sondearse para salir de `Stale` en cuanto se lee
     /// el archivo cambiado.
     fn probe_unresolved(&mut self) {
@@ -1951,8 +2138,8 @@ impl WofficesApp {
             return;
         };
 
-        // Una sonda que falla despuÃ©s de una reconciliaciÃ³n no debe borrar el
-        // estado `Missing`: el archivo ya no estÃ¡, no es un PDF ilegible.
+        // Una sonda que falla después de una reconciliación no debe borrar el
+        // estado `Missing`: el archivo ya no está, no es un PDF ilegible.
         if record.status == DocumentStatus::Missing {
             return;
         }
@@ -1964,11 +2151,11 @@ impl WofficesApp {
     }
 
     fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
-        // La paleta y el diÃ¡logo consumen sus propias teclas.
+        // La paleta y el diálogo consumen sus propias teclas.
         if self.palette.open || self.show_shortcuts {
             return;
         }
-        // Con el foco en un campo de texto, Â«EnterÂ» y Â«EscÂ» son de ese campo.
+        // Con el foco en un campo de texto, «Enter» y «Esc» son de ese campo.
         let editing = ctx.memory(|memory| memory.focused()).is_some();
         let mut actions = Vec::new();
         ctx.input(|input| {
@@ -2009,21 +2196,29 @@ impl WofficesApp {
                         self.library_view.selection.push(id);
                     }
                 }
-                // Â«EscÂ» cierra los detalles; sin panel abierto no hace nada.
+                // «Esc» cierra los detalles; sin panel abierto no hace nada.
                 LibraryShortcut::CloseDetails => self.library_view.selection.clear(),
             }
         }
     }
 
-    /// Las texturas siguen en pantalla como marcador de posiciÃ³n, pero se
+    /// Las texturas siguen en pantalla como marcador de posición, pero se
     /// marcan como obsoletas para que se vuelvan a renderizar progresivamente.
     fn invalidate_render_cache(&mut self) {
         self.bump_generation();
         self.pending.clear();
         self.upload_queue.clear();
+        self.outline_thumbnails_pending.clear();
         for view in self.page_views.values_mut() {
             view.generation = 0;
         }
+    }
+
+    /// Descarta las miniaturas de páginas del panel de índice.
+    fn clear_outline_thumbnails(&mut self) {
+        self.outline_thumbnails.clear();
+        self.outline_thumbnails_pending.clear();
+        self.outline_thumbnails_failed.clear();
     }
 
     fn set_zoom(&mut self, next_zoom: f32, anchor_screen: Option<egui::Pos2>) {
@@ -2051,8 +2246,8 @@ impl WofficesApp {
         ));
 
         self.zoom = next_zoom;
-        // Actualizamos el tamaÃ±o lÃ³gico ya para que el layout no salte; la
-        // textura antigua se estira unos milisegundos hasta la pasada rÃ¡pida.
+        // Actualizamos el tamaño lógico ya para que el layout no salte; la
+        // textura antigua se estira unos milisegundos hasta la pasada rápida.
         for (&page, view) in &mut self.page_views {
             if let Some(size) = self.page_sizes.get(page) {
                 view.display_size = *size * next_zoom;
@@ -2097,58 +2292,125 @@ impl WofficesApp {
         }
     }
 
+    fn ensure_row_layout(&mut self) {
+        self.row_layout
+            .ensure(&self.page_sizes, self.total_pages, self.zoom, self.two_page);
+    }
+
     fn total_content_height(&self, zoom: f32) -> f32 {
+        if (zoom - self.zoom).abs() < 1e-4 && self.row_layout.row_count() == self.row_count() {
+            return self.row_layout.total_height();
+        }
         let rows_h: f32 = (0..self.row_count())
             .map(|row| self.row_size(row, zoom).y + PAGE_GAP)
             .sum();
         CANVAS_TOP_MARGIN + rows_h + CANVAS_BOTTOM_MARGIN
     }
 
-    /// Recorta un desplazamiento a los límites del documento en el zoom actual.
+    /// Recorta un desplazamiento a los límites del documento en el zoom actual (`O(1)` con layout cacheado).
     fn clamp_scroll_offset(&self, offset: egui::Vec2) -> egui::Vec2 {
-        let total = self.total_content_height(self.zoom);
+        let (total, max_width) = if self.row_layout.row_count() == self.row_count() {
+            (self.row_layout.total_height(), self.row_layout.max_width())
+        } else {
+            let max_w = (0..self.row_count())
+                .map(|row| self.row_size(row, self.zoom).x)
+                .fold(0.0_f32, f32::max);
+            (self.total_content_height(self.zoom), max_w)
+        };
         let max_y = (total - self.viewport_height).max(0.0);
-        let max_width = (0..self.row_count())
-            .map(|row| self.row_size(row, self.zoom).x)
-            .fold(0.0_f32, f32::max);
         let max_x = (max_width + 36.0 - self.viewport_width).max(0.0);
         egui::vec2(offset.x.clamp(0.0, max_x), offset.y.clamp(0.0, max_y))
     }
 
-    /// Avanza el desplazamiento suavizado hacia su objetivo y actualiza la velocidad.
-    fn step_wheel_scroll(&mut self, ctx: &egui::Context) -> Option<egui::Vec2> {
-        let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
-        let Some(target) = self.wheel_target else {
-            self.scroll_velocity *= (-dt / 0.06).exp();
-            if self.scroll_velocity.abs() < 10.0 {
-                self.scroll_velocity = 0.0;
-            } else {
-                ctx.request_repaint();
+    /// Desplazamiento vertical que se guarda al cerrar o cambiar de pestaña.
+    ///
+    /// Si la animación del resorte sigue en curso se guarda su destino, no la
+    /// posición intermedia, para no perder el tramo que el usuario ya pidió.
+    fn saved_scroll_y(&self) -> f32 {
+        self.scroll_spring.target().unwrap_or(self.scroll_offset).y
+    }
+
+    /// Convierte los eventos de rueda o *touchpad* interceptados en `raw_input_hook`
+    /// en impulsos del resorte.
+    fn capture_canvas_wheel(&mut self, ctx: &egui::Context, scroll_to: bool) {
+        let ctrl = ctx.input(|input| input.modifiers.ctrl || input.modifiers.command);
+        let now_secs = ctx.input(|input| input.time);
+        // Evita que la rueda con Ctrl también desplace el ScrollArea.
+        ctx.input_mut(|input| {
+            input.smooth_scroll_delta = Vec2::ZERO;
+        });
+        let wheel_events = std::mem::take(&mut self.pending_wheel_events);
+        if ctrl {
+            self.scroll_spring.stop();
+        } else if !wheel_events.is_empty() && !scroll_to {
+            let current = self.scroll_offset;
+            let total = self.row_layout.total_height();
+            let max_width = self.row_layout.max_width();
+            let max_y = (total - self.viewport_height).max(0.0);
+            let max_x = (max_width + 36.0 - self.viewport_width).max(0.0);
+            for (unit, delta) in wheel_events {
+                if delta == Vec2::ZERO {
+                    continue;
+                }
+                self.scroll_spring.push_wheel_event(
+                    current,
+                    WheelInput {
+                        unit,
+                        delta,
+                        viewport_height: self.viewport_height,
+                        wheel_scroll_lines: self.wheel_scroll_lines,
+                        now_secs,
+                    },
+                    |pos| egui::vec2(pos.x.clamp(0.0, max_x), pos.y.clamp(0.0, max_y)),
+                );
             }
-            return None;
-        };
-        let target = self.clamp_scroll_offset(target);
-        let factor = if Theme::reduce_motion() {
-            1.0
-        } else {
-            1.0 - (-dt / WHEEL_SMOOTH_TAU).exp()
-        };
-        let next = self.scroll_offset + (target - self.scroll_offset) * factor;
-        self.scroll_velocity = (next.y - self.scroll_offset.y) / dt;
-        if factor >= 1.0 || (target - next).length() <= WHEEL_SMOOTH_EPSILON {
-            self.wheel_target = None;
-            Some(target)
-        } else {
-            self.wheel_target = Some(target);
-            ctx.request_repaint();
-            Some(next)
+            self.mark_interacted();
         }
+    }
+
+    /// Solicita el siguiente fotograma sin forzar `ControlFlow::Poll` (`Duration::ZERO`)
+    /// mientras el resorte de scroll sigue activo.
+    ///
+    /// En `egui 0.29`, `request_repaint_after(delay)` resta `predicted_dt` antes de
+    /// avisar a `eframe`; por eso sumamos `predicted_dt` al margen de `18 ms` para que
+    /// `eframe` entre realmente en `ControlFlow::WaitUntil` tras `swap_buffers` y
+    /// Windows entregue la inercia del *touchpad* sin retenerla detrás de `WM_PAINT`.
+    fn request_scroll_aware_repaint(&self, ctx: &egui::Context) {
+        if self.scroll_spring.target().is_some() || self.scroll_spring.velocity_y().abs() >= 5.0 {
+            let predicted = ctx.input(|input| input.predicted_dt).clamp(0.0, 0.033);
+            ctx.request_repaint_after(Duration::from_secs_f32(predicted + 0.018));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Avanza el resorte críticamente amortiguado y solicita repintado mientras haya movimiento.
+    fn step_wheel_scroll(&mut self, ctx: &egui::Context) -> Option<egui::Vec2> {
+        let dt = ctx.input(|input| input.stable_dt);
+        let total = self.row_layout.total_height();
+        let max_width = self.row_layout.max_width();
+        let max_y = (total - self.viewport_height).max(0.0);
+        let max_x = (max_width + 36.0 - self.viewport_width).max(0.0);
+        let next = self.scroll_spring.step(
+            self.scroll_offset,
+            dt,
+            self.pixels_per_point,
+            Theme::reduce_motion(),
+            |pos| egui::vec2(pos.x.clamp(0.0, max_x), pos.y.clamp(0.0, max_y)),
+        );
+        if self.scroll_spring.target().is_some() || self.scroll_spring.velocity_y().abs() >= 5.0 {
+            self.request_scroll_aware_repaint(ctx);
+        }
+        next
     }
 
     fn page_top(&self, page: usize, zoom: f32) -> f32 {
         let target_row = self.page_row(page);
         if target_row == 0 {
             return 0.0;
+        }
+        if (zoom - self.zoom).abs() < 1e-4 && self.row_layout.row_count() == self.row_count() {
+            return (self.row_layout.row_top(target_row) - 12.0).max(0.0);
         }
         let sum: f32 = (0..target_row)
             .map(|row| self.row_size(row, zoom).y + PAGE_GAP)
@@ -2160,13 +2422,22 @@ impl WofficesApp {
         if page >= self.total_pages {
             return;
         }
+        let adjacent = page.abs_diff(self.current_page) == 1 && !Theme::reduce_motion();
         self.current_page = page;
         self.page_input = (page + 1).to_string();
-        self.desired_scroll_offset = Some(egui::vec2(0.0, self.page_top(page, self.zoom)));
+        self.ensure_row_layout();
+        let target_y = self.page_top(page, self.zoom);
+        let target = self.clamp_scroll_offset(egui::vec2(self.scroll_offset.x, target_y));
+        if adjacent {
+            self.scroll_spring.glide_to(target, OMEGA_NAV);
+        } else {
+            self.scroll_spring.stop();
+            self.desired_scroll_offset = Some(egui::vec2(0.0, target.y));
+        }
         self.mark_interacted();
     }
 
-    /// Abre la barra de bÃºsqueda o la cierra si ya estaba abierta.
+    /// Abre la barra de búsqueda o la cierra si ya estaba abierta.
     fn toggle_find(&mut self) {
         if self.find.open {
             self.find.close();
@@ -2178,7 +2449,7 @@ impl WofficesApp {
 
     /// Pide las coincidencias cuando cambia la consulta.
     ///
-    /// El worker recibe una peticiÃ³n por texto distinto; las respuestas de una
+    /// El worker recibe una petición por texto distinto; las respuestas de una
     /// consulta vieja se ignoran al comparar el texto.
     fn sync_find(&mut self, ctx: &egui::Context) {
         let visible = self.find.open && self.total_pages > 0 && self.screen == Screen::Reader;
@@ -2188,7 +2459,7 @@ impl WofficesApp {
             String::new()
         };
 
-        // Cerrar la barra o borrar la consulta cancela la bÃºsqueda en curso.
+        // Cerrar la barra o borrar la consulta cancela la búsqueda en curso.
         if query.is_empty() {
             self.find_due = None;
             if self.find_requested.take().is_some() {
@@ -2206,8 +2477,8 @@ impl WofficesApp {
             return;
         }
 
-        // Se espera a que el usuario deje de escribir: una bÃºsqueda en un PDF
-        // largo recorre cientos de hojas y taparÃ­a el render.
+        // Se espera a que el usuario deje de escribir: una búsqueda en un PDF
+        // largo recorre cientos de hojas y taparía el render.
         match &self.find_due {
             Some((pending, since)) if pending == &query => {
                 let elapsed = since.elapsed();
@@ -2248,7 +2519,7 @@ impl WofficesApp {
         self.goto_find_hit(next);
     }
 
-    /// Lleva la vista a la coincidencia: pÃ¡gina, desplazamiento y pÃ­ldora.
+    /// Lleva la vista a la coincidencia: página, desplazamiento y píldora.
     fn goto_find_hit(&mut self, index: usize) {
         let Some(hit) = self.find_hits.get(index).copied() else {
             return;
@@ -2288,8 +2559,8 @@ impl WofficesApp {
                     self.scroll_offset = egui::Vec2::ZERO;
                     self.prev_scroll_offset = egui::Vec2::ZERO;
                     self.desired_scroll_offset = Some(egui::Vec2::ZERO);
-                    self.wheel_target = None;
-                    self.scroll_velocity = 0.0;
+                    self.scroll_spring.stop();
+                    self.row_layout.invalidate();
                     self.is_loading = false;
                     self.error_message = None;
                     self.note_opened(u32::try_from(self.total_pages).unwrap_or(u32::MAX));
@@ -2303,7 +2574,7 @@ impl WofficesApp {
                     quality,
                     data,
                 } if generation == self.generation => {
-                    // Una pasada rÃ¡pida nunca debe pisar una nÃ­tida ya lista.
+                    // Una pasada rápida nunca debe pisar una nítida ya lista.
                     if quality == RenderQuality::Fast
                         && let Some(view) = self.page_views.get(&page)
                         && view.generation == generation
@@ -2330,19 +2601,19 @@ impl WofficesApp {
                         next: 0,
                         uploaded: Vec::new(),
                     });
-                    ctx.request_repaint();
+                    self.request_scroll_aware_repaint(ctx);
                 }
                 RenderResponse::Text {
                     generation,
                     page,
                     text,
                 } => {
-                    // La pÃ¡gina sale de pendientes siempre: si no, una respuesta
-                    // vieja la dejaba marcada y su texto no se volvÃ­a a pedir.
+                    // La página sale de pendientes siempre: si no, una respuesta
+                    // vieja la dejaba marcada y su texto no se volvía a pedir.
                     self.texts_pending.remove(&page);
                     if generation == self.generation {
                         self.page_texts.insert(page, text);
-                        // Una copia en espera se completa al llegar la Ãºltima
+                        // Una copia en espera se completa al llegar la última
                         // hoja que le faltaba.
                         if let Some(selection) = self.pending_copy
                             && !self.request_missing_text(selection)
@@ -2351,8 +2622,8 @@ impl WofficesApp {
                             self.write_selection(ctx, selection);
                         }
                     } else if page < self.total_pages {
-                        // Documento o generaciÃ³n anteriores: se pide otra vez con
-                        // la generaciÃ³n actual.
+                        // Documento o generación anteriores: se pide otra vez con
+                        // la generación actual.
                         self.texts_pending.insert(page);
                         let _ = self.requests.send(RenderRequest::Text {
                             page,
@@ -2361,6 +2632,116 @@ impl WofficesApp {
                     }
                     // Al quedar un hueco, entra la siguiente hoja de la cola.
                     self.pump_text_requests();
+                }
+                RenderResponse::PageObjects {
+                    generation,
+                    page,
+                    objects,
+                } => {
+                    self.page_objects_pending.remove(&page);
+                    if generation == self.generation {
+                        self.page_objects.insert(page, objects);
+                    } else if page < self.total_pages {
+                        self.page_objects_pending.insert(page);
+                        let _ = self.requests.send(RenderRequest::PageObjects {
+                            page,
+                            generation: self.generation,
+                        });
+                    }
+                    self.request_scroll_aware_repaint(ctx);
+                }
+                RenderResponse::ExtractedImage {
+                    generation,
+                    page,
+                    object_index,
+                    image,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    let Some(pos) = self.pending_image_saves.iter().position(|pending| {
+                        pending.page == page && pending.object_index == object_index
+                    }) else {
+                        continue;
+                    };
+                    let pending = self.pending_image_saves.remove(pos);
+                    match Self::save_rgba_png(&pending.path, &image) {
+                        Ok(()) => {
+                            self.toast = Some(Toast {
+                                text: format!("Imagen guardada: {}", pending.path.display()),
+                                since: Instant::now(),
+                            });
+                        }
+                        Err(message) => {
+                            self.toast = Some(Toast {
+                                text: format!("No se pudo guardar la imagen: {message}"),
+                                since: Instant::now(),
+                            });
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                RenderResponse::ExtractImageFailed {
+                    generation,
+                    page,
+                    object_index,
+                    message,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    self.pending_image_saves.retain(|pending| {
+                        !(pending.page == page && pending.object_index == object_index)
+                    });
+                    self.toast = Some(Toast {
+                        text: format!("No se pudo extraer la imagen: {message}"),
+                        since: Instant::now(),
+                    });
+                    ctx.request_repaint();
+                }
+                RenderResponse::ExportedRegion {
+                    generation,
+                    page: _,
+                    rect: _,
+                    image,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    let Some(path) = self.pending_region_export.take() else {
+                        continue;
+                    };
+                    match Self::save_rgba_png(&path, &image) {
+                        Ok(()) => {
+                            self.toast = Some(Toast {
+                                text: format!("Imagen exportada: {}", path.display()),
+                                since: Instant::now(),
+                            });
+                        }
+                        Err(message) => {
+                            self.toast = Some(Toast {
+                                text: format!("No se pudo exportar la imagen: {message}"),
+                                since: Instant::now(),
+                            });
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                RenderResponse::ExportRegionFailed {
+                    generation,
+                    page: _,
+                    rect: _,
+                    message,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    self.pending_region_export = None;
+                    self.toast = Some(Toast {
+                        text: format!("No se pudo exportar la selección: {message}"),
+                        since: Instant::now(),
+                    });
+                    ctx.request_repaint();
                 }
                 RenderResponse::Found {
                     generation,
@@ -2371,7 +2752,7 @@ impl WofficesApp {
                         self.find.searching = false;
                         self.find.hits = hits.len();
                         self.find.active = 0;
-                        // Primera coincidencia desde la pÃ¡gina visible; si no
+                        // Primera coincidencia desde la página visible; si no
                         // hay, se empieza por el principio.
                         let start = hits
                             .iter()
@@ -2389,7 +2770,7 @@ impl WofficesApp {
                     page,
                     quality,
                 } if generation == self.generation => {
-                    // El worker la descartÃ³ por estar fuera de pantalla.
+                    // El worker la descartó por estar fuera de pantalla.
                     if self.pending.get(&page) == Some(&quality) {
                         self.pending.remove(&page);
                     }
@@ -2475,7 +2856,33 @@ impl WofficesApp {
                     self.pending_thumbnails.remove(&document_id);
                     self.failed_thumbnails.insert(document_id);
                 }
-                // Respuesta de una generaciÃ³n ya descartada: se ignora.
+                RenderResponse::PageThumbnail {
+                    generation,
+                    page,
+                    image,
+                } => {
+                    self.outline_thumbnails_pending.remove(&page);
+                    if generation == self.generation {
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                            [image.width, image.height],
+                            &image.rgba,
+                        );
+                        let texture = ctx.load_texture(
+                            format!("outline_page_{page}"),
+                            color_image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.outline_thumbnails.insert(page, texture);
+                        ctx.request_repaint();
+                    }
+                }
+                RenderResponse::PageThumbnailFailed { generation, page } => {
+                    self.outline_thumbnails_pending.remove(&page);
+                    if generation == self.generation {
+                        self.outline_thumbnails_failed.insert(page);
+                    }
+                }
+                // Respuesta de una generación ya descartada: se ignora.
                 _ => {}
             }
         }
@@ -2534,7 +2941,7 @@ impl WofficesApp {
         }
     }
 
-    /// PÃ­xeles de las texturas de una hoja, para el presupuesto de la cachÃ©.
+    /// Píxeles de las texturas de una hoja, para el presupuesto de la caché.
     fn view_pixels(view: &PageView) -> usize {
         view.bands
             .iter()
@@ -2542,10 +2949,79 @@ impl WofficesApp {
             .sum()
     }
 
-    /// Convierte el arrastre del puntero en una selecciÃ³n de texto.
+    /// Convierte el arrastre del puntero en una selección de texto.
     ///
-    /// Solo trabaja con el texto ya extraÃ­do de esa hoja; si aÃºn no llegÃ³, el
-    /// arrastre no selecciona nada y la selecciÃ³n se descarta.
+    /// Solo trabaja con el texto ya extraído de esa hoja; si aún no llegó, el
+    /// arrastre no selecciona nada y la selección se descarta.
+    fn handle_object_drag(&mut self, drag: ObjectDrag) {
+        let x0 = drag.start.x.min(drag.current.x);
+        let y0 = drag.start.y.min(drag.current.y);
+        let x1 = drag.start.x.max(drag.current.x);
+        let y1 = drag.start.y.max(drag.current.y);
+        let rect = PdfRect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        self.object_marquee = Some((drag.page, rect));
+
+        if drag.finished {
+            self.object_marquee = None;
+            let selected = self
+                .page_objects
+                .get(&drag.page)
+                .map(|objects| {
+                    objects
+                        .items
+                        .iter()
+                        .filter(|object| {
+                            let b = object.bounds;
+                            b.x < rect.x + rect.width
+                                && rect.x < b.x + b.width
+                                && b.y < rect.y + rect.height
+                                && rect.y < b.y + b.height
+                        })
+                        .copied()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if selected.is_empty() {
+                self.object_selection = None;
+                self.toast = Some(Toast {
+                    text: "No se encontró ningún objeto en la selección.".to_owned(),
+                    since: Instant::now(),
+                });
+            } else {
+                let images = selected
+                    .iter()
+                    .filter(|object| object.kind == woffices_core::PageObjectKind::Image)
+                    .count();
+                let count = selected.len();
+                self.selection = None;
+                self.object_selection = Some(ObjectSelectionState {
+                    page: drag.page,
+                    objects: selected,
+                });
+                let label = if count == 1 {
+                    if images == 1 {
+                        "1 imagen seleccionada".to_owned()
+                    } else {
+                        "1 objeto seleccionado".to_owned()
+                    }
+                } else if images == count {
+                    format!("{count} imágenes seleccionadas")
+                } else if images == 0 {
+                    format!("{count} objetos seleccionados")
+                } else {
+                    format!("{count} objetos seleccionados ({images} imágenes)")
+                };
+                self.toast = Some(Toast {
+                    text: label,
+                    since: Instant::now(),
+                });
+            }
+        } else {
+            // Durante el arrastre no mezclamos con seleccion de texto.
+            self.selection = None;
+        }
+    }
+
     fn handle_text_drag(&mut self, drag: TextDrag) {
         let Some(index) = self
             .page_texts
@@ -2556,9 +3032,11 @@ impl WofficesApp {
         };
 
         let point = TextPoint::new(drag.page, index);
-        // El ancla se queda donde empezÃ³ el gesto aunque el arrastre siga en
+        // El ancla se queda donde empezó el gesto aunque el arrastre siga en
         // otra hoja; solo se reinicia cuando empieza un gesto nuevo.
         if drag.started || self.selection.is_none() {
+            self.object_selection = None;
+            self.object_marquee = None;
             self.selection = Some(TextSelection {
                 anchor: point,
                 focus: point,
@@ -2568,7 +3046,7 @@ impl WofficesApp {
         }
     }
 
-    /// Selecciona la palabra o el renglÃ³n de un doble o triple clic.
+    /// Selecciona la palabra o el renglón de un doble o triple clic.
     fn handle_text_click(&mut self, click: TextClick) {
         let Some(text) = self.page_texts.get(&click.page) else {
             return;
@@ -2594,8 +3072,8 @@ impl WofficesApp {
         if self.total_pages == 0 {
             return;
         }
-        // El Ãºltimo Ã­ndice no se conoce hasta tener el texto de esa hoja; el
-        // rango se recorta al copiar, asÃ­ que basta con un valor alto.
+        // El último índice no se conoce hasta tener el texto de esa hoja; el
+        // rango se recorta al copiar, así que basta con un valor alto.
         self.selection = Some(TextSelection {
             anchor: TextPoint::new(0, 0),
             focus: TextPoint::new(self.total_pages - 1, usize::MAX),
@@ -2605,7 +3083,7 @@ impl WofficesApp {
     /// Copia al portapapeles el texto seleccionado.
     ///
     /// Si falta el texto de alguna hoja, lo pide y deja la copia en espera: se
-    /// hace sola cuando llega la Ãºltima hoja del rango.
+    /// hace sola cuando llega la última hoja del rango.
     fn copy_selection(&mut self, ctx: &egui::Context) {
         let Some(selection) = self.selection else {
             return;
@@ -2617,7 +3095,7 @@ impl WofficesApp {
         self.write_selection(ctx, selection);
     }
 
-    /// Pide el texto de las hojas del rango que aÃºn no estÃ© cargado.
+    /// Pide el texto de las hojas del rango que aún no esté cargado.
     ///
     /// Devuelve `true` si falta alguna, es decir, si la copia debe esperar.
     /// Las hojas se encolan y se piden por tandas, nunca todas de golpe.
@@ -2646,7 +3124,22 @@ impl WofficesApp {
         self.text_queue.push_back(page);
     }
 
-    /// EnvÃ­a peticiones de texto hasta llenar el cupo en vuelo.
+    /// Envía peticiones de texto hasta llenar el cupo en vuelo.
+    /// Pide los objetos visibles de una pagina si aun no estan cargados.
+    fn request_page_objects(&mut self, page: usize) {
+        if page >= self.total_pages
+            || self.page_objects.contains_key(&page)
+            || self.page_objects_pending.contains(&page)
+        {
+            return;
+        }
+        self.page_objects_pending.insert(page);
+        let _ = self.requests.send(RenderRequest::PageObjects {
+            page,
+            generation: self.generation,
+        });
+    }
+
     fn pump_text_requests(&mut self) {
         while self.texts_pending.len() < TEXT_IN_FLIGHT {
             let Some(page) = self.text_queue.pop_front() else {
@@ -2693,20 +3186,1055 @@ impl WofficesApp {
         }
     }
 
-    /// Menú contextual estilizado del clic derecho sobre una hoja.
+    /// Convierte la selección actual en rectángulos agrupados por línea.
+    fn selection_rects(&self) -> Vec<(usize, PdfRect)> {
+        let Some(selection) = self.selection else {
+            return Vec::new();
+        };
+        let (start, end) = selection.ordered();
+        let mut result = Vec::new();
+        for page in start.page..=end.page {
+            let Some(text) = self.page_texts.get(&page) else {
+                continue;
+            };
+            let Some((from, to)) = selection.range_in(page, text.chars.len()) else {
+                continue;
+            };
+            if from >= to || to > text.chars.len() {
+                continue;
+            }
+            let mut current: Option<PdfRect> = None;
+            let mut rects: Vec<PdfRect> = Vec::new();
+            for ch in &text.chars[from..to] {
+                let r = PdfRect::new(ch.x, ch.y, ch.width.max(1.0), ch.height.max(1.0));
+                current = Some(match current {
+                    None => r,
+                    Some(c)
+                        if (c.y - r.y).abs() < (r.height * 0.5)
+                            && r.x <= c.x + c.width + (r.height * 0.8) =>
+                    {
+                        let right = (c.x + c.width).max(r.x + r.width);
+                        let bottom = (c.y + c.height).max(r.y + r.height);
+                        let x = c.x.min(r.x);
+                        let y = c.y.min(r.y);
+                        PdfRect::new(x, y, right - x, bottom - y)
+                    }
+                    Some(c) => {
+                        rects.push(c);
+                        r
+                    }
+                });
+            }
+            if let Some(c) = current {
+                rects.push(c);
+            }
+            for rect in rects {
+                result.push((page, rect));
+            }
+        }
+        result
+    }
+
+    /// Cubre la selección con un overlay blanco (el contenido sigue en el PDF).
+    fn cover_selection(&mut self) {
+        let rects = self.selection_rects();
+        let added = rects.len();
+        for (page, rect) in rects {
+            self.edit_draft.push(EditOperation::CoverRect {
+                page,
+                rect,
+                color: PdfColor::white(),
+            });
+        }
+        if added > 0 {
+            self.selection = None;
+            self.object_selection = None;
+            self.object_marquee = None;
+            self.show_toast(format!(
+                "Tapado visual preparado ({added} bloque/s). El contenido sigue en el PDF."
+            ));
+        } else {
+            self.show_toast("No hay texto seleccionable para tapar.");
+        }
+    }
+
+    /// Elimina de verdad el contenido bajo la selección al guardar la copia.
+    fn cover_selected_objects(&mut self) {
+        let Some(selection) = self.object_selection.clone() else {
+            return;
+        };
+        if selection.objects.is_empty() {
+            return;
+        }
+        let count = selection.objects.len();
+        for object in &selection.objects {
+            self.edit_draft.push(EditOperation::CoverRect {
+                page: selection.page,
+                rect: object.bounds,
+                color: woffices_core::PdfColor::white(),
+            });
+        }
+        self.object_selection = None;
+        let label = if count == 1 {
+            "Tapado visual preparado. El original sigue en el PDF.".to_owned()
+        } else {
+            format!("{count} objetos tapados (solo visual). El original sigue en el PDF.")
+        };
+        self.show_toast(&label);
+    }
+
+    fn redact_selected_objects(&mut self) {
+        let Some(selection) = self.object_selection.clone() else {
+            return;
+        };
+        let images: Vec<_> = selection
+            .objects
+            .iter()
+            .copied()
+            .filter(|object| object.kind == woffices_core::PageObjectKind::Image)
+            .collect();
+        if images.is_empty() {
+            self.show_toast("Solo se pueden eliminar imágenes seleccionadas por ahora.");
+            return;
+        }
+        let count = images.len();
+        for object in &images {
+            self.edit_draft.push(EditOperation::RedactRect {
+                page: selection.page,
+                rect: object.bounds,
+            });
+        }
+        self.object_selection = None;
+        let label = if count == 1 {
+            "Eliminación de imagen preparada. Guarda una copia para aplicar.".to_owned()
+        } else {
+            format!("{count} imágenes marcadas para eliminar. Guarda una copia para aplicar.")
+        };
+        self.show_toast(&label);
+    }
+
+    fn redact_selection(&mut self) {
+        let rects = self.selection_rects();
+        let added = rects.len();
+        for (page, rect) in rects {
+            self.edit_draft
+                .push(EditOperation::RedactRect { page, rect });
+        }
+        if added > 0 {
+            self.selection = None;
+            self.object_selection = None;
+            self.object_marquee = None;
+            self.show_toast(format!(
+                "Eliminación preparada ({added} área/s). Se borrará del archivo al guardar la copia."
+            ));
+        } else {
+            self.show_toast("No hay texto seleccionable para eliminar.");
+        }
+    }
+
+    fn save_edit_copy(&mut self) {
+        if self.saving_edit_copy {
+            self.show_toast("Ya hay un guardado en curso…");
+            return;
+        }
+        if !self.edit_draft.is_dirty() {
+            self.show_toast("No hay cambios de edición para guardar.");
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            self.show_toast("No hay documento abierto para guardar.");
+            return;
+        };
+        let default_name = source
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("documento");
+        let default_name = format!("{default_name} (editado).pdf");
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Guardar copia editada")
+            .set_file_name(default_name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+
+        let ops = self.edit_draft.operations().to_vec();
+        match spawn_save_copy(source, target, ops, self.edit_save_sender.clone()) {
+            Ok(()) => {
+                self.saving_edit_copy = true;
+                self.show_toast("Guardando copia editada…");
+            }
+            Err(err) => {
+                self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+            }
+        }
+    }
+
+    fn drain_edit_save_events(&mut self) {
+        while let Ok(event) = self.edit_save_receiver.try_recv() {
+            self.saving_edit_copy = false;
+            match event {
+                EditSaveEvent::Saved { source, report } => {
+                    if self.current_path.as_ref() == Some(&source) {
+                        self.edit_draft.clear();
+                    }
+                    self.edit_drafts.remove(&source);
+                    let redaction_note = if report.redactions_applied > 0 {
+                        format!(" ({} redacción/es)", report.redactions_applied)
+                    } else {
+                        String::new()
+                    };
+                    self.show_toast(format!(
+                        "Copia guardada ({} cambio/s{}): {}",
+                        report.operations_applied,
+                        redaction_note,
+                        report.output.display()
+                    ));
+                }
+                EditSaveEvent::UnsupportedRedaction {
+                    source,
+                    target,
+                    page,
+                    detail,
+                } => {
+                    if self.current_path.as_ref() == Some(&source) {
+                        self.pending_redaction_fallback = Some(RedactionFallback {
+                            source,
+                            target,
+                            page,
+                            detail,
+                            is_text_edit: false,
+                        });
+                    } else {
+                        self.show_toast(format!(
+                            "No se pudo eliminar definitivamente (página {}): {detail}",
+                            page + 1
+                        ));
+                    }
+                }
+                EditSaveEvent::UnsupportedTextEdit {
+                    source,
+                    target,
+                    page,
+                    detail,
+                } => {
+                    if self.current_path.as_ref() == Some(&source) {
+                        self.pending_redaction_fallback = Some(RedactionFallback {
+                            source,
+                            target,
+                            page,
+                            detail,
+                            is_text_edit: true,
+                        });
+                    } else {
+                        self.show_toast(format!(
+                            "No se pudo editar el texto nativo (página {}): {detail}",
+                            page + 1
+                        ));
+                    }
+                }
+                EditSaveEvent::Failed(err) => {
+                    self.show_toast(format!("No se pudo guardar la copia: {err}"));
+                }
+            }
+        }
+    }
+
+    fn render_edit_pending_pill(&mut self, ctx: &egui::Context) {
+        let count = self.edit_draft.operations().len();
+        if count == 0 && !self.saving_edit_copy {
+            return;
+        }
+        let canvas = self.canvas_rect;
+        if canvas.width() < 260.0 || canvas.height() < 120.0 {
+            return;
+        }
+        let mut do_undo = false;
+        let mut do_redo = false;
+        let mut do_save = false;
+        let mut do_discard = false;
+
+        egui::Area::new(egui::Id::new("reader_edit_pending_pill"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(canvas.left() + 16.0, canvas.bottom() - 50.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(Theme::bg_surface())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_PILL))
+                    .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let status = if self.saving_edit_copy {
+                                "Guardando copia…".to_owned()
+                            } else if count == 1 {
+                                "1 cambio sin guardar".to_owned()
+                            } else {
+                                format!("{count} cambios sin guardar")
+                            };
+                            ui.label(
+                                egui::RichText::new(status)
+                                    .size(11.5)
+                                    .color(Theme::warning()),
+                            );
+                            if !self.saving_edit_copy {
+                                if self.edit_draft.can_undo()
+                                    && woffices_ui::ghost_button(
+                                        ui,
+                                        woffices_ui::icons::CARET_DOUBLE_LEFT,
+                                        false,
+                                    )
+                                    .on_hover_text("Deshacer cambio (Ctrl Z)")
+                                    .clicked()
+                                {
+                                    do_undo = true;
+                                }
+                                if self.edit_draft.can_redo()
+                                    && woffices_ui::ghost_button(
+                                        ui,
+                                        woffices_ui::icons::CARET_DOUBLE_RIGHT,
+                                        false,
+                                    )
+                                    .on_hover_text("Rehacer cambio (Ctrl Y)")
+                                    .clicked()
+                                {
+                                    do_redo = true;
+                                }
+                                if woffices_ui::ghost_button(ui, woffices_ui::icons::X, false)
+                                    .on_hover_text("Descartar cambios sin guardar")
+                                    .clicked()
+                                {
+                                    do_discard = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Guardar copia…")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(Theme::accent_fill())
+                                        .rounding(
+                                            egui::Rounding::same(woffices_ui::theme::RADIUS_PILL),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    do_save = true;
+                                }
+                            }
+                        });
+                    });
+            });
+
+        if do_undo {
+            self.undo_edit();
+        }
+        if do_redo {
+            self.redo_edit();
+        }
+        if do_discard {
+            self.edit_draft.clear();
+            if let Some(path) = self.current_path.as_ref() {
+                self.edit_drafts.remove(path);
+            }
+            self.show_toast("Cambios descartados.");
+        }
+        if do_save {
+            self.save_edit_copy();
+        }
+    }
+
+    fn render_close_tab_confirm(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.pending_close_tab else {
+            return;
+        };
+        let count = self.edit_draft.operations().len();
+        let mut save = false;
+        let mut discard = false;
+        let mut cancel = false;
+
+        egui::Window::new("Cambios sin guardar")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(300.0);
+                ui.label(format!(
+                    "Hay {count} cambio(s) de edición sin guardar en esta pestaña."
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Guardar copia…")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button("Descartar").clicked() {
+                        discard = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if save {
+            self.pending_close_tab = None;
+            self.save_edit_copy();
+        } else if discard {
+            self.pending_close_tab = None;
+            self.force_close_tab(index);
+        } else if cancel {
+            self.pending_close_tab = None;
+        }
+    }
+
+    fn render_redaction_fallback_dialog(&mut self, ctx: &egui::Context) {
+        let Some(fallback) = self.pending_redaction_fallback.clone() else {
+            return;
+        };
+        let mut convert_and_save = false;
+        let mut cancel = false;
+
+        let (title, lead, warning, button_label) = if fallback.is_text_edit {
+            (
+                "No se pudo editar el texto nativo",
+                format!(
+                    "No se pudo reescribir el texto original en la página {}: {}",
+                    fallback.page + 1,
+                    fallback.detail
+                ),
+                "Puedes usar tapado visual y escribir el texto nuevo encima (el original seguirá dentro del PDF).",
+                "Tapar y escribir encima",
+            )
+        } else {
+            (
+                "No se puede eliminar definitivamente",
+                format!(
+                    "No se pudo borrar de forma permanente en la página {}: {}",
+                    fallback.page + 1,
+                    fallback.detail
+                ),
+                "Puedes cambiar a tapado visual: el área quedará cubierta en blanco, pero el contenido original seguirá dentro del archivo PDF.",
+                "Cambiar a tapado visual",
+            )
+        };
+
+        egui::Window::new(title)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.set_max_width(420.0);
+                ui.add(egui::Label::new(lead).wrap());
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(warning).color(Theme::text_secondary()))
+                        .wrap(),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(button_label)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        convert_and_save = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if convert_and_save {
+            self.pending_redaction_fallback = None;
+            if self.current_path.as_ref() == Some(&fallback.source) {
+                let converted = if fallback.is_text_edit {
+                    self.edit_draft
+                        .replace_native_text_with_overlays(PdfColor::white())
+                } else {
+                    self.edit_draft
+                        .replace_redactions_with_covers(PdfColor::white())
+                };
+                if converted > 0 {
+                    let ops = self.edit_draft.operations().to_vec();
+                    match spawn_save_copy(
+                        fallback.source,
+                        fallback.target,
+                        ops,
+                        self.edit_save_sender.clone(),
+                    ) {
+                        Ok(()) => {
+                            self.saving_edit_copy = true;
+                            self.show_toast(if fallback.is_text_edit {
+                                "Cambiado a tapado y texto encima. Guardando copia…"
+                            } else {
+                                "Cambiado a tapado visual. Guardando copia…"
+                            });
+                        }
+                        Err(err) => {
+                            self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+                        }
+                    }
+                }
+            }
+        } else if cancel {
+            self.pending_redaction_fallback = None;
+        }
+    }
+    /// Busca si hay una imagen visible bajo `screen` y devuelve su rectángulo en pantalla.
+    fn image_at_screen(
+        &self,
+        screen: egui::Pos2,
+    ) -> Option<(usize, woffices_core::PageObject, egui::Rect)> {
+        if !self.canvas_rect.contains(screen) {
+            return None;
+        }
+        let (page, page_rect) = self
+            .edit_page_rects
+            .iter()
+            .find(|(_, rect)| rect.contains(screen))?;
+        let objects = self.page_objects.get(page)?;
+        let local = (screen - page_rect.min) / self.zoom;
+        let hit = objects.items.iter().rev().find(|obj| {
+            obj.kind == woffices_core::PageObjectKind::Image
+                && local.x >= obj.bounds.x
+                && local.x <= obj.bounds.x + obj.bounds.width
+                && local.y >= obj.bounds.y
+                && local.y <= obj.bounds.y + obj.bounds.height
+        })?;
+        let screen_rect = egui::Rect::from_min_size(
+            page_rect.min + egui::vec2(hit.bounds.x * self.zoom, hit.bounds.y * self.zoom),
+            egui::vec2(hit.bounds.width * self.zoom, hit.bounds.height * self.zoom),
+        );
+        Some((*page, *hit, screen_rect))
+    }
+
+    /// Convierte un punto de pantalla en coordenadas PDF de la hoja bajo él.
+    fn point_in_page(&self, screen: egui::Pos2) -> Option<(usize, f32, f32)> {
+        let (page, rect) = self
+            .edit_page_rects
+            .iter()
+            .find(|(_, rect)| rect.contains(screen))?;
+        let local = (screen - rect.min) / self.zoom;
+        Some((*page, local.x.max(0.0), local.y.max(0.0)))
+    }
+
+    /// Abre el diálogo de texto nuevo en el punto del menú contextual.
+    fn open_add_text(&mut self, screen: egui::Pos2) {
+        let Some((page, x, y)) = self.point_in_page(screen) else {
+            self.show_toast("El clic no está sobre una página.");
+            return;
+        };
+        self.edit_text = Some(EditTextDraft {
+            page,
+            x,
+            y,
+            original_text: String::new(),
+            text: String::new(),
+            font_size: 12.0,
+            replace_rects: Vec::new(),
+            replace_mode: ReplaceMode::Cover,
+            bg_color: PdfColor::white(),
+        });
+        self.context_menu = None;
+    }
+
+    fn undo_edit(&mut self) {
+        if self.edit_draft.undo() {
+            self.show_toast("Último cambio deshecho.");
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if self.edit_draft.redo() {
+            self.show_toast("Cambio rehecho.");
+        }
+    }
+
+    /// Diálogo para añadir o reemplazar texto sobre la página en puntos PDF.
+    fn render_edit_text_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.edit_text.take() else {
+            return;
+        };
+        let is_replace = draft.is_replace();
+        let title = if is_replace {
+            "Editar texto"
+        } else {
+            "Añadir texto sobre la página"
+        };
+        let confirm_label = if is_replace { "Reemplazar" } else { "Añadir" };
+        let needs_focus = ctx.memory(|memory| memory.focused().is_none());
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+
+        egui::Window::new(title)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.label(if is_replace { "Nuevo texto:" } else { "Texto:" });
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut draft.text).desired_width(f32::INFINITY),
+                );
+                if needs_focus {
+                    response.request_focus();
+                }
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+                ui.add_space(6.0);
+                if !is_replace || draft.replace_mode != ReplaceMode::Native {
+                    ui.add(
+                        egui::Slider::new(&mut draft.font_size, 6.0..=72.0).text("Tamaño (pt)"),
+                    );
+                }
+                if is_replace {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Modo de reemplazo:")
+                            .size(11.5)
+                            .color(Theme::text_secondary()),
+                    );
+                    ui.radio_value(
+                        &mut draft.replace_mode,
+                        ReplaceMode::Native,
+                        "Nativo (reescribir Tj/TJ)",
+                    )
+                    .on_hover_text(
+                        "Modifica el operador de texto dentro del PDF conservando la tipografía original. Puede fallar con fuentes subset o Type0/CID.",
+                    );
+                    ui.radio_value(
+                        &mut draft.replace_mode,
+                        ReplaceMode::Cover,
+                        "Tapar y escribir encima (solo visual)",
+                    )
+                    .on_hover_text(
+                        "Cubre el texto original con el color de fondo; sigue dentro del PDF.",
+                    );
+                    ui.radio_value(
+                        &mut draft.replace_mode,
+                        ReplaceMode::Redact,
+                        "Eliminar original y escribir encima",
+                    )
+                    .on_hover_text("Borra el texto original del archivo al guardar la copia.");
+                    if draft.replace_mode == ReplaceMode::Cover {
+                        ui.horizontal(|ui| {
+                            ui.label("Color de fondo:");
+                            let mut rgb = [
+                                draft.bg_color.r.clamp(0.0, 1.0),
+                                draft.bg_color.g.clamp(0.0, 1.0),
+                                draft.bg_color.b.clamp(0.0, 1.0),
+                            ];
+                            if ui.color_edit_button_rgb(&mut rgb).changed() {
+                                draft.bg_color = PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0);
+                            }
+                        });
+                    }
+                    if draft.replace_rects.len() > 1 {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Se cubrirán {} líneas seleccionadas; el texto nuevo se escribe en una línea.",
+                                draft.replace_rects.len()
+                            ))
+                            .size(10.5)
+                            .color(Theme::text_muted()),
+                        );
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(confirm_label)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if save {
+            let text = draft.text.trim().to_owned();
+            if text.is_empty() {
+                self.show_toast("Escribe texto para continuar.");
+                self.edit_text = Some(draft);
+                return;
+            }
+            for op in draft.build_operations(text) {
+                self.edit_draft.push(op);
+            }
+            if is_replace {
+                self.selection = None;
+                self.object_selection = None;
+                self.object_marquee = None;
+                let msg = match draft.replace_mode {
+                    ReplaceMode::Native => {
+                        "Reemplazo nativo (Tj/TJ) preparado. Guarda una copia para aplicar."
+                    }
+                    ReplaceMode::Cover => {
+                        "Texto reemplazado (tapado visual). Guarda una copia para aplicar."
+                    }
+                    ReplaceMode::Redact => {
+                        "Texto reemplazado (eliminación preparada). Guarda una copia para aplicar."
+                    }
+                };
+                self.show_toast(msg);
+            } else {
+                self.show_toast("Texto añadido. Guarda una copia para aplicar.");
+            }
+        } else if open && !cancel {
+            self.edit_text = Some(draft);
+        }
+    }
+
+    fn save_rgba_png(
+        path: &std::path::Path,
+        image: &woffices_core::RasterImage,
+    ) -> Result<(), String> {
+        let img =
+            image::RgbaImage::from_raw(image.width as u32, image.height as u32, image.rgba.clone())
+                .ok_or_else(|| "los datos de imagen no son válidos".to_owned())?;
+
+        let tmp = path.with_extension("png.tmp");
+        img.save_with_format(&tmp, image::ImageFormat::Png)
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&tmp);
+                error.to_string()
+            })?;
+        std::fs::rename(&tmp, path).map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            error.to_string()
+        })
+    }
+
+    fn export_selected_object_as_image(&mut self) {
+        let Some(selection) = self.object_selection.clone() else {
+            self.toast = Some(Toast {
+                text: "Selecciona un objeto primero (Alt + arrastrar).".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        };
+        if selection.objects.is_empty() {
+            return;
+        }
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for object in &selection.objects {
+            let b = object.bounds;
+            min_x = min_x.min(b.x);
+            min_y = min_y.min(b.y);
+            max_x = max_x.max(b.x + b.width);
+            max_y = max_y.max(b.y + b.height);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return;
+        }
+        let rect = PdfRect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(1.0),
+            (max_y - min_y).max(1.0),
+        );
+
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|name| name.to_str())
+            .unwrap_or("documento")
+            .to_owned();
+        let page_number = selection.page + 1;
+        let default_name = format!("{stem} - p{page_number} - objeto.png");
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Exportar objeto como imagen")
+            .set_file_name(&default_name)
+            .add_filter("PNG", &["png"])
+            .save_file()
+        else {
+            return;
+        };
+
+        self.pending_region_export = Some(target);
+        let _ = self.requests.send(RenderRequest::ExportRegion {
+            page: selection.page,
+            rect,
+            scale: 3.0,
+            theme: ReaderTheme::Light,
+            generation: self.generation,
+        });
+        self.toast = Some(Toast {
+            text: "Exportando selección como imagen...".to_owned(),
+            since: Instant::now(),
+        });
+    }
+
+    fn extract_page_images(&mut self, page: usize) {
+        let Some(objects) = self.page_objects.get(&page) else {
+            self.toast = Some(Toast {
+                text: "Los objetos de la página todavía no se han cargado.".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        };
+        let images: Vec<woffices_core::PageObject> = objects
+            .items
+            .iter()
+            .copied()
+            .filter(|object| object.kind == woffices_core::PageObjectKind::Image)
+            .collect();
+        if images.is_empty() {
+            self.toast = Some(Toast {
+                text: "No se encontraron imágenes en esta página.".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        }
+
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|name| name.to_str())
+            .unwrap_or("documento")
+            .to_owned();
+        let page_number = page + 1;
+
+        let targets: Vec<(woffices_core::PageObject, std::path::PathBuf)> = if images.len() == 1 {
+            let object = images[0];
+            let default_name = format!("{stem} - p{page_number} - imagen {}.png", object.index + 1);
+            let Some(target) = rfd::FileDialog::new()
+                .set_title("Extraer imagen")
+                .set_file_name(&default_name)
+                .add_filter("PNG", &["png"])
+                .save_file()
+            else {
+                return;
+            };
+            vec![(object, target)]
+        } else {
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title("Elegir carpeta para extraer imágenes")
+                .pick_folder()
+            else {
+                return;
+            };
+            images
+                .iter()
+                .map(|object| {
+                    let name = format!("{stem} - p{page_number} - imagen {}.png", object.index + 1);
+                    (*object, folder.join(name))
+                })
+                .collect()
+        };
+
+        let mut queued = 0usize;
+        for (object, target) in targets {
+            if target.exists() {
+                self.toast = Some(Toast {
+                    text: format!("No se sobrescribió: {} ya existe.", target.display()),
+                    since: Instant::now(),
+                });
+                continue;
+            }
+            self.pending_image_saves.push(PendingImageSave {
+                page,
+                object_index: object.index,
+                path: target,
+            });
+            let _ = self.requests.send(RenderRequest::ExtractImage {
+                page,
+                object_index: object.index,
+                generation: self.generation,
+            });
+            queued += 1;
+        }
+
+        if queued > 0 {
+            let label = if queued == 1 {
+                "Extrayendo imagen...".to_owned()
+            } else {
+                format!("Extrayendo {queued} imágenes...")
+            };
+            self.toast = Some(Toast {
+                text: label,
+                since: Instant::now(),
+            });
+        }
+    }
+
+    fn extract_selected_image(&mut self) {
+        let Some(selection) = self.object_selection.clone() else {
+            self.toast = Some(Toast {
+                text: "Selecciona una imagen primero (Alt + arrastrar).".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        };
+        let images: Vec<woffices_core::PageObject> = selection
+            .objects
+            .iter()
+            .copied()
+            .filter(|object| object.kind == woffices_core::PageObjectKind::Image)
+            .collect();
+        if images.is_empty() {
+            self.toast = Some(Toast {
+                text: "La selección no contiene imágenes extraíbles.".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        }
+
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|name| name.to_str())
+            .unwrap_or("documento")
+            .to_owned();
+        let page_number = selection.page + 1;
+
+        let mut targets: Vec<(woffices_core::PageObject, std::path::PathBuf)> = Vec::new();
+        let mut overwrite_confirmed = false;
+        if images.len() == 1 {
+            let object = images[0];
+            let default_name = format!("{stem} - p{page_number} - imagen {}.png", object.index + 1);
+            let Some(target) = rfd::FileDialog::new()
+                .set_title("Extraer imagen")
+                .set_file_name(&default_name)
+                .add_filter("PNG", &["png"])
+                .save_file()
+            else {
+                return;
+            };
+            overwrite_confirmed = true; // el diálogo de guardar ya confirma sobrescritura
+            targets.push((object, target));
+        } else {
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title("Elegir carpeta para extraer imágenes")
+                .pick_folder()
+            else {
+                return;
+            };
+            targets = images
+                .iter()
+                .map(|object| {
+                    let name = format!("{stem} - p{page_number} - imagen {}.png", object.index + 1);
+                    (*object, folder.join(name))
+                })
+                .collect();
+        }
+
+        let mut queued = 0usize;
+        for (object, target) in targets {
+            if target.exists() && !overwrite_confirmed {
+                // No sobrescribir sin confirmación explícita.
+                self.toast = Some(Toast {
+                    text: format!("No se sobrescribió: {} ya existe.", target.display()),
+                    since: Instant::now(),
+                });
+                continue;
+            }
+            self.pending_image_saves.push(PendingImageSave {
+                page: selection.page,
+                object_index: object.index,
+                path: target,
+            });
+            let _ = self.requests.send(RenderRequest::ExtractImage {
+                page: selection.page,
+                object_index: object.index,
+                generation: self.generation,
+            });
+            queued += 1;
+        }
+
+        if queued > 0 {
+            let label = if queued == 1 {
+                "Extrayendo imagen...".to_owned()
+            } else {
+                format!("Extrayendo {queued} imágenes...")
+            };
+            self.toast = Some(Toast {
+                text: label,
+                since: Instant::now(),
+            });
+        }
+    }
+
     fn render_context_menu(&mut self, ctx: &egui::Context) {
         let Some(pos) = self.context_menu else {
             return;
         };
         let mut close = false;
         let has_selection = self.selection.is_some();
+        let has_image_selection = self.object_selection.as_ref().is_some_and(|sel| {
+            sel.objects
+                .iter()
+                .any(|o| o.kind == woffices_core::PageObjectKind::Image)
+        });
+        let has_object_selection = self
+            .object_selection
+            .as_ref()
+            .is_some_and(|sel| !sel.objects.is_empty());
+        let page_for_menu = self
+            .point_in_page(pos)
+            .map(|(page, _, _)| page)
+            .unwrap_or(self.current_page);
+        let has_page_images = self
+            .page_objects
+            .get(&page_for_menu)
+            .is_some_and(|objects| {
+                objects
+                    .items
+                    .iter()
+                    .any(|o| o.kind == woffices_core::PageObjectKind::Image)
+            });
         let selection_query = self.selected_text_snippet();
         let area = egui::Area::new(egui::Id::new("reader_context_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
+            .constrain_to(ctx.screen_rect().shrink(8.0))
             .show(ctx, |ui| {
                 woffices_ui::context_menu_frame().show(ui, |ui| {
-                    ui.set_min_width(228.0);
+                    ui.set_min_width(256.0);
+                    ui.set_max_width(288.0);
                     if woffices_ui::context_menu_item(
                         ui,
                         woffices_ui::icons::CLIPBOARD,
@@ -2740,6 +4268,114 @@ impl WofficesApp {
                     ) {
                         self.select_all_text();
                         close = true;
+                    }
+                    ui.separator();
+                    if has_selection {
+                        if woffices_ui::context_menu_item_tipped(
+                            ui,
+                            woffices_ui::icons::SQUARES_FOUR,
+                            "Tapar (solo visual)",
+                            None,
+                            true,
+                            Some("Cubre el área con un recuadro blanco; el texto sigue dentro del PDF."),
+                        ) {
+                            self.cover_selection();
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item_tipped(
+                            ui,
+                            woffices_ui::icons::ERASER,
+                            "Eliminar definitivamente",
+                            None,
+                            true,
+                            Some("Borra el texto del archivo al guardar la copia."),
+                        ) {
+                            self.redact_selection();
+                            close = true;
+                        }
+                    } else if has_object_selection {
+                        if has_image_selection
+                            && woffices_ui::context_menu_item(
+                                ui,
+                                woffices_ui::icons::IMAGE,
+                                "Extraer imagen seleccionada...",
+                                None,
+                                true,
+                            )
+                        {
+                            self.extract_selected_image();
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::FILE_PDF,
+                            "Exportar selección como imagen...",
+                            None,
+                            true,
+                        ) {
+                            self.export_selected_object_as_image();
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item_tipped(
+                            ui,
+                            woffices_ui::icons::SQUARES_FOUR,
+                            "Tapar (solo visual)",
+                            None,
+                            true,
+                            Some("Cubre el objeto con un recuadro blanco; el original sigue dentro del PDF."),
+                        ) {
+                            self.cover_selected_objects();
+                            close = true;
+                        }
+                        if has_image_selection
+                            && woffices_ui::context_menu_item_tipped(
+                                ui,
+                                woffices_ui::icons::ERASER,
+                                "Eliminar definitivamente",
+                                None,
+                                true,
+                                Some("Borra la imagen del archivo al guardar la copia."),
+                            )
+                        {
+                            self.redact_selected_objects();
+                            close = true;
+                        }
+                    } else {
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::FILE_TEXT,
+                            "Añadir texto aquí...",
+                            None,
+                            self.point_in_page(pos).is_some(),
+                        ) {
+                            self.open_add_text(pos);
+                            close = true;
+                        }
+                        if has_page_images
+                            && woffices_ui::context_menu_item(
+                                ui,
+                                woffices_ui::icons::IMAGE,
+                                "Extraer imágenes de la página...",
+                                None,
+                                true,
+                            )
+                        {
+                            self.extract_page_images(page_for_menu);
+                            close = true;
+                        }
+                    }
+                    if self.edit_draft.is_dirty() {
+                        ui.separator();
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::FILE_PDF,
+                            "Guardar copia editada...",
+                            None,
+                            !self.saving_edit_copy,
+                        ) {
+                            self.save_edit_copy();
+                            close = true;
+                        }
                     }
                     ui.separator();
                     if woffices_ui::context_menu_item(
@@ -2893,40 +4529,58 @@ impl WofficesApp {
         }
     }
 
+    fn show_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            since: Instant::now(),
+        });
+    }
+
     fn render_toast(&mut self, ctx: &egui::Context) {
         let Some(toast) = &self.toast else {
             return;
         };
+        let duration = if toast.text.len() > 60 {
+            Duration::from_millis(5500)
+        } else {
+            TOAST_DURATION
+        };
         let elapsed = toast.since.elapsed();
-        if elapsed >= TOAST_DURATION {
+        if elapsed >= duration {
             self.toast = None;
             return;
         }
         let text = toast.text.clone();
+        let max_w = (self.canvas_rect.width() - 48.0).clamp(220.0, 520.0);
 
         egui::Area::new(egui::Id::new("reader_toast"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -56.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -72.0))
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_max_width(max_w);
                 egui::Frame::none()
                     .fill(Theme::bg_card())
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(egui::Rounding::same(18.0))
-                    .inner_margin(egui::Margin::symmetric(16.0, 8.0))
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CARD))
+                    .inner_margin(egui::Margin::symmetric(16.0, 9.0))
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(text)
-                                .size(12.0)
-                                .color(Theme::text_primary()),
+                        ui.set_max_width((max_w - 32.0).max(180.0));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text)
+                                    .size(12.0)
+                                    .color(Theme::text_primary()),
+                            )
+                            .wrap(),
                         );
                     });
             });
 
-        ctx.request_repaint_after(TOAST_DURATION - elapsed);
+        ctx.request_repaint_after(duration - elapsed);
     }
 
-    /// Escribe en el portapapeles el texto de una selecciÃ³n ya cargada.
+    /// Escribe en el portapapeles el texto de una selección ya cargada.
     fn write_selection(&mut self, ctx: &egui::Context, selection: TextSelection) {
         let (start, end) = selection.ordered();
         let mut parts: Vec<String> = Vec::new();
@@ -2947,7 +4601,7 @@ impl WofficesApp {
         }
         ctx.copy_text(parts.join("\n"));
         self.toast = Some(Toast {
-            text: "Texto copiado".to_string(),
+            text: messages::COPIED_TEXT.to_owned(),
             since: Instant::now(),
         });
     }
@@ -2955,10 +4609,10 @@ impl WofficesApp {
     /// Sube una sola franja por fotograma.
     ///
     /// Una textura de hoja completa bloqueaba el hilo de interfaz decenas de
-    /// milisegundos y se sentÃ­a como un tirÃ³n al deslizar. Al trocearla, el
-    /// peor fotograma cuesta una fracciÃ³n y la hoja aparece mientras llega.
+    /// milisegundos y se sentía como un tirón al deslizar. Al trocearla, el
+    /// peor fotograma cuesta una fracción y la hoja aparece mientras llega.
     fn upload_pending_bands(&mut self, ctx: &egui::Context) {
-        // Descartar lo que llegÃ³ de una generaciÃ³n anterior (zoom o tema nuevos).
+        // Descartar lo que llegó de una generación anterior (zoom o tema nuevos).
         loop {
             let stale = self
                 .upload_queue
@@ -2977,7 +4631,7 @@ impl WofficesApp {
         let mut finished = false;
         let mut more = false;
         if let Some(job) = self.upload_queue.front_mut() {
-            // Una pasada rÃ¡pida que llegÃ³ tarde no debe pisar la nÃ­tida.
+            // Una pasada rápida que llegó tarde no debe pisar la nítida.
             let superseded = job.quality == RenderQuality::Fast
                 && self.page_views.get(&job.page).is_some_and(|view| {
                     view.generation == self.generation && view.quality == RenderQuality::Sharp
@@ -3004,7 +4658,7 @@ impl WofficesApp {
                     egui::TextureOptions::LINEAR,
                 );
                 // La hoja anterior sigue en pantalla hasta que la pasada nueva
-                // estÃ¡ completa. Antes la primera franja la borraba y la hoja
+                // está completa. Antes la primera franja la borraba y la hoja
                 // quedaba en blanco unos fotogramas: eso era el parpadeo.
                 let has_view = self.page_views.contains_key(&job.page);
                 job.uploaded.push(PageBand {
@@ -3053,42 +4707,102 @@ impl WofficesApp {
             self.pending.remove(&job.page);
         }
         if more {
-            ctx.request_repaint();
+            self.request_scroll_aware_repaint(ctx);
         }
     }
 
-    /// Pasada rÃ¡pida para lo visible ya; pasada nÃ­tida cuando el usuario se detiene.
-    fn request_visible_pages(&mut self) {
+    /// Pide miniaturas de las filas visibles del índice de páginas.
+    fn request_outline_thumbnails(&mut self, ctx: &egui::Context) {
+        const MAX_IN_FLIGHT: usize = 8;
+        const MAX_PER_FRAME: usize = 4;
+        const MAX_CACHED: usize = 256;
+        const PREFETCH: usize = 4;
+        const THUMB_WIDTH: u32 = 64;
+        const THUMB_HEIGHT: u32 = 88;
+
+        if self.total_pages == 0
+            || !self.sidebar_open
+            || self.outline_state.tab != OutlineTab::Pages
+        {
+            return;
+        }
+        let (start, end) = self.outline_state.visible_pages;
+        if start >= end {
+            return;
+        }
+        let from = start.saturating_sub(PREFETCH);
+        let to = end.saturating_add(PREFETCH).min(self.total_pages);
+
+        if self.outline_thumbnails.len() > MAX_CACHED {
+            let center = (from + to) / 2;
+            let mut keys: Vec<usize> = self.outline_thumbnails.keys().copied().collect();
+            keys.sort_by_key(|page| std::cmp::Reverse(page.abs_diff(center)));
+            for page in keys {
+                if self.outline_thumbnails.len() <= MAX_CACHED {
+                    break;
+                }
+                if (from..to).contains(&page) {
+                    continue;
+                }
+                self.outline_thumbnails.remove(&page);
+            }
+        }
+
+        let mut sent = 0;
+        for page in from..to {
+            if self.outline_thumbnails_pending.len() >= MAX_IN_FLIGHT || sent >= MAX_PER_FRAME {
+                break;
+            }
+            if self.outline_thumbnails.contains_key(&page)
+                || self.outline_thumbnails_pending.contains(&page)
+                || self.outline_thumbnails_failed.contains(&page)
+            {
+                continue;
+            }
+            let _ = self.requests.send(RenderRequest::PageThumbnail {
+                page,
+                max_width: THUMB_WIDTH,
+                max_height: THUMB_HEIGHT,
+                theme: self.page_theme,
+                generation: self.generation,
+            });
+            self.outline_thumbnails_pending.insert(page);
+            sent += 1;
+        }
+        if !self.outline_thumbnails_pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    /// Pasada rápida para lo visible ya; pasada nítida cuando el usuario se detiene.
+    ///
+    /// `target` es el desplazamiento al que se dirige la vista en este fotograma
+    /// (un salto o el avance de la rueda); si es `None`, se usa el visible.
+    fn request_visible_pages(&mut self, target: Option<egui::Vec2>) {
         if self.total_pages == 0 || self.page_sizes.len() != self.total_pages {
             return;
         }
+        self.ensure_row_layout();
 
         let viewport = self.viewport_height.max(200.0);
-        let offset = self.scroll_offset.y.max(0.0);
-        let rows = self.row_count();
-        let mut first_row = None;
-        let mut last_row = 0usize;
-        let mut y = CANVAS_TOP_MARGIN;
-
-        for row in 0..rows {
-            let height = self.row_size(row, self.zoom).y;
-            if first_row.is_none() && y + height >= offset {
-                first_row = Some(row);
-            }
-            if y <= offset + viewport {
-                last_row = row;
-            }
-            y += height + PAGE_GAP;
-        }
-
-        let first_row = first_row.unwrap_or(rows.saturating_sub(1)).min(rows - 1);
-        let first = self.row_pages(first_row).0;
-        let (last_left, last_right) = self.row_pages(last_row);
+        let offset = target.unwrap_or(self.scroll_offset).y.max(0.0);
+        let Some(visible_rows) = self.row_layout.visible_rows(offset, offset + viewport) else {
+            return;
+        };
+        let first = self.row_pages(*visible_rows.start()).0;
+        let (last_left, last_right) = self.row_pages(*visible_rows.end());
         let last = last_right.unwrap_or(last_left);
+
+        // Prefetch direccional según la velocidad del resorte: cuando se baja o
+        // sube deprisa, adelantamos 2 páginas extra en el sentido de la marcha.
+        let vel = self.scroll_spring.velocity_y();
+        let lead_back = if vel < -900.0 { 2 } else { 1 };
+        let lead_fwd = if vel > 900.0 { 2 } else { 1 };
+
         let keep_min = first.saturating_sub(3);
         let keep_max = (last + 3).min(self.total_pages - 1);
-        let from = first.saturating_sub(1);
-        let to = (last + 1).min(self.total_pages - 1);
+        let from = first.saturating_sub(lead_back);
+        let to = (last + lead_fwd).min(self.total_pages - 1);
 
         // Publicar el rango ANTES de encolar: el worker lo usa para descartar.
         self.visible_range
@@ -3099,38 +4813,50 @@ impl WofficesApp {
         self.pending
             .retain(|&page, _| (keep_min..=keep_max).contains(&page));
 
-        // El texto de las hojas visibles se pide tambiÃ©n: hace falta para
-        // seleccionar y copiar en cuanto el usuario arrastra.
+        // El texto y los objetos de las hojas visibles se piden tambien.
         for page in from..=to {
             self.queue_text(page);
+            self.request_page_objects(page);
         }
 
-        // Se descartan las pÃ¡ginas mÃ¡s lejanas hasta caber en el presupuesto.
-        // Las visibles se quedan: son las que el usuario estÃ¡ mirando.
-        let mut used: usize = self.page_views.values().map(Self::view_pixels).sum();
-        if used > CACHE_PIXEL_BUDGET && self.page_views.len() > MIN_CACHED_PAGES {
-            let center = (first + last) / 2;
-            let mut keys: Vec<usize> = self.page_views.keys().copied().collect();
-            keys.sort_by_key(|page| page.abs_diff(center));
-            for page in keys {
-                if used <= CACHE_PIXEL_BUDGET || self.page_views.len() <= MIN_CACHED_PAGES {
-                    break;
-                }
-                if (first..=last).contains(&page) {
-                    continue;
-                }
-                if let Some(view) = self.page_views.remove(&page) {
-                    used -= Self::view_pixels(&view);
-                }
-            }
+        // Se descartan las páginas más lejanas hasta caber en el presupuesto.
+        // Las visibles y las vecinas pedidas (`from..=to`) se quedan: expulsar
+        // una vecina hacía que se volviera a pedir y a subir en bucle.
+        let views: Vec<(usize, usize)> = self
+            .page_views
+            .iter()
+            .map(|(&page, view)| (page, Self::view_pixels(view)))
+            .collect();
+        for page in plan_evictions(
+            &views,
+            from..=to,
+            first..=last,
+            CACHE_PIXEL_BUDGET,
+            MIN_CACHED_PAGES,
+        ) {
+            self.page_views.remove(&page);
         }
+
+        // Si las visibles ya llenan el presupuesto, las vecinas no se piden:
+        // solo servirían para subirse y volver a expulsarse una y otra vez.
+        let visible_pixels: usize = self
+            .page_views
+            .iter()
+            .filter(|entry| (first..=last).contains(entry.0))
+            .map(|(_, view)| Self::view_pixels(view))
+            .sum();
+        let prefetch_allowed = visible_pixels <= CACHE_PIXEL_BUDGET;
 
         let idle = self.last_interaction.elapsed() >= SHARP_DELAY;
         let generation = self.generation;
-        let mut wanted: Vec<(usize, usize, RenderQuality)> = Vec::new(); // (prioridad, pÃ¡gina, calidad)
+        let mut wanted: Vec<(usize, usize, RenderQuality)> = Vec::new(); // (prioridad, página, calidad)
         let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
 
         for page in from..=to {
+            let is_visible = (first..=last).contains(&page);
+            if !is_visible && !prefetch_allowed {
+                continue;
+            }
             let view_state = self.page_views.get(&page);
 
             let needs_fast = match view_state {
@@ -3152,7 +4878,7 @@ impl WofficesApp {
             }
         }
 
-        // La pÃ¡gina actual primero: es la que el usuario estÃ¡ leyendo.
+        // La página actual primero: es la que el usuario está leyendo.
         wanted.sort_by_key(|(priority, _, _)| *priority);
 
         for (_, page, quality) in wanted {
@@ -3181,6 +4907,8 @@ impl WofficesApp {
         let mut select_all = false;
         let mut close_tab = false;
         let mut next_tab = false;
+        let mut undo_edit = false;
+        let mut redo_edit = false;
 
         let mut toggle_two_page = false;
 
@@ -3215,12 +4943,23 @@ impl WofficesApp {
                 return;
             }
 
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Z) {
+                if input.modifiers.shift {
+                    redo_edit = true;
+                } else {
+                    undo_edit = true;
+                }
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Y) {
+                redo_edit = true;
+            }
+
             if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
                 self.find.open = true;
                 self.find.focus = true;
             }
 
-            // `Ctrl+C` llega como `Event::Copy`, no como tecla: lo traduce asÃ­
+            // `Ctrl+C` llega como `Event::Copy`, no como tecla: lo traduce así
             // la capa de ventana. Con un campo de texto enfocado, no se toca.
             let copy_command = input
                 .events
@@ -3234,7 +4973,7 @@ impl WofficesApp {
                 select_all = true;
             }
 
-            // PestaÃ±as: `Ctrl+W` cierra la activa y `Ctrl+Tab` pasa a la
+            // Pestañas: `Ctrl+W` cierra la activa y `Ctrl+Tab` pasa a la
             // siguiente. La barra visible llega en la fase 2.
             if input.modifiers.ctrl && input.key_pressed(egui::Key::W) && !editing_text {
                 close_tab = true;
@@ -3254,12 +4993,44 @@ impl WofficesApp {
             }
 
             if input.key_pressed(egui::Key::Space) {
-                let total = self.total_content_height(self.zoom);
-                let max_offset = (total - self.viewport_height).max(0.0);
+                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
                 let direction = if input.modifiers.shift { -1.0 } else { 1.0 };
-                let target = (self.scroll_offset.y + direction * self.viewport_height * 0.85)
-                    .clamp(0.0, max_offset);
-                self.desired_scroll_offset = Some(egui::vec2(self.scroll_offset.x, target));
+                let target = self.clamp_scroll_offset(egui::vec2(
+                    self.scroll_offset.x,
+                    base_y + direction * self.viewport_height * 0.85,
+                ));
+                if Theme::reduce_motion() {
+                    self.desired_scroll_offset = Some(target);
+                } else {
+                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                }
+                self.mark_interacted();
+            }
+
+            if input.key_pressed(egui::Key::ArrowDown) && !input.modifiers.ctrl {
+                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
+                let target = self.clamp_scroll_offset(egui::vec2(
+                    self.scroll_offset.x,
+                    base_y + ARROW_SCROLL_STEP,
+                ));
+                if Theme::reduce_motion() {
+                    self.desired_scroll_offset = Some(target);
+                } else {
+                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                }
+                self.mark_interacted();
+            }
+            if input.key_pressed(egui::Key::ArrowUp) && !input.modifiers.ctrl {
+                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
+                let target = self.clamp_scroll_offset(egui::vec2(
+                    self.scroll_offset.x,
+                    base_y - ARROW_SCROLL_STEP,
+                ));
+                if Theme::reduce_motion() {
+                    self.desired_scroll_offset = Some(target);
+                } else {
+                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                }
                 self.mark_interacted();
             }
 
@@ -3290,6 +5061,12 @@ impl WofficesApp {
         if copy_selection {
             self.copy_selection(ctx);
         }
+        if undo_edit {
+            self.undo_edit();
+        }
+        if redo_edit {
+            self.redo_edit();
+        }
         if close_tab {
             self.close_active_tab();
         } else if next_tab {
@@ -3300,7 +5077,7 @@ impl WofficesApp {
             self.toggle_two_page();
         }
         if consume_wheel {
-            // Evita que la rueda con Ctrl tambiÃ©n desplace el ScrollArea.
+            // Evita que la rueda con Ctrl también desplace el ScrollArea.
             ctx.input_mut(|input| {
                 input.smooth_scroll_delta = Vec2::ZERO;
             });
@@ -3494,6 +5271,7 @@ impl WofficesApp {
                 self.page_theme = theme;
                 self.config.ui.page_theme = PageTheme::from_reader(theme);
                 let _ = crate::config::save(&self.config_file, &self.config);
+                self.clear_outline_thumbnails();
                 self.invalidate_render_cache();
             }
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
@@ -3504,7 +5282,7 @@ impl WofficesApp {
 
 impl WofficesApp {
     fn update_reader(&mut self, ctx: &egui::Context) {
-        // Detectar movimiento/rueda/ratÃ³n para retractar la pasada nÃ­tida.
+        // Detectar movimiento/rueda/ratón para retractar la pasada nítida.
         let scroll_moved = (self.scroll_offset - self.prev_scroll_offset).length() > 0.5;
         let pointer_active = ctx.input(|input| {
             input.pointer.any_down()
@@ -3562,7 +5340,7 @@ impl WofficesApp {
             }
         }
 
-        // Barra de pestaÃ±as, debajo de la barra del lector.
+        // Barra de pestañas, debajo de la barra del lector.
         if !self.fullscreen && has_document && !self.tabs.is_empty() {
             let tab_action = egui::TopBottomPanel::top("reader_tabs")
                 .frame(
@@ -3676,6 +5454,7 @@ impl WofficesApp {
                         self.total_pages,
                         self.current_page,
                         &self.page_views,
+                        &self.outline_thumbnails,
                     ) {
                         Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
                         Some(OutlineAction::Close) => self.sidebar_open = false,
@@ -3683,6 +5462,7 @@ impl WofficesApp {
                     }
                 });
         }
+        self.request_outline_thumbnails(ctx);
 
         // HiDPI: si cambia la escala (otro monitor o ajuste de Windows), se
         // vuelve a renderizar a resolución nativa para evitar texto borroso.
@@ -3702,91 +5482,151 @@ impl WofficesApp {
             }
         }
 
-        // Calcular visibilidad con el viewport de la Ãºltima frame; se corrige abajo.
-        self.request_visible_pages();
-        self.pump_text_requests();
-
+        self.ensure_row_layout();
         let scroll_to = self.desired_scroll_offset.take();
         if scroll_to.is_some() {
-            self.wheel_target = None;
-            self.scroll_velocity = 0.0;
+            self.scroll_spring.stop();
         }
+        if self.total_pages > 0 {
+            self.capture_canvas_wheel(ctx, scroll_to.is_some());
+        }
+        let animated = self.step_wheel_scroll(ctx);
+        let target_scroll = scroll_to.or(animated);
+        // El rango visible se pide con el destino del desplazamiento: así las
+        // páginas del salto o del tramo de rueda ya están en marcha al llegar.
+        self.request_visible_pages(target_scroll);
+        self.pump_text_requests();
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Theme::bg_reader()))
             .show(ctx, |ui| {
-                // Se vuelve a mirar: una acciÃ³n de esta misma frame (cambiar o
-                // cerrar una pestaÃ±a) puede haber dejado el documento a cero.
+                // Se vuelve a mirar: una acción de esta misma frame (cambiar o
+                // cerrar una pestaña) puede haber dejado el documento a cero.
                 if self.total_pages > 0 {
-                    let over_canvas = ui.rect_contains_pointer(ui.max_rect())
-                        && !self.palette.open
-                        && !self.show_shortcuts;
-                    if over_canvas {
-                        let (ctrl, raw) =
-                            ctx.input(|input| (input.modifiers.ctrl, input.raw_scroll_delta));
-                        ctx.input_mut(|input| {
-                            input.smooth_scroll_delta = Vec2::ZERO;
-                        });
-                        if ctrl {
-                            self.wheel_target = None;
-                        } else if raw != Vec2::ZERO && scroll_to.is_none() {
-                            let base = self.wheel_target.unwrap_or(self.scroll_offset);
-                            let max_lead = (self.viewport_height * 0.9).max(400.0);
-                            let raw_target = base - raw;
-                            let bounded = egui::vec2(
-                                raw_target.x.clamp(
-                                    self.scroll_offset.x - max_lead,
-                                    self.scroll_offset.x + max_lead,
-                                ),
-                                raw_target.y.clamp(
-                                    self.scroll_offset.y - max_lead,
-                                    self.scroll_offset.y + max_lead,
-                                ),
-                            );
-                            let target = self.clamp_scroll_offset(bounded);
-                            self.wheel_target = Some(target);
-                            self.mark_interacted();
-                        }
-                    }
-                    let animated = self.step_wheel_scroll(ctx);
-                    let target_scroll = scroll_to.or(animated);
+                    let object_selections = self
+                        .object_selection
+                        .as_ref()
+                        .map(|sel| {
+                            let mut map = std::collections::HashMap::new();
+                            map.insert(sel.page, sel.rects());
+                            map
+                        })
+                        .unwrap_or_default();
                     let output: CanvasOutput = render_canvas(
                         ui,
+                        &self.row_layout,
                         &self.page_sizes,
                         self.zoom,
                         &self.page_views,
                         &self.page_texts,
                         self.selection,
+                        self.edit_draft.operations(),
+                        &object_selections,
+                        self.object_marquee,
                         self.current_page,
                         self.total_pages,
                         self.page_theme,
-                        self.two_page,
                         target_scroll,
                         &self.find_hits,
                         (self.find.open && !self.find_hits.is_empty()).then_some(self.find.active),
                         target_scroll.unwrap_or(self.scroll_offset),
                         egui::vec2(self.viewport_width, self.viewport_height),
-                        self.scroll_velocity,
+                        self.scroll_spring.velocity_y(),
                     );
                     self.scroll_offset = output.scroll_offset;
                     self.viewport_height = output.viewport_height;
                     self.viewport_width = output.viewport_width;
+                    self.edit_page_rects = output.page_rects;
                     self.canvas_rect = ui.max_rect();
+                    if let Some(drag) = output.object_drag {
+                        self.handle_object_drag(drag);
+                    } else if self.object_marquee.is_some() {
+                        // El arrastre terminó fuera del flujo normal.
+                        self.object_marquee = None;
+                    }
                     if let Some(drag) = output.text_drag {
                         self.handle_text_drag(drag);
                     }
                     if let Some(click) = output.text_click {
                         self.handle_text_click(click);
                     }
+                    // No procesar hover ni clic directo sobre el lienzo cuando
+                    // hay menús, diálogos o áreas flotantes encima.
+                    let overlays_open = self.context_menu.is_some()
+                        || self.edit_text.is_some()
+                        || self.pending_close_tab.is_some()
+                        || self.pending_redaction_fallback.is_some()
+                        || self.palette.open
+                        || self.show_shortcuts;
+                    let pointer_over_overlay = |pos: egui::Pos2| {
+                        ctx.layer_id_at(pos)
+                            .is_some_and(|layer| layer.order != egui::Order::Background)
+                    };
+
+                    // Hover visual sutil sobre imágenes, recortado al lienzo y
+                    // por debajo de la UI flotante (menú contextual, HUD, etc.).
+                    if !overlays_open
+                        && let Some(pos) = ctx.pointer_hover_pos()
+                        && !pointer_over_overlay(pos)
+                        && let Some((_, _, screen_rect)) = self.image_at_screen(pos)
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        let accent = Theme::accent();
+                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                            screen_rect,
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            egui::Stroke::new(
+                                1.5_f32,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    accent.r(),
+                                    accent.g(),
+                                    accent.b(),
+                                    180,
+                                ),
+                            ),
+                        );
+                    }
+
+                    let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+                    if primary_clicked
+                        && !overlays_open
+                        && output.object_drag.is_none()
+                        && output.text_drag.is_none()
+                        && output.text_click.is_none()
+                        && output.context_menu.is_none()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                        && self.canvas_rect.contains(pos)
+                        && !pointer_over_overlay(pos)
+                    {
+                        if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
+                            self.selection = None;
+                            self.object_selection = Some(ObjectSelectionState {
+                                page,
+                                objects: vec![img_obj],
+                            });
+                            self.show_toast(
+                                "Imagen seleccionada · clic derecho para extraer o cubrir",
+                            );
+                        } else if self.object_selection.is_some()
+                            && self
+                                .edit_page_rects
+                                .iter()
+                                .any(|(_, rect)| rect.contains(pos))
+                        {
+                            self.object_selection = None;
+                        }
+                    }
                     if let Some(pos) = output.context_menu {
                         self.context_menu = Some(pos);
                     }
                     // Con el puntero en el borde, el documento se desplaza solo
-                    // mientras se arrastra: asÃ­ se selecciona mÃ¡s texto sin
-                    // soltar el botÃ³n.
-                    if let Some(delta) = output.auto_scroll {
+                    // mientras se arrastra: así se selecciona más texto sin
+                    // soltar el botón.
+                    if let Some(speed) = output.auto_scroll {
+                        let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
                         let total = self.total_content_height(self.zoom);
                         let max_offset = (total - self.viewport_height).max(0.0);
-                        let next = (self.scroll_offset.y + delta).clamp(0.0, max_offset);
+                        let next = (self.scroll_offset.y + speed * dt).clamp(0.0, max_offset);
                         if (next - self.scroll_offset.y).abs() > 0.01 {
                             self.desired_scroll_offset =
                                 Some(egui::vec2(self.scroll_offset.x, next));
@@ -3824,22 +5664,18 @@ impl WofficesApp {
             self.handle_toolbar_action(ctx, hud_action);
         }
 
+        self.render_edit_text_dialog(ctx);
+        self.render_edit_pending_pill(ctx);
+        self.render_close_tab_confirm(ctx);
+        self.render_redaction_fallback_dialog(ctx);
         self.render_context_menu(ctx);
         self.render_toast(ctx);
         self.render_minimap(ctx);
 
-        // En modo continuo el indicador sigue a la hoja que encabeza el viewport.
-        if has_document && scroll_to.is_none() {
-            let mut visible_page = self.current_page;
-            let mut y = CANVAS_TOP_MARGIN;
-            for row in 0..self.row_count() {
-                let height = self.row_size(row, self.zoom).y;
-                if y + height > self.scroll_offset.y + 4.0 {
-                    visible_page = self.row_pages(row).0;
-                    break;
-                }
-                y += height + PAGE_GAP;
-            }
+        // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).
+        if has_document && scroll_to.is_none() && self.row_layout.row_count() > 0 {
+            let row = self.row_layout.row_at_y(self.scroll_offset.y + 4.0);
+            let visible_page = self.row_pages(row).0;
             if visible_page != self.current_page {
                 self.current_page = visible_page;
             }
@@ -3904,8 +5740,8 @@ impl WofficesApp {
             self.counts.all,
             &thumb_ids,
         ) {
-            // Las capas abiertas tienen prioridad: Â«EnterÂ» no abre un documento
-            // detrÃ¡s de la paleta.
+            // Las capas abiertas tienen prioridad: «Enter» no abre un documento
+            // detrás de la paleta.
             if self.palette.open || self.show_shortcuts {
                 return;
             }
@@ -3941,7 +5777,7 @@ impl WofficesApp {
                 }
                 SettingsAction::AddRoot => {
                     if let Some(folder) = rfd::FileDialog::new()
-                        .set_title("AÃ±adir carpeta a la biblioteca")
+                        .set_title(messages::ADD_LIBRARY_FOLDER_TITLE)
                         .pick_folder()
                     {
                         let path = folder.display().to_string();
@@ -3971,6 +5807,29 @@ impl WofficesApp {
                             Err(error) => self.settings.notice = Some(error.to_string()),
                         }
                     }
+                }
+                SettingsAction::AssociatePdf => match crate::platform::register_pdf_association() {
+                    Ok(()) => {
+                        self.settings.association =
+                            crate::platform::pdf_association_status().into();
+                        self.settings.notice = None;
+                        self.show_toast("Woffices añadido a «Abrir con» para archivos .pdf.");
+                    }
+                    Err(error) => self.settings.notice = Some(error),
+                },
+                SettingsAction::UnassociatePdf => {
+                    match crate::platform::unregister_pdf_association() {
+                        Ok(()) => {
+                            self.settings.association =
+                                crate::platform::pdf_association_status().into();
+                            self.settings.notice = None;
+                            self.show_toast("Asociación de Woffices retirada.");
+                        }
+                        Err(error) => self.settings.notice = Some(error),
+                    }
+                }
+                SettingsAction::OpenDefaultApps => {
+                    self.settings.notice = crate::platform::open_default_apps_settings().err();
                 }
             }
         }
@@ -4002,7 +5861,7 @@ impl WofficesApp {
             }
             OnboardingAction::AddFolder => {
                 if let Some(folder) = rfd::FileDialog::new()
-                    .set_title("AÃ±adir carpeta a la biblioteca")
+                    .set_title(messages::ADD_LIBRARY_FOLDER_TITLE)
                     .pick_folder()
                 {
                     let path = folder.display().to_string();
@@ -4034,7 +5893,7 @@ impl WofficesApp {
         }
     }
 
-    /// Persiste las raÃ­ces elegidas y lanza la primera indexaciÃ³n.
+    /// Persiste las raíces elegidas y lanza la primera indexación.
     fn start_onboarding_scan(&mut self) {
         let folders: Vec<PathBuf> = self
             .onboarding
@@ -4044,12 +5903,11 @@ impl WofficesApp {
             .map(|folder| PathBuf::from(&folder.path))
             .collect();
         if folders.is_empty() {
-            self.onboarding.error = Some("Elige al menos una carpeta para indexar.".to_owned());
+            self.onboarding.error = Some(messages::ONBOARDING_NO_FOLDERS.to_owned());
             return;
         }
         if self.worker != Worker::Idle {
-            self.onboarding.error =
-                Some("Hay otra tarea en curso. Espera a que termine.".to_owned());
+            self.onboarding.error = Some(messages::TASK_IN_PROGRESS.to_owned());
             return;
         }
 
@@ -4065,7 +5923,7 @@ impl WofficesApp {
         self.start_import_folders(folders);
     }
 
-    /// Atajos globales: no pisan la paleta ni el diÃ¡logo de atajos.
+    /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         if self.palette.open || self.show_shortcuts {
             return;
@@ -4135,7 +5993,7 @@ impl WofficesApp {
             {
                 import_folder = true;
             }
-            // `Esc` cierra primero la bÃºsqueda del documento, luego pantalla completa.
+            // `Esc` cierra primero la búsqueda del documento, luego pantalla completa.
             if esc_pressed && self.screen == Screen::Reader && self.find.open {
                 close_find = true;
             } else if esc_pressed && self.fullscreen {
@@ -4172,7 +6030,7 @@ impl WofficesApp {
         }
         if close_find {
             self.find.close();
-            // El foco vuelve al documento para que las flechas sigan pasando pÃ¡ginas.
+            // El foco vuelve al documento para que las flechas sigan pasando páginas.
             ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new(FIND_INPUT_ID)));
         }
         if leave {
@@ -4225,7 +6083,7 @@ impl WofficesApp {
                     painter.text(
                         egui::pos2(box_rect.center().x, box_rect.center().y + 16.0),
                         egui::Align2::CENTER_CENTER,
-                        "Suelta archivos o carpetas PDF aquí",
+                        messages::DROP_HINT,
                         egui::FontId::proportional(14.5),
                         Theme::text_primary(),
                     );
@@ -4271,7 +6129,7 @@ impl WofficesApp {
                 self.open_file(first_pdf);
             }
         } else if !had_folders {
-            let msg = "El archivo soltado no es un PDF (.pdf) ni una carpeta.".to_owned();
+            let msg = messages::DROP_NOT_PDF_OR_FOLDER.to_owned();
             if self.screen == Screen::Reader {
                 self.error_message = Some(msg);
             } else {
@@ -4354,7 +6212,84 @@ impl WofficesApp {
 }
 
 impl eframe::App for WofficesApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.screen != Screen::Reader
+            || self.total_pages == 0
+            || self.palette.open
+            || self.show_shortcuts
+            || self.context_menu.is_some()
+            || self.edit_text.is_some()
+            || self.pending_close_tab.is_some()
+            || self.pending_redaction_fallback.is_some()
+        {
+            self.pending_wheel_events.clear();
+            return;
+        }
+        let pointer_pos = raw_input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerMoved(pos) => Some(*pos),
+                _ => None,
+            })
+            .or_else(|| ctx.input(|input| input.pointer.hover_pos()));
+        let Some(pos) = pointer_pos else {
+            return;
+        };
+        let over_overlay = ctx
+            .layer_id_at(pos)
+            .is_some_and(|layer| layer.order != egui::Order::Background);
+        if !self.canvas_rect.contains(pos) || over_overlay {
+            return;
+        }
+        let ctrl_held = raw_input.modifiers.ctrl || raw_input.modifiers.command;
+        if ctrl_held {
+            return;
+        }
+        raw_input.events.retain(|event| {
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+            } = event
+            {
+                if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                    return true;
+                }
+                let mapped = if modifiers.shift {
+                    egui::vec2(delta.x + delta.y, 0.0)
+                } else {
+                    *delta
+                };
+                self.pending_wheel_events.push((*unit, mapped));
+                return false;
+            }
+            true
+        });
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
+        let trace = trace_enabled();
+        if trace {
+            let prev = self.trace_prev_start.replace(frame_start);
+            let gap = prev.map_or(0.0, |p| (frame_start - p).as_secs_f64() * 1000.0);
+            let (raw, smooth, dt) =
+                ctx.input(|i| (i.raw_scroll_delta.y, i.smooth_scroll_delta.y, i.stable_dt));
+            let wheel_y: f32 = self
+                .pending_wheel_events
+                .iter()
+                .map(|(_, d)| d.y * 40.0)
+                .sum();
+            let tgt = self.scroll_spring.target().map_or(-1.0, |t| t.y);
+            trace_log(&format!(
+                "F gap={gap:.2} dt={:.1} raw={raw:.1} wheel={wheel_y:.1} smooth={smooth:.1} screen={:?} scroll={:.1} tgt={tgt:.1}",
+                dt * 1000.0,
+                self.screen,
+                self.scroll_offset.y,
+            ));
+        }
         if ctx.input(|input| input.viewport().close_requested()) {
             self.shutting_down = true;
             self.flush_settings();
@@ -4366,6 +6301,7 @@ impl eframe::App for WofficesApp {
         self.drain_responses(ctx);
         self.upload_pending_bands(ctx);
         self.drain_import_events();
+        self.drain_edit_save_events();
         self.tick_reconcile();
         self.handle_global_shortcuts(ctx);
         self.handle_dropped_files(ctx);
@@ -4379,6 +6315,15 @@ impl eframe::App for WofficesApp {
         }
 
         self.render_layers(ctx);
+        // `egui` llama a `request_repaint()` en `end_pass` cuando un widget se mueve
+        // (p. ej. las hojas al desplazar). Mientras dura la animación del resorte lo
+        // desactivamos para no anular `ControlFlow::WaitUntil`.
+        let animating_scroll = self.screen == Screen::Reader
+            && (self.scroll_spring.target().is_some()
+                || self.scroll_spring.velocity_y().abs() >= 5.0);
+        ctx.options_mut(|options| {
+            options.repaint_on_widget_change = !animating_scroll;
+        });
     }
 }
 
@@ -4415,13 +6360,59 @@ mod tests {
     }
 
     #[test]
+    fn evictions_never_drop_the_visible_range_or_its_neighbors() {
+        // Tres visibles nítidas de 16 Mpx superan el presupuesto de 32 Mpx: la
+        // vecina pedida no se expulsa aunque el total siga por encima.
+        let views = [(49, 4), (50, 16), (51, 16), (52, 16), (53, 4), (54, 16)];
+        let evicted = plan_evictions(&views, 49..=53, 50..=52, 32, 4);
+        assert_eq!(evicted, vec![54]);
+
+        // Si todas las hojas son visibles o vecinas, no se expulsa ninguna.
+        let views = [(50, 16), (51, 16), (52, 16)];
+        assert!(plan_evictions(&views, 49..=53, 50..=52, 32, 4).is_empty());
+    }
+
+    #[test]
+    fn evictions_drop_the_farthest_pages_first() {
+        // Con el presupuesto al 300 %, salen primero las más lejanas al centro
+        // (135 y 105), no la más cercana (50), que se queda en caché.
+        let views = [(50, 5), (70, 5), (71, 5), (105, 5), (135, 5)];
+        let evicted = plan_evictions(&views, 70..=71, 70..=71, 15, 2);
+        assert_eq!(evicted, vec![135, 105]);
+    }
+
+    #[test]
+    fn evictions_stop_at_the_minimum_cached_pages() {
+        let views = [(50, 100), (70, 100), (71, 100)];
+        let evicted = plan_evictions(&views, 70..=71, 70..=71, 10, 2);
+        assert_eq!(evicted, vec![50]);
+    }
+
+    #[test]
+    fn wheel_scroll_starts_from_the_visible_offset() {
+        let current = egui::vec2(0.0, 100.0);
+        let target = accumulate_wheel_target(current, None, egui::vec2(0.0, 120.0));
+        assert_eq!(target, egui::vec2(0.0, -20.0));
+    }
+
+    #[test]
+    fn wheel_scroll_accumulates_fast_spins_without_the_visual_offset() {
+        // La posición visible se queda en 100 mientras el objetivo ya va muy
+        // por delante: el evento nuevo parte del objetivo, no de la vista.
+        let current = egui::vec2(0.0, 100.0);
+        let pending = Some(egui::vec2(0.0, 1800.0));
+        let target = accumulate_wheel_target(current, pending, egui::vec2(0.0, 120.0));
+        assert_eq!(target, egui::vec2(0.0, 1680.0));
+    }
+
+    #[test]
     fn restores_a_saved_position_within_the_document() {
         assert_eq!(clamp_position(5, 1.25, 900.0, 10), Some((5, 1.25, 900.0)));
-        // PÃ¡gina y zoom fuera de rango se recortan, no rompen el lector.
+        // Página y zoom fuera de rango se recortan, no rompen el lector.
         assert_eq!(clamp_position(42, 9.0, -3.0, 10), Some((9, 4.0, 0.0)));
         // Un zoom no finito vuelve al 100 %.
         assert_eq!(clamp_position(0, f32::NAN, 10.0, 10), Some((0, 1.0, 10.0)));
-        // Sin pÃ¡ginas no hay nada que restaurar.
+        // Sin páginas no hay nada que restaurar.
         assert_eq!(clamp_position(0, 1.0, 0.0, 0), None);
     }
 
@@ -4448,10 +6439,10 @@ mod tests {
             library_shortcut(egui::Key::Num2, egui::Modifiers::CTRL, false),
             Some(LibraryShortcut::List)
         );
-        // Mientras se escribe, Â«EnterÂ» y Â«EscÂ» son del campo de texto.
+        // Mientras se escribe, «Enter» y «Esc» son del campo de texto.
         assert_eq!(library_shortcut(egui::Key::Enter, plain, true), None);
         assert_eq!(library_shortcut(egui::Key::Escape, plain, true), None);
-        // Las combinaciones con Â«CtrlÂ» siguen activas con el foco en el campo.
+        // Las combinaciones con «Ctrl» siguen activas con el foco en el campo.
         assert_eq!(
             library_shortcut(egui::Key::O, egui::Modifiers::CTRL, true),
             Some(LibraryShortcut::Import)
@@ -4525,7 +6516,7 @@ mod tests {
         assert_eq!(summary.moved, 1);
 
         let records = catalog.list_documents().expect("Should list documents");
-        assert_eq!(records.len(), 2, "la reconciliaciÃ³n no crea fichas");
+        assert_eq!(records.len(), 2, "la reconciliación no crea fichas");
         let missing = records
             .iter()
             .find(|record| record.title == "a")
@@ -4559,7 +6550,7 @@ mod tests {
         let roots = [source.clone()];
         let options = ScanOptions::default();
 
-        // Una raÃ­z configurada sobre un catÃ¡logo vacÃ­o debe indexar sus PDF.
+        // Una raíz configurada sobre un catálogo vacío debe indexar sus PDF.
         std::fs::write(source.join("nuevo.pdf"), b"%PDF-1.4 nuevo")
             .expect("Should write nuevo.pdf");
         let first = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
@@ -4578,5 +6569,25 @@ mod tests {
         let records = catalog.list_documents().expect("Should list documents");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].status, DocumentStatus::Pending);
+    }
+
+    #[test]
+    fn save_rgba_png_writes_valid_png_via_tmp_file() {
+        let temp = TempDir::new("woffices-save-rgba-png");
+        let target = temp.path().join("extract.png");
+        let image = woffices_core::RasterImage {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        };
+
+        WofficesApp::save_rgba_png(&target, &image).expect("Should write PNG via .png.tmp");
+
+        assert!(target.exists());
+        assert!(!target.with_extension("png.tmp").exists());
+        let bytes = std::fs::read(&target).expect("Should read output PNG");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

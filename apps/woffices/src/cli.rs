@@ -27,6 +27,8 @@ Uso:
   woffices --import <dir>   Importa una carpeta sin abrir la interfaz.
   woffices --search <texto> Busca por título o autor en el catálogo.
   woffices --diagnose       Imprime un diagnóstico sin datos personales.
+  woffices --register-pdf   Añade Woffices a «Abrir con» para .pdf (sin cambiar el predeterminado).
+  woffices --unregister-pdf Quita la asociación propia de Woffices para .pdf.
   woffices --help           Muestra esta ayuda.
 
 Variables de entorno:
@@ -49,6 +51,10 @@ pub enum Command {
     Diagnose,
     /// Muestra la ayuda.
     Help,
+    /// Registra Woffices en «Abrir con» para `.pdf` sin cambiar el predeterminado.
+    RegisterPdf,
+    /// Quita la entrada propia de Woffices de «Abrir con» para `.pdf`.
+    UnregisterPdf,
 }
 
 /// Fallo de un subcomando.
@@ -72,6 +78,9 @@ pub enum CliError {
     /// No se pudo escribir la salida.
     #[error("no se pudo escribir en la salida: {0}")]
     Output(#[from] std::io::Error),
+    /// No se pudo registrar o quitar la asociación de `.pdf`.
+    #[error("{0}")]
+    Association(String),
 }
 
 /// Interpreta los argumentos, sin el nombre del programa.
@@ -92,6 +101,8 @@ where
         let parsed = match arg.as_str() {
             "--help" | "-h" => Command::Help,
             "--diagnose" => Command::Diagnose,
+            "--register-pdf" => Command::RegisterPdf,
+            "--unregister-pdf" => Command::UnregisterPdf,
             "--import" => Command::Import(PathBuf::from(value(&mut args, "--import")?)),
             "--search" => Command::Search(value(&mut args, "--search")?),
             other if other.starts_with("--") => {
@@ -111,6 +122,20 @@ where
     }
 
     Ok(command.unwrap_or(Command::OpenGui { path: None }))
+}
+
+/// Registra o retira la asociación opt-in de `.pdf` en el perfil de Windows.
+///
+/// # Errors
+///
+/// Devuelve [`CliError::Association`] si no se puede escribir en el registro.
+pub fn run_pdf_association(register: bool) -> Result<(), CliError> {
+    if register {
+        crate::platform::register_pdf_association()
+    } else {
+        crate::platform::unregister_pdf_association()
+    }
+    .map_err(CliError::Association)
 }
 
 /// Escribe la ayuda en la salida estándar.
@@ -358,6 +383,8 @@ mod tests {
         );
         assert_eq!(parsed(&["--diagnose"]), Some(Command::Diagnose));
         assert_eq!(parsed(&["--help"]), Some(Command::Help));
+        assert_eq!(parsed(&["--register-pdf"]), Some(Command::RegisterPdf));
+        assert_eq!(parsed(&["--unregister-pdf"]), Some(Command::UnregisterPdf));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Tema y componentes de Woffices Docs.
 //!
-//! La UI no conoce adaptadores ni `std::fs`: recibe datos y envÃ­a comandos.
+//! La UI no conoce adaptadores ni `std::fs`: recibe datos y envía comandos.
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod icons;
 pub mod library;
 pub mod logo;
+pub mod messages;
 pub mod onboarding;
 pub mod overlays;
 pub mod reader;
@@ -28,8 +29,9 @@ pub use overlays::{
 };
 pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
-    OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView,
-    RecentTabItem, SPREAD_GAP, TabAction, TabView, TextDrag, ToolbarAction, render_canvas,
+    OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, ObjectDrag, OutlineAction, OutlineState, OutlineTab,
+    PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, RecentTabItem, RowLayout, SPREAD_GAP,
+    ScrollSpring, TabAction, TabView, TextDrag, ToolbarAction, WheelInput, render_canvas,
     render_empty_state, render_find_bar, render_outline, render_outline_panel, render_reader_hud,
     render_tabs, render_toolbar,
 };
@@ -37,9 +39,11 @@ pub use search::{
     SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView, render_search,
 };
 pub use settings::{
-    SettingsAction, SettingsModel, SettingsSection, SettingsState, ZoomPreference, render_settings,
+    FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection, SettingsState,
+    ZoomPreference, render_settings,
 };
 pub use theme::{
-    Theme, bottom_rule, context_menu_frame, context_menu_item, ghost_button, kbd_pill, left_rule,
-    paint_focus_ring, paper_swatch, reader_theme_label, right_rule, top_rule,
+    Theme, bottom_rule, context_menu_frame, context_menu_item, context_menu_item_tipped,
+    ghost_button, kbd_pill, left_rule, paint_focus_ring, paper_swatch, reader_theme_label,
+    right_rule, top_rule,
 };

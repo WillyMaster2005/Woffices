@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 
 use egui::{Color32, Rounding, Shadow, Stroke, TextureHandle, Vec2};
-use woffices_core::{PageText, ReaderTheme, RenderQuality, TextHit, TextSelection};
+use woffices_core::{
+    EditOperation, PageText, PdfColor, PdfRect, ReaderTheme, RenderQuality, TextHit, TextSelection,
+};
 
+use crate::reader::scroll::RowLayout;
 use crate::theme::{Theme, paper_swatch};
 
 /// Margen superior e inferior del escenario de lectura.
@@ -52,6 +55,18 @@ pub struct TextDrag {
     pub started: bool,
 }
 
+/// Arrastre rectangular para seleccionar objetos de una página (Alt+arrastrar).
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectDrag {
+    pub page: usize,
+    /// Inicio del rectángulo en puntos PDF.
+    pub start: egui::Pos2,
+    /// Posición actual del puntero en puntos PDF.
+    pub current: egui::Pos2,
+    /// `true` cuando el usuario soltó el botón.
+    pub finished: bool,
+}
+
 /// Tipo de clic sobre el texto de una hoja.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextClickKind {
@@ -75,35 +90,42 @@ pub struct CanvasOutput {
     pub viewport_width: f32,
     /// Arrastre de texto de este fotograma, si lo hubo.
     pub text_drag: Option<TextDrag>,
+    /// Arrastre de seleccion de objetos (Alt+arrastrar), si lo hubo.
+    pub object_drag: Option<ObjectDrag>,
     /// Doble o triple clic sobre el texto, si lo hubo.
     pub text_click: Option<TextClick>,
     /// Clic derecho sobre una hoja, en coordenadas de pantalla.
     pub context_menu: Option<egui::Pos2>,
-    /// Píxeles que el documento debe desplazarse mientras se arrastra texto
-    /// cerca del borde visible. Negativo sube, positivo baja.
+    /// Rectángulos de las hojas visibles en coordenadas de pantalla, para
+    /// convertir un clic en puntos PDF de la página.
+    pub page_rects: Vec<(usize, egui::Rect)>,
+    /// Píxeles por segundo que el documento debe desplazarse mientras se
+    /// arrastra texto cerca del borde visible. Negativo sube, positivo baja.
     pub auto_scroll: Option<f32>,
 }
 
 /// Alto de la banda del borde que activa el desplazamiento automático.
 pub const AUTO_SCROLL_BAND: f32 = 56.0;
-/// Píxeles por fotograma en el fondo de la banda (unos 840 px por segundo).
-pub const AUTO_SCROLL_MAX: f32 = 14.0;
+/// Píxeles por segundo en el fondo de la banda (unos 14 px a 60 Hz).
+pub const AUTO_SCROLL_MAX_SPEED: f32 = 840.0;
 
-/// Desplazamiento por fotograma según dónde esté el puntero.
+/// Velocidad de desplazamiento en píxeles por segundo según dónde esté el puntero.
 ///
 /// Fuera de la banda devuelve 0; dentro crece con la profundidad, y si el
 /// puntero sale de la ventana se toma como banda completa. La banda nunca ocupa
 /// más de un cuarto del alto visible, para que en ventanas bajas quede centro.
+/// La app multiplica el resultado por el tiempo real del fotograma, así que la
+/// velocidad no depende de la tasa de refresco.
 #[must_use]
 pub fn auto_scroll_speed(pointer_y: f32, top: f32, bottom: f32) -> f32 {
     let height = (bottom - top).max(1.0);
     let band = AUTO_SCROLL_BAND.min(height * 0.25).max(1.0);
     if pointer_y < top + band {
         let depth = (top + band - pointer_y).clamp(0.0, band);
-        -AUTO_SCROLL_MAX * depth / band
+        -AUTO_SCROLL_MAX_SPEED * depth / band
     } else if pointer_y > bottom - band {
         let depth = (pointer_y - (bottom - band)).clamp(0.0, band);
-        AUTO_SCROLL_MAX * depth / band
+        AUTO_SCROLL_MAX_SPEED * depth / band
     } else {
         0.0
     }
@@ -112,15 +134,18 @@ pub fn auto_scroll_speed(pointer_y: f32, top: f32, bottom: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub fn render_canvas(
     ui: &mut egui::Ui,
+    layout: &RowLayout,
     page_sizes: &[Vec2],
     zoom: f32,
     views: &HashMap<usize, PageView>,
     texts: &HashMap<usize, PageText>,
     selection: Option<TextSelection>,
+    edit_overlays: &[EditOperation],
+    object_selections: &HashMap<usize, Vec<PdfRect>>,
+    object_marquee: Option<(usize, PdfRect)>,
     current_page: usize,
     total_pages: usize,
     page_theme: ReaderTheme,
-    two_page: bool,
     scroll_to_offset: Option<egui::Vec2>,
     find_hits: &[TextHit],
     find_active: Option<usize>,
@@ -136,8 +161,10 @@ pub fn render_canvas(
         viewport_height: ui.available_height(),
         viewport_width: ui.available_width(),
         text_drag: None,
+        object_drag: None,
         text_click: None,
         context_menu: None,
+        page_rects: Vec::new(),
         auto_scroll: None,
     };
 
@@ -161,67 +188,30 @@ pub fn render_canvas(
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.add_space(CANVAS_TOP_MARGIN);
 
-                let page_size = |page: usize| {
-                    views.get(&page).map_or_else(
-                        || page_sizes.get(page).copied().unwrap_or(Vec2::ZERO) * zoom,
-                        |view| view.display_size,
-                    )
-                };
+                let page_size =
+                    |page: usize| page_sizes.get(page).copied().unwrap_or(Vec2::ZERO) * zoom;
 
-                let row_count = if two_page {
-                    total_pages.div_ceil(2)
-                } else {
-                    total_pages
-                };
-                let row_pages = |row: usize| -> (usize, Option<usize>) {
-                    if two_page {
-                        let left = row * 2;
-                        let right = (left + 1 < total_pages).then_some(left + 1);
-                        (left, right)
-                    } else {
-                        (row, None)
-                    }
-                };
-                let row_size = |row: usize| -> Vec2 {
-                    let (left, right) = row_pages(row);
-                    let ls = page_size(left);
-                    if let Some(r) = right {
-                        let rs = page_size(r);
-                        Vec2::new(ls.x + SPREAD_GAP + rs.x, ls.y.max(rs.y))
-                    } else {
-                        ls
-                    }
-                };
+                let row_count = layout.row_count();
+                if row_count == 0 {
+                    return;
+                }
 
-                let max_w = (0..row_count)
-                    .map(&row_size)
-                    .fold(0.0_f32, |acc, size| acc.max(size.x));
-                let content_w = max_w + 36.0;
+                let content_w = layout.max_width() + 36.0;
                 let viewport_w = ui.available_width();
                 // Asegura ancho desplazable; el margen izquierdo se calcula por fila.
                 ui.set_min_width(content_w.max(viewport_w));
 
-                let mut tops = Vec::with_capacity(row_count);
-                let mut y = CANVAS_TOP_MARGIN;
-                for row in 0..row_count {
-                    tops.push(y);
-                    y += row_size(row).y + PAGE_GAP;
-                }
-                let total_height = y + CANVAS_BOTTOM_MARGIN;
+                let total_height = layout.total_height();
+                let window_start = scroll_top.y - viewport.y * 0.75;
+                let window_end = scroll_top.y + viewport.y * 1.75;
+                let Some(visible_range) = layout.visible_rows(window_start, window_end) else {
+                    return;
+                };
+                let first = *visible_range.start();
+                let last = *visible_range.end();
 
-                let window_start = scroll_top.y - viewport.y;
-                let window_end = scroll_top.y + viewport.y * 2.0;
-                let mut first = 0;
-                while first + 1 < row_count && tops[first + 1] + row_size(first).y < window_start {
-                    first += 1;
-                }
-                let mut last = row_count.saturating_sub(1);
-                while last > first && tops[last] > window_end {
-                    last -= 1;
-                }
-
-                // Hueco de las filas de arriba, en un solo salto.
-                ui.add_space(tops[first] - CANVAS_TOP_MARGIN);
+                // Hueco de las filas de arriba, en un solo salto (`O(1)`).
+                ui.add_space((layout.row_top(first) - CANVAS_TOP_MARGIN).max(0.0));
 
                 // El arrastre de texto puede cruzar de una hoja a la siguiente:
                 // se recuerda dónde empezó el gesto y se busca la hoja bajo el
@@ -230,11 +220,12 @@ pub fn render_canvas(
                 let pointer_down = ui.input(|input| input.pointer.primary_down());
                 let pointer_pressed = ui.input(|input| input.pointer.primary_pressed());
                 let pointer_pos = ui.ctx().pointer_latest_pos();
-                let mut page_rects: Vec<(usize, egui::Rect)> = Vec::new();
+                let visible_cap = (last - first + 1) * 2;
+                let mut page_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible_cap);
 
                 for row in first..=last {
-                    let (left_page, right_page) = row_pages(row);
-                    let rsize = row_size(row);
+                    let (left_page, right_page) = layout.row_pages(row);
+                    let rsize = layout.row_size(row);
                     let avail_w = viewport_w.max(rsize.x + 36.0);
                     let margin_left = ((avail_w - rsize.x) / 2.0).max(18.0);
                     ui.horizontal(|ui| {
@@ -248,9 +239,13 @@ pub fn render_canvas(
                             views,
                             texts,
                             selection,
+                            edit_overlays,
+                            object_selections,
+                            object_marquee,
                             page_theme,
                             find_hits,
                             find_active,
+                            scroll_velocity,
                             drag_origin_id,
                             pointer_pressed,
                             &mut page_rects,
@@ -266,9 +261,13 @@ pub fn render_canvas(
                                 views,
                                 texts,
                                 selection,
+                                edit_overlays,
+                                object_selections,
+                                object_marquee,
                                 page_theme,
                                 find_hits,
                                 find_active,
+                                scroll_velocity,
                                 drag_origin_id,
                                 pointer_pressed,
                                 &mut page_rects,
@@ -279,14 +278,63 @@ pub fn render_canvas(
                     ui.add_space(PAGE_GAP);
                 }
 
-                // Hueco de las filas de abajo, también en un solo salto.
-                let drawn_bottom = tops[last] + row_size(last).y + PAGE_GAP;
+                // Hueco de las filas de abajo, también en un solo salto (`O(1)`).
+                let drawn_bottom = layout.row_top(last) + layout.row_size(last).y + PAGE_GAP;
                 ui.add_space((total_height - drawn_bottom).max(0.0));
 
                 let origin = ui.data(|data| data.get_temp::<usize>(drag_origin_id));
+                let object_drag_id = egui::Id::new("reader_object_drag");
+                let object_origin =
+                    ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(object_drag_id));
                 if !pointer_down {
                     if origin.is_some() {
                         ui.data_mut(|data| data.remove_temp::<usize>(drag_origin_id));
+                    }
+                    if let Some((page, start)) = object_origin {
+                        if let Some(pos) = pointer_pos
+                            && let Some((_, rect)) =
+                                page_rects.iter().find(|(p, _)| *p == page).copied()
+                        {
+                            let local = ((pos - rect.min).x / zoom).clamp(0.0, rect.width() / zoom);
+                            let local_y =
+                                ((pos - rect.min).y / zoom).clamp(0.0, rect.height() / zoom);
+                            result.object_drag = Some(ObjectDrag {
+                                page,
+                                start,
+                                current: egui::pos2(local, local_y),
+                                finished: true,
+                            });
+                        }
+                        ui.data_mut(|data| data.remove_temp::<(usize, egui::Pos2)>(object_drag_id));
+                    }
+                } else if let Some((page, start)) = object_origin {
+                    if let Some(pos) = pointer_pos {
+                        let (target_page, rect) = page_rects
+                            .iter()
+                            .find(|(_, rect)| rect.contains(pos))
+                            .copied()
+                            .or_else(|| page_rects.iter().find(|(p, _)| *p == page).copied())
+                            .unwrap_or((
+                                page,
+                                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO),
+                            ));
+                        let local_x = ((pos - rect.min).x / zoom).clamp(0.0, rect.width() / zoom);
+                        let local_y = ((pos - rect.min).y / zoom).clamp(0.0, rect.height() / zoom);
+                        result.object_drag = Some(ObjectDrag {
+                            page: target_page,
+                            start: if target_page == page {
+                                start
+                            } else {
+                                egui::pos2(local_x, local_y)
+                            },
+                            current: egui::pos2(local_x, local_y),
+                            finished: false,
+                        });
+                        let clip = ui.clip_rect();
+                        let speed = auto_scroll_speed(pos.y, clip.top(), clip.bottom());
+                        if speed != 0.0 {
+                            result.auto_scroll = Some(speed);
+                        }
                     }
                 } else if origin.is_some()
                     && let Some(pos) = pointer_pos
@@ -304,40 +352,13 @@ pub fn render_canvas(
                         });
                     }
 
-                    // Con el puntero en el borde, el documento se mueve solo y
-                    // la selección sigue creciendo bajo el cursor.
                     let clip = ui.clip_rect();
                     let speed = auto_scroll_speed(pos.y, clip.top(), clip.bottom());
                     if speed != 0.0 {
                         result.auto_scroll = Some(speed);
                     }
                 }
-                if !Theme::reduce_motion() && scroll_velocity.abs() > 120.0 {
-                    let intensity = ((scroll_velocity.abs() - 120.0) / 2200.0).clamp(0.0, 1.0);
-                    let dir = scroll_velocity.signum();
-                    let painter = ui.painter();
-                    let base_color = Theme::bg_canvas();
-                    for &(_, rect) in &page_rects {
-                        let edge_h = (6.0 + 14.0 * intensity).min(rect.height() * 0.25);
-                        let edge_rect = if dir > 0.0 {
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.left(), rect.top() - edge_h),
-                                egui::pos2(rect.right(), rect.top()),
-                            )
-                        } else {
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.left(), rect.bottom()),
-                                egui::pos2(rect.right(), rect.bottom() + edge_h),
-                            )
-                        };
-                        let color = base_color.linear_multiply((0.18 * intensity).clamp(0.0, 0.2));
-                        painter.rect_filled(
-                            edge_rect,
-                            Rounding::same(crate::theme::RADIUS_CONTROL),
-                            color,
-                        );
-                    }
-                }
+                result.page_rects = page_rects;
             });
         });
 
@@ -358,9 +379,13 @@ fn render_page_sheet(
     views: &HashMap<usize, PageView>,
     texts: &HashMap<usize, PageText>,
     selection: Option<TextSelection>,
+    edit_overlays: &[EditOperation],
+    object_selections: &HashMap<usize, Vec<PdfRect>>,
+    object_marquee: Option<(usize, PdfRect)>,
     page_theme: ReaderTheme,
     find_hits: &[TextHit],
     find_active: Option<usize>,
+    scroll_velocity: f32,
     drag_origin_id: egui::Id,
     pointer_pressed: bool,
     page_rects: &mut Vec<(usize, egui::Rect)>,
@@ -375,6 +400,13 @@ fn render_page_sheet(
         } else {
             Color32::from_black_alpha(140)
         };
+        let motion = if Theme::reduce_motion() {
+            0.0
+        } else {
+            (scroll_velocity / 2400.0).clamp(-1.0, 1.0)
+        };
+        let shadow_y = 6.0 - motion * 5.0;
+        let shadow_blur = 24.0 + motion.abs() * 10.0;
         let page_frame = egui::Frame::none()
             .fill(if views.contains_key(&page) {
                 Color32::TRANSPARENT
@@ -384,8 +416,8 @@ fn render_page_sheet(
             .rounding(Rounding::same(crate::theme::RADIUS_XS))
             .stroke(Stroke::new(1.0_f32, sheet_border))
             .shadow(Shadow {
-                offset: egui::vec2(0.0, 6.0),
-                blur: 24.0,
+                offset: egui::vec2(0.0, shadow_y),
+                blur: shadow_blur,
                 spread: 1.0,
                 color: shadow_color,
             });
@@ -394,7 +426,25 @@ fn render_page_sheet(
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
             page_rects.push((page, rect));
             if pointer_pressed && response.is_pointer_button_down_on() {
-                ui.data_mut(|data| data.insert_temp(drag_origin_id, page));
+                let alt = ui.input(|i| i.modifiers.alt);
+                if alt {
+                    let start = response.interact_pointer_pos().unwrap_or(rect.min);
+                    let local = start - rect.min;
+                    let object_drag_id = egui::Id::new("reader_object_drag");
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            object_drag_id,
+                            (page, egui::pos2(local.x / zoom, local.y / zoom)),
+                        );
+                        data.remove_temp::<usize>(drag_origin_id);
+                    });
+                } else {
+                    let object_drag_id = egui::Id::new("reader_object_drag");
+                    ui.data_mut(|data| {
+                        data.insert_temp(drag_origin_id, page);
+                        data.remove_temp::<(usize, egui::Pos2)>(object_drag_id);
+                    });
+                }
             }
             if response.secondary_clicked()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -417,11 +467,17 @@ fn render_page_sheet(
             }
 
             if let Some(view) = views.get(&page) {
+                let scale_y = if view.display_size.y > 1.0 {
+                    size.y / view.display_size.y
+                } else {
+                    1.0
+                };
                 let mut top = rect.min.y;
                 for band in &view.bands {
+                    let h = band.height * scale_y;
                     let band_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x, top),
-                        egui::vec2(size.x, band.height),
+                        egui::vec2(size.x, h),
                     );
                     ui.painter().image(
                         band.texture.id(),
@@ -429,7 +485,7 @@ fn render_page_sheet(
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
-                    top += band.height;
+                    top += h;
                 }
                 if let Some(selected) = selection
                     && let Some(text) = texts.get(&page)
@@ -438,6 +494,8 @@ fn render_page_sheet(
                     paint_selection(ui, rect, text, from, to, zoom);
                 }
                 paint_find_hits(ui, page, zoom, find_hits, find_active);
+                paint_object_selections(ui, rect, page, zoom, object_selections, object_marquee);
+                paint_edit_overlays(ui, rect, page, zoom, edit_overlays);
             } else {
                 let text_rect = egui::Rect::from_center_size(
                     rect.center(),
@@ -520,9 +578,186 @@ fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], acti
     }
 }
 
+fn paint_object_selections(
+    ui: &egui::Ui,
+    page_rect: egui::Rect,
+    page: usize,
+    zoom: f32,
+    object_selections: &HashMap<usize, Vec<PdfRect>>,
+    object_marquee: Option<(usize, PdfRect)>,
+) {
+    let painter = ui.painter();
+    let origin = page_rect.min;
+    let accent = Theme::accent();
+
+    if let Some(rects) = object_selections.get(&page) {
+        let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45);
+        for (idx, rect) in rects.iter().enumerate() {
+            let r = pdf_rect_to_screen(origin, *rect, zoom);
+            painter.rect_filled(r, Rounding::same(crate::theme::RADIUS_XS), fill);
+            painter.rect_stroke(
+                r,
+                Rounding::same(crate::theme::RADIUS_XS),
+                Stroke::new(1.5_f32, accent),
+            );
+            if idx == 0 {
+                let label = if rects.len() == 1 {
+                    "Objeto seleccionado".to_owned()
+                } else {
+                    format!("{} objetos seleccionados", rects.len())
+                };
+                let galley =
+                    ui.fonts(|f| f.layout_no_wrap(label, egui::FontId::proportional(10.0), accent));
+                let label_pos =
+                    egui::pos2(r.left() + 4.0, (r.top() - 14.0).max(page_rect.top() + 2.0));
+                let bg = egui::Rect::from_min_size(
+                    label_pos - egui::vec2(3.0, 2.0),
+                    galley.size() + egui::vec2(6.0, 4.0),
+                );
+                painter.rect_filled(
+                    bg,
+                    Rounding::same(crate::theme::RADIUS_XS),
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 160),
+                );
+                painter.galley(label_pos, galley, accent);
+            }
+        }
+    }
+
+    if let Some((marquee_page, rect)) = object_marquee
+        && marquee_page == page
+    {
+        let r = pdf_rect_to_screen(origin, rect, zoom);
+        let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 25);
+        painter.rect_filled(r, Rounding::same(crate::theme::RADIUS_XS), fill);
+        painter.rect_stroke(
+            r,
+            Rounding::same(crate::theme::RADIUS_XS),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 180),
+            ),
+        );
+    }
+}
+fn paint_edit_overlays(
+    ui: &egui::Ui,
+    page_rect: egui::Rect,
+    page: usize,
+    zoom: f32,
+    overlays: &[EditOperation],
+) {
+    if overlays.is_empty() {
+        return;
+    }
+    let painter = ui.painter();
+    let origin = page_rect.min;
+    for op in overlays {
+        match op {
+            EditOperation::CoverRect {
+                page: p,
+                rect,
+                color,
+            } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
+                painter.rect_stroke(
+                    r,
+                    Rounding::ZERO,
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(37, 99, 235, 120)),
+                );
+            }
+            EditOperation::RedactRect { page: p, rect } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                let danger = Theme::danger();
+                painter.rect_filled(r, Rounding::ZERO, danger.gamma_multiply(0.35));
+                // Forma distintiva: doble trazo, además del color y del texto.
+                painter.rect_stroke(r, Rounding::ZERO, Stroke::new(2.0_f32, danger));
+                painter.rect_stroke(
+                    r.shrink(2.0),
+                    Rounding::ZERO,
+                    Stroke::new(1.0_f32, Theme::danger_fill()),
+                );
+                if r.width() > 52.0 && r.height() > 14.0 {
+                    painter.text(
+                        r.min + egui::vec2(4.0, 2.0),
+                        egui::Align2::LEFT_TOP,
+                        "REDACCIÓN",
+                        egui::FontId::proportional(9.0),
+                        Theme::danger_fill(),
+                    );
+                }
+            }
+            EditOperation::ReplaceText {
+                page: p,
+                rect,
+                replacement,
+                ..
+            } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                let accent = Theme::accent();
+                painter.rect_filled(r, Rounding::ZERO, accent.gamma_multiply(0.18));
+                painter.rect_stroke(r, Rounding::ZERO, Stroke::new(1.5_f32, accent));
+                let pos = egui::pos2(r.left() + 2.0, r.top());
+                painter.text(
+                    pos,
+                    egui::Align2::LEFT_TOP,
+                    replacement,
+                    egui::FontId::proportional((r.height() * 0.85).max(8.0)),
+                    Theme::text_primary(),
+                );
+            }
+            EditOperation::AddText {
+                page: p,
+                x,
+                y,
+                text,
+                font_size,
+                color,
+                ..
+            } if *p == page => {
+                let pos = origin + egui::vec2(*x * zoom, (*y - *font_size) * zoom);
+                painter.text(
+                    pos,
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    egui::FontId::proportional((*font_size * zoom).max(6.0)),
+                    pdf_color(*color),
+                );
+            }
+            EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                painter.rect_stroke(
+                    r,
+                    Rounding::same(crate::theme::RADIUS_XS),
+                    Stroke::new(1.0_f32, Theme::accent()),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn pdf_rect_to_screen(origin: egui::Pos2, rect: PdfRect, zoom: f32) -> egui::Rect {
+    egui::Rect::from_min_size(
+        origin + egui::vec2(rect.x * zoom, rect.y * zoom),
+        egui::vec2(rect.width * zoom, rect.height * zoom),
+    )
+}
+
+fn pdf_color(color: PdfColor) -> Color32 {
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        to_u8(color.r),
+        to_u8(color.g),
+        to_u8(color.b),
+        to_u8(color.a),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AUTO_SCROLL_MAX, auto_scroll_speed};
+    use super::{AUTO_SCROLL_MAX_SPEED, auto_scroll_speed};
 
     #[test]
     fn auto_scroll_is_zero_in_the_middle() {
@@ -537,19 +772,19 @@ mod tests {
         let at_top = auto_scroll_speed(0.0, 0.0, 1000.0);
         assert!(near_top < 0.0);
         assert!(at_top < near_top);
-        assert!((at_top + AUTO_SCROLL_MAX).abs() < 0.001);
+        assert!((at_top + AUTO_SCROLL_MAX_SPEED).abs() < 0.001);
 
         let near_bottom = auto_scroll_speed(950.0, 0.0, 1000.0);
         let at_bottom = auto_scroll_speed(1000.0, 0.0, 1000.0);
         assert!(near_bottom > 0.0);
         assert!(at_bottom > near_bottom);
-        assert!((at_bottom - AUTO_SCROLL_MAX).abs() < 0.001);
+        assert!((at_bottom - AUTO_SCROLL_MAX_SPEED).abs() < 0.001);
     }
 
     #[test]
     fn auto_scroll_outside_the_window_uses_the_full_band() {
-        assert!((auto_scroll_speed(-40.0, 0.0, 1000.0) + AUTO_SCROLL_MAX).abs() < 0.001);
-        assert!((auto_scroll_speed(1200.0, 0.0, 1000.0) - AUTO_SCROLL_MAX).abs() < 0.001);
+        assert!((auto_scroll_speed(-40.0, 0.0, 1000.0) + AUTO_SCROLL_MAX_SPEED).abs() < 0.001);
+        assert!((auto_scroll_speed(1200.0, 0.0, 1000.0) - AUTO_SCROLL_MAX_SPEED).abs() < 0.001);
     }
 
     #[test]

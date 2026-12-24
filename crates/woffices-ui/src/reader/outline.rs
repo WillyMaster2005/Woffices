@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, TextureHandle,
+    Vec2,
+};
 use woffices_core::OutlineItem;
 
 use crate::icons;
@@ -25,6 +28,8 @@ pub enum OutlineTab {
 pub struct OutlineState {
     pub tab: OutlineTab,
     pub initialized_for_doc: bool,
+    /// Rango de páginas visibles en la lista de miniaturas `[inicio, fin)`.
+    pub visible_pages: (usize, usize),
 }
 
 /// Acción devuelta por el panel lateral de índice.
@@ -41,9 +46,19 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
     let mut state = OutlineState {
         tab: OutlineTab::Pages,
         initialized_for_doc: true,
+        visible_pages: (0, 0),
     };
     let empty_views = HashMap::new();
-    match render_outline_panel(ui, &mut state, &[], total_pages, current_page, &empty_views) {
+    let empty_thumbnails = HashMap::new();
+    match render_outline_panel(
+        ui,
+        &mut state,
+        &[],
+        total_pages,
+        current_page,
+        &empty_views,
+        &empty_thumbnails,
+    ) {
         Some(OutlineAction::SelectPage(page)) => Some(page),
         _ => None,
     }
@@ -57,6 +72,7 @@ pub fn render_outline_panel(
     total_pages: usize,
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
+    page_thumbnails: &HashMap<usize, TextureHandle>,
 ) -> Option<OutlineAction> {
     if !state.initialized_for_doc {
         state.tab = if outline.is_empty() {
@@ -120,7 +136,15 @@ pub fn render_outline_panel(
                 }
             }
             OutlineTab::Pages => {
-                action = render_pages_list(ui, total_pages, current_page, page_views).or(action);
+                action = render_pages_list(
+                    ui,
+                    state,
+                    total_pages,
+                    current_page,
+                    page_views,
+                    page_thumbnails,
+                )
+                .or(action);
             }
         }
     });
@@ -308,9 +332,11 @@ fn render_chapters_list(
 
 fn render_pages_list(
     ui: &mut egui::Ui,
+    state: &mut OutlineState,
     total_pages: usize,
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
+    page_thumbnails: &HashMap<usize, TextureHandle>,
 ) -> Option<OutlineAction> {
     let mut action = None;
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
@@ -318,6 +344,7 @@ fn render_pages_list(
         .id_salt("outline_pages_scroll")
         .auto_shrink([false, false])
         .show_rows(ui, THUMB_ROW_HEIGHT, total_pages, |ui, row_range| {
+            state.visible_pages = (row_range.start, row_range.end);
             ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
 
             for page in row_range {
@@ -360,11 +387,19 @@ fn render_pages_list(
                         egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
                         Vec2::new(32.0, THUMB_ROW_HEIGHT - 10.0),
                     );
-                    if let Some(view) = page_views.get(&page)
-                        && let Some(band) = view.bands.first()
-                    {
+                    let thumbnail_id =
+                        page_thumbnails
+                            .get(&page)
+                            .map(TextureHandle::id)
+                            .or_else(|| {
+                                page_views
+                                    .get(&page)
+                                    .and_then(|view| view.bands.first())
+                                    .map(|band| band.texture.id())
+                            });
+                    if let Some(texture_id) = thumbnail_id {
                         painter.image(
-                            band.texture.id(),
+                            texture_id,
                             thumb_rect,
                             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                             Color32::WHITE,
