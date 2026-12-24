@@ -6,9 +6,7 @@
 use egui::{Align, Color32, Margin, Rect, RichText, Rounding, Shadow, Stroke, Vec2};
 
 use crate::icons;
-use crate::theme::{
-    RADIUS_CONTROL, RADIUS_PANEL, RADIUS_SM, Theme, ghost_button, paint_focus_ring,
-};
+use crate::theme::{RADIUS_CONTROL, RADIUS_PANEL, Theme, ghost_button, paint_focus_ring};
 
 /// Identificador del campo de búsqueda del lector.
 pub const FIND_INPUT_ID: &str = "reader_find_input";
@@ -97,7 +95,7 @@ pub fn render_find_bar(
 
                     let input_frame = egui::Frame::none()
                         .fill(Theme::bg_subtle())
-                        .rounding(Rounding::same(RADIUS_SM))
+                        .rounding(Rounding::same(RADIUS_CONTROL))
                         .inner_margin(Margin::symmetric(8.0, 4.0))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -117,7 +115,7 @@ pub fn render_find_bar(
                         paint_focus_ring(
                             ui.painter(),
                             input_frame.response.rect,
-                            Rounding::same(RADIUS_SM),
+                            Rounding::same(RADIUS_CONTROL),
                         );
                     }
 

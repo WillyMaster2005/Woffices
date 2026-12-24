@@ -13,12 +13,12 @@ static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
-/// Radios de la interfaz. Escala contemporánea armónica (6 / 8 / 12 / 14 / 999).
-pub const RADIUS_XS: f32 = 3.0;
-pub const RADIUS_SM: f32 = 6.0;
-pub const RADIUS_CONTROL: f32 = 8.0;
-pub const RADIUS_CARD: f32 = 12.0;
-pub const RADIUS_PANEL: f32 = 14.0;
+/// Radios de la interfaz. Escala contemporánea armónica (4 / 8 / 10 / 14 / 18 / 999).
+pub const RADIUS_XS: f32 = 4.0;
+pub const RADIUS_SM: f32 = 8.0;
+pub const RADIUS_CONTROL: f32 = 10.0;
+pub const RADIUS_CARD: f32 = 14.0;
+pub const RADIUS_PANEL: f32 = 18.0;
 pub const RADIUS_LG: f32 = 18.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
@@ -322,6 +322,22 @@ impl Theme {
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.window_margin = egui::Margin::same(12.0);
         style.spacing.menu_margin = egui::Margin::same(8.0);
+        // Barras de desplazamiento discretas, flotantes y acordes al tema.
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 7.0,
+            floating_width: 3.0,
+            floating_allocated_width: 0.0,
+            handle_min_length: 28.0,
+            bar_inner_margin: 3.0,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.2,
+            dormant_handle_opacity: 0.22,
+            active_handle_opacity: 0.45,
+            interact_handle_opacity: 0.85,
+            ..egui::style::ScrollStyle::floating()
+        };
         ctx.set_style(style);
         Self::apply_type_scale(ctx);
     }

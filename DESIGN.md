@@ -33,7 +33,8 @@ Se evitan el negro absoluto y los grises lavados para prevenir deslumbramiento y
 ## 3. Tipografía y ritmo
 - Grilla base: 4 / 8 / 16 px.
 - Espaciado de ítems: 8 px; padding de botón: 10 × 6 px (igual en los dos temas).
-- Rounding: 6 px para controles y hoja, 20 px para pastillas. Un solo valor para los dos temas.
+- Rounding: escala armónica `4 / 8 / 10 / 14 / 18 / 999 px` (`RADIUS_XS`, `RADIUS_SM`, `RADIUS_CONTROL`, `RADIUS_CARD`, `RADIUS_PANEL`, `RADIUS_PILL`) compartida en ambos temas.
+- Barras de desplazamiento flotantes, delgadas (`3 px` en reposo, `7 px` en hover) y redondeadas según el tema.
 - Barras del sistema con una regla de 1 px en el borde que toca el contenido, no un marco completo.
 - Tarjetas de al menos 208 px: menos columnas y más grandes en ventanas anchas.
 - Las filas incompletas de la cuadrícula se centran.

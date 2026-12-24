@@ -10,7 +10,9 @@ use woffices_core::OutlineItem;
 
 use crate::icons;
 use crate::reader::canvas::PageView;
-use crate::theme::{RADIUS_CONTROL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, paint_focus_ring};
+use crate::theme::{
+    RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, paint_focus_ring,
+};
 
 const CHAPTER_ROW_HEIGHT: f32 = 30.0;
 const THUMB_ROW_HEIGHT: f32 = 54.0;
@@ -276,7 +278,7 @@ fn render_chapters_list(
                                 egui::pos2(rect.left(), rect.top() + 6.0),
                                 Vec2::new(3.0, rect.height() - 12.0),
                             ),
-                            Rounding::same(RADIUS_XS),
+                            Rounding::same(RADIUS_PILL),
                             Theme::accent(),
                         );
                     }
@@ -374,7 +376,7 @@ fn render_pages_list(
                                 egui::pos2(rect.left(), rect.top() + 8.0),
                                 Vec2::new(3.0, rect.height() - 16.0),
                             ),
-                            Rounding::same(RADIUS_XS),
+                            Rounding::same(RADIUS_PILL),
                             Theme::accent(),
                         );
                     }
@@ -398,15 +400,18 @@ fn render_pages_list(
                                     .map(|band| band.texture.id())
                             });
                     if let Some(texture_id) = thumbnail_id {
-                        painter.image(
-                            texture_id,
-                            thumb_rect,
-                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        painter.add(egui::epaint::RectShape {
+                            rect: thumb_rect,
+                            rounding: Rounding::same(RADIUS_XS),
+                            fill: Color32::WHITE,
+                            stroke: Stroke::NONE,
+                            blur_width: 0.0,
+                            fill_texture_id: texture_id,
+                            uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        });
                         painter.rect_stroke(
                             thumb_rect,
-                            Rounding::same(2.0),
+                            Rounding::same(RADIUS_XS),
                             Stroke::new(
                                 1.0_f32,
                                 if is_current {
@@ -419,7 +424,7 @@ fn render_pages_list(
                     } else {
                         painter.rect(
                             thumb_rect,
-                            Rounding::same(2.0),
+                            Rounding::same(RADIUS_XS),
                             Theme::bg_card(),
                             Stroke::new(
                                 1.0_f32,

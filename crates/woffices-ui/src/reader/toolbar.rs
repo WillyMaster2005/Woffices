@@ -158,7 +158,7 @@ pub fn render_toolbar(
             egui::pos2(full.left() + full.width() * progress, full.bottom()),
         );
         ui.painter()
-            .rect_filled(line, Rounding::ZERO, Theme::accent());
+            .rect_filled(line, Rounding::same(RADIUS_PILL), Theme::accent());
     }
 
     action

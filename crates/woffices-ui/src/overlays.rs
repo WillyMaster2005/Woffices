@@ -11,7 +11,7 @@ use woffices_core::ReaderTheme;
 
 use crate::icons;
 use crate::library::LibraryDocument;
-use crate::theme::Theme;
+use crate::theme::{RADIUS_PILL, RADIUS_SM, Theme};
 
 /// Identificador del campo de la paleta, para que el anfitrión le dé el foco.
 pub const PALETTE_INPUT_ID: &str = "palette_input";
@@ -501,15 +501,19 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
     }
 
     let painter = ui.painter();
+    let row_rect = rect.shrink2(Vec2::new(6.0, 1.5));
     if active {
-        painter.rect_filled(rect, Rounding::ZERO, Theme::accent_subtle());
+        painter.rect_filled(row_rect, Rounding::same(RADIUS_SM), Theme::accent_subtle());
         painter.rect_filled(
-            egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
-            Rounding::ZERO,
+            egui::Rect::from_min_size(
+                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 9.0),
+                Vec2::new(3.0, (row_rect.height() - 18.0).max(6.0)),
+            ),
+            Rounding::same(RADIUS_PILL),
             Theme::accent(),
         );
     } else if response.hovered() {
-        painter.rect_filled(rect, Rounding::ZERO, Theme::bg_hover());
+        painter.rect_filled(row_rect, Rounding::same(RADIUS_SM), Theme::bg_hover());
     }
 
     let text_left = rect.left() + 42.0;

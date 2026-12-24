@@ -1242,21 +1242,24 @@ fn document_card(
                 );
             }
 
-            // Barra de progreso de lectura (2.5 px) integrada al pie de la portada.
+            // Barra de progreso de lectura (2.5 px) integrada al pie de la portada,
+            // retraída lo justo para no invadir el radio de las esquinas inferiores.
             if let Some(reading_page) = doc.reading_page
                 && doc.page_count > 0
             {
                 let progress = (reading_page as f32 / doc.page_count as f32).clamp(0.04, 1.0);
+                let inset_x = crate::theme::RADIUS_SM;
                 let track = Rect::from_min_max(
-                    egui::pos2(cover.left() + 1.0, cover.bottom() - 3.0),
-                    egui::pos2(cover.right() - 1.0, cover.bottom() - 0.5),
+                    egui::pos2(cover.left() + inset_x, cover.bottom() - 6.0),
+                    egui::pos2(cover.right() - inset_x, cover.bottom() - 3.5),
                 );
-                painter.rect_filled(track, Rounding::ZERO, Color32::from_black_alpha(45));
+                let track_rounding = Rounding::same(crate::theme::RADIUS_PILL);
+                painter.rect_filled(track, track_rounding, Color32::from_black_alpha(45));
                 let fill_rect = Rect::from_min_max(
                     track.min,
                     egui::pos2(track.left() + track.width() * progress, track.max.y),
                 );
-                painter.rect_filled(fill_rect, Rounding::ZERO, Theme::accent());
+                painter.rect_filled(fill_rect, track_rounding, Theme::accent());
             }
         }
 
@@ -1363,12 +1366,17 @@ pub(crate) fn paint_cover_or_thumbnail(
     thumbnail: Option<egui::TextureId>,
 ) {
     if let Some(tex_id) = thumbnail {
-        painter.image(
-            tex_id,
-            cover,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        // `RectShape` con `fill_texture_id` recorta la textura al mismo radio
+        // que el borde para que las esquinas cuadradas de la miniatura no sobresalgan.
+        painter.add(egui::epaint::RectShape {
+            rect: cover,
+            rounding,
+            fill: Color32::WHITE,
+            stroke: Stroke::NONE,
+            blur_width: 0.0,
+            fill_texture_id: tex_id,
+            uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        });
         painter.rect_stroke(
             cover,
             rounding,
@@ -1428,7 +1436,7 @@ pub(crate) fn paint_cover_facsimile(
     if variant == 1 && mat.width() > 16.0 && mat.height() > 24.0 {
         painter.rect_stroke(
             mat,
-            Rounding::same(2.0),
+            Rounding::same(crate::theme::RADIUS_XS),
             Stroke::new(1.0_f32, ink.gamma_multiply(0.22)),
         );
     }

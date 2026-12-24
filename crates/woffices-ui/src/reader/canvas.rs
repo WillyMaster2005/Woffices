@@ -473,18 +473,34 @@ fn render_page_sheet(
                     1.0
                 };
                 let mut top = rect.min.y;
-                for band in &view.bands {
+                let band_count = view.bands.len();
+                let sheet_r = crate::theme::RADIUS_XS;
+                for (band_idx, band) in view.bands.iter().enumerate() {
                     let h = band.height * scale_y;
                     let band_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.min.x, top),
                         egui::vec2(size.x, h),
                     );
-                    ui.painter().image(
-                        band.texture.id(),
-                        band_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
+                    let top_r = if band_idx == 0 { sheet_r } else { 0.0 };
+                    let bot_r = if band_idx + 1 == band_count {
+                        sheet_r
+                    } else {
+                        0.0
+                    };
+                    ui.painter().add(egui::epaint::RectShape {
+                        rect: band_rect,
+                        rounding: Rounding {
+                            nw: top_r,
+                            ne: top_r,
+                            sw: bot_r,
+                            se: bot_r,
+                        },
+                        fill: Color32::WHITE,
+                        stroke: Stroke::NONE,
+                        blur_width: 0.0,
+                        fill_texture_id: band.texture.id(),
+                        uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    });
                     top += h;
                 }
                 if let Some(selected) = selection
