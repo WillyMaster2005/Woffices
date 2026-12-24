@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Instalador MSI por usuario de Woffices Docs (WiX v4/v5). -->
+<!-- No requiere privilegios de administrador y nunca modifica UserChoice de .pdf. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Woffices Docs"
+           Manufacturer="Woffices"
+           Version="$(var.AppVersion)"
+           UpgradeCode="8F6D7C2A-3E1B-4C95-9A42-6D1E5B7C2A10"
+           Scope="perUser"
+           Language="3082"
+           Codepage="1252"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="Ya hay una versión más reciente de Woffices Docs instalada." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="WofficesIcon" SourceFile="..\assets\logo-woffices.ico" />
+    <Property Id="ARPPRODUCTICON" Value="WofficesIcon" />
+    <WixVariable Id="WixUILicenseRtf" Value="license-es.rtf" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Woffices Docs" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Woffices Docs" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="E0C5A3B7-5D16-4E41-A15F-8F6DBC407E04">
+        <Shortcut Id="ApplicationDesktopShortcut"
+                  Name="Woffices Docs"
+                  Description="Biblioteca y lector local-first de documentos PDF"
+                  Target="[INSTALLFOLDER]woffices.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="WofficesIcon" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Woffices\Docs"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Woffices Docs" Level="1" AllowAbsent="no">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="PdfDocumentIcon" />
+      <ComponentRef Id="AppDocs" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <Feature Id="PdfOpenWithFeature"
+             Title="Añadir «Abrir con Woffices Docs» para archivos .pdf"
+             Description="Registra Woffices Docs en el menú «Abrir con» y en Configuración de Windows sin cambiar tu lector predeterminado."
+             Level="1">
+      <ComponentRef Id="PdfOpenWithRegistry" />
+    </Feature>
+
+    <Feature Id="DesktopShortcutFeature"
+             Title="Acceso directo en el Escritorio"
+             Level="1">
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B7F2F0D4-2A83-4B1E-9E2C-5C3A8F1D4B01">
+        <File Id="WofficesExe"
+              Source="..\dist\woffices.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="PdfDocumentIcon" Guid="A6E1D9C3-1F72-4A0D-8D1B-4B297E0C3A06">
+        <File Id="PdfDocIco"
+              Source="..\assets\pdf-document.ico"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="AppDocs" Guid="C8A3E1F5-3B94-4C2F-8F3D-6D4B9A2E5C02">
+        <File Id="LicenseFile" Source="..\LICENSE" KeyPath="yes" />
+        <File Id="ReadmeFile" Source="..\README.md" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="D9B4F2A6-4C05-4D30-904E-7E5CAB3F6D03">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="Woffices Docs"
+                  Description="Biblioteca y lector local-first de documentos PDF"
+                  Target="[INSTALLFOLDER]woffices.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="WofficesIcon" />
+        <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Woffices\Docs"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="PdfOpenWithRegistry" Guid="F1D6B4C8-6E27-4F52-B260-907ECD518F05">
+        <!-- ProgID -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\WofficesDocs.pdf" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Documento PDF (Woffices Docs)" KeyPath="yes" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]pdf-document.ico&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open">
+            <RegistryValue Type="string" Value="Abrir con Woffices Docs" />
+            <RegistryKey Key="command">
+              <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]woffices.exe&quot; &quot;%1&quot;" />
+            </RegistryKey>
+          </RegistryKey>
+        </RegistryKey>
+
+        <!-- OpenWithProgIds (no modifica UserChoice) -->
+        <RegistryValue Root="HKCU"
+                       Key="Software\Classes\.pdf\OpenWithProgIds"
+                       Name="WofficesDocs.pdf"
+                       Type="string"
+                       Value="" />
+
+        <!-- Applications\woffices.exe -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\Applications\woffices.exe" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="Woffices Docs" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]woffices.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]woffices.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+          <RegistryKey Key="SupportedTypes">
+            <RegistryValue Name=".pdf" Type="string" Value="" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <!-- Capabilities + RegisteredApplications -->
+        <RegistryKey Root="HKCU" Key="Software\Woffices\Docs\Capabilities" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="ApplicationName" Type="string" Value="Woffices Docs" />
+          <RegistryValue Name="ApplicationDescription" Type="string" Value="Biblioteca y lector local-first de documentos PDF." />
+          <RegistryKey Key="FileAssociations">
+            <RegistryValue Name=".pdf" Type="string" Value="WofficesDocs.pdf" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryValue Root="HKCU"
+                       Key="Software\RegisteredApplications"
+                       Name="Woffices Docs"
+                       Type="string"
+                       Value="Software\Woffices\Docs\Capabilities" />
+
+        <!-- App Paths -->
+        <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\woffices.exe" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]woffices.exe" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Package>
+</Wix>
