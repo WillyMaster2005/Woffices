@@ -4,25 +4,30 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 | ADR | Decisión | Estado |
 | :--- | :--- | :--- |
-| [0001](#adr-0001--ui-nativa-con-eguieframe) | UI nativa con `egui`/`eframe` | Propuesta |
-| [0002](#adr-0002--pdfium-como-motor-pdf) | PDFium como motor PDF | Propuesta |
-| [0003](#adr-0003--tantivy-para-búsqueda-full-text) | Tantivy para búsqueda full-text | Propuesta |
-| [0004](#adr-0004--sqlite-para-el-catálogo) | SQLite para el catálogo | Propuesta |
-| [0005](#adr-0005--referencia-en-sitio) | Referencia en sitio | Propuesta |
-| [0006](#adr-0006--hilos-dedicados-sin-runtime-async) | Hilos dedicados, sin runtime async | Propuesta |
-| [0007](#adr-0007--worker-pdfium-único-en-proceso) | Worker PDFium único en proceso | Propuesta |
-| [0008](#adr-0008--local-first-sin-red-por-defecto) | Local-first, sin red por defecto | Propuesta |
-| [0009](#adr-0009--workspace-hexagonal-de-crates) | Workspace hexagonal de crates | Propuesta |
-| [0010](#adr-0010--texto-en-sqlite-índice-en-tantivy) | Texto en SQLite, índice en Tantivy | Propuesta |
+| [0001](#adr-0001--ui-nativa-con-eguieframe) | UI nativa con `egui`/`eframe` | Aceptada |
+| [0002](#adr-0002--pdfium-como-motor-pdf) | PDFium como motor PDF | Aceptada |
+| [0003](#adr-0003--tantivy-para-búsqueda-full-text) | Tantivy para búsqueda full-text | Aceptada |
+| [0004](#adr-0004--sqlite-para-el-catálogo) | SQLite para el catálogo | Reemplazada por [0011](0011-catalogo-redb-m1.md) (temporal) |
+| [0005](#adr-0005--referencia-en-sitio) | Referencia en sitio | Aceptada |
+| [0006](#adr-0006--hilos-dedicados-sin-runtime-async) | Hilos dedicados, sin runtime async | Aceptada |
+| [0007](#adr-0007--worker-pdfium-único-en-proceso) | Worker PDFium único en proceso | Aceptada |
+| [0008](#adr-0008--local-first-sin-red-por-defecto) | Local-first, sin red por defecto | Aceptada |
+| [0009](#adr-0009--workspace-hexagonal-de-crates) | Workspace hexagonal de crates | Aceptada |
+| [0010](#adr-0010--texto-en-sqlite-índice-en-tantivy) | Texto en SQLite, índice en Tantivy | Reemplazada por [0014](0014-busqueda-tantivy-texts-redb-m2.md) |
 | [0011](0011-catalogo-redb-m1.md) | Catálogo M1 con redb (desviación temporal de SQLite) | Aceptada (temporal) |
 | [0012](0012-convenciones-tipo-laravel-en-rust.md) | Convenciones tipo Laravel dentro del workspace Rust | Aceptada |
 | [0013](0013-fondo-mica-opcional.md) | Fondo Mica en Windows 11 | Rechazada |
+| [0014](0014-busqueda-tantivy-texts-redb-m2.md) | Búsqueda full-text con Tantivy y `texts.redb` en Rust puro | Aceptada |
+| [0015](0015-estadisticas-locales-lectura.md) | Estadísticas locales de lectura (`reading_stats`, esquema v4) | Aceptada |
+| [0016](0016-edicion-overlay-pdf.md) | Edición de PDF por capas (overlay) con guardado incremental, «Guardar como» y redacción acotada | Aceptada (Fase 4 parcial) |
+| [0017](0017-seleccion-objetos-y-extraccion-imagenes.md) | Selección visual de objetos/imágenes y extracción de imágenes | Propuesta |
+| [0018](0018-asociacion-pdf-opt-in.md) | Asociación opt-in de `.pdf` en Windows sin robar el predeterminado | Aceptada |
 
 ---
 
 ## ADR-0001 — UI nativa con `egui`/`eframe`
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** el visor actual ya usa `egui`/`eframe` y funciona con buen rendimiento y bajo consumo. El producto necesita una UI densa, rápido desarrollo, tema oscuro calibrado y ninguna dependencia de un navegador embebido.
 
@@ -40,7 +45,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0002 — PDFium como motor PDF
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** se necesita render fiel, extracción de texto y metadatos de PDFs arbitrarios, con buen rendimiento y licencia compatible. El repositorio ya integra PDFium vía `pdfium-render`.
 
@@ -59,7 +64,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0003 — Tantivy para búsqueda full-text
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** la propuesta de valor exige búsqueda por contenido en 50 000–100 000 documentos, incremental, local, con ranking, filtros y apertura en la página de la coincidencia.
 
@@ -77,7 +82,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0004 — SQLite para el catálogo
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Reemplazada por [ADR-0011](0011-catalogo-redb-m1.md) (desviación temporal) · **Fecha:** 2026-12-06
 
 **Contexto:** se necesitan metadatos consultables, transacciones, integridad referencial, migraciones y funcionamiento sin servidor. El volumen es de hasta 100 000 documentos.
 
@@ -95,7 +100,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0005 — Referencia en sitio
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** los usuarios ya tienen sus PDFs organizados y esperan que la app no los duplique ni los mueva. Una biblioteca gestionada simplifica la integridad pero duplica almacenamiento y rompe la expectativa.
 
@@ -114,7 +119,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0006 — Hilos dedicados, sin runtime async
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** la app es de escritorio, sin red en el MVP, con trabajos bloqueantes (FFI de PDFium, SQLite, Tantivy) y una UI de frame inmediato que no puede esperar.
 
@@ -132,7 +137,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0007 — Worker PDFium único en proceso
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** PDFium no es thread-safe y `pdfium-render` con `sync` serializa el acceso global. Render y extracción compiten por el mismo recurso, pero la UI debe mantenerse fluida.
 
@@ -151,7 +156,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0008 — Local-first, sin red por defecto
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** el público objetivo trabaja con documentación sensible y espera que sus archivos no salgan del equipo. La confianza es parte de la propuesta de valor.
 
@@ -169,7 +174,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0009 — Workspace hexagonal de crates
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Aceptada · **Fecha:** 2026-12-06
 
 **Contexto:** el visor actual es un crate único donde UI, motor y estado conviven. El nuevo producto añade catálogo, búsqueda, ingesta y configuración; mezclar todo dificultaría pruebas y portabilidad.
 
@@ -187,7 +192,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0010 — Texto en SQLite, índice en Tantivy
 
-**Estado:** Propuesta · **Fecha:** 2026-12-06
+**Estado:** Reemplazada por [ADR-0014](0014-busqueda-tantivy-texts-redb-m2.md) · **Fecha:** 2026-12-06
 
 **Contexto:** se necesitan snippets, apertura en la página de la coincidencia y reconstrucción del índice sin volver a abrir miles de PDFs. Almacenar el cuerpo en Tantivy simplifica los snippets pero duplica texto y hace que una reconstrucción dependa de PDFium.
 

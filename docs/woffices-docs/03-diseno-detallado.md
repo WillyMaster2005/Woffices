@@ -261,7 +261,7 @@ Al deslizar, el lienzo solo dibuja las hojas que tocan la ventana (con media ven
 
 Cuando llega una pasada nueva (la nítida o una tras cambiar el zoom), la hoja anterior sigue en pantalla hasta que la nueva tiene todas sus franjas. Las franjas se guardan en el trabajo de subida y solo se publican al completarse: antes la primera franja borraba la hoja y esta quedaba en blanco unos fotogramas, que es el parpadeo que se veía.
 
-El texto de cada hoja visible se extrae antes de que haga falta, con `page_text`. Arrastrar sobre una hoja elige el carácter más cercano al puntero en cada fotograma y guarda ancla y foco; `Ctrl+C` copia el rango y reconstruye espacios y saltos de línea con la separación de las cajas. Con el puntero en los 56 px del borde visible, el documento se desplaza solo hasta 14 px por fotograma (unos 840 px por segundo) mientras el botón siga pulsado; la velocidad crece con la profundidad en la banda y el foco se recalcula cada fotograma, así que la selección crece sin soltar. Ancla y foco son puntos con página e índice, así que el arrastre puede cruzar hojas: el lienzo recuerda dónde empezó el gesto y busca la hoja bajo el puntero, y la copia recorre las hojas del rango, tomando enteras las intermedias. El doble clic toma la palabra del carácter pulsado (`word_at`) y el triple clic el renglón (`line_at`); ninguna de las dos cruza de renglón. `Ctrl+A` pone el ancla en el primer carácter y el foco al final del documento, sin conocer el último índice: el rango se recorta al copiar. Si al copiar falta el texto de alguna hoja, la app lo pide y deja la copia en espera; se escribe sola cuando llega la última hoja del rango. Las hojas se piden por tandas: como mucho 8 peticiones en vuelo, en orden, y cada respuesta deja entrar la siguiente. Así `Ctrl+A` en un documento de miles de hojas no deja al lector sin turno. El clic derecho abre un menú con «Copiar» y «Seleccionar todo»; al copiar aparece un aviso «Texto copiado» durante 2,2 s. La selección vive en `woffices-core` (`TextSelection`, `TextPoint`, `PageText`), así que el lienzo solo pinta cajas y la app solo decide el rango.
+El texto de cada hoja visible se extrae antes de que haga falta, con `page_text`. Arrastrar sobre una hoja elige el carácter más cercano al puntero en cada fotograma y guarda ancla y foco; `Ctrl+C` copia el rango y reconstruye espacios y saltos de línea con la separación de las cajas. Con el puntero en los 56 px del borde visible, el documento se desplaza solo hasta 840 px por segundo, sea cual sea la tasa de refresco, mientras el botón siga pulsado; la velocidad crece con la profundidad en la banda y el foco se recalcula cada fotograma, así que la selección crece sin soltar. Ancla y foco son puntos con página e índice, así que el arrastre puede cruzar hojas: el lienzo recuerda dónde empezó el gesto y busca la hoja bajo el puntero, y la copia recorre las hojas del rango, tomando enteras las intermedias. El doble clic toma la palabra del carácter pulsado (`word_at`) y el triple clic el renglón (`line_at`); ninguna de las dos cruza de renglón. `Ctrl+A` pone el ancla en el primer carácter y el foco al final del documento, sin conocer el último índice: el rango se recorta al copiar. Si al copiar falta el texto de alguna hoja, la app lo pide y deja la copia en espera; se escribe sola cuando llega la última hoja del rango. Las hojas se piden por tandas: como mucho 8 peticiones en vuelo, en orden, y cada respuesta deja entrar la siguiente. Así `Ctrl+A` en un documento de miles de hojas no deja al lector sin turno. El clic derecho abre un menú con «Copiar» y «Seleccionar todo»; al copiar aparece un aviso «Texto copiado» durante 2,2 s. La selección vive en `woffices-core` (`TextSelection`, `TextPoint`, `PageText`), así que el lienzo solo pinta cajas y la app solo decide el rango.
 
 Al abrir, el motor no carga ninguna hoja: pide a PDFium solo las medidas con `FPDF_GetPageSizeByIndexF`. Así puede reservar el alto de todas las hojas antes de pintar la primera. Cargar cada hoja solo para medirla costaba 4,3 s en un PDF de 2000 hojas; ahora cuesta 80 ms.
 
@@ -389,6 +389,36 @@ Reglas:
 | Última búsqueda | RAM | 1 página | nueva consulta |
 
 Escritura atómica de miniaturas: archivo temporal en el mismo directorio + `rename`; si falla, se registra y se sirve un marcador de posición.
+
+### 7.7 Edición por capas (overlay)
+
+La edición no reescribe el contenido original del PDF (ADR-0016). El flujo es:
+
+1. El menú contextual del lector convierte el punto de pantalla en puntos PDF
+   de la hoja bajo el puntero (usando los rectángulos devueltos por el canvas).
+2. «Cubrir selección» agrupa los caracteres seleccionados por renglón y crea
+   `CoverRect`; «Añadir texto…» abre un diálogo y crea `AddText`.
+3. `EditDraft` guarda las operaciones en memoria y permite deshacer/rehacer
+   (`Ctrl+Z` / `Ctrl+Y` o `Ctrl+Shift+Z`). La vista previa se pinta con egui
+   sobre la hoja; no se re-renderiza el PDF.
+4. «Guardar copia editada…» pide destino con «Guardar como». `woffices-pdf-edit`
+   aplica las operaciones, escribe un temporal en la misma carpeta y lo renombra
+   de forma atómica. Rechaza destino igual al origen; el archivo original nunca
+   se modifica.
+5. «Cubrir selección» es **ocultación visual**, no redacción segura: el texto
+   original sigue en el stream. «Redactar selección» crea `RedactRect`, que al
+   guardar reescribe el contenido de la página y elimina glifos, imágenes
+   completamente cubiertas y anotaciones bajo el área. La vista previa usa
+   relleno rojo translúcido, doble trazo y la etiqueta `REDACCIÓN` (color, texto
+   y forma). Si el área toca imágenes parciales, Form XObjects, imágenes en
+   línea, fuentes Type3 o widgets, el guardado falla con `UnsupportedRedaction`
+   y no se escribe la copia: nunca se entrega una redacción insegura.
+6. El texto nuevo usa Helvetica PDF; no se promete copiar la fuente del
+   documento.
+
+La inserción de imagen ya está implementada en el motor (`InsertImage`, con
+alpha mediante `SMask`) y queda pendiente de exponerse en la UI. El alcance y
+los límites de la redacción se detallan en ADR-0016.
 
 ## 8. Reglas de validación
 

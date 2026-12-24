@@ -105,6 +105,13 @@ CREATE TABLE reading_state (
     updated_at    TEXT    NOT NULL
 );
 
+-- Esquema v4 (ADR-0015): estadísticas locales de lectura.
+CREATE TABLE reading_stats (
+    document_id   TEXT    PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    seconds_read  INTEGER NOT NULL DEFAULT 0,          -- segundos acumulados con la ventana enfocada
+    pages_seen    BLOB    NOT NULL DEFAULT X''         -- mapa de bits: 1 bit por página (base 0)
+);
+
 CREATE TABLE tags (
     id         TEXT PRIMARY KEY,                  -- UUID v7
     name       TEXT NOT NULL,
@@ -141,6 +148,15 @@ INSERT INTO app_meta(key, value) VALUES ('created_by', 'woffices');
 ```
 
 `display_path` conserva la ruta tal como la escribió el usuario (por ejemplo, con una unidad mapeada) para mostrarla; `path` canónica es la identidad operativa.
+
+**Esquema v4 (ADR-0015).** `reading_stats` guarda solo `document_id`,
+`seconds_read` y `pages_seen`. `pages_seen` es un mapa de bits con un bit por
+página (base 0): al releer una página el bit ya está marcado y no se duplica el
+recuento. No se guardan `first_opened_at`, `open_count` ni `last_read_at`; la
+última lectura ya está en `documents.last_opened_at`. El esquema real del
+catálogo está en `catalog.redb` (redb, ADR-0011) con `SCHEMA_VERSION = 4`; en
+redb no hay borrado en cascada, así que al borrar un documento el código borra
+también su fila de `reading_stats`.
 
 La ruta canónica se guarda sin el prefijo verbatim de Windows (`\\?\`):
 `std::fs::canonicalize` lo añade, pero no aporta nada al usuario y rompe la
@@ -311,7 +327,7 @@ pdfium_path = ""          # vacío = junto al ejecutable o extraído
 
 | Almacén | Mecanismo | Política |
 | :--- | :--- | :--- |
-| `catalog.db` | `PRAGMA user_version` + scripts embebidos | Solo hacia adelante; transacción por migración |
+| `catalog.db` (real: `catalog.redb`, ADR-0011) | `PRAGMA user_version` + scripts embebidos; en redb, `meta.schema_version` con pasos `Migration { version, apply }` (ADR-0012) | Solo hacia adelante; transacción por migración. Versión actual: **4** (v4 añade `reading_stats`, ADR-0015) |
 | `texts.db` | `PRAGMA user_version` | Igual; se puede borrar y regenerar |
 | Tantivy | `schema_version` en `app_meta` | Si no coincide, reconstrucción automática |
 | `config.toml` | Campo `version` + `serde(default)` | Migración en memoria y reescritura |

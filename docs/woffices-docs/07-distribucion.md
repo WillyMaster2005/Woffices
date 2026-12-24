@@ -30,7 +30,7 @@ El MVP se distribuye **solo para Windows 10/11 x64**. No hay edición de pago, l
 - **Por usuario**, sin privilegios de administrador: `%LOCALAPPDATA%\Programs\Woffices Docs\`.
 - Datos en `%LOCALAPPDATA%\Woffices\Docs\` y configuración en `%APPDATA%\Woffices\Docs\`.
 - Acceso directo en el menú Inicio; escritorio opcional (casilla).
-- Asociación de archivos `.pdf` **opt-in** en el instalador y en Ajustes; nunca se roba la asociación por defecto.
+- Asociación de archivos `.pdf` **opt-in** en el instalador y en Ajustes; nunca se roba la asociación por defecto. En el ejecutable portable se activa desde **Ajustes > Archivos** o con `woffices --register-pdf` (ProgID `WofficesDocs.pdf` en `HKCU`, sin tocar `UserChoice`; ver [ADR-0018](adr/0018-asociacion-pdf-opt-in.md)).
 - Desinstalación: elimina el programa; pregunta si conservar datos (por defecto **conservar**).
 - Actualización in-place: cierra la app, reemplaza binarios y conserva datos y configuración.
 
