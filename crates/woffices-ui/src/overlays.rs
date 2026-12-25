@@ -38,6 +38,7 @@ pub struct PaletteContext {
     pub total_pages: usize,
     pub fullscreen: bool,
     pub doc_read: bool,
+    pub ingest_paused: bool,
 }
 
 /// Acción elegida en la paleta.
@@ -59,6 +60,8 @@ pub enum PaletteAction {
     Onboarding,
     /// Lanza una reconciliación en segundo plano.
     Reconcile,
+    /// Pausa o reanuda la ingesta automática en segundo plano (`RF-BIB-09`).
+    ToggleIngestPaused,
     /// Muestra el diálogo de atajos.
     Shortcuts,
     /// Alterna entre modo claro y oscuro de la interfaz.
@@ -339,6 +342,32 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             },
         );
     }
+
+    let (ingest_icon, ingest_label, ingest_sub) = if context.ingest_paused {
+        (
+            icons::PLAY,
+            "Reanudar ingesta en segundo plano",
+            "Reactiva vigilancia, reconciliaciones y extracción de texto",
+        )
+    } else {
+        (
+            icons::PAUSE,
+            "Pausar ingesta en segundo plano",
+            "Detiene tareas automáticas hasta reanudarlas",
+        )
+    };
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: "BIBLIOTECA",
+            action: PaletteAction::ToggleIngestPaused,
+            icon: ingest_icon,
+            label: ingest_label.to_owned(),
+            subtitle: ingest_sub.to_owned(),
+            keys: "",
+        },
+    );
 
     let mut shown = 0;
     for doc in documents {
@@ -808,6 +837,7 @@ mod tests {
             total_pages: 5,
             fullscreen: false,
             doc_read: false,
+            ingest_paused: false,
         };
         let list = items("exportar", &[], reader_ctx);
         assert!(
@@ -837,6 +867,7 @@ mod tests {
             total_pages: 0,
             fullscreen: false,
             doc_read: false,
+            ingest_paused: false,
         };
         assert!(
             !items("exportar", &[], empty_ctx)

@@ -272,6 +272,8 @@ pub struct Ingest {
     pub thumbnails: bool,
     /// Si se vigilan las carpetas raíz.
     pub watch: bool,
+    /// Si la ingesta automática en segundo plano está en pausa (`RF-BIB-09`).
+    pub paused: bool,
 }
 
 impl Default for Ingest {
@@ -282,6 +284,7 @@ impl Default for Ingest {
             store_text: true,
             thumbnails: true,
             watch: true,
+            paused: false,
         }
     }
 }
@@ -601,12 +604,13 @@ const SEARCH_KEYS: [&str; 4] = [
     "max_page_hits",
     "include_duplicates",
 ];
-const INGEST_KEYS: [&str; 5] = [
+const INGEST_KEYS: [&str; 6] = [
     "max_file_mb",
     "max_pages",
     "store_text",
     "thumbnails",
     "watch",
+    "paused",
 ];
 const READER_KEYS: [&str; 4] = [
     "default_zoom",
@@ -739,6 +743,7 @@ max_pages = 10000
 store_text = true
 thumbnails = true
 watch = true
+paused = false
 
 [reader]
 default_zoom = "fit-width"

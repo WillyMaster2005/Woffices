@@ -620,6 +620,7 @@ impl WofficesApp {
             active_filter: DocumentFilter::new(),
             library_view: LibraryView {
                 saved_searches: saved_searches.clone(),
+                ingest_paused: config.ingest.paused,
                 ..LibraryView::default()
             },
             import_status: None,
@@ -680,7 +681,7 @@ impl WofficesApp {
         app.library_view.filter = start_scope;
         app.refresh_library();
         app.restore_tabs();
-        if scan_on_startup {
+        if scan_on_startup && !app.config.ingest.paused {
             app.start_reconcile();
         }
         app
@@ -800,6 +801,7 @@ fn settings_from_config(config: &Config) -> SettingsModel {
         },
         scan_on_startup: config.library.scan_on_startup,
         watch_folders: config.ingest.watch,
+        ingest_paused: config.ingest.paused,
         rescan_minutes: config.library.rescan_interval_minutes,
         roots: config
             .library
@@ -1726,6 +1728,7 @@ impl WofficesApp {
             .collect();
         let exclude_changed = exclude != self.config.library.exclude;
 
+        let was_paused = self.config.ingest.paused;
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
@@ -1734,6 +1737,7 @@ impl WofficesApp {
         self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
         self.config.ingest.watch = self.settings_model.watch_folders;
+        self.config.ingest.paused = self.settings_model.ingest_paused;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
         self.config.ui.reduce_motion = self.settings_model.reduce_motion;
         self.config.library.roots = roots;
@@ -1744,8 +1748,15 @@ impl WofficesApp {
             Err(error) => self.settings.notice = Some(error),
         }
         self.apply_config_live();
+        if was_paused && !self.config.ingest.paused {
+            self.probe_unresolved();
+            if self.watch_pending {
+                self.watch_pending = false;
+                self.start_reconcile();
+            }
+        }
         // Añadir una carpeta o cambiar exclusiones debe reflejarse sin obligar a pulsar «Reconciliar».
-        if roots_changed || exclude_changed {
+        if !self.config.ingest.paused && (roots_changed || exclude_changed) {
             self.start_reconcile();
         }
         self.settings_applied = self.settings_model.clone();
@@ -1770,6 +1781,7 @@ impl WofficesApp {
         woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
         woffices_ui::Theme::set_compact_density(matches!(self.config.ui.density, Density::Compact));
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
+        self.library_view.ingest_paused = self.config.ingest.paused;
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
             follow_symlinks: self.config.library.follow_symlinks,
@@ -1921,6 +1933,7 @@ impl WofficesApp {
                 self.go_to(Screen::Onboarding);
             }
             PaletteAction::Reconcile => self.start_reconcile(),
+            PaletteAction::ToggleIngestPaused => self.set_ingest_paused(!self.config.ingest.paused),
             PaletteAction::Shortcuts => self.show_shortcuts = true,
             PaletteAction::ToggleUiTheme => self.toggle_ui_theme(ctx),
             PaletteAction::SetPageTheme(theme) => {
@@ -2342,11 +2355,34 @@ impl WofficesApp {
 
     /// Repite la reconciliación cada `library.rescan_interval_minutes`.
     fn tick_reconcile(&mut self) {
+        if self.config.ingest.paused {
+            return;
+        }
         let Some(interval) = self.rescan_interval else {
             return;
         };
         if self.last_reconcile.elapsed() >= interval {
             self.start_reconcile();
+        }
+    }
+
+    /// Pausa o reanuda la ingesta automática en segundo plano (`RF-BIB-09`).
+    fn set_ingest_paused(&mut self, paused: bool) {
+        self.config.ingest.paused = paused;
+        self.library_view.ingest_paused = paused;
+        self.settings_model.ingest_paused = paused;
+        self.settings_applied.ingest_paused = paused;
+        let _ = crate::config::save(&self.config_file, &self.config);
+        self.apply_config_live();
+        if !paused {
+            self.probe_unresolved();
+            if self.watch_pending {
+                self.watch_pending = false;
+                self.start_reconcile();
+            }
+            self.show_toast("Ingesta en segundo plano reanudada.");
+        } else {
+            self.show_toast("Ingesta en segundo plano en pausa.");
         }
     }
 
@@ -2359,7 +2395,7 @@ impl WofficesApp {
         }
         let desired = (
             self.library_roots.clone(),
-            self.config.ingest.watch,
+            self.config.ingest.watch && !self.config.ingest.paused,
             self.config.library.ignore_network_paths,
             self.config.library.exclude.clone(),
         );
@@ -2414,7 +2450,11 @@ impl WofficesApp {
             self.watch_rx = None;
             self.watcher = None;
         }
-        if self.watch_pending && self.worker == Worker::Idle && !self.shutting_down {
+        if self.watch_pending
+            && !self.config.ingest.paused
+            && self.worker == Worker::Idle
+            && !self.shutting_down
+        {
             self.watch_pending = false;
             self.start_reconcile();
         }
@@ -2497,6 +2537,9 @@ impl WofficesApp {
     /// ficha obsoleta vuelve a sondearse para salir de `Stale` en cuanto se lee
     /// el archivo cambiado.
     fn probe_unresolved(&mut self) {
+        if self.config.ingest.paused {
+            return;
+        }
         let mut pending = Vec::new();
         let mut to_extract = Vec::new();
         for record in &self.records {
@@ -6268,6 +6311,9 @@ impl WofficesApp {
             Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
             Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
             Some(LibraryAction::RemoveSavedSearch(query)) => self.remove_saved_search(&query),
+            Some(LibraryAction::ToggleIngestPaused) => {
+                self.set_ingest_paused(!self.config.ingest.paused);
+            }
             Some(LibraryAction::OpenPalette) => {
                 self.palette.open = true;
                 self.palette.query.clear();
@@ -6817,6 +6863,7 @@ impl WofficesApp {
             total_pages: self.total_pages,
             fullscreen: self.fullscreen,
             doc_read,
+            ingest_paused: self.config.ingest.paused,
         };
         if let Some(action) =
             render_palette(ctx, &mut self.palette, &self.all_documents, palette_ctx)

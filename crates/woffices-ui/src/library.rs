@@ -131,6 +131,8 @@ pub struct LibraryView {
     pub edit_author: String,
     /// Búsquedas guardadas mostradas en la barra lateral (`RF-BUS-08`).
     pub saved_searches: Vec<String>,
+    /// `true` cuando la ingesta automática en segundo plano está en pausa (`RF-BIB-09`).
+    pub ingest_paused: bool,
 }
 
 impl Default for LibraryView {
@@ -152,6 +154,7 @@ impl Default for LibraryView {
             edit_title: String::new(),
             edit_author: String::new(),
             saved_searches: Vec::new(),
+            ingest_paused: false,
         }
     }
 }
@@ -187,6 +190,8 @@ pub enum LibraryAction {
     DeepSearch(String),
     /// Quita una búsqueda guardada desde la barra lateral (`RF-BUS-08`).
     RemoveSavedSearch(String),
+    /// Pausa o reanuda la ingesta automática en segundo plano (`RF-BIB-09`).
+    ToggleIngestPaused,
     /// Abre la paleta de comandos (`Ctrl+K`).
     OpenPalette,
     /// Abre el diálogo de atajos de teclado (`F1`).
@@ -463,7 +468,7 @@ pub fn render_library(
             });
         });
 
-    render_status_bar(ctx, counts, documents.len(), &mut action);
+    render_status_bar(ctx, view, counts, documents.len(), importing, &mut action);
 
     egui::CentralPanel::default()
         .frame(
@@ -1219,8 +1224,10 @@ fn count_label(count: u64, one: &str, many: &str) -> String {
 
 fn render_status_bar(
     ctx: &egui::Context,
+    view: &LibraryView,
     counts: &LibraryCounts,
     visible: usize,
+    importing: bool,
     action: &mut Option<LibraryAction>,
 ) {
     egui::TopBottomPanel::bottom("library_status")
@@ -1257,6 +1264,51 @@ fn render_status_bar(
                             .size(11.0)
                             .color(Theme::danger()),
                     );
+                }
+
+                if view.ingest_paused {
+                    let bg = crate::theme::lerp_color(Theme::bg_surface(), Theme::warning(), 0.14);
+                    let border =
+                        crate::theme::lerp_color(Theme::bg_surface(), Theme::warning(), 0.35);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "{}  Ingesta en pausa · Reanudar",
+                                    icons::PAUSE
+                                ))
+                                .size(10.5)
+                                .color(Theme::warning()),
+                            )
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, border))
+                            .rounding(Rounding::same(crate::theme::RADIUS_PILL)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(
+                            "Reanudar vigilancia, reconciliaciones y extracción de texto",
+                        )
+                        .clicked()
+                    {
+                        *action = Some(LibraryAction::ToggleIngestPaused);
+                    }
+                } else if importing
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{}  Pausar ingesta", icons::PAUSE))
+                                    .size(10.5)
+                                    .color(Theme::text_secondary()),
+                            )
+                            .fill(Theme::bg_subtle())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                            .rounding(Rounding::same(crate::theme::RADIUS_PILL)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Pausar la ingesta automática en segundo plano")
+                        .clicked()
+                {
+                    *action = Some(LibraryAction::ToggleIngestPaused);
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4109,6 +4161,40 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("Marcar como no leído")),
             "faltó botón Marcar como no leído: {read_texts:?}"
+        );
+    }
+
+    #[test]
+    fn status_bar_shows_paused_ingest_resume_pill() {
+        let view = LibraryView {
+            ingest_paused: true,
+            ..LibraryView::default()
+        };
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_status_bar(ctx, &view, &counts, 0, false, &mut action);
+        });
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Ingesta en pausa")),
+            "faltó pastilla Ingesta en pausa: {texts:?}"
         );
     }
 }

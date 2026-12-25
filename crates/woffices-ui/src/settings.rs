@@ -150,6 +150,7 @@ pub struct SettingsModel {
     pub zoom: ZoomPreference,
     pub scan_on_startup: bool,
     pub watch_folders: bool,
+    pub ingest_paused: bool,
     pub rescan_minutes: u32,
     pub roots: Vec<String>,
     pub exclude_patterns: Vec<String>,
@@ -167,6 +168,7 @@ impl Default for SettingsModel {
             zoom: ZoomPreference::FitWidth,
             scan_on_startup: true,
             watch_folders: true,
+            ingest_paused: false,
             rescan_minutes: 360,
             roots: Vec::new(),
             exclude_patterns: Vec::new(),
@@ -979,6 +981,13 @@ fn library(
             "Vigilar carpetas en tiempo real",
             "Detecta PDFs nuevos, modificados o movidos automáticamente con retardo de 2 s (ignora rutas de red).",
             |ui| toggle(ui, &mut model.watch_folders),
+        );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            "Pausar ingesta en segundo plano",
+            "Detiene reconciliaciones, vigilancia, sondas de metadatos y extracción de texto. Se conserva entre sesiones.",
+            |ui| toggle(ui, &mut model.ingest_paused),
         );
         crate::theme::hairline_divider(ui);
         setting_row(
