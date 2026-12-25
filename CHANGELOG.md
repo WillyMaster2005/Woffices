@@ -5,6 +5,14 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.4.1] - 2026-12-24
+
+### Añadido
+- impedir segunda instancia y reenviar PDFs a la ventana activa (`bfd5e01`)
+
+### Corregido
+- corregir orden invertido del selector Cuadrícula/Lista (`36c6a2e`)
+
 ## [0.4.0] - 2026-12-24
 
 ### Añadido
