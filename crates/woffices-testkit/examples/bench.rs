@@ -169,28 +169,30 @@ fn bench_filter_10k() {
 
 fn bench_catalog_insert(tmp: &TempDir, count: usize) -> Result<(), Box<dyn Error>> {
     let store = CatalogStore::open(tmp.path().join("bench-catalog.redb"))?;
+    let docs: Vec<DocumentRecord> = (0..count)
+        .map(|idx| {
+            DocumentRecord::new_pending(
+                DocumentId::new(format!("bench-{idx:06}")),
+                PathBuf::from(format!(
+                    r"C:\Biblioteca\Carpeta{}\doc-{idx:06}.pdf",
+                    idx % 8
+                )),
+                format!("{idx:064x}"),
+                40_960 + idx as u64,
+                0,
+                "2026-12-25T10:00:00Z".to_owned(),
+            )
+        })
+        .collect();
     let start = Instant::now();
-    for idx in 0..count {
-        let doc = DocumentRecord::new_pending(
-            DocumentId::new(format!("bench-{idx:06}")),
-            PathBuf::from(format!(
-                r"C:\Biblioteca\Carpeta{}\doc-{idx:06}.pdf",
-                idx % 8
-            )),
-            format!("{idx:064x}"),
-            40_960 + idx as u64,
-            0,
-            "2026-12-25T10:00:00Z".to_owned(),
-        );
-        store.upsert_document(&doc)?;
-    }
+    store.upsert_documents_batch(&docs)?;
     let elapsed = start.elapsed();
     let scaled_10k =
         Duration::from_secs_f64(elapsed.as_secs_f64() * (10_000.0 / count.max(1) as f64));
     let verdict =
         BudgetVerdict::lower_is_better(scaled_10k, Duration::from_secs(2), Duration::from_secs(3));
     print_row(
-        &format!("catalog_insert ({count} -> est 10k)"),
+        &format!("catalog_insert_batch ({count}->10k)"),
         &format_duration(scaled_10k),
         "<= 2.00 s",
         verdict,

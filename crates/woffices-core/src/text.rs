@@ -205,10 +205,163 @@ pub fn is_scanned_document(total_pages: u32, page_char_counts: &[u32]) -> bool {
 /// o si ninguno aparece en `text`. Nunca corta a mitad de un punto de código UTF-8.
 #[must_use]
 pub fn build_snippet(text: &str, terms: &[String], max_chars: usize) -> Option<TextSnippet> {
-    if text.is_empty() || max_chars == 0 {
+    if text.is_empty() || max_chars == 0 || terms.is_empty() {
         return None;
     }
 
+    let clean_terms: Vec<String> = terms
+        .iter()
+        .map(|term| collapse_inline_whitespace(term))
+        .filter(|clean| !clean.is_empty())
+        .collect();
+    if clean_terms.is_empty() {
+        return None;
+    }
+
+    // Ruta rápida sin asignaciones sobre todo el texto para términos ASCII de una palabra:
+    // en UTF-8 ningún byte < 0x80 aparece dentro de secuencias multibyte.
+    if clean_terms
+        .iter()
+        .all(|term| term.is_ascii() && !term.contains(' '))
+    {
+        return build_snippet_ascii_fast(text, &clean_terms, max_chars);
+    }
+
+    build_snippet_full(text, &clean_terms, max_chars)
+}
+
+fn build_snippet_ascii_fast(
+    text: &str,
+    clean_terms: &[String],
+    max_chars: usize,
+) -> Option<TextSnippet> {
+    let (match_byte_start, match_byte_end) =
+        find_earliest_ascii_match(text.as_bytes(), clean_terms)?;
+    let match_len_bytes = match_byte_end.saturating_sub(match_byte_start);
+    let pad = max_chars
+        .max(match_len_bytes)
+        .saturating_mul(2)
+        .saturating_add(64);
+
+    let raw_start = floor_char_boundary(text, match_byte_start.saturating_sub(pad));
+    let raw_end = ceil_char_boundary(text, match_byte_end.saturating_add(pad).min(text.len()));
+
+    let has_prefix = text[..raw_start]
+        .chars()
+        .any(|ch| !ch.is_whitespace() && !ch.is_control());
+    let has_suffix = text[raw_end..]
+        .chars()
+        .any(|ch| !ch.is_whitespace() && !ch.is_control());
+
+    let raw_prefix = &text[raw_start..match_byte_start];
+    let matched_slice = &text[match_byte_start..match_byte_end];
+    let raw_suffix = &text[match_byte_end..raw_end];
+
+    let mut flat = String::with_capacity(raw_end.saturating_sub(raw_start));
+    let prefix_collapsed = collapse_inline_whitespace(raw_prefix);
+    let prefix_trailing_ws = raw_prefix
+        .chars()
+        .next_back()
+        .is_some_and(char::is_whitespace);
+    flat.push_str(&prefix_collapsed);
+    if prefix_trailing_ws && !flat.is_empty() {
+        flat.push(' ');
+    }
+    let flat_match_byte_start = flat.len();
+    flat.push_str(matched_slice);
+    let flat_match_byte_end = flat.len();
+    let suffix_leading_ws = raw_suffix.chars().next().is_some_and(char::is_whitespace);
+    let suffix_collapsed = collapse_inline_whitespace(raw_suffix);
+    if suffix_leading_ws && !suffix_collapsed.is_empty() {
+        flat.push(' ');
+    }
+    flat.push_str(&suffix_collapsed);
+
+    let mut char_offsets: Vec<usize> = Vec::with_capacity(flat.len().min(4096));
+    let mut match_start = 0_usize;
+    let mut match_end = 0_usize;
+    for (char_idx, (byte_idx, _)) in flat.char_indices().enumerate() {
+        if byte_idx == flat_match_byte_start {
+            match_start = char_idx;
+        }
+        if byte_idx == flat_match_byte_end {
+            match_end = char_idx;
+        }
+        char_offsets.push(byte_idx);
+    }
+    let total_chars = char_offsets.len();
+    if flat_match_byte_end == flat.len() {
+        match_end = total_chars;
+    }
+    char_offsets.push(flat.len());
+
+    Some(slice_snippet_window(
+        &flat,
+        &char_offsets,
+        total_chars,
+        match_start,
+        match_end,
+        max_chars,
+        has_prefix,
+        has_suffix,
+    ))
+}
+
+fn find_earliest_ascii_match(haystack: &[u8], needles: &[String]) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for needle in needles {
+        let nb = needle.as_bytes();
+        let nlen = nb.len();
+        if nlen == 0 || nlen > haystack.len() {
+            continue;
+        }
+        let max_start = haystack.len() - nlen;
+        let limit = match best {
+            Some((prev_start, _)) => prev_start.min(max_start),
+            None => max_start,
+        };
+        let first_lo = nb[0].to_ascii_lowercase();
+        let first_hi = nb[0].to_ascii_uppercase();
+        let mut i = 0_usize;
+        while i <= limit {
+            let b = haystack[i];
+            if (b == first_lo || b == first_hi) && haystack[i..i + nlen].eq_ignore_ascii_case(nb) {
+                let candidate = (i, i + nlen);
+                best = match best {
+                    None => Some(candidate),
+                    Some((prev_start, prev_end)) => {
+                        if i < prev_start || (i == prev_start && nlen > (prev_end - prev_start)) {
+                            Some(candidate)
+                        } else {
+                            Some((prev_start, prev_end))
+                        }
+                    }
+                };
+                break;
+            }
+            i += 1;
+        }
+    }
+    best
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn build_snippet_full(text: &str, clean_terms: &[String], max_chars: usize) -> Option<TextSnippet> {
     let flat = collapse_inline_whitespace(text);
     if flat.is_empty() {
         return None;
@@ -222,10 +375,8 @@ pub fn build_snippet(text: &str, terms: &[String], max_chars: usize) -> Option<T
     for (char_idx, (byte_idx, ch)) in flat.char_indices().enumerate() {
         char_offsets.push(byte_idx);
         for lower_ch in ch.to_lowercase() {
-            let start = lower.len();
             lower.push(lower_ch);
             while lower_byte_to_char.len() < lower.len() {
-                let _ = start;
                 lower_byte_to_char.push(char_idx);
             }
         }
@@ -234,11 +385,7 @@ pub fn build_snippet(text: &str, terms: &[String], max_chars: usize) -> Option<T
     char_offsets.push(flat.len());
 
     let mut best_match: Option<(usize, usize)> = None;
-    for term in terms {
-        let clean = collapse_inline_whitespace(term);
-        if clean.is_empty() {
-            continue;
-        }
+    for clean in clean_terms {
         let needle: String = clean.chars().flat_map(char::to_lowercase).collect();
         if needle.is_empty() {
             continue;
@@ -262,6 +409,29 @@ pub fn build_snippet(text: &str, terms: &[String], max_chars: usize) -> Option<T
     }
 
     let (match_start, match_end) = best_match?;
+    Some(slice_snippet_window(
+        &flat,
+        &char_offsets,
+        total_chars,
+        match_start,
+        match_end,
+        max_chars,
+        false,
+        false,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slice_snippet_window(
+    flat: &str,
+    char_offsets: &[usize],
+    total_chars: usize,
+    match_start: usize,
+    match_end: usize,
+    max_chars: usize,
+    has_prefix: bool,
+    has_suffix: bool,
+) -> TextSnippet {
     let match_len = match_end.saturating_sub(match_start);
     let window = max_chars.max(match_len);
     let half = window.saturating_sub(match_len) / 2;
@@ -274,32 +444,32 @@ pub fn build_snippet(text: &str, terms: &[String], max_chars: usize) -> Option<T
 
     // Ajustar a límite de palabra cercano para no cortar palabras por la mitad.
     if win_start > 0 {
-        win_start = snap_word_start(&flat, &char_offsets, win_start, match_start);
+        win_start = snap_word_start(flat, char_offsets, win_start, match_start);
     }
     if win_end < total_chars {
-        win_end = snap_word_end(&flat, &char_offsets, win_end, match_end, total_chars);
+        win_end = snap_word_end(flat, char_offsets, win_end, match_end, total_chars);
     }
 
     let before_slice = flat[char_offsets[win_start]..char_offsets[match_start]].trim_start();
     let matched_slice = &flat[char_offsets[match_start]..char_offsets[match_end]];
     let after_slice = flat[char_offsets[match_end]..char_offsets[win_end]].trim_end();
 
-    let before = if win_start > 0 {
+    let before = if win_start > 0 || has_prefix {
         format!("…{before_slice}")
     } else {
         before_slice.to_owned()
     };
-    let after = if win_end < total_chars {
+    let after = if win_end < total_chars || has_suffix {
         format!("{after_slice}…")
     } else {
         after_slice.to_owned()
     };
 
-    Some(TextSnippet {
+    TextSnippet {
         before,
         matched: matched_slice.to_owned(),
         after,
-    })
+    }
 }
 
 fn collapse_inline_whitespace(input: &str) -> String {
@@ -418,5 +588,23 @@ mod tests {
         assert!(build_snippet("Texto corto", &["inexistente".to_owned()], 120).is_none());
         assert!(build_snippet("", &["texto".to_owned()], 120).is_none());
         assert!(build_snippet("Texto corto", &[], 120).is_none());
+    }
+
+    #[test]
+    fn snippet_ascii_fast_path_handles_edges_and_utf8_neighbors() {
+        let prefix = "áéíóúñ ".repeat(200);
+        let suffix = " gestión técnica".repeat(200);
+        let text = format!("{prefix}Arquitectura local-first{suffix}");
+        let fast = build_snippet(&text, &["arquitectura".to_owned()], 60).expect("fast");
+        let full = build_snippet_full(&text, &["arquitectura".to_owned()], 60).expect("full");
+        assert_eq!(fast.matched, "Arquitectura");
+        assert_eq!(fast.matched, full.matched);
+        assert!(fast.before.starts_with('…'));
+        assert!(fast.after.ends_with('…'));
+
+        let at_start =
+            build_snippet("Arquitectura moderna", &["arquitectura".to_owned()], 40).expect("start");
+        assert_eq!(at_start.before, "");
+        assert_eq!(at_start.matched, "Arquitectura");
     }
 }

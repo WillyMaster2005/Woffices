@@ -218,8 +218,16 @@ impl CatalogStore {
 
     /// Inserta o actualiza un documento y su índice por ruta.
     pub fn upsert_document(&self, record: &DocumentRecord) -> Result<(), StoreError> {
-        let encoded =
-            serde_json::to_vec(record).map_err(|error| StoreError::Encode(error.to_string()))?;
+        self.upsert_documents_batch(std::slice::from_ref(record))
+    }
+
+    /// Inserta o actualiza un lote de documentos en una sola transacción de escritura.
+    ///
+    /// Evita un `commit` por archivo en importaciones masivas y reconciliaciones.
+    pub fn upsert_documents_batch(&self, records: &[DocumentRecord]) -> Result<(), StoreError> {
+        if records.is_empty() {
+            return Ok(());
+        }
         let tx = self
             .db
             .begin_write()
@@ -232,23 +240,27 @@ impl CatalogStore {
                 .open_table(DOCUMENTS_BY_PATH)
                 .map_err(|error| table_error(DOCUMENTS_BY_PATH.name(), error))?;
 
-            // Si la ruta cambió, retirar el índice anterior.
-            if let Some(existing) = docs
-                .get(record.id.as_str())
-                .map_err(|error| table_error(DOCUMENTS.name(), error))?
-            {
-                let old: DocumentRecord = serde_json::from_slice(existing.value())
-                    .map_err(|error| StoreError::Decode(error.to_string()))?;
-                if old.path != record.path {
-                    let _ = by_path.remove(old.path.as_str());
+            for record in records {
+                let encoded = serde_json::to_vec(record)
+                    .map_err(|error| StoreError::Encode(error.to_string()))?;
+                // Si la ruta cambió, retirar el índice anterior.
+                if let Some(existing) = docs
+                    .get(record.id.as_str())
+                    .map_err(|error| table_error(DOCUMENTS.name(), error))?
+                {
+                    let old: DocumentRecord = serde_json::from_slice(existing.value())
+                        .map_err(|error| StoreError::Decode(error.to_string()))?;
+                    if old.path != record.path {
+                        let _ = by_path.remove(old.path.as_str());
+                    }
                 }
-            }
 
-            docs.insert(record.id.as_str(), encoded.as_slice())
-                .map_err(|error| table_error(DOCUMENTS.name(), error))?;
-            by_path
-                .insert(record.path.as_str(), record.id.as_str())
-                .map_err(|error| table_error(DOCUMENTS_BY_PATH.name(), error))?;
+                docs.insert(record.id.as_str(), encoded.as_slice())
+                    .map_err(|error| table_error(DOCUMENTS.name(), error))?;
+                by_path
+                    .insert(record.path.as_str(), record.id.as_str())
+                    .map_err(|error| table_error(DOCUMENTS_BY_PATH.name(), error))?;
+            }
         }
         tx.commit()
             .map_err(|error| StoreError::Commit(error.to_string()))
@@ -909,5 +921,31 @@ mod tests {
             .expect("get")
             .expect("record exists");
         assert!(!loaded.read);
+    }
+
+    #[test]
+    fn upsert_documents_batch_inserts_and_updates_path_index() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let mut docs: Vec<DocumentRecord> = (0..5)
+            .map(|i| sample_record(&format!("doc-{i}"), &format!(r"C:\docs\f{i}.pdf")))
+            .collect();
+        store.upsert_documents_batch(&docs).expect("batch insert");
+        assert_eq!(store.list_documents().expect("list").len(), 5);
+
+        docs[0].path = r"C:\docs\moved.pdf".to_owned();
+        store
+            .upsert_documents_batch(&docs[..1])
+            .expect("batch move");
+        assert_eq!(
+            store.get_document_by_path(r"C:\docs\f0.pdf").expect("old"),
+            None
+        );
+        assert!(
+            store
+                .get_document_by_path(r"C:\docs\moved.pdf")
+                .expect("new")
+                .is_some()
+        );
     }
 }

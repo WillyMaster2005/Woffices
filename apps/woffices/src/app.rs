@@ -1278,6 +1278,7 @@ pub(crate) fn reconcile_into(
     let import_plan = plan_import(&candidates, &known);
     let now = crate::clock::now_rfc3339();
     let mut summary = ReconcileSummary::default();
+    let mut updates = Vec::new();
 
     for action in plan.actions {
         match action {
@@ -1288,7 +1289,7 @@ pub(crate) fn reconcile_into(
                     record.status = DocumentStatus::Missing;
                     record.failure = Some(messages::FILE_NOT_IN_PATH.to_owned());
                     record.updated_at = now.clone();
-                    catalog.upsert_document(&record)?;
+                    updates.push(record);
                     summary.missing += 1;
                 }
             }
@@ -1310,7 +1311,7 @@ pub(crate) fn reconcile_into(
                     }
                     record.failure = None;
                     record.updated_at = now.clone();
-                    catalog.upsert_document(&record)?;
+                    updates.push(record);
                     summary.moved += 1;
                 }
             }
@@ -1320,12 +1321,13 @@ pub(crate) fn reconcile_into(
                 {
                     record.status = DocumentStatus::Stale;
                     record.updated_at = now.clone();
-                    catalog.upsert_document(&record)?;
+                    updates.push(record);
                     summary.stale += 1;
                 }
             }
         }
     }
+    catalog.upsert_documents_batch(&updates)?;
 
     // Después de reenlazar, una importación normal añade los PDF nuevos y
     // refresca los que cambiaron de contenido.
@@ -1343,6 +1345,7 @@ fn apply_import_plan(
     now: &str,
 ) -> Result<ImportSummary, StoreError> {
     let mut summary = ImportSummary::default();
+    let mut batch = Vec::new();
 
     for action in actions {
         match action {
@@ -1356,7 +1359,7 @@ fn apply_import_plan(
                     candidate.mtime_unix,
                     now.to_owned(),
                 );
-                catalog.upsert_document(&record)?;
+                batch.push(record);
                 summary.added += 1;
             }
             ImportAction::Changed {
@@ -1373,7 +1376,7 @@ fn apply_import_plan(
                     record.pages_done = 0;
                     record.failure = None;
                     record.updated_at = now.to_owned();
-                    catalog.upsert_document(&record)?;
+                    batch.push(record);
                     summary.updated += 1;
                 }
             }
@@ -1381,6 +1384,7 @@ fn apply_import_plan(
             ImportAction::Unchanged { .. } => summary.unchanged += 1,
         }
     }
+    catalog.upsert_documents_batch(&batch)?;
 
     Ok(summary)
 }
