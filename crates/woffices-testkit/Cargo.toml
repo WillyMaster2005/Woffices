@@ -11,6 +11,7 @@ woffices-core.workspace = true
 
 [dev-dependencies]
 woffices-import.workspace = true
+woffices-pdf-edit.workspace = true
 woffices-search.workspace = true
 woffices-store.workspace = true
 

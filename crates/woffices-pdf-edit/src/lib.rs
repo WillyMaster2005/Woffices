@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+mod encoding;
 mod error;
 mod redact;
 
@@ -538,41 +539,7 @@ fn push_image(content: &mut Content, name: &[u8], rect: PdfRect, page_box: PageB
 
 /// Codifica texto para una fuente Type1 estándar con `WinAnsiEncoding`.
 fn encode_pdf_text(text: &str) -> Vec<u8> {
-    text.chars()
-        .map(|ch| match ch {
-            '\u{20AC}' => 0x80, // €
-            '\u{201A}' => 0x82, // ‚
-            '\u{0192}' => 0x83, // ƒ
-            '\u{201E}' => 0x84, // „
-            '\u{2026}' => 0x85, // …
-            '\u{2020}' => 0x86, // †
-            '\u{2021}' => 0x87, // ‡
-            '\u{02C6}' => 0x88, // ˆ
-            '\u{2030}' => 0x89, // ‰
-            '\u{0160}' => 0x8A, // Š
-            '\u{2039}' => 0x8B, // ‹
-            '\u{0152}' => 0x8C, // Œ
-            '\u{017D}' => 0x8E, // Ž
-            '\u{2018}' => 0x91, // ‘
-            '\u{2019}' => 0x92, // ’
-            '\u{201C}' => 0x93, // “
-            '\u{201D}' => 0x94, // ”
-            '\u{2022}' => 0x95, // •
-            '\u{2013}' => 0x96, // –
-            '\u{2014}' => 0x97, // —
-            '\u{02DC}' => 0x98, // ˜
-            '\u{2122}' => 0x99, // ™
-            '\u{0161}' => 0x9A, // š
-            '\u{203A}' => 0x9B, // ›
-            '\u{0153}' => 0x9C, // œ
-            '\u{017E}' => 0x9E, // ž
-            '\u{0178}' => 0x9F, // Ÿ
-            other => {
-                let code = other as u32;
-                if code <= 0xFF { code as u8 } else { b'?' }
-            }
-        })
-        .collect()
+    encoding::encode_winansi_lossy(text)
 }
 
 fn add_image_xobject(
@@ -849,6 +816,7 @@ fn save_atomically(doc: &mut Document, target: &Path) -> Result<(), PdfEditError
     })?;
 
     let temp = temp_path(target);
+    strip_stale_trailer_keys(&mut doc.trailer);
     doc.save(&temp)
         .map_err(|detail: std::io::Error| PdfEditError::Save {
             path: temp.clone(),
@@ -866,6 +834,24 @@ fn save_atomically(doc: &mut Document, target: &Path) -> Result<(), PdfEditError
         detail,
     })?;
     Ok(())
+}
+
+fn strip_stale_trailer_keys(trailer: &mut Dictionary) {
+    // `Document::save` realiza un guardado completo (no incremental), pero lopdf 0.34
+    // conserva `/Prev` y metadatos de stream XRef del archivo original. Si permanecen,
+    // `/Prev` apunta a bytes arbitrarios del nuevo PDF y falla al releerlo.
+    for key in [
+        b"Prev".as_slice(),
+        b"XRefStm".as_slice(),
+        b"Type".as_slice(),
+        b"W".as_slice(),
+        b"Index".as_slice(),
+        b"Filter".as_slice(),
+        b"DecodeParms".as_slice(),
+        b"Length".as_slice(),
+    ] {
+        let _ = trailer.remove(key);
+    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -1650,6 +1636,124 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn save_strips_stale_prev_and_xrefstm_so_output_reloads() {
+        let dir = std::env::temp_dir().join(format!("woffices_stale_prev_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out1 = dir.join("edit1.pdf");
+        let out2 = dir.join("edit2.pdf");
+        make_test_pdf(&source);
+
+        // Verifica el helper directamente con claves obsoletas de trailer/XRef.
+        let mut trailer = Dictionary::from_iter(vec![
+            ("Size", Object::Integer(10)),
+            ("Root", Object::Reference((1, 0))),
+            ("Prev", Object::Integer(12345)),
+            ("XRefStm", Object::Integer(6789)),
+            ("Type", Object::Name(b"XRef".to_vec())),
+            ("W", Object::Array(vec![1.into(), 4.into(), 2.into()])),
+            ("Index", Object::Array(vec![0.into(), 10.into()])),
+            ("Length", Object::Integer(42)),
+        ]);
+        strip_stale_trailer_keys(&mut trailer);
+        assert!(!trailer.has(b"Prev"));
+        assert!(!trailer.has(b"XRefStm"));
+        assert!(!trailer.has(b"Type"));
+        assert!(!trailer.has(b"W"));
+        assert!(!trailer.has(b"Index"));
+        assert!(!trailer.has(b"Length"));
+        assert!(trailer.has(b"Root"));
+
+        // Comprobación real: carga un PDF incremental con `/Prev`, guarda `edit1.pdf`
+        // y vuelve a editarlo en `edit2.pdf` sin `Invalid file trailer`.
+        let op = EditOperation::AddText {
+            page: 0,
+            x: 20.0,
+            y: 30.0,
+            text: "Primera".to_owned(),
+            font_size: 10.0,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+        };
+        let mut clean_src = Document::with_version("1.5");
+        let pages_id = clean_src.new_object_id();
+        let content_id = clean_src.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 50 150 Td (Hola) Tj ET".to_vec(),
+        ));
+        let font_id = clean_src.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let resources_id = clean_src.add_object(Dictionary::from_iter(vec![(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "F1",
+                Object::Reference(font_id),
+            )])),
+        )]));
+        let page_id = clean_src.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]),
+            ),
+            ("Resources", Object::Reference(resources_id)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        clean_src.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = clean_src.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        clean_src.trailer.set("Root", Object::Reference(catalog_id));
+        clean_src.save(&source).expect("guardar fuente");
+
+        // Añade una actualización incremental válida (offset exacto del primer xref).
+        let mut inc = std::fs::read(&source).expect("leer fuente");
+        let first_xref = String::from_utf8_lossy(&inc)
+            .lines()
+            .skip_while(|l| *l != "startxref")
+            .nth(1)
+            .expect("startxref")
+            .trim()
+            .parse::<usize>()
+            .expect("offset");
+        let trailer_block = format!(
+            "\nxref\n0 0\ntrailer\n<</Size {} /Root {} 0 R /Prev {}>>\nstartxref\n{}\n%%EOF\n",
+            clean_src.max_id + 1,
+            catalog_id.0,
+            first_xref,
+            inc.len() + 1
+        );
+        inc.extend_from_slice(trailer_block.as_bytes());
+        std::fs::write(&source, &inc).expect("escribir fuente incremental");
+
+        apply_edits(&source, &out1, std::slice::from_ref(&op)).expect("primera edición");
+        let saved = Document::load(&out1).expect("releer primera edición");
+        assert!(!saved.trailer.has(b"Prev"), "no debe conservar /Prev");
+
+        apply_edits(&out1, &out2, &[op]).expect("segunda edición encadenada");
+        assert!(Document::load(&out2).is_ok());
+
+        let _ = std::fs::remove_file(&out2);
+        let _ = std::fs::remove_file(&out1);
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_dir(&dir);
     }

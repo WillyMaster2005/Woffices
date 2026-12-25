@@ -279,3 +279,136 @@ fn escape_winansi(text: &str) -> String {
     }
     out
 }
+
+/// PDF de 1 página con un array `TJ` con *kerning* numérico (`[0 0 300 200]`).
+#[must_use]
+pub fn tj_kerning_pdf() -> Vec<u8> {
+    let stream = b"BT /F1 12 Tf 50 150 Td [(Hola) -25 ( mun) 15 (do!)] TJ ET";
+    single_page_pdf_with_font(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        stream,
+        300,
+        200,
+    )
+}
+
+/// PDF de 1 página con una frase repartida en dos operadores `Tj` en la misma línea.
+#[must_use]
+pub fn multi_operator_pdf() -> Vec<u8> {
+    let stream = b"BT /F1 12 Tf 50 150 Td (Hola ) Tj 40 0 Td (mundo) Tj ET";
+    single_page_pdf_with_font(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        stream,
+        300,
+        200,
+    )
+}
+
+/// PDF de 1 página con `/Encoding /Differences` que remapea `130 -> ntilde` y `131 -> Euro`.
+#[must_use]
+pub fn differences_encoding_pdf() -> Vec<u8> {
+    let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [130 /ntilde 131 /Euro] >> >>";
+    let stream = br"BT /F1 12 Tf 50 150 Td (a\202o \203) Tj ET";
+    single_page_pdf_with_font(font, stream, 300, 200)
+}
+
+/// PDF de 1 página con fuente `Type0/CID` (`Identity-H`) y mapa `/ToUnicode` válido.
+#[must_use]
+pub fn tounicode_subset_pdf() -> Vec<u8> {
+    let cmap = br#"/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+15 beginbfchar
+<0001> <0048>
+<0002> <006F>
+<0003> <006C>
+<0004> <0061>
+<0005> <0020>
+<0006> <006D>
+<0007> <0075>
+<0008> <006E>
+<0009> <0064>
+<000A> <0057>
+<000B> <0066>
+<000C> <0069>
+<000D> <0063>
+<000E> <0065>
+<000F> <0073>
+endbfchar
+endcmap
+end
+end"#;
+    // "Hola mundo" codificado en CIDs de 2 bytes.
+    let content = b"BT /F1 12 Tf 50 150 Td <0001000200030004000500060007000800090002> Tj ET";
+
+    let mut cmap_obj = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+    cmap_obj.extend_from_slice(cmap);
+    cmap_obj.extend_from_slice(b"\nendstream");
+
+    let mut content_obj = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    content_obj.extend_from_slice(content);
+    content_obj.extend_from_slice(b"\nendstream");
+
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [6 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Custom /Encoding /Identity-H /DescendantFonts [4 0 R] /ToUnicode 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Custom /DW 550 >>".to_vec(),
+        cmap_obj,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        content_obj,
+    ];
+    assemble_pdf(&objects, None)
+}
+
+/// PDF de 2 páginas que comparten el mismo `Form XObject` (`/Fm1`).
+#[must_use]
+pub fn shared_form_xobject_pdf() -> Vec<u8> {
+    let form_stream = b"BT /F1 12 Tf 10 10 Td (Cabecera) Tj ET";
+    let page_stream = b"q 1 0 0 1 40 140 cm /Fm1 Do Q";
+
+    let mut form_obj = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 120 30] /Resources << /Font << /F1 3 0 R >> >> /Length {} >>\nstream\n",
+        form_stream.len()
+    )
+    .into_bytes();
+    form_obj.extend_from_slice(form_stream);
+    form_obj.extend_from_slice(b"\nendstream");
+
+    let mut page_content = format!("<< /Length {} >>\nstream\n", page_stream.len()).into_bytes();
+    page_content.extend_from_slice(page_stream);
+    page_content.extend_from_slice(b"\nendstream");
+
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [6 0 R 7 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        form_obj,
+        page_content,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /XObject << /Fm1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /XObject << /Fm1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+    ];
+    assemble_pdf(&objects, None)
+}
+
+fn single_page_pdf_with_font(font_dict: &[u8], stream: &[u8], w: i32, h: i32) -> Vec<u8> {
+    let mut content_obj = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();
+    content_obj.extend_from_slice(stream);
+    content_obj.extend_from_slice(b"\nendstream");
+
+    let page_obj = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
+    );
+
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+        font_dict.to_vec(),
+        content_obj,
+        page_obj.into_bytes(),
+    ];
+    assemble_pdf(&objects, None)
+}

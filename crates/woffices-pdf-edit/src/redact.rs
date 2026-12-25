@@ -1,10 +1,10 @@
-//! Redacción acotada de contenido PDF.
+//! Redacción y reemplazo nativo acotado de contenido PDF.
 //!
-//! Reescribe los streams de una página para eliminar texto e imágenes bajo un
-//! rectángulo. Es una implementación deliberadamente conservadora: cuando no se
-//! puede garantizar qué glifos están cubiertos se elimina el operador completo;
-//! cuando ni eso es seguro (imágenes parcialmente cubiertas, formularios,
-//! imágenes en línea o fuentes Type3) se devuelve un error y no se guarda nada.
+//! Reescribe los streams de una página (y, de forma acotada, de sus `Form XObjects`
+//! clonando los compartidos) para eliminar texto e imágenes bajo un rectángulo o
+//! reemplazar texto conservando posición, tipografía, arrays `TJ` y *kerning*.
+//! La redacción sigue siendo conservadora: ante fuentes `Type0/CID`, `Type3`,
+//! imágenes parcialmente cubiertas o imágenes en línea (`BI`) se aborta sin guardar.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,6 +15,12 @@ use lopdf::{
 };
 
 use crate::PdfEditError;
+use crate::encoding::FontEncoding;
+
+/// Profundidad máxima de recursión al descender en `Form XObjects` anidados.
+const MAX_FORM_DEPTH: usize = 4;
+/// Número máximo de entradas `/W` de una fuente CID procesadas por seguridad.
+const MAX_CID_WIDTH_ENTRIES: usize = 8_192;
 
 /// Rectángulo ya convertido al espacio de usuario del PDF (origen abajo-izquierda).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +40,15 @@ impl UserRect {
     /// Indica si `other` queda completamente dentro de `self`.
     pub(crate) fn contains(self, other: Self) -> bool {
         self.x0 <= other.x0 && self.y0 <= other.y0 && self.x1 >= other.x1 && self.y1 >= other.y1
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
     }
 }
 
@@ -110,32 +125,42 @@ impl Matrix {
 enum FontKind {
     /// Fuente simple con anchos por código; permite redactar glifo a glifo.
     Simple { widths: Vec<f32> },
-    /// Fuente compuesta CID/Type0: sin métricas CMap fiables no se redacta.
-    Type0,
-    /// Fuente simple sin métricas: se elimina el operador completo.
+    /// Fuente compuesta CID/Type0: en redacción se rechaza; en reemplazo requiere `/ToUnicode`.
+    Type0 {
+        default_width: f32,
+        cid_widths: HashMap<u32, f32>,
+    },
+    /// Fuente simple sin métricas exactas: se elimina el operador completo en redacción.
     Approximate,
-    /// Tipografía con procedimientos de glifo: no se puede garantizar la redacción.
+    /// Tipografía con procedimientos de glifo: no se puede garantizar edición ni redacción.
     Type3,
 }
 
 #[derive(Clone, Debug)]
 struct FontInfo {
     kind: FontKind,
+    encoding: FontEncoding,
 }
 
-static UNKNOWN_FONT: FontInfo = FontInfo {
-    kind: FontKind::Approximate,
-};
-
 impl FontInfo {
-    fn from_dict(dict: &Dictionary) -> Self {
+    fn unknown() -> Self {
+        Self {
+            kind: FontKind::Approximate,
+            encoding: FontEncoding::winansi(),
+        }
+    }
+
+    fn from_dict(doc: &Document, dict: &Dictionary) -> Self {
         let subtype = dict
             .get(b"Subtype")
             .and_then(Object::as_name)
             .unwrap_or_default();
+        let encoding = FontEncoding::from_font_dict(doc, dict);
+
         if subtype == b"Type3" {
             return Self {
                 kind: FontKind::Type3,
+                encoding,
             };
         }
         if subtype != b"Type1"
@@ -145,11 +170,17 @@ impl FontInfo {
         {
             return Self {
                 kind: FontKind::Approximate,
+                encoding,
             };
         }
         if subtype == b"Type0" {
+            let (default_width, cid_widths) = parse_cid_widths(doc, dict);
             return Self {
-                kind: FontKind::Type0,
+                kind: FontKind::Type0 {
+                    default_width,
+                    cid_widths,
+                },
+                encoding,
             };
         }
 
@@ -164,6 +195,7 @@ impl FontInfo {
             }
             return Self {
                 kind: FontKind::Simple { widths: table },
+                encoding,
             };
         }
 
@@ -180,11 +212,13 @@ impl FontInfo {
                 kind: FontKind::Simple {
                     widths: helvetica_widths(),
                 },
+                encoding,
             };
         }
 
         Self {
             kind: FontKind::Approximate,
+            encoding,
         }
     }
 
@@ -193,20 +227,126 @@ impl FontInfo {
     }
 
     fn is_type0(&self) -> bool {
-        matches!(self.kind, FontKind::Type0)
+        matches!(self.kind, FontKind::Type0 { .. })
     }
 
     fn is_precise(&self) -> bool {
         matches!(self.kind, FontKind::Simple { .. })
     }
 
-    /// Avance de un carácter en unidades de em (1.0 = tamaño de fuente).
+    fn can_replace_natively(&self) -> Result<(), &'static str> {
+        if self.is_type3() {
+            return Err("la fuente Type3 no admite reemplazo nativo");
+        }
+        if self.is_type0() && !self.encoding.is_tounicode() {
+            return Err("la fuente Type0/CID sin /ToUnicode no admite reemplazo nativo");
+        }
+        Ok(())
+    }
+
+    /// Avance de un código de 1 byte en unidades de em (para fuentes simples).
     fn advance(&self, code: u8) -> Option<f32> {
         match &self.kind {
             FontKind::Simple { widths } => widths.get(usize::from(code)).copied(),
             _ => None,
         }
     }
+
+    /// Avance de un código crudo (1 o 2 bytes) para calcular cajas en `operator_bounds`.
+    fn glyph_advance(&self, code_bytes: &[u8]) -> f32 {
+        match &self.kind {
+            FontKind::Simple { widths } => code_bytes
+                .first()
+                .and_then(|&b| widths.get(usize::from(b)).copied())
+                .unwrap_or(0.6),
+            FontKind::Type0 {
+                default_width,
+                cid_widths,
+            } => {
+                let cid = code_bytes
+                    .iter()
+                    .fold(0_u32, |acc, &b| (acc << 8) | u32::from(b));
+                cid_widths.get(&cid).copied().unwrap_or(*default_width)
+            }
+            FontKind::Approximate | FontKind::Type3 => 0.6,
+        }
+    }
+}
+
+fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32, f32>) {
+    let mut widths = HashMap::new();
+    let Some(descendants) = font_dict
+        .get(b"DescendantFonts")
+        .ok()
+        .and_then(|obj| match obj {
+            Object::Array(items) => Some(items),
+            Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok(),
+            _ => None,
+        })
+    else {
+        return (1.0, widths);
+    };
+    let Some(first_desc) = descendants.first().and_then(|obj| dict_at(doc, obj)) else {
+        return (1.0, widths);
+    };
+    let default_width = first_desc
+        .get(b"DW")
+        .and_then(Object::as_float)
+        .map_or(1.0, |dw| (dw / 1000.0).max(0.0));
+
+    let Ok(w_obj) = first_desc.get(b"W") else {
+        return (default_width, widths);
+    };
+    let w_arr = match w_obj {
+        Object::Array(arr) => arr,
+        Object::Reference(id) => match doc.get_object(*id).ok().and_then(|o| o.as_array().ok()) {
+            Some(arr) => arr,
+            None => return (default_width, widths),
+        },
+        _ => return (default_width, widths),
+    };
+
+    let mut i = 0_usize;
+    while i + 1 < w_arr.len() && widths.len() < MAX_CID_WIDTH_ENTRIES {
+        let Ok(start_cid) = w_arr[i].as_i64() else {
+            break;
+        };
+        if start_cid < 0 {
+            break;
+        }
+        match &w_arr[i + 1] {
+            Object::Array(list) => {
+                for (offset, val) in list.iter().enumerate() {
+                    if widths.len() >= MAX_CID_WIDTH_ENTRIES {
+                        break;
+                    }
+                    if let Ok(w) = val.as_float() {
+                        let cid = (start_cid as u32).saturating_add(offset as u32);
+                        widths.insert(cid, (w / 1000.0).max(0.0));
+                    }
+                }
+                i += 2;
+            }
+            other => {
+                if i + 2 >= w_arr.len() {
+                    break;
+                }
+                if let (Ok(end_cid), Ok(w)) = (other.as_i64(), w_arr[i + 2].as_float())
+                    && end_cid >= start_cid
+                {
+                    let capped_end = end_cid.min(start_cid + 512);
+                    for cid in start_cid..=capped_end {
+                        if widths.len() >= MAX_CID_WIDTH_ENTRIES {
+                            break;
+                        }
+                        widths.insert(cid as u32, (w / 1000.0).max(0.0));
+                    }
+                }
+                i += 3;
+            }
+        }
+    }
+    (default_width, widths)
 }
 
 /// Anchos AFM de Helvetica para los códigos ASCII imprimibles, en unidades de em.
@@ -274,7 +414,8 @@ pub(crate) struct RedactionStats {
     pub(crate) annotations_removed: usize,
 }
 
-/// Reescribe el contenido de `page_id` eliminando todo lo que toque `rects`.
+/// Reescribe el contenido de `page_id` (y de sus `Form XObjects` afectados)
+/// eliminando todo lo que toque `rects`.
 pub(crate) fn redact_page(
     doc: &mut Document,
     page_id: ObjectId,
@@ -289,169 +430,24 @@ pub(crate) fn redact_page(
     let raw = doc
         .get_page_content(page_id)
         .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
-    let mut content =
-        Content::decode(&raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
-
+    let mut visited = vec![page_id];
+    let owners = vec![page_id];
     let mut stats = RedactionStats::default();
-    let mut output = Vec::with_capacity(content.operations.len());
-    let mut fonts: HashMap<Vec<u8>, FontInfo> = HashMap::new();
-    let mut xobjects: HashMap<Vec<u8>, XObjectInfo> = HashMap::new();
-    let mut images_to_blank: Vec<ObjectId> = Vec::new();
-    let mut graphics_stack: Vec<Matrix> = Vec::new();
-    let mut ctm = Matrix::IDENTITY;
-    let mut text = TextState::default();
+    let mut images_to_blank = Vec::new();
+    let encoded = redact_stream(
+        doc,
+        &owners,
+        &raw,
+        Matrix::IDENTITY,
+        page,
+        rects,
+        target,
+        0,
+        &mut visited,
+        &mut stats,
+        &mut images_to_blank,
+    )?;
 
-    for operation in std::mem::take(&mut content.operations) {
-        let page_error = |detail: String| PdfEditError::UnsupportedRedaction { page, detail };
-        match operation.operator.as_str() {
-            "q" => graphics_stack.push(ctm),
-            "Q" => {
-                if let Some(previous) = graphics_stack.pop() {
-                    ctm = previous;
-                }
-            }
-            "cm" => {
-                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
-                    ctm = matrix.mul(ctm);
-                }
-            }
-            "BT" => text = TextState::default(),
-            "Tf" => {
-                if let Some(name) = operation
-                    .operands
-                    .first()
-                    .and_then(|object| object.as_name().ok())
-                {
-                    let key = name.to_vec();
-                    if !fonts.contains_key(&key) {
-                        let info = resolve_resource(doc, page_id, b"Font", name).map_or_else(
-                            || UNKNOWN_FONT.clone(),
-                            |(dict, _)| FontInfo::from_dict(&dict),
-                        );
-                        fonts.insert(key.clone(), info);
-                    }
-                    if fonts.get(&key).is_some_and(FontInfo::is_type3) {
-                        return Err(page_error(
-                            "la fuente Type3 tiene procedimientos de glifo; usa una fuente normal"
-                                .to_owned(),
-                        ));
-                    }
-                    text.font = Some(key);
-                }
-                if let Some(size) = operation
-                    .operands
-                    .get(1)
-                    .and_then(|object| object.as_float().ok())
-                {
-                    text.size = size;
-                }
-            }
-            "Td" => {
-                let tx = operand_or(&operation.operands, 0, 0.0);
-                let ty = operand_or(&operation.operands, 1, 0.0);
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
-            }
-            "TD" => {
-                let tx = operand_or(&operation.operands, 0, 0.0);
-                let ty = operand_or(&operation.operands, 1, 0.0);
-                text.leading = -ty;
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
-            }
-            "Tm" => {
-                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
-                    text.matrix = matrix;
-                }
-            }
-            "T*" => text.matrix = Matrix::translate(0.0, -text.leading).mul(text.matrix),
-            "Tc" => {
-                text.char_spacing = operand_or(&operation.operands, 0, text.char_spacing);
-            }
-            "Tw" => {
-                text.word_spacing = operand_or(&operation.operands, 0, text.word_spacing);
-            }
-            "Tz" => {
-                text.h_scale = operand_or(&operation.operands, 0, text.h_scale * 100.0) / 100.0;
-            }
-            "TL" => {
-                text.leading = operand_or(&operation.operands, 0, text.leading);
-            }
-            "Ts" => {
-                text.rise = operand_or(&operation.operands, 0, text.rise);
-            }
-            "Tj" | "TJ" | "'" | "\"" => {
-                let tokens = text_tokens(&operation.operands, page)?;
-                let font = text
-                    .font
-                    .as_deref()
-                    .and_then(|name| fonts.get(name))
-                    .unwrap_or(&UNKNOWN_FONT);
-                match rewrite_text(&operation, &tokens, &text, ctm, font, rects) {
-                    Ok(Some(rewritten)) => output.push(rewritten),
-                    Ok(None) => stats.text_operators_removed += 1,
-                    Err(detail) => return Err(page_error(detail)),
-                }
-            }
-            "Do" => {
-                let Some(name) = operation
-                    .operands
-                    .first()
-                    .and_then(|object| object.as_name().ok())
-                else {
-                    output.push(operation);
-                    continue;
-                };
-                let key = name.to_vec();
-                if !xobjects.contains_key(&key) {
-                    let info = resolve_resource(doc, page_id, b"XObject", name)
-                        .map_or_else(XObjectInfo::other, |(dict, id)| {
-                            XObjectInfo::from_dict(&dict, id)
-                        });
-                    xobjects.insert(key.clone(), info);
-                }
-                match &xobjects[&key] {
-                    XObjectInfo::Image { id } => {
-                        let drawn = ctm.bounds(0.0, 0.0, 1.0, 1.0);
-                        if rects.iter().any(|rect| rect.intersects(drawn)) {
-                            if rects.iter().any(|rect| rect.contains(drawn)) {
-                                images_to_blank.push(*id);
-                                stats.images_removed += 1;
-                            } else {
-                                return Err(page_error(
-                                    "hay una imagen parcialmente cubierta; amplía el área de redacción"
-                                        .to_owned(),
-                                ));
-                            }
-                        } else {
-                            output.push(operation);
-                        }
-                    }
-                    XObjectInfo::Form(bbox) | XObjectInfo::Other(bbox) => {
-                        let drawn = ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
-                        if rects.iter().any(|rect| rect.intersects(drawn)) {
-                            return Err(page_error(
-                                "hay un XObject no editable bajo el área; no se puede redactar con seguridad"
-                                    .to_owned(),
-                            ));
-                        }
-                        output.push(operation);
-                    }
-                }
-            }
-            "BI" => {
-                return Err(page_error(
-                    "la página usa imágenes en línea (BI); no se pueden redactar con seguridad"
-                        .to_owned(),
-                ));
-            }
-            _ => output.push(operation),
-        }
-    }
-
-    content.operations = output;
-    let encoded = content.encode().map_err(|detail| PdfEditError::Save {
-        path: target.to_path_buf(),
-        detail,
-    })?;
     let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
     replace_page_contents(doc, page_id, content_id, target)?;
     stats.annotations_removed = remove_annotations(doc, page_id, rects, page)?;
@@ -464,34 +460,32 @@ pub(crate) fn redact_page(
     Ok(stats)
 }
 
-/// Reescribe operadores `Tj`/`TJ` de `page_id` reemplazando texto nativo sin
-/// añadir capas ni cambiar la fuente original cuando es compatible.
-pub(crate) fn replace_page_text(
+#[allow(clippy::too_many_arguments)]
+fn redact_stream(
     doc: &mut Document,
-    page_id: ObjectId,
+    owners: &[ObjectId],
+    raw: &[u8],
+    initial_ctm: Matrix,
     page: usize,
-    replacements: &[TextReplacement],
+    rects: &[UserRect],
     target: &Path,
-) -> Result<usize, PdfEditError> {
-    if replacements.is_empty() {
-        return Ok(0);
-    }
-
-    let raw = doc
-        .get_page_content(page_id)
-        .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    depth: usize,
+    visited: &mut Vec<ObjectId>,
+    stats: &mut RedactionStats,
+    images_to_blank: &mut Vec<ObjectId>,
+) -> Result<Vec<u8>, PdfEditError> {
     let mut content =
-        Content::decode(&raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
-
-    let mut applied = vec![false; replacements.len()];
+        Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    let unknown_font = FontInfo::unknown();
     let mut output = Vec::with_capacity(content.operations.len());
     let mut fonts: HashMap<Vec<u8>, FontInfo> = HashMap::new();
+    let mut xobjects: HashMap<Vec<u8>, XObjectInfo> = HashMap::new();
     let mut graphics_stack: Vec<Matrix> = Vec::new();
-    let mut ctm = Matrix::IDENTITY;
+    let mut ctm = initial_ctm;
     let mut text = TextState::default();
 
-    for operation in std::mem::take(&mut content.operations) {
-        let edit_error = |detail: String| PdfEditError::UnsupportedTextEdit { page, detail };
+    for mut operation in std::mem::take(&mut content.operations) {
+        let page_error = |detail: String| PdfEditError::UnsupportedRedaction { page, detail };
         match operation.operator.as_str() {
             "q" => {
                 graphics_stack.push(ctm);
@@ -521,11 +515,17 @@ pub(crate) fn replace_page_text(
                 {
                     let key = name.to_vec();
                     if !fonts.contains_key(&key) {
-                        let info = resolve_resource(doc, page_id, b"Font", name).map_or_else(
-                            || UNKNOWN_FONT.clone(),
-                            |(dict, _)| FontInfo::from_dict(&dict),
-                        );
+                        let info = resolve_resource_stack(doc, owners, b"Font", name)
+                            .map_or_else(FontInfo::unknown, |(dict, _)| {
+                                FontInfo::from_dict(doc, &dict)
+                            });
                         fonts.insert(key.clone(), info);
+                    }
+                    if fonts.get(&key).is_some_and(FontInfo::is_type3) {
+                        return Err(page_error(
+                            "la fuente Type3 tiene procedimientos de glifo; usa una fuente normal"
+                                .to_owned(),
+                        ));
                     }
                     text.font = Some(key);
                 }
@@ -587,104 +587,747 @@ pub(crate) fn replace_page_text(
                     .font
                     .as_deref()
                     .and_then(|name| fonts.get(name))
-                    .unwrap_or(&UNKNOWN_FONT);
-
-                let Some(op_bounds) = operator_bounds(&tokens, &text, ctm, font) else {
+                    .unwrap_or(&unknown_font);
+                match rewrite_text(&operation, &tokens, &text, ctm, font, rects) {
+                    Ok(Some(rewritten)) => output.push(rewritten),
+                    Ok(None) => stats.text_operators_removed += 1,
+                    Err(detail) => return Err(page_error(detail)),
+                }
+            }
+            "Do" => {
+                let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                    .map(<[u8]>::to_vec)
+                else {
                     output.push(operation);
                     continue;
                 };
-
-                let mut matched_idx = Vec::new();
-                for (idx, rep) in replacements.iter().enumerate() {
-                    if !applied[idx] && rep.rect.intersects(op_bounds) {
-                        matched_idx.push(idx);
-                    }
+                if !xobjects.contains_key(&name) {
+                    let info = resolve_resource_stack(doc, owners, b"XObject", &name)
+                        .map_or_else(XObjectInfo::other, |(dict, id)| {
+                            XObjectInfo::from_dict(&dict, id)
+                        });
+                    xobjects.insert(name.clone(), info);
                 }
-                if matched_idx.is_empty() {
-                    output.push(operation);
-                    continue;
-                }
-
-                if font.is_type0() {
-                    return Err(edit_error(
-                        "la fuente Type0/CID (2 bytes por glifo) no admite reemplazo nativo"
-                            .to_owned(),
-                    ));
-                }
-                if font.is_type3() {
-                    return Err(edit_error(
-                        "la fuente Type3 no admite reemplazo nativo".to_owned(),
-                    ));
-                }
-
-                let mut combined = Vec::new();
-                for token in &tokens {
-                    if let Token::Text(bytes) = token {
-                        combined.extend_from_slice(bytes);
-                    }
-                }
-
-                let mut changed = false;
-                for idx in matched_idx {
-                    let rep = &replacements[idx];
-                    let needle = crate::encode_pdf_text(rep.original.trim());
-                    if needle.is_empty() {
-                        continue;
-                    }
-                    if let Some(pos) = combined
-                        .windows(needle.len())
-                        .position(|window| window == needle.as_slice())
-                    {
-                        let repl = crate::encode_pdf_text(&rep.replacement);
-                        combined.splice(pos..pos + needle.len(), repl);
-                        applied[idx] = true;
-                        changed = true;
-                    }
-                }
-
-                if changed {
-                    let new_op = match operation.operator.as_str() {
-                        "'" => Operation::new(
-                            "'",
-                            vec![Object::String(combined, StringFormat::Literal)],
-                        ),
-                        "\"" => {
-                            let mut operands = operation.operands.clone();
-                            if operands.len() >= 3 {
-                                operands[2] = Object::String(combined, StringFormat::Literal);
+                match &xobjects[&name] {
+                    XObjectInfo::Image { id } => {
+                        let drawn = ctm.bounds(0.0, 0.0, 1.0, 1.0);
+                        if rects.iter().any(|rect| rect.intersects(drawn)) {
+                            if rects.iter().any(|rect| rect.contains(drawn)) {
+                                images_to_blank.push(*id);
+                                stats.images_removed += 1;
+                            } else {
+                                return Err(page_error(
+                                    "hay una imagen parcialmente cubierta; amplía el área de redacción"
+                                        .to_owned(),
+                                ));
                             }
-                            Operation::new("\"", operands)
+                        } else {
+                            output.push(operation);
                         }
-                        _ => Operation::new(
-                            "Tj",
-                            vec![Object::String(combined, StringFormat::Literal)],
-                        ),
-                    };
-                    output.push(new_op);
-                } else {
-                    output.push(operation);
+                    }
+                    XObjectInfo::Form { id, bbox, matrix } => {
+                        let form_ctm = ctm.mul(*matrix);
+                        let drawn = form_ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
+                        if !rects.iter().any(|rect| rect.intersects(drawn)) {
+                            output.push(operation);
+                            continue;
+                        }
+                        let Some(form_id) = *id else {
+                            return Err(page_error(
+                                "hay un Form XObject en línea no editable bajo el área".to_owned(),
+                            ));
+                        };
+                        if depth >= MAX_FORM_DEPTH || visited.contains(&form_id) {
+                            return Err(page_error(
+                                "hay un Form XObject anidado o cíclico bajo el área".to_owned(),
+                            ));
+                        }
+                        let Some(form_bytes) = read_form_stream_bytes(doc, form_id) else {
+                            return Err(page_error(
+                                "no se pudo leer el contenido del Form XObject".to_owned(),
+                            ));
+                        };
+                        let active_form_id = clone_form_if_shared(doc, owners, &name, form_id);
+                        visited.push(form_id);
+                        let mut child_owners = Vec::with_capacity(owners.len() + 1);
+                        child_owners.push(active_form_id);
+                        child_owners.extend_from_slice(owners);
+                        let updated = redact_stream(
+                            doc,
+                            &child_owners,
+                            &form_bytes,
+                            form_ctm,
+                            page,
+                            rects,
+                            target,
+                            depth + 1,
+                            visited,
+                            stats,
+                            images_to_blank,
+                        )?;
+                        visited.pop();
+                        write_form_stream_bytes(doc, active_form_id, updated, target)?;
+                        operation.operands = vec![Object::Name(name)];
+                        output.push(operation);
+                    }
+                    XObjectInfo::Other(bbox) => {
+                        let drawn = ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
+                        if rects.iter().any(|rect| rect.intersects(drawn)) {
+                            return Err(page_error(
+                                "hay un XObject no editable bajo el área; no se puede redactar con seguridad"
+                                    .to_owned(),
+                            ));
+                        }
+                        output.push(operation);
+                    }
                 }
+            }
+            "BI" => {
+                return Err(page_error(
+                    "la página usa imágenes en línea (BI); no se pueden redactar con seguridad"
+                        .to_owned(),
+                ));
             }
             _ => output.push(operation),
         }
     }
 
+    content.operations = output;
+    content.encode().map_err(|detail| PdfEditError::Save {
+        path: target.to_path_buf(),
+        detail,
+    })
+}
+
+/// Reescribe operadores `Tj`/`TJ` de `page_id` (y de sus `Form XObjects` afectados)
+/// reemplazando texto nativo sin añadir capas, preservando `TJ`/*kerning* y
+/// soportando coincidencias multi-operador y fuentes con `/Differences` o `/ToUnicode`.
+pub(crate) fn replace_page_text(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page: usize,
+    replacements: &[TextReplacement],
+    target: &Path,
+) -> Result<usize, PdfEditError> {
+    if replacements.is_empty() {
+        return Ok(0);
+    }
+
+    let raw = doc
+        .get_page_content(page_id)
+        .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    let mut applied = vec![false; replacements.len()];
+    let mut visited = vec![page_id];
+    let owners = vec![page_id];
+    let (encoded, changed) = replace_stream_text(
+        doc,
+        &owners,
+        &raw,
+        Matrix::IDENTITY,
+        page,
+        replacements,
+        &mut applied,
+        target,
+        0,
+        &mut visited,
+    )?;
+
     let applied_count = applied.iter().filter(|&&done| done).count();
     if applied_count < replacements.len() {
         return Err(PdfEditError::UnsupportedTextEdit {
             page,
-            detail: "no se encontró un operador Tj/TJ completo con ese texto (puede estar partido en varios operadores o usar otra codificación)".to_owned(),
+            detail: "no se encontró un tramo de texto compatible (puede cruzar cambios de estado complejos o usar una codificación no editable)".to_owned(),
         });
     }
 
-    content.operations = output;
+    if changed {
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
+        replace_page_contents(doc, page_id, content_id, target)?;
+    }
+    // Elimina streams huérfanos para no dejar restos del texto reemplazado ni clones sin usar.
+    doc.prune_objects();
+    Ok(applied_count)
+}
+
+/// Información precomputada de un operador de texto dentro de un stream.
+struct TextOpRecord {
+    op_index: usize,
+    operator: String,
+    tokens: Vec<Token>,
+    bounds: UserRect,
+    font_key: Option<Vec<u8>>,
+    font_size: f32,
+    baseline_y: f32,
+    group_id: usize,
+    modified: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_stream_text(
+    doc: &mut Document,
+    owners: &[ObjectId],
+    raw: &[u8],
+    initial_ctm: Matrix,
+    page: usize,
+    replacements: &[TextReplacement],
+    applied: &mut [bool],
+    target: &Path,
+    depth: usize,
+    visited: &mut Vec<ObjectId>,
+) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let mut content =
+        Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    let unknown_font = FontInfo::unknown();
+    let mut fonts: HashMap<Vec<u8>, FontInfo> = HashMap::new();
+    let mut xobjects: HashMap<Vec<u8>, XObjectInfo> = HashMap::new();
+    let mut graphics_stack: Vec<Matrix> = Vec::new();
+    let mut ctm = initial_ctm;
+    let mut text = TextState::default();
+    let mut group_id = 0_usize;
+    let mut records: Vec<TextOpRecord> = Vec::new();
+    let mut stream_changed = false;
+    let edit_error = |detail: String| PdfEditError::UnsupportedTextEdit { page, detail };
+
+    for (op_index, operation) in content.operations.iter().enumerate() {
+        let operator = operation.operator.clone();
+        match operator.as_str() {
+            "q" => {
+                graphics_stack.push(ctm);
+                group_id += 1;
+            }
+            "Q" => {
+                if let Some(previous) = graphics_stack.pop() {
+                    ctm = previous;
+                }
+                group_id += 1;
+            }
+            "cm" => {
+                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
+                    ctm = matrix.mul(ctm);
+                }
+                group_id += 1;
+            }
+            "BT" => {
+                text = TextState::default();
+                group_id += 1;
+            }
+            "ET" => {
+                group_id += 1;
+            }
+            "Tf" => {
+                if let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                {
+                    let key = name.to_vec();
+                    if !fonts.contains_key(&key) {
+                        let info = resolve_resource_stack(doc, owners, b"Font", name)
+                            .map_or_else(FontInfo::unknown, |(dict, _)| {
+                                FontInfo::from_dict(doc, &dict)
+                            });
+                        fonts.insert(key.clone(), info);
+                    }
+                    text.font = Some(key);
+                }
+                if let Some(size) = operation
+                    .operands
+                    .get(1)
+                    .and_then(|object| object.as_float().ok())
+                {
+                    text.size = size;
+                }
+            }
+            "Td" => {
+                let tx = operand_or(&operation.operands, 0, 0.0);
+                let ty = operand_or(&operation.operands, 1, 0.0);
+                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+            }
+            "TD" => {
+                let tx = operand_or(&operation.operands, 0, 0.0);
+                let ty = operand_or(&operation.operands, 1, 0.0);
+                text.leading = -ty;
+                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+            }
+            "Tm" => {
+                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
+                    text.matrix = matrix;
+                }
+            }
+            "T*" => {
+                text.matrix = Matrix::translate(0.0, -text.leading).mul(text.matrix);
+            }
+            "Tc" => {
+                text.char_spacing = operand_or(&operation.operands, 0, text.char_spacing);
+            }
+            "Tw" => {
+                text.word_spacing = operand_or(&operation.operands, 0, text.word_spacing);
+            }
+            "Tz" => {
+                text.h_scale = operand_or(&operation.operands, 0, text.h_scale * 100.0) / 100.0;
+            }
+            "TL" => {
+                text.leading = operand_or(&operation.operands, 0, text.leading);
+            }
+            "Ts" => {
+                text.rise = operand_or(&operation.operands, 0, text.rise);
+            }
+            "Tj" | "TJ" | "'" | "\"" => {
+                let tokens = text_tokens(&operation.operands, page)?;
+                let font = text
+                    .font
+                    .as_deref()
+                    .and_then(|name| fonts.get(name))
+                    .unwrap_or(&unknown_font);
+                if let Some(bounds) = operator_bounds(&tokens, &text, ctm, font) {
+                    let (_, baseline_y) = ctm.mul(text.matrix).apply(0.0, text.rise);
+                    records.push(TextOpRecord {
+                        op_index,
+                        operator,
+                        tokens,
+                        bounds,
+                        font_key: text.font.clone(),
+                        font_size: text.size.abs().max(1.0),
+                        baseline_y,
+                        group_id,
+                        modified: false,
+                    });
+                }
+            }
+            "Do" => {
+                group_id += 1;
+                let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                    .map(<[u8]>::to_vec)
+                else {
+                    continue;
+                };
+                if !xobjects.contains_key(&name) {
+                    let info = resolve_resource_stack(doc, owners, b"XObject", &name)
+                        .map_or_else(XObjectInfo::other, |(dict, id)| {
+                            XObjectInfo::from_dict(&dict, id)
+                        });
+                    xobjects.insert(name.clone(), info);
+                }
+                if let XObjectInfo::Form { id, bbox, matrix } = &xobjects[&name] {
+                    let form_ctm = ctm.mul(*matrix);
+                    let drawn = form_ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
+                    let has_pending = replacements
+                        .iter()
+                        .enumerate()
+                        .any(|(idx, rep)| !applied[idx] && rep.rect.intersects(drawn));
+                    if !has_pending {
+                        continue;
+                    }
+                    let Some(form_id) = *id else {
+                        continue;
+                    };
+                    if depth >= MAX_FORM_DEPTH || visited.contains(&form_id) {
+                        return Err(edit_error(
+                            "el Form XObject está demasiado anidado o es cíclico".to_owned(),
+                        ));
+                    }
+                    let Some(form_bytes) = read_form_stream_bytes(doc, form_id) else {
+                        return Err(edit_error(
+                            "no se pudo decodificar el stream del Form XObject".to_owned(),
+                        ));
+                    };
+                    let before_applied: Vec<bool> = applied.to_vec();
+                    let active_form_id = clone_form_if_shared(doc, owners, &name, form_id);
+                    visited.push(form_id);
+                    let mut child_owners = Vec::with_capacity(owners.len() + 1);
+                    child_owners.push(active_form_id);
+                    child_owners.extend_from_slice(owners);
+                    let (updated, child_changed) = replace_stream_text(
+                        doc,
+                        &child_owners,
+                        &form_bytes,
+                        form_ctm,
+                        page,
+                        replacements,
+                        applied,
+                        target,
+                        depth + 1,
+                        visited,
+                    )?;
+                    visited.pop();
+                    if child_changed && *applied != before_applied {
+                        write_form_stream_bytes(doc, active_form_id, updated, target)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Pasada 1: coincidencias dentro de un solo operador (permite múltiples ediciones en el mismo Tj/TJ).
+    let mut deferred_error: Option<String> = None;
+    for rec in &mut records {
+        let font = rec
+            .font_key
+            .as_deref()
+            .and_then(|name| fonts.get(name))
+            .unwrap_or(&unknown_font);
+
+        for (idx, rep) in replacements.iter().enumerate() {
+            if applied[idx] || !rep.rect.intersects(rec.bounds) {
+                continue;
+            }
+            if let Err(reason) = font.can_replace_natively() {
+                deferred_error = Some(reason.to_owned());
+                continue;
+            }
+            let needle = rep.original.trim();
+            if needle.is_empty() {
+                continue;
+            }
+            match replace_in_tokens(&mut rec.tokens, needle, &rep.replacement, &font.encoding) {
+                Ok(true) => {
+                    applied[idx] = true;
+                    rec.modified = true;
+                    stream_changed = true;
+                }
+                Ok(false) => {}
+                Err(reason) => {
+                    deferred_error = Some(reason);
+                }
+            }
+        }
+    }
+
+    // Pasada 2: coincidencias que cruzan varios operadores consecutivos en la misma línea lógica.
+    for (idx, rep) in replacements.iter().enumerate() {
+        if applied[idx] {
+            continue;
+        }
+        let needle = rep.original.trim();
+        if needle.is_empty() {
+            continue;
+        }
+        let mut run_start = 0_usize;
+        while run_start < records.len() && !applied[idx] {
+            let mut run_end = run_start;
+            let base_group = records[run_start].group_id;
+            let base_y = records[run_start].baseline_y;
+            let base_size = records[run_start].font_size;
+            let mut run_bounds = records[run_start].bounds;
+
+            while run_end + 1 < records.len() {
+                let next = &records[run_end + 1];
+                let same_line = (next.baseline_y - base_y).abs() <= base_size * 0.5;
+                if next.group_id != base_group || !same_line {
+                    break;
+                }
+                run_bounds = run_bounds.union(next.bounds);
+                run_end += 1;
+            }
+
+            if rep.rect.intersects(run_bounds) && run_end > run_start {
+                match replace_across_records(
+                    &mut records[run_start..=run_end],
+                    needle,
+                    &rep.replacement,
+                    &fonts,
+                    &unknown_font,
+                ) {
+                    Ok(true) => {
+                        applied[idx] = true;
+                        stream_changed = true;
+                    }
+                    Ok(false) => {}
+                    Err(reason) => {
+                        deferred_error = Some(reason);
+                    }
+                }
+            }
+            run_start = run_end + 1;
+        }
+    }
+
+    // Si algún reemplazo pendiente encontró un error explícito de fuente/codificación, devolverlo.
+    if replacements
+        .iter()
+        .enumerate()
+        .any(|(idx, _)| !applied[idx])
+        && let Some(reason) = deferred_error
+    {
+        return Err(edit_error(reason));
+    }
+
+    if stream_changed {
+        for rec in records {
+            if !rec.modified {
+                continue;
+            }
+            let font = rec
+                .font_key
+                .as_deref()
+                .and_then(|name| fonts.get(name))
+                .unwrap_or(&unknown_font);
+            let format = font.encoding.string_format();
+            let op = &mut content.operations[rec.op_index];
+            *op = rebuild_text_operation(&rec.operator, op, rec.tokens, format);
+        }
+    }
+
     let encoded = content.encode().map_err(|detail| PdfEditError::Save {
         path: target.to_path_buf(),
         detail,
     })?;
-    let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
-    replace_page_contents(doc, page_id, content_id, target)?;
-    Ok(applied_count)
+    Ok((encoded, stream_changed))
+}
+
+#[derive(Clone, Copy)]
+struct TokenCharSpan {
+    token_idx: usize,
+    raw_start: usize,
+    raw_end: usize,
+    utf8_start: usize,
+    utf8_end: usize,
+}
+
+fn build_decoded_view(tokens: &[Token], encoding: &FontEncoding) -> (String, Vec<TokenCharSpan>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    for (token_idx, token) in tokens.iter().enumerate() {
+        let Token::Text(bytes) = token else {
+            continue;
+        };
+        let (chunk, raw_spans) = encoding.decode_bytes(bytes);
+        for (ch, (raw_start, raw_end)) in chunk.chars().zip(raw_spans) {
+            let utf8_start = text.len();
+            text.push(ch);
+            let utf8_end = text.len();
+            spans.push(TokenCharSpan {
+                token_idx,
+                raw_start,
+                raw_end,
+                utf8_start,
+                utf8_end,
+            });
+        }
+    }
+    (text, spans)
+}
+
+/// Reemplaza `needle` dentro de `tokens` preservando los ajustes numéricos (`kerning`)
+/// de `TJ` que queden fuera del tramo modificado.
+fn replace_in_tokens(
+    tokens: &mut Vec<Token>,
+    needle: &str,
+    replacement: &str,
+    encoding: &FontEncoding,
+) -> Result<bool, String> {
+    let (decoded, spans) = build_decoded_view(tokens, encoding);
+    let Some(match_start) = decoded.find(needle) else {
+        return Ok(false);
+    };
+    let match_end = match_start + needle.len();
+    let matching_spans: Vec<TokenCharSpan> = spans
+        .into_iter()
+        .filter(|span| span.utf8_start >= match_start && span.utf8_end <= match_end)
+        .collect();
+    let (Some(first), Some(last)) = (matching_spans.first(), matching_spans.last()) else {
+        return Ok(false);
+    };
+
+    let encoded_repl = encoding.encode_str(replacement)?;
+
+    if first.token_idx == last.token_idx {
+        if let Some(Token::Text(bytes)) = tokens.get_mut(first.token_idx) {
+            bytes.splice(first.raw_start..last.raw_end, encoded_repl);
+        }
+        return Ok(true);
+    }
+
+    let first_idx = first.token_idx;
+    let last_idx = last.token_idx;
+    let prefix = match &tokens[first_idx] {
+        Token::Text(bytes) => bytes[..first.raw_start].to_vec(),
+        Token::Skip(_) => Vec::new(),
+    };
+    let suffix = match &tokens[last_idx] {
+        Token::Text(bytes) => bytes[last.raw_end..].to_vec(),
+        Token::Skip(_) => Vec::new(),
+    };
+
+    let mut merged = prefix;
+    merged.extend_from_slice(&encoded_repl);
+    merged.extend_from_slice(&suffix);
+    let replacement_tokens = if merged.is_empty() {
+        Vec::new()
+    } else {
+        vec![Token::Text(merged)]
+    };
+
+    // Conserva todos los tokens/kerning anteriores a `first_idx` y posteriores a `last_idx`.
+    tokens.splice(first_idx..=last_idx, replacement_tokens);
+    Ok(true)
+}
+
+#[derive(Clone, Copy)]
+struct RunCharSpan {
+    rec_idx: usize,
+    token_idx: usize,
+    raw_start: usize,
+    raw_end: usize,
+    utf8_start: usize,
+    utf8_end: usize,
+}
+
+fn replace_across_records(
+    records: &mut [TextOpRecord],
+    needle: &str,
+    replacement: &str,
+    fonts: &HashMap<Vec<u8>, FontInfo>,
+    unknown_font: &FontInfo,
+) -> Result<bool, String> {
+    let mut combined = String::new();
+    let mut spans: Vec<RunCharSpan> = Vec::new();
+    let mut prev_x1: Option<f32> = None;
+
+    for (rec_idx, rec) in records.iter().enumerate() {
+        let font = rec
+            .font_key
+            .as_deref()
+            .and_then(|name| fonts.get(name))
+            .unwrap_or(unknown_font);
+        let (chunk, chunk_spans) = build_decoded_view(&rec.tokens, &font.encoding);
+
+        // Si hay separación horizontal apreciable entre dos operadores sin espacio
+        // explícito, insertamos un espacio lógico para poder casar frases enteras.
+        if let Some(x1) = prev_x1 {
+            let gap = rec.bounds.x0 - x1;
+            let has_space = combined.ends_with(' ') || chunk.starts_with(' ') || chunk.is_empty();
+            if !has_space && gap >= rec.font_size * 0.15 {
+                combined.push(' ');
+            }
+        }
+        prev_x1 = Some(rec.bounds.x1);
+
+        let base_utf8 = combined.len();
+        combined.push_str(&chunk);
+        for span in chunk_spans {
+            spans.push(RunCharSpan {
+                rec_idx,
+                token_idx: span.token_idx,
+                raw_start: span.raw_start,
+                raw_end: span.raw_end,
+                utf8_start: base_utf8 + span.utf8_start,
+                utf8_end: base_utf8 + span.utf8_end,
+            });
+        }
+    }
+
+    let Some(match_start) = combined.find(needle) else {
+        return Ok(false);
+    };
+    let match_end = match_start + needle.len();
+    let matched: Vec<RunCharSpan> = spans
+        .into_iter()
+        .filter(|span| span.utf8_start >= match_start && span.utf8_end <= match_end)
+        .collect();
+    let (Some(first), Some(last)) = (matched.first(), matched.last()) else {
+        return Ok(false);
+    };
+    if first.rec_idx == last.rec_idx {
+        return Ok(false);
+    }
+
+    let first_font = records[first.rec_idx]
+        .font_key
+        .as_deref()
+        .and_then(|name| fonts.get(name))
+        .unwrap_or(unknown_font);
+    first_font.can_replace_natively()?;
+    let encoded_repl = first_font.encoding.encode_str(replacement)?;
+
+    // Operador inicial: conservar prefijo antes del match y añadir el reemplazo.
+    {
+        let rec = &mut records[first.rec_idx];
+        let prefix = match &rec.tokens[first.token_idx] {
+            Token::Text(bytes) => bytes[..first.raw_start].to_vec(),
+            Token::Skip(_) => Vec::new(),
+        };
+        let mut head = prefix;
+        head.extend_from_slice(&encoded_repl);
+        rec.tokens
+            .splice(first.token_idx.., std::iter::once(Token::Text(head)));
+        rec.modified = true;
+    }
+
+    // Operadores intermedios: vaciar sus cadenas manteniendo la posición del stream.
+    for rec in &mut records[first.rec_idx + 1..last.rec_idx] {
+        rec.tokens = vec![Token::Text(Vec::new())];
+        rec.modified = true;
+    }
+
+    // Operador final: conservar todo lo que sigue después del match (y su kerning).
+    {
+        let rec = &mut records[last.rec_idx];
+        let suffix = match &rec.tokens[last.token_idx] {
+            Token::Text(bytes) => bytes[last.raw_end..].to_vec(),
+            Token::Skip(_) => Vec::new(),
+        };
+        let mut tail = Vec::new();
+        if !suffix.is_empty() {
+            tail.push(Token::Text(suffix));
+        }
+        rec.tokens.splice(..=last.token_idx, tail);
+        rec.modified = true;
+    }
+
+    Ok(true)
+}
+
+fn rebuild_text_operation(
+    operator: &str,
+    original: &Operation,
+    tokens: Vec<Token>,
+    format: StringFormat,
+) -> Operation {
+    let collapse_bytes = |items: &[Token]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for item in items {
+            if let Token::Text(bytes) = item {
+                out.extend_from_slice(bytes);
+            }
+        }
+        out
+    };
+
+    match operator {
+        "TJ" => {
+            if tokens.is_empty() {
+                return Operation::new(
+                    "TJ",
+                    vec![Object::Array(vec![Object::String(Vec::new(), format)])],
+                );
+            }
+            let operands = tokens
+                .into_iter()
+                .map(|token| match token {
+                    Token::Text(bytes) => Object::String(bytes, format),
+                    Token::Skip(value) => Object::Real(value),
+                })
+                .collect();
+            Operation::new("TJ", vec![Object::Array(operands)])
+        }
+        "'" => Operation::new("'", vec![Object::String(collapse_bytes(&tokens), format)]),
+        "\"" => {
+            let mut operands = original.operands.clone();
+            if operands.len() >= 3 {
+                operands[2] = Object::String(collapse_bytes(&tokens), format);
+            }
+            Operation::new("\"", operands)
+        }
+        _ => Operation::new("Tj", vec![Object::String(collapse_bytes(&tokens), format)]),
+    }
 }
 
 fn operator_bounds(
@@ -701,26 +1344,26 @@ fn operator_bounds(
     } else {
         (0.0, 0.0)
     };
+    let step = font.encoding.code_len().max(1);
 
     let mut pen = 0.0_f32;
     let mut bounds: Option<UserRect> = None;
     for token in tokens {
         match token {
             Token::Text(data) => {
-                for &code in data {
-                    let width = font.advance(code).unwrap_or(0.6);
-                    let advance = width + char_units + if code == b' ' { word_units } else { 0.0 };
+                let mut offset = 0_usize;
+                while offset + step <= data.len() {
+                    let code = &data[offset..offset + step];
+                    let width = font.glyph_advance(code);
+                    let is_space = step == 1 && code[0] == b' ';
+                    let advance = width + char_units + if is_space { word_units } else { 0.0 };
                     let glyph = render.bounds(pen, -0.2, pen + advance, 0.8);
                     bounds = Some(match bounds {
-                        Some(acc) => UserRect {
-                            x0: acc.x0.min(glyph.x0),
-                            y0: acc.y0.min(glyph.y0),
-                            x1: acc.x1.max(glyph.x1),
-                            y1: acc.y1.max(glyph.y1),
-                        },
+                        Some(acc) => acc.union(glyph),
                         None => glyph,
                     });
                     pen += advance;
+                    offset += step;
                 }
             }
             Token::Skip(value) => pen += -*value / 1000.0,
@@ -731,8 +1374,14 @@ fn operator_bounds(
 
 #[derive(Clone, Copy)]
 enum XObjectInfo {
-    Image { id: ObjectId },
-    Form(UserRect),
+    Image {
+        id: ObjectId,
+    },
+    Form {
+        id: Option<ObjectId>,
+        bbox: UserRect,
+        matrix: Matrix,
+    },
     Other(UserRect),
 }
 
@@ -748,7 +1397,11 @@ impl XObjectInfo {
             .unwrap_or_default();
         match (subtype, id) {
             (b"Image", Some(id)) => Self::Image { id },
-            (b"Form", _) => Self::Form(xobject_bbox(dict)),
+            (b"Form", id) => Self::Form {
+                id,
+                bbox: xobject_bbox(dict),
+                matrix: xobject_matrix(dict),
+            },
             _ => Self::Other(xobject_bbox(dict)),
         }
     }
@@ -777,6 +1430,222 @@ fn xobject_bbox(dict: &Dictionary) -> UserRect {
         y0: y0.min(y1),
         x1: x0.max(x1),
         y1: y0.max(y1),
+    }
+}
+
+fn xobject_matrix(dict: &Dictionary) -> Matrix {
+    let Some(values) = dict.get(b"Matrix").and_then(Object::as_array).ok() else {
+        return Matrix::IDENTITY;
+    };
+    matrix_operands(values, 6).unwrap_or(Matrix::IDENTITY)
+}
+
+fn read_form_stream_bytes(doc: &Document, form_id: ObjectId) -> Option<Vec<u8>> {
+    let stream = doc.get_object(form_id).ok()?.as_stream().ok()?;
+    stream
+        .decompressed_content()
+        .ok()
+        .or_else(|| Some(stream.content.clone()))
+}
+
+fn write_form_stream_bytes(
+    doc: &mut Document,
+    form_id: ObjectId,
+    encoded: Vec<u8>,
+    target: &Path,
+) -> Result<(), PdfEditError> {
+    let stream = doc
+        .get_object_mut(form_id)
+        .and_then(Object::as_stream_mut)
+        .map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+    let _ = stream.dict.remove(b"Filter");
+    let _ = stream.dict.remove(b"DecodeParms");
+    stream.set_content(encoded);
+    Ok(())
+}
+
+/// Si un `Form XObject` está referenciado más de una vez en el documento,
+/// lo clona y reasigna la entrada en el propietario actual para no alterar otras páginas.
+fn clone_form_if_shared(
+    doc: &mut Document,
+    owners: &[ObjectId],
+    xobj_name: &[u8],
+    form_id: ObjectId,
+) -> ObjectId {
+    if count_object_refs(doc, form_id) <= 1 {
+        return form_id;
+    }
+    let Some(cloned_stream) = doc
+        .get_object(form_id)
+        .ok()
+        .and_then(|obj| obj.as_stream().ok())
+        .cloned()
+    else {
+        return form_id;
+    };
+    let new_id = doc.add_object(Object::Stream(cloned_stream));
+    let Some(&owner_id) = owners
+        .iter()
+        .find(|&&id| owner_has_resource(doc, id, b"XObject", xobj_name))
+    else {
+        return new_id;
+    };
+    rebind_xobject_ref(doc, owner_id, xobj_name, new_id);
+    new_id
+}
+
+fn count_object_refs(doc: &Document, target: ObjectId) -> usize {
+    fn walk(obj: &Object, target: ObjectId, count: &mut usize) {
+        match obj {
+            Object::Reference(id) => {
+                if *id == target {
+                    *count += 1;
+                }
+            }
+            Object::Array(items) => {
+                for item in items {
+                    walk(item, target, count);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, val) in dict.iter() {
+                    walk(val, target, count);
+                }
+            }
+            Object::Stream(stream) => {
+                for (_, val) in stream.dict.iter() {
+                    walk(val, target, count);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut count = 0_usize;
+    for obj in doc.objects.values() {
+        walk(obj, target, &mut count);
+    }
+    count
+}
+
+fn owner_has_resource(doc: &Document, owner_id: ObjectId, category: &[u8], name: &[u8]) -> bool {
+    let Some(owner_dict) = object_dict(doc, owner_id) else {
+        return false;
+    };
+    owner_dict
+        .get(b"Resources")
+        .ok()
+        .and_then(|res| dict_at(doc, res))
+        .and_then(|res| res.get(category).ok())
+        .and_then(|cat| dict_at(doc, cat))
+        .is_some_and(|cat| cat.has(name))
+}
+
+fn rebind_xobject_ref(doc: &mut Document, owner_id: ObjectId, xobj_name: &[u8], new_id: ObjectId) {
+    let res_ref = object_dict(doc, owner_id)
+        .and_then(|dict| dict.get(b"Resources").ok())
+        .and_then(|obj| obj.as_reference().ok());
+    let active_res_id = if let Some(res_id) = res_ref {
+        if count_object_refs(doc, res_id) > 1 {
+            if let Some(cloned) = doc
+                .get_object(res_id)
+                .ok()
+                .and_then(|o| o.as_dict().ok())
+                .cloned()
+            {
+                let fresh = doc.add_object(Object::Dictionary(cloned));
+                if let Some(dict) = object_dict_mut(doc, owner_id) {
+                    dict.set("Resources", Object::Reference(fresh));
+                }
+                Some(fresh)
+            } else {
+                Some(res_id)
+            }
+        } else {
+            Some(res_id)
+        }
+    } else {
+        None
+    };
+
+    let xobj_ref = active_res_id
+        .and_then(|id| doc.get_object(id).ok().and_then(|o| o.as_dict().ok()))
+        .or_else(|| {
+            object_dict(doc, owner_id)
+                .and_then(|d| d.get(b"Resources").ok())
+                .and_then(|o| o.as_dict().ok())
+        })
+        .and_then(|res| res.get(b"XObject").ok())
+        .and_then(|o| o.as_reference().ok());
+
+    if let Some(sub_id) = xobj_ref {
+        let target_sub_id = if count_object_refs(doc, sub_id) > 1 {
+            if let Some(cloned) = doc
+                .get_object(sub_id)
+                .ok()
+                .and_then(|o| o.as_dict().ok())
+                .cloned()
+            {
+                let fresh = doc.add_object(Object::Dictionary(cloned));
+                if let Some(res_id) = active_res_id {
+                    if let Ok(res_dict) = doc.get_object_mut(res_id).and_then(Object::as_dict_mut) {
+                        res_dict.set("XObject", Object::Reference(fresh));
+                    }
+                } else if let Some(owner_dict) = object_dict_mut(doc, owner_id)
+                    && let Ok(res_dict) = owner_dict
+                        .get_mut(b"Resources")
+                        .and_then(Object::as_dict_mut)
+                {
+                    res_dict.set("XObject", Object::Reference(fresh));
+                }
+                fresh
+            } else {
+                sub_id
+            }
+        } else {
+            sub_id
+        };
+        if let Ok(sub_dict) = doc
+            .get_object_mut(target_sub_id)
+            .and_then(Object::as_dict_mut)
+        {
+            sub_dict.set(xobj_name.to_vec(), Object::Reference(new_id));
+        }
+        return;
+    }
+
+    if let Some(res_id) = active_res_id {
+        if let Ok(res_dict) = doc.get_object_mut(res_id).and_then(Object::as_dict_mut)
+            && let Ok(sub_dict) = res_dict.get_mut(b"XObject").and_then(Object::as_dict_mut)
+        {
+            sub_dict.set(xobj_name.to_vec(), Object::Reference(new_id));
+        }
+    } else if let Some(owner_dict) = object_dict_mut(doc, owner_id)
+        && let Ok(res_dict) = owner_dict
+            .get_mut(b"Resources")
+            .and_then(Object::as_dict_mut)
+        && let Ok(sub_dict) = res_dict.get_mut(b"XObject").and_then(Object::as_dict_mut)
+    {
+        sub_dict.set(xobj_name.to_vec(), Object::Reference(new_id));
+    }
+}
+
+fn object_dict(doc: &Document, id: ObjectId) -> Option<&Dictionary> {
+    match doc.get_object(id).ok()? {
+        Object::Dictionary(dict) => Some(dict),
+        Object::Stream(stream) => Some(&stream.dict),
+        _ => None,
+    }
+}
+
+fn object_dict_mut(doc: &mut Document, id: ObjectId) -> Option<&mut Dictionary> {
+    match doc.get_object_mut(id).ok()? {
+        Object::Dictionary(dict) => Some(dict),
+        Object::Stream(stream) => Some(&mut stream.dict),
+        _ => None,
     }
 }
 
@@ -814,17 +1683,32 @@ fn dict_at<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> 
     }
 }
 
-/// Busca un recurso en la página o en sus páginas padre, con su identificador.
-fn resolve_resource(
+/// Busca un recurso recorriendo la pila de propietarios (Form -> ... -> Página) y ancestros `/Parent`.
+fn resolve_resource_stack(
     doc: &Document,
-    page_id: ObjectId,
+    owners: &[ObjectId],
     category: &[u8],
     name: &[u8],
 ) -> Option<(Dictionary, Option<ObjectId>)> {
-    let mut current = Some(page_id);
+    for &owner in owners {
+        if let Some(found) = resolve_resource(doc, owner, category, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Busca un recurso en la página/Form o en sus páginas padre, con su identificador.
+fn resolve_resource(
+    doc: &Document,
+    owner_id: ObjectId,
+    category: &[u8],
+    name: &[u8],
+) -> Option<(Dictionary, Option<ObjectId>)> {
+    let mut current = Some(owner_id);
     while let Some(id) = current {
-        let page = doc.get_object(id).ok()?.as_dict().ok()?;
-        if let Ok(resources) = page.get(b"Resources")
+        let dict = object_dict(doc, id)?;
+        if let Ok(resources) = dict.get(b"Resources")
             && let Some(resources) = dict_at(doc, resources)
             && let Ok(entry) = resources.get(category)
             && let Some(entry) = dict_at(doc, entry)
@@ -841,7 +1725,7 @@ fn resolve_resource(
                 _ => None,
             };
         }
-        current = page.get(b"Parent").and_then(Object::as_reference).ok();
+        current = dict.get(b"Parent").and_then(Object::as_reference).ok();
     }
     None
 }
@@ -1138,9 +2022,27 @@ mod tests {
             kind: FontKind::Simple {
                 widths: helvetica_widths(),
             },
+            encoding: FontEncoding::winansi(),
         };
         assert_eq!(font.advance(b'S'), Some(0.667));
         assert_eq!(font.advance(b'i'), Some(0.222));
         assert_eq!(font.advance(b' '), Some(0.278));
+    }
+
+    #[test]
+    fn replace_in_tokens_preserves_tj_kerning_outside_match() {
+        let mut tokens = vec![
+            Token::Text(b"Hola".to_vec()),
+            Token::Skip(-20.0),
+            Token::Text(b" mun".to_vec()),
+            Token::Skip(15.0),
+            Token::Text(b"do!".to_vec()),
+        ];
+        let enc = FontEncoding::winansi();
+        let changed = replace_in_tokens(&mut tokens, "mundo", "Woffices", &enc).expect("replace");
+        assert!(changed);
+        assert!(matches!(&tokens[0], Token::Text(b) if b == b"Hola"));
+        assert!(matches!(&tokens[1], Token::Skip(v) if (*v + 20.0).abs() < 0.001));
+        assert!(matches!(&tokens[2], Token::Text(b) if b == b" Woffices!"));
     }
 }

@@ -5121,6 +5121,7 @@ version = "0.7.1"
 dependencies = [
  "woffices-core",
  "woffices-import",
+ "woffices-pdf-edit",
  "woffices-search",
  "woffices-store",
 ]

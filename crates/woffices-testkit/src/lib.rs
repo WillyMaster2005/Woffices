@@ -14,8 +14,9 @@ pub mod temp;
 pub use bench::{BenchStats, BudgetVerdict, format_duration};
 pub use corpus::{SyntheticDoc, synthetic_docs, synthetic_extracted_document, synthetic_page_text};
 pub use pdf::{
-    FixtureCorpus, FixtureManifest, build_large_pdf, build_text_pdf, corrupt_pdf, scanned_pdf,
-    simple_3p_pdf, unicode_pdf, zero_bytes_pdf,
+    FixtureCorpus, FixtureManifest, build_large_pdf, build_text_pdf, corrupt_pdf,
+    differences_encoding_pdf, multi_operator_pdf, scanned_pdf, shared_form_xobject_pdf,
+    simple_3p_pdf, tj_kerning_pdf, tounicode_subset_pdf, unicode_pdf, zero_bytes_pdf,
 };
 pub use temp::TempDir;
 
