@@ -1097,6 +1097,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn preview_single_page_renders_non_zero_page_in_pdfium() {
+        let dir = std::env::temp_dir().join(format!("woffices-preview-p1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("two.pdf");
+        std::fs::write(&source, minimal_two_page_pdf()).expect("write source");
+
+        let mut cache = PreviewDocCache::new();
+        let bytes = cache
+            .render_page_to_bytes(
+                &source,
+                1,
+                &[EditOperation::AddText {
+                    page: 1,
+                    x: 40.0,
+                    y: 90.0,
+                    text: "Solo pagina 2".to_owned(),
+                    font_size: 12.0,
+                    color: PdfColor::black(),
+                    family: PdfFontFamily::Helvetica,
+                    bold: false,
+                    italic: false,
+                }],
+            )
+            .expect("render page 1 preview");
+
+        let engine = woffices_pdf::PdfEngine::init().expect("init pdfium");
+        let rendered = engine
+            .render_page_from_bytes(
+                bytes,
+                1,
+                1.0,
+                1.0,
+                woffices_core::ReaderTheme::Light,
+                woffices_core::RenderQuality::Sharp,
+            )
+            .expect("render mini-pdf in pdfium");
+        assert!(rendered.display_width > 0.0 && rendered.display_height > 0.0);
+        assert!(rendered.image.width > 0 && rendered.image.height > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn minimal_two_page_pdf() -> Vec<u8> {
         let objects: Vec<&[u8]> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>",

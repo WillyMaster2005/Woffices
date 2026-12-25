@@ -316,16 +316,210 @@ impl PreviewDocCache {
             });
         }
 
-        let mut working = self
+        let cached = self
             .cached
             .as_ref()
             .ok_or_else(|| PdfEditError::InvalidOperation {
                 detail: "la caché de vista previa no está inicializada".to_owned(),
-            })?
-            .doc
-            .clone();
-        apply_operations_to_doc(&mut working, &page_ops, source)?;
+            })?;
+        let mut working = extract_single_page_doc(&cached.doc, page)?;
+        let remapped_ops: Vec<EditOperation> = page_ops
+            .iter()
+            .map(|op| remap_operation_page(op, 0))
+            .collect();
+        apply_operations_to_doc(&mut working, &remapped_ops, source)?;
         encode_document_bytes(&mut working, source)
+    }
+}
+
+fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
+    match op.clone() {
+        EditOperation::CoverRect { rect, color, .. } => EditOperation::CoverRect {
+            page: new_page,
+            rect,
+            color,
+        },
+        EditOperation::RedactRect { rect, .. } => EditOperation::RedactRect {
+            page: new_page,
+            rect,
+        },
+        EditOperation::ReplaceText {
+            rect,
+            original,
+            replacement,
+            ..
+        } => EditOperation::ReplaceText {
+            page: new_page,
+            rect,
+            original,
+            replacement,
+        },
+        EditOperation::AddText {
+            x,
+            y,
+            text,
+            font_size,
+            color,
+            family,
+            bold,
+            italic,
+            ..
+        } => EditOperation::AddText {
+            page: new_page,
+            x,
+            y,
+            text,
+            font_size,
+            color,
+            family,
+            bold,
+            italic,
+        },
+        EditOperation::TextBox(mut tb) => {
+            tb.page = new_page;
+            EditOperation::TextBox(tb)
+        }
+        EditOperation::InsertImage {
+            rect,
+            pixels,
+            pixel_width,
+            pixel_height,
+            ..
+        } => EditOperation::InsertImage {
+            page: new_page,
+            rect,
+            pixels,
+            pixel_width,
+            pixel_height,
+        },
+        EditOperation::Highlight { rects, color, .. } => EditOperation::Highlight {
+            page: new_page,
+            rects,
+            color,
+        },
+        EditOperation::StickyNote {
+            rect,
+            contents,
+            color,
+            ..
+        } => EditOperation::StickyNote {
+            page: new_page,
+            rect,
+            contents,
+            color,
+        },
+        other => other,
+    }
+}
+
+/// Extrae únicamente `page_index` (base 0) y sus objetos alcanzables a un mini-PDF de 1 página.
+///
+/// Evita clonar documentos de cientos o miles de páginas en cada cambio durante la vista previa.
+fn extract_single_page_doc(
+    source_doc: &Document,
+    page_index: usize,
+) -> Result<Document, PdfEditError> {
+    let page_number = u32::try_from(page_index.saturating_add(1))
+        .map_err(|_| PdfEditError::MissingPage { page: page_index })?;
+    let pages = source_doc.get_pages();
+    let page_id = pages
+        .get(&page_number)
+        .copied()
+        .ok_or(PdfEditError::MissingPage { page: page_index })?;
+
+    let mut page_dict = source_doc
+        .get_object(page_id)
+        .and_then(Object::as_dict)
+        .cloned()
+        .map_err(|_| PdfEditError::MissingPage { page: page_index })?;
+
+    // Propaga atributos heredables del árbol `/Pages` antes de desligar `/Parent`.
+    let mut ancestor_ref = page_dict.get(b"Parent").and_then(Object::as_reference).ok();
+    let mut visited_ancestors = std::collections::BTreeSet::new();
+    while let Some(anc_id) = ancestor_ref {
+        if !visited_ancestors.insert(anc_id) {
+            break;
+        }
+        let Ok(anc_dict) = source_doc.get_object(anc_id).and_then(Object::as_dict) else {
+            break;
+        };
+        for key in [b"MediaBox".as_slice(), b"CropBox", b"Resources", b"Rotate"] {
+            if !page_dict.has(key)
+                && let Ok(val) = anc_dict.get(key)
+            {
+                page_dict.set(key, val.clone());
+            }
+        }
+        ancestor_ref = anc_dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+
+    let _ = page_dict.remove(b"Parent");
+    let _ = page_dict.remove(b"StructParents");
+    let _ = page_dict.remove(b"B");
+
+    let mut mini = Document::with_version(source_doc.version.clone());
+    let mut stack = Vec::new();
+    collect_object_refs(&Object::Dictionary(page_dict.clone()), &mut stack);
+
+    let mut copied = std::collections::BTreeSet::new();
+    copied.insert(page_id);
+    let mut max_num = page_id.0;
+
+    while let Some(ref_id) = stack.pop() {
+        if !copied.insert(ref_id) {
+            continue;
+        }
+        max_num = max_num.max(ref_id.0);
+        if let Ok(obj) = source_doc.get_object(ref_id) {
+            collect_object_refs(obj, &mut stack);
+            mini.objects.insert(ref_id, obj.clone());
+        }
+    }
+
+    mini.max_id = max_num;
+    let pages_id = (max_num.saturating_add(1), 0);
+    let catalog_id = (max_num.saturating_add(2), 0);
+    mini.max_id = catalog_id.0;
+
+    page_dict.set("Parent", Object::Reference(pages_id));
+    mini.objects.insert(page_id, Object::Dictionary(page_dict));
+
+    let mut pages_dict = Dictionary::new();
+    pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+    pages_dict.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+    pages_dict.set("Count", Object::Integer(1));
+    mini.objects
+        .insert(pages_id, Object::Dictionary(pages_dict));
+
+    let mut catalog_dict = Dictionary::new();
+    catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog_dict.set("Pages", Object::Reference(pages_id));
+    mini.objects
+        .insert(catalog_id, Object::Dictionary(catalog_dict));
+
+    mini.trailer.set("Root", Object::Reference(catalog_id));
+    Ok(mini)
+}
+
+fn collect_object_refs(obj: &Object, stack: &mut Vec<ObjectId>) {
+    match obj {
+        Object::Reference(id) => stack.push(*id),
+        Object::Array(items) => {
+            for item in items {
+                collect_object_refs(item, stack);
+            }
+        }
+        Object::Dictionary(dict) => {
+            for (_, val) in dict.iter() {
+                collect_object_refs(val, stack);
+            }
+        }
+        Object::Stream(stream) => {
+            for (_, val) in stream.dict.iter() {
+                collect_object_refs(val, stack);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -638,6 +832,34 @@ fn apply_page_ops(
                     .flatten()
                     .and_then(|meta| {
                         let orig_name = meta.font_name.as_ref()?;
+                        let all_glyphs_valid = lines.iter().all(|line| {
+                            line.chars().all(|ch| {
+                                if ch.is_whitespace() {
+                                    return true;
+                                }
+                                if meta.is_type0_or_subset && !meta.original_chars.contains(&ch) {
+                                    return false;
+                                }
+                                if let Some(widths) = &meta.widths {
+                                    let mut buf = [0_u8; 4];
+                                    let s = ch.encode_utf8(&mut buf);
+                                    let Ok(bytes) = meta.encoding.encode_str(s) else {
+                                        return false;
+                                    };
+                                    if bytes.len() == 1
+                                        && !widths
+                                            .get(usize::from(bytes[0]))
+                                            .is_some_and(|&adv| adv > 0.01)
+                                    {
+                                        return false;
+                                    }
+                                }
+                                true
+                            })
+                        });
+                        if !all_glyphs_valid {
+                            return None;
+                        }
                         let encoded_lines: Result<Vec<Vec<u8>>, String> = lines
                             .iter()
                             .map(|line| meta.encoding.encode_str(line))
@@ -2514,5 +2736,262 @@ mod tests {
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn preview_doc_cache_extracts_single_page_from_multipage_pdf() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices-preview-single-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("many.pdf");
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let mut kids = Vec::new();
+        for idx in 0..20 {
+            let stream = format!("BT /F1 12 Tf 40 150 Td (Pagina {idx}) Tj ET").into_bytes();
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), stream));
+            let resources = Dictionary::from_iter([(
+                "Font",
+                Object::Dictionary(Dictionary::from_iter([("F1", Object::Reference(font_id))])),
+            )]);
+            let page_id = doc.add_object(Dictionary::from_iter([
+                ("Type", Object::Name(b"Page".to_vec())),
+                ("Parent", Object::Reference(pages_id)),
+                (
+                    "MediaBox",
+                    Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+                ),
+                ("Resources", Object::Dictionary(resources)),
+                ("Contents", Object::Reference(content_id)),
+            ]));
+            kids.push(Object::Reference(page_id));
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(kids)),
+                ("Count", Object::Integer(20)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("save 20p pdf");
+        let full_len = std::fs::metadata(&source).expect("meta").len() as usize;
+
+        let mut cache = PreviewDocCache::new();
+        let preview_bytes = cache
+            .render_page_to_bytes(
+                &source,
+                15,
+                &[EditOperation::AddText {
+                    page: 15,
+                    x: 40.0,
+                    y: 80.0,
+                    text: "Vista previa".to_owned(),
+                    font_size: 12.0,
+                    color: PdfColor::black(),
+                    family: woffices_core::PdfFontFamily::Helvetica,
+                    bold: false,
+                    italic: false,
+                }],
+            )
+            .expect("render single page preview");
+
+        assert!(
+            preview_bytes.len() < full_len / 2,
+            "el mini-PDF ({}) debe ser mucho menor que el original ({full_len})",
+            preview_bytes.len()
+        );
+        let reloaded = Document::load_mem(&preview_bytes).expect("reload mini-pdf");
+        assert_eq!(reloaded.get_pages().len(), 1);
+        let text = String::from_utf8_lossy(&preview_bytes);
+        assert!(text.contains("(Vista previa) Tj"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn textbox_falls_back_to_base14_when_original_font_lacks_glyph_width() {
+        let dir = std::env::temp_dir().join(format!("woffices-tb-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("subset.pdf");
+        let out = dir.join("subset_out.pdf");
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        // Fuente con FirstChar=65 ('A') y ancho 0 para el código 80 ('P' = index 15).
+        let mut widths = vec![Object::Integer(600); 26];
+        widths[15] = Object::Integer(0);
+        let font_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"TrueType".to_vec())),
+            ("BaseFont", Object::Name(b"ABCDEF+Subset".to_vec())),
+            ("Encoding", Object::Name(b"WinAnsiEncoding".to_vec())),
+            ("FirstChar", Object::Integer(65)),
+            ("LastChar", Object::Integer(90)),
+            ("Widths", Object::Array(widths)),
+        ]));
+        let stream = b"BT /F1 12 Tf 40 150 Td (HOLA) Tj ET".to_vec();
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), stream));
+        let resources = Dictionary::from_iter([(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter([("F1", Object::Reference(font_id))])),
+        )]);
+        let page_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Resources", Object::Dictionary(resources)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("save source");
+
+        apply_edits(
+            &source,
+            &out,
+            &[EditOperation::TextBox(woffices_core::TextBoxEdit {
+                page: 0,
+                original_rect: Some(PdfRect::new(35.0, 35.0, 80.0, 22.0)),
+                bg_color: PdfColor::white(),
+                rect: PdfRect::new(35.0, 35.0, 120.0, 22.0),
+                text: "PRUEBA".to_owned(),
+                font_size: 12.0,
+                line_height: 1.25,
+                first_line_indent: 0.0,
+                align: woffices_core::PdfTextAlign::Left,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Helvetica,
+                bold: true,
+                italic: false,
+                preserve_original_font: true,
+            })],
+        )
+        .expect("apply textbox with fallback");
+
+        let raw = std::fs::read(&out).expect("read out");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(
+            text.contains("/WoffF"),
+            "debe usar fuente Base-14 WoffF* cuando la original tiene ancho 0: {text}"
+        );
+        assert!(text.contains("(PRUEBA) Tj"), "falta PRUEBA: {text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn textbox_falls_back_to_base14_when_truetype_subset_lacks_new_glyph() {
+        let dir = std::env::temp_dir().join(format!("woffices-tt-subset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("infolibros.pdf");
+        let out = dir.join("infolibros_out.pdf");
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        // TrueType subset con /Widths positivos en todo WinAnsi, pero prefijo ABCDEF+.
+        let widths = vec![Object::Integer(550); 256];
+        let font_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"TrueType".to_vec())),
+            ("BaseFont", Object::Name(b"ABCDEF+CanvaSans-Bold".to_vec())),
+            ("Encoding", Object::Name(b"WinAnsiEncoding".to_vec())),
+            ("FirstChar", Object::Integer(0)),
+            ("LastChar", Object::Integer(255)),
+            ("Widths", Object::Array(widths)),
+        ]));
+        let stream = b"BT /F1 18 Tf 40 150 Td (InfoLibros.org) Tj ET".to_vec();
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), stream));
+        let resources = Dictionary::from_iter([(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter([("F1", Object::Reference(font_id))])),
+        )]);
+        let page_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+            ),
+            ("Resources", Object::Dictionary(resources)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("save source");
+
+        apply_edits(
+            &source,
+            &out,
+            &[EditOperation::TextBox(woffices_core::TextBoxEdit {
+                page: 0,
+                original_rect: Some(PdfRect::new(35.0, 30.0, 160.0, 28.0)),
+                bg_color: PdfColor::white(),
+                rect: PdfRect::new(35.0, 30.0, 160.0, 28.0),
+                text: "InfoLibros.xd".to_owned(),
+                font_size: 18.0,
+                line_height: 1.25,
+                first_line_indent: 0.0,
+                align: woffices_core::PdfTextAlign::Left,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Helvetica,
+                bold: true,
+                italic: false,
+                preserve_original_font: true,
+            })],
+        )
+        .expect("apply textbox with subset fallback");
+
+        let raw = std::fs::read(&out).expect("read out");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(
+            text.contains("/WoffF"),
+            "debe usar fuente Base-14 WoffF* cuando un TrueType subset no tenía 'x'/'d': {text}"
+        );
+        assert!(
+            text.contains("(InfoLibros.xd) Tj"),
+            "falta InfoLibros.xd: {text}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

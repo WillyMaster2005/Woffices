@@ -12,10 +12,7 @@ pub use canvas::{
     edit_resize_handle_rect, edit_textbox_handles, render_canvas,
 };
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
-pub use outline::{
-    OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel,
-    render_outline_panel_with_actions,
-};
+pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
 pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
 pub use toolbar::{PAGE_INPUT_ID, ReaderDocMeta, ToolbarAction, render_reader_hud, render_toolbar};

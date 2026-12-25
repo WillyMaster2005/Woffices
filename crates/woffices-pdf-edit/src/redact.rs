@@ -149,6 +149,7 @@ enum FontKind {
 struct FontInfo {
     kind: FontKind,
     encoding: FontEncoding,
+    is_subset: bool,
 }
 
 impl FontInfo {
@@ -156,6 +157,7 @@ impl FontInfo {
         Self {
             kind: FontKind::Approximate,
             encoding: FontEncoding::winansi(),
+            is_subset: false,
         }
     }
 
@@ -165,12 +167,17 @@ impl FontInfo {
             .and_then(Object::as_name)
             .unwrap_or_default();
         let encoding = FontEncoding::from_font_dict(doc, dict);
+        let is_subset = dict
+            .get(b"BaseFont")
+            .and_then(Object::as_name)
+            .is_ok_and(|bf| bf.get(6) == Some(&b'+'));
 
         if subtype == b"Type3" {
             let (widths, y_flipped) = parse_type3_widths_and_flip(dict);
             return Self {
                 kind: FontKind::Type3 { widths, y_flipped },
                 encoding,
+                is_subset,
             };
         }
         if subtype != b"Type1"
@@ -181,6 +188,7 @@ impl FontInfo {
             return Self {
                 kind: FontKind::Approximate,
                 encoding,
+                is_subset,
             };
         }
         if subtype == b"Type0" {
@@ -191,6 +199,7 @@ impl FontInfo {
                     cid_widths,
                 },
                 encoding,
+                is_subset: true,
             };
         }
 
@@ -206,6 +215,7 @@ impl FontInfo {
             return Self {
                 kind: FontKind::Simple { widths: table },
                 encoding,
+                is_subset,
             };
         }
 
@@ -223,12 +233,14 @@ impl FontInfo {
                     widths: helvetica_widths(),
                 },
                 encoding,
+                is_subset,
             };
         }
 
         Self {
             kind: FontKind::Approximate,
             encoding,
+            is_subset,
         }
     }
 
@@ -265,6 +277,14 @@ impl FontInfo {
     }
 
     /// Avance de un código de 1 byte en unidades de em (para fuentes simples).
+    fn simple_widths(&self) -> Option<Vec<f32>> {
+        match &self.kind {
+            FontKind::Simple { widths } => Some(widths.clone()),
+            FontKind::Type3 { widths, .. } => widths.clone(),
+            FontKind::Type0 { .. } | FontKind::Approximate => None,
+        }
+    }
+
     fn advance(&self, code: u8) -> Option<f32> {
         match &self.kind {
             FontKind::Simple { widths } => widths.get(usize::from(code)).copied(),
@@ -471,6 +491,9 @@ pub(crate) struct RemovedTextMeta {
     pub(crate) font_name: Option<Vec<u8>>,
     pub(crate) font_y_flipped: bool,
     pub(crate) encoding: FontEncoding,
+    pub(crate) widths: Option<Vec<f32>>,
+    pub(crate) is_type0_or_subset: bool,
+    pub(crate) original_chars: std::collections::HashSet<char>,
 }
 
 /// Elimina realmente del contenido PDF los glifos cuyo centro cae dentro de cada
@@ -775,12 +798,20 @@ fn strip_glyphs_by_center(
                     let mut hit_any = false;
                     for (idx, rect) in rects.iter().enumerate() {
                         if rect.contains_point(cx, cy) {
-                            if removed_meta[idx].is_none() {
-                                removed_meta[idx] = Some(RemovedTextMeta {
-                                    font_name: on_page_level.then(|| text.font.clone()).flatten(),
-                                    font_y_flipped: font.is_y_flipped(),
-                                    encoding: font.encoding.clone(),
-                                });
+                            let meta = removed_meta[idx].get_or_insert_with(|| RemovedTextMeta {
+                                font_name: on_page_level.then(|| text.font.clone()).flatten(),
+                                font_y_flipped: font.is_y_flipped(),
+                                encoding: font.encoding.clone(),
+                                widths: font.simple_widths(),
+                                is_type0_or_subset: font.is_type0()
+                                    || font.is_subset
+                                    || font.is_type3(),
+                                original_chars: std::collections::HashSet::new(),
+                            });
+                            for ch in font.encoding.decode_bytes(code).0.chars() {
+                                if !ch.is_whitespace() {
+                                    meta.original_chars.insert(ch);
+                                }
                             }
                             hit_any = true;
                         }
@@ -2441,6 +2472,7 @@ mod tests {
                 widths: helvetica_widths(),
             },
             encoding: FontEncoding::winansi(),
+            is_subset: false,
         };
         assert_eq!(font.advance(b'S'), Some(0.667));
         assert_eq!(font.advance(b'i'), Some(0.222));

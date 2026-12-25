@@ -490,14 +490,17 @@ impl PdfEngine {
             .map_err(|error| PdfError::Open(error.to_string()))?;
         let pages = doc.pages();
         let total_pages = pages.len() as usize;
-        if page_index >= total_pages || page_index > u16::MAX as usize {
+        // Las vistas previas en memoria llegan como mini-PDF de 1 sola página
+        // para no clonar libros de miles de páginas.
+        let target_idx = if total_pages == 1 { 0 } else { page_index };
+        if target_idx >= total_pages || target_idx > u16::MAX as usize {
             return Err(PdfError::PageOutOfRange {
                 page: page_index + 1,
                 total: total_pages,
             });
         }
         let page = pages
-            .get(page_index as u16)
+            .get(target_idx as u16)
             .map_err(|error| PdfError::Page {
                 page: page_index + 1,
                 detail: error.to_string(),

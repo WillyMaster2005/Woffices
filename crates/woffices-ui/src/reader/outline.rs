@@ -33,6 +33,8 @@ pub struct OutlineState {
     pub initialized_for_doc: bool,
     /// Rango de páginas visibles en la lista de miniaturas `[inicio, fin)`.
     pub visible_pages: (usize, usize),
+    /// Muestra botones de rotar, mover, insertar y borrar en la pestaña `Páginas`.
+    pub enable_page_actions: bool,
 }
 
 /// Acción devuelta por el panel lateral de índice.
@@ -58,6 +60,7 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
         tab: OutlineTab::Pages,
         initialized_for_doc: true,
         visible_pages: (0, 0),
+        enable_page_actions: false,
     };
     let empty_views = HashMap::new();
     let empty_thumbnails = HashMap::new();
@@ -85,30 +88,7 @@ pub fn render_outline_panel(
     page_views: &HashMap<usize, PageView>,
     page_thumbnails: &HashMap<usize, TextureHandle>,
 ) -> Option<OutlineAction> {
-    render_outline_panel_with_actions(
-        ui,
-        state,
-        outline,
-        total_pages,
-        current_page,
-        page_views,
-        page_thumbnails,
-        false,
-    )
-}
-
-/// Dibuja el panel derecho de índice habilitando opcionalmente acciones de página en miniaturas.
-#[allow(clippy::too_many_arguments)]
-pub fn render_outline_panel_with_actions(
-    ui: &mut egui::Ui,
-    state: &mut OutlineState,
-    outline: &[OutlineItem],
-    total_pages: usize,
-    current_page: usize,
-    page_views: &HashMap<usize, PageView>,
-    page_thumbnails: &HashMap<usize, TextureHandle>,
-    enable_page_actions: bool,
-) -> Option<OutlineAction> {
+    let enable_page_actions = state.enable_page_actions;
     if !state.initialized_for_doc {
         state.tab = if outline.is_empty() {
             OutlineTab::Pages
@@ -175,12 +155,14 @@ pub fn render_outline_panel_with_actions(
             OutlineTab::Pages => {
                 action = render_pages_list(
                     ui,
-                    state,
-                    total_pages,
-                    current_page,
-                    page_views,
-                    page_thumbnails,
-                    enable_page_actions,
+                    PagesListCtx {
+                        state,
+                        total_pages,
+                        current_page,
+                        page_views,
+                        page_thumbnails,
+                        enable_page_actions,
+                    },
                 )
                 .or(action);
             }
@@ -376,16 +358,24 @@ fn render_chapters_list(
     action
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_pages_list(
-    ui: &mut egui::Ui,
-    state: &mut OutlineState,
+struct PagesListCtx<'a> {
+    state: &'a mut OutlineState,
     total_pages: usize,
     current_page: usize,
-    page_views: &HashMap<usize, PageView>,
-    page_thumbnails: &HashMap<usize, TextureHandle>,
+    page_views: &'a HashMap<usize, PageView>,
+    page_thumbnails: &'a HashMap<usize, TextureHandle>,
     enable_page_actions: bool,
-) -> Option<OutlineAction> {
+}
+
+fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<OutlineAction> {
+    let PagesListCtx {
+        state,
+        total_pages,
+        current_page,
+        page_views,
+        page_thumbnails,
+        enable_page_actions,
+    } = ctx;
     let mut action = None;
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
     egui::ScrollArea::vertical()
