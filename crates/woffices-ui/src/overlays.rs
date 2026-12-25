@@ -408,7 +408,7 @@ pub fn render_palette(
                             });
                         });
                         ui.add_space(10.0);
-                        ui.separator();
+                        crate::theme::hairline_divider_spaced(ui, 0.0);
 
                         egui::ScrollArea::vertical()
                             .max_height(360.0)
@@ -455,7 +455,7 @@ pub fn render_palette(
                                 }
                             });
 
-                        ui.separator();
+                        crate::theme::hairline_divider_spaced(ui, 0.0);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
@@ -709,9 +709,8 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                             }
                         });
 
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    crate::theme::hairline_divider_spaced(ui, 4.0);
+                    ui.add_space(6.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(

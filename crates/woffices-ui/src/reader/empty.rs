@@ -78,9 +78,9 @@ pub fn render_empty_state(ui: &mut egui::Ui) -> bool {
                         .color(Theme::text_muted()),
                 );
 
-                ui.add_space(24.0);
-                ui.separator();
-                ui.add_space(14.0);
+                ui.add_space(16.0);
+                crate::theme::hairline_divider_spaced(ui, 4.0);
+                ui.add_space(10.0);
 
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);

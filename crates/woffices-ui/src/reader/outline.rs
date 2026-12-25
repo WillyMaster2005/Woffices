@@ -115,9 +115,7 @@ pub fn render_outline_panel(
 
         ui.add_space(6.0);
         segmented_outline_tabs(ui, state, outline.len());
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
+        crate::theme::hairline_divider_spaced(ui, 6.0);
 
         if total_pages == 0 {
             ui.add_space(12.0);

@@ -3,10 +3,10 @@
 //! La vista solo dibuja y devuelve la acción pedida; el anfitrión guarda la
 //! consulta, pide las coincidencias al motor y mueve la página.
 
-use egui::{Align, Color32, Margin, Rect, RichText, Rounding, Shadow, Stroke, Vec2};
+use egui::{Align, Color32, Margin, Rect, RichText, Rounding, Stroke, Vec2};
 
 use crate::icons;
-use crate::theme::{RADIUS_CONTROL, RADIUS_PANEL, Theme, ghost_button, paint_focus_ring};
+use crate::theme::{RADIUS_CONTROL, Theme, floating_panel_frame, ghost_button, paint_focus_ring};
 
 /// Identificador del campo de búsqueda del lector.
 pub const FIND_INPUT_ID: &str = "reader_find_input";
@@ -67,22 +67,7 @@ pub fn render_find_bar(
     }
 
     let mut action = None;
-    let shadow_color = if Theme::is_light_mode() {
-        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
-    } else {
-        Color32::from_black_alpha(135)
-    };
-    let frame = egui::Frame::none()
-        .fill(Theme::bg_surface())
-        .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-        .rounding(Rounding::same(RADIUS_PANEL))
-        .shadow(Shadow {
-            offset: Vec2::new(0.0, 6.0),
-            blur: 20.0,
-            spread: 0.0,
-            color: shadow_color,
-        })
-        .inner_margin(Margin::symmetric(12.0, 6.0));
+    let frame = floating_panel_frame(Margin::symmetric(12.0, 6.0));
 
     egui::Area::new(egui::Id::new("reader_floating_find"))
         .order(egui::Order::Foreground)

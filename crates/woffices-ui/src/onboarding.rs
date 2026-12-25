@@ -89,10 +89,21 @@ pub fn render_onboarding(
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
+            let shadow_color = if Theme::is_light_mode() {
+                Color32::from_rgba_unmultiplied(36, 30, 22, 34)
+            } else {
+                Color32::from_black_alpha(135)
+            };
             egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(crate::theme::RADIUS_PANEL))
+                .shadow(egui::Shadow {
+                    offset: egui::vec2(0.0, 10.0),
+                    blur: 28.0,
+                    spread: 0.0,
+                    color: shadow_color,
+                })
                 .inner_margin(egui::Margin::same(0.0))
                 .show(ui, |ui| {
                     ui.set_width(card_width);
@@ -106,14 +117,21 @@ pub fn render_onboarding(
                             if wide {
                                 ui.horizontal(|ui| {
                                     aside(ui, aside_width, true);
-                                    ui.separator();
+                                    let (sep, _) = ui.allocate_exact_size(
+                                        Vec2::new(1.0, 580.0_f32.min(max_height)),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().vline(
+                                        sep.center().x,
+                                        sep.y_range(),
+                                        Stroke::new(1.0_f32, Theme::border_subtle()),
+                                    );
                                     main(ui, state, &mut action, main_width, true);
                                 });
                             } else {
                                 ui.vertical(|ui| {
                                     aside(ui, aside_width, false);
-                                    ui.add_space(1.0);
-                                    ui.separator();
+                                    crate::theme::hairline_divider_spaced(ui, 0.0);
                                     main(ui, state, &mut action, main_width, false);
                                 });
                             }
@@ -272,7 +290,12 @@ fn covers(ui: &mut egui::Ui) {
         painter.rect_filled(cover, Rounding::same(crate::theme::RADIUS_SM), tint.paper);
         painter.rect_filled(
             Rect::from_min_size(cover.min, Vec2::new(5.0, cover.height())),
-            Rounding::ZERO,
+            Rounding {
+                nw: crate::theme::RADIUS_SM,
+                sw: crate::theme::RADIUS_SM,
+                ne: 0.0,
+                se: 0.0,
+            },
             tint.spine,
         );
         paint_cover_facsimile(painter, cover, tint.spine, id);

@@ -7,8 +7,9 @@ use woffices_core::{SearchField, TextSnippet};
 use crate::icons;
 use crate::library::{LibraryDocument, format_bytes, paint_cover_or_thumbnail};
 use crate::theme::{
-    RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, kbd_pill,
-    paint_focus_ring,
+    RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, floating_panel_frame,
+    ghost_button, hairline_divider, kbd_pill, metric_cell, paint_focus_ring, panel_action_row,
+    panel_primary_button, scroll_gutter, semantic_pill,
 };
 
 /// Identificador del campo de búsqueda, para que el anfitrión le dé el foco.
@@ -147,13 +148,16 @@ fn render_top(
     action: &mut Option<SearchAction>,
 ) {
     egui::TopBottomPanel::top("search_top")
-        .frame(
-            egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(Margin::symmetric(20.0, 12.0)),
-        )
+        .show_separator_line(false)
+        .frame(egui::Frame::none().fill(Theme::bg_canvas()).inner_margin(
+            Margin {
+                left: 24.0,
+                right: 20.0,
+                top: 14.0,
+                bottom: 6.0,
+            },
+        ))
         .show(ctx, |ui| {
-            crate::theme::bottom_rule(ui, egui::vec2(20.0, 12.0));
             ui.horizontal(|ui| {
                 if ghost_button(ui, format!("{}  Biblioteca", icons::ARROW_LEFT), false)
                     .on_hover_text("Volver a la biblioteca (Esc)")
@@ -318,180 +322,281 @@ fn render_preview(
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<SearchAction>,
 ) {
+    let card_frame = floating_panel_frame(Margin {
+        left: 18.0,
+        right: 6.0,
+        top: 16.0,
+        bottom: 16.0,
+    });
     egui::SidePanel::right("search_preview")
         .resizable(false)
-        .exact_width(340.0)
+        .show_separator_line(false)
+        .exact_width(356.0)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(Margin::symmetric(18.0, 16.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(Margin {
+                    left: 8.0,
+                    right: 12.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                }),
         )
         .show(ctx, |ui| {
-            crate::theme::left_rule(ui, egui::vec2(18.0, 16.0));
-            let Some(item) = results.get(view.active) else {
-                ui.label(
-                    RichText::new("Selecciona un resultado para ver su ficha y contexto.")
-                        .size(11.5)
-                        .color(Theme::text_secondary()),
-                );
-                return;
-            };
-            let doc = &item.doc;
-
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let cover_width = 112.0_f32;
-                    let (cover, _) = ui.allocate_exact_size(
-                        Vec2::new(cover_width, cover_width * 1.38),
-                        egui::Sense::hover(),
-                    );
-                    paint_cover_or_thumbnail(
-                        ui.painter(),
-                        cover,
-                        Rounding::same(RADIUS_SM),
-                        &doc.id,
-                        5.0,
-                        thumbnails.get(&doc.id).copied(),
-                    );
-
-                    ui.add_space(12.0);
-                    ui.add(
-                        egui::Label::new(
-                            Theme::display(&doc.title, 18.0)
-                                .strong()
-                                .color(Theme::text_primary()),
-                        )
-                        .wrap(),
-                    );
+            card_frame.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                scroll_gutter(ui, |ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "{} · {} páginas",
-                            doc.author.as_deref().unwrap_or("Sin autor"),
-                            doc.page_count
-                        ))
-                        .size(11.5)
-                        .color(Theme::text_secondary()),
-                    );
-
-                    if let Some(snippet) = &item.snippet {
-                        ui.add_space(12.0);
-                        egui::Frame::none()
-                            .fill(Theme::bg_subtle())
-                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                            .rounding(Rounding::same(RADIUS_CONTROL))
-                            .inner_margin(Margin::symmetric(10.0, 8.0))
-                            .show(ui, |ui| {
-                                if let Some(page) = item.matched_page {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "COINCIDENCIA EN PÁGINA {}",
-                                            page + 1
-                                        ))
-                                        .size(9.0)
-                                        .strong()
-                                        .color(Theme::accent_text()),
-                                    );
-                                    ui.add_space(3.0);
-                                }
-                                ui.add(egui::Label::new(snippet_layout_job(snippet, 11.5)).wrap());
-                            });
-                    }
-
-                    ui.add_space(12.0);
-                    let width = ui.available_width();
-                    let open_label = match item.matched_page {
-                        Some(page) => format!("{}  Abrir en página {}", icons::FILE_PDF, page + 1),
-                        None => format!("{}  Abrir documento", icons::FILE_PDF),
-                    };
-                    let open = egui::Button::new(
-                        RichText::new(open_label)
-                            .size(12.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Theme::accent_fill())
-                    .rounding(Rounding::same(RADIUS_CONTROL));
-                    if ui
-                        .add_sized([width, 32.0], open)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        *action = Some(open_action(item));
-                    }
-
-                    ui.add_space(6.0);
-                    let favorite_label = if doc.favorite {
-                        format!("{}  Quitar de favoritos", icons::STAR)
-                    } else {
-                        format!("{}  Añadir a favoritos", icons::STAR)
-                    };
-                    let favorite = egui::Button::new(
-                        RichText::new(favorite_label)
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(RADIUS_CONTROL));
-                    if ui
-                        .add_sized([width, 30.0], favorite)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        *action = Some(SearchAction::ToggleFavorite(doc.id.clone()));
-                    }
-
-                    ui.add_space(6.0);
-                    let reveal = egui::Button::new(
-                        RichText::new(format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(RADIUS_CONTROL));
-                    if ui
-                        .add_sized([width, 30.0], reveal)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        *action = Some(SearchAction::Reveal(doc.id.clone()));
-                    }
-
-                    ui.add_space(14.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    ui.label(
-                        RichText::new("RUTA")
-                            .size(9.0)
+                        RichText::new("VISTA PREVIA")
+                            .size(10.0)
                             .strong()
                             .color(Theme::text_muted()),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&doc.path)
-                                .size(10.5)
-                                .monospace()
-                                .color(Theme::text_secondary()),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("TAMAÑO")
-                            .size(9.0)
-                            .strong()
-                            .color(Theme::text_muted()),
-                    );
-                    ui.label(
-                        RichText::new(format_bytes(doc.size_bytes))
-                            .size(10.5)
-                            .monospace()
-                            .color(Theme::text_secondary()),
                     );
                 });
+                ui.add_space(8.0);
+
+                let Some(item) = results.get(view.active) else {
+                    scroll_gutter(ui, |ui| {
+                        ui.add_space(36.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(icons::MAGNIFYING_GLASS)
+                                    .size(22.0)
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Selecciona un resultado para ver su ficha y contexto.",
+                                    )
+                                    .size(12.0)
+                                    .color(Theme::text_secondary()),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                    return;
+                };
+                let doc = &item.doc;
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        scroll_gutter(ui, |ui| {
+                            let content_width = ui.available_width().max(180.0);
+                            ui.add_space(4.0);
+
+                            // Cabecera editorial compacta alineada con el panel de detalles.
+                            let cover_width = 82.0_f32;
+                            let cover_size = Vec2::new(cover_width, cover_width * 1.38);
+                            let cover_rounding = Rounding::same(RADIUS_SM);
+                            let text_width = (content_width - cover_width - 14.0).max(120.0);
+                            let cover_shadow = if Theme::is_light_mode() {
+                                Color32::from_rgba_unmultiplied(36, 30, 22, 34)
+                            } else {
+                                Color32::from_black_alpha(130)
+                            };
+
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                egui::Frame::none()
+                                    .fill(Theme::bg_card())
+                                    .rounding(cover_rounding)
+                                    .shadow(egui::Shadow {
+                                        offset: egui::vec2(0.0, 4.0),
+                                        blur: 12.0,
+                                        spread: 0.0,
+                                        color: cover_shadow,
+                                    })
+                                    .show(ui, |ui| {
+                                        let (cover, _) = ui
+                                            .allocate_exact_size(cover_size, egui::Sense::hover());
+                                        paint_cover_or_thumbnail(
+                                            ui.painter(),
+                                            cover,
+                                            cover_rounding,
+                                            &doc.id,
+                                            5.0,
+                                            thumbnails.get(&doc.id).copied(),
+                                        );
+                                    });
+
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(text_width, cover_size.y),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_max_width(text_width);
+                                        ui.add(
+                                            egui::Label::new(
+                                                Theme::display(&doc.title, 17.0)
+                                                    .strong()
+                                                    .color(Theme::text_primary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    doc.author.as_deref().unwrap_or("Sin autor"),
+                                                )
+                                                .size(12.0)
+                                                .color(Theme::text_secondary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                        if doc.scanned {
+                                            ui.add_space(10.0);
+                                            semantic_pill(
+                                                ui,
+                                                icons::WARNING,
+                                                "Sin texto",
+                                                Theme::warning(),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+
+                            if let Some(snippet) = &item.snippet {
+                                ui.add_space(14.0);
+                                let inner_w = (content_width - 24.0).max(120.0);
+                                egui::Frame::none()
+                                    .fill(Theme::bg_subtle())
+                                    .rounding(Rounding::same(RADIUS_CONTROL))
+                                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(inner_w);
+                                        ui.set_max_width(inner_w);
+                                        if let Some(page) = item.matched_page {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "COINCIDENCIA EN PÁGINA {}",
+                                                    page + 1
+                                                ))
+                                                .size(9.0)
+                                                .strong()
+                                                .color(Theme::accent_text()),
+                                            );
+                                            ui.add_space(4.0);
+                                        }
+                                        ui.add(
+                                            egui::Label::new(snippet_layout_job(snippet, 11.5))
+                                                .wrap(),
+                                        );
+                                    });
+                            }
+
+                            ui.add_space(14.0);
+                            let open_label = match item.matched_page {
+                                Some(page) => {
+                                    format!("{}  Abrir en página {}", icons::FILE_PDF, page + 1)
+                                }
+                                None => format!("{}  Abrir documento", icons::FILE_PDF),
+                            };
+                            if panel_primary_button(ui, content_width, &open_label) {
+                                *action = Some(open_action(item));
+                            }
+
+                            ui.add_space(8.0);
+                            let (favorite_label, favorite_color) = if doc.favorite {
+                                (
+                                    format!("{}  Quitar de favoritos", icons::STAR),
+                                    Theme::warning(),
+                                )
+                            } else {
+                                (
+                                    format!("{}  Añadir a favoritos", icons::STAR),
+                                    Theme::text_secondary(),
+                                )
+                            };
+                            if panel_action_row(ui, content_width, &favorite_label, favorite_color)
+                            {
+                                *action = Some(SearchAction::ToggleFavorite(doc.id.clone()));
+                            }
+                            let copy_id = egui::Id::new("search_path_copied_at").with(&doc.id);
+                            let now = ctx.input(|input| input.time);
+                            let copied_recently = ctx
+                                .data(|data| data.get_temp::<f64>(copy_id))
+                                .is_some_and(|at| now >= at && now - at < 1.6);
+                            if copied_recently {
+                                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                            }
+                            let (copy_label, copy_color) = if copied_recently {
+                                (format!("{}  Ruta copiada", icons::CHECK), Theme::success())
+                            } else {
+                                (
+                                    format!("{}  Copiar ruta", icons::CLIPBOARD),
+                                    Theme::text_secondary(),
+                                )
+                            };
+                            if panel_action_row(ui, content_width, &copy_label, copy_color) {
+                                ui.ctx().copy_text(doc.path.clone());
+                                ctx.data_mut(|data| data.insert_temp(copy_id, now));
+                            }
+                            if panel_action_row(
+                                ui,
+                                content_width,
+                                &format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+                                Theme::text_secondary(),
+                            ) {
+                                *action = Some(SearchAction::Reveal(doc.id.clone()));
+                            }
+
+                            hairline_divider(ui);
+
+                            let col_gap = 14.0_f32;
+                            let col_width = ((content_width - col_gap) * 0.5).max(80.0);
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = col_gap;
+                                metric_cell(
+                                    ui,
+                                    col_width,
+                                    "PÁGINAS",
+                                    &doc.page_count.to_string(),
+                                    true,
+                                );
+                                metric_cell(
+                                    ui,
+                                    col_width,
+                                    "TAMAÑO",
+                                    &format_bytes(doc.size_bytes),
+                                    true,
+                                );
+                            });
+
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("RUTA")
+                                    .size(9.0)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add_space(4.0);
+                            let path_inner_w = (content_width - 20.0).max(120.0);
+                            egui::Frame::none()
+                                .fill(Theme::bg_subtle())
+                                .rounding(Rounding::same(RADIUS_SM))
+                                .inner_margin(Margin::symmetric(10.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(path_inner_w);
+                                    ui.set_max_width(path_inner_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&doc.path)
+                                                .size(10.5)
+                                                .monospace()
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .wrap(),
+                                    )
+                                    .on_hover_text("Ubicación local del archivo PDF");
+                                });
+                        });
+                    });
+            });
         });
 }
 

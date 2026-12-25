@@ -10,13 +10,17 @@ use crate::icons;
 use crate::theme::Theme;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
-const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
+const SIDEBAR_RAIL_WIDTH: f32 = 76.0;
 /// Ancho que necesita el buscador para no quedar inservible; si no cabe, los
 /// botones de la barra superior pasan a mostrar solo su icono.
 const MIN_SEARCH_WIDTH: f32 = 240.0;
 /// Ancho máximo del buscador; el resto de la barra queda como separación con
 /// los botones anclados a la derecha.
-const MAX_SEARCH_WIDTH: f32 = 480.0;
+const MAX_SEARCH_WIDTH: f32 = 540.0;
+/// Altura unificada de los controles de la barra superior y de la cabecera.
+const CONTROL_HEIGHT: f32 = 34.0;
+/// Ancho fijo del selector de orden para evitar saltos al cambiar de criterio.
+const SORT_DROPDOWN_WIDTH: f32 = 154.0;
 /// Identificador del campo de búsqueda de la barra superior.
 pub const LIBRARY_SEARCH_INPUT_ID: &str = "library_search_input";
 /// Ancho del panel de detalles, igual que en `04-ui-ux.md` §3.1.
@@ -183,16 +187,22 @@ pub fn render_library(
     render_details(ctx, view, documents, &counts.tags, thumbnails, &mut action);
 
     egui::TopBottomPanel::top("library_topbar")
+        .show_separator_line(false)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin {
+                    left: 24.0,
+                    right: 24.0,
+                    top: 14.0,
+                    bottom: 6.0,
+                }),
         )
         .show(ctx, |ui| {
-            crate::theme::bottom_rule(ui, Vec2::new(16.0, 10.0));
             // Los botones se anclan al borde derecho en orden inverso; el buscador
             // se coloca al final y toma el espacio que queda a su izquierda.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let (theme_icon, theme_label) = if Theme::is_light_mode() {
                     (icons::MOON, "Oscuro")
                 } else {
@@ -232,16 +242,7 @@ pub fn render_library(
                 } else {
                     format!("{}  Importar carpeta", icons::FOLDER_PLUS)
                 };
-                let import = egui::Button::new(
-                    RichText::new(label)
-                        .size(13.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(Theme::accent_fill())
-                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                if ui
-                    .add_enabled(!importing, import)
+                if topbar_primary_button(ui, &label, compact && !importing, !importing)
                     .on_hover_text("Importar carpeta")
                     .clicked()
                 {
@@ -253,9 +254,10 @@ pub fn render_library(
                 } else {
                     format!("{}  Ajustes", icons::GEAR)
                 };
-                let settings_resp = crate::theme::ghost_button(ui, settings_text, false)
-                    .on_hover_text("Ajustes: apariencia, biblioteca y lector");
-                if settings_resp.clicked() {
+                if topbar_ghost_button(ui, &settings_text, compact)
+                    .on_hover_text("Ajustes: apariencia, biblioteca y lector")
+                    .clicked()
+                {
                     action = Some(LibraryAction::OpenSettings);
                 }
 
@@ -264,9 +266,10 @@ pub fn render_library(
                 } else {
                     format!("{theme_icon}  {theme_label}")
                 };
-                let theme_resp = crate::theme::ghost_button(ui, theme_text, false)
-                    .on_hover_text(format!("Cambiar a modo {}", theme_label.to_lowercase()));
-                if theme_resp.clicked() {
+                if topbar_ghost_button(ui, &theme_text, compact)
+                    .on_hover_text(format!("Cambiar a modo {}", theme_label.to_lowercase()))
+                    .clicked()
+                {
                     action = Some(LibraryAction::ToggleUiTheme);
                 }
 
@@ -279,13 +282,15 @@ pub fn render_library(
                     let tooltip = continue_reading
                         .map(|title| format!("Volver al PDF: {title}"))
                         .unwrap_or_else(|| "Volver al PDF".to_owned());
-                    let resp = crate::theme::ghost_button(ui, text, false).on_hover_text(tooltip);
-                    if resp.clicked() {
+                    if topbar_ghost_button(ui, &text, compact)
+                        .on_hover_text(tooltip)
+                        .clicked()
+                    {
                         action = Some(LibraryAction::ContinueReading);
                     }
                 }
 
-                // Cápsula de búsqueda unificada tipo Spotlight con icono, limpieza y pista Ctrl K.
+                // Cápsula de búsqueda unificada tipo Spotlight con altura exacta de 34 px.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let capsule_width = ui.available_width().clamp(140.0, MAX_SEARCH_WIDTH);
                     let search_id = egui::Id::new(LIBRARY_SEARCH_INPUT_ID);
@@ -295,59 +300,63 @@ pub fn render_library(
                     } else {
                         Stroke::new(1.0_f32, Theme::border_subtle())
                     };
+                    let inner_w = (capsule_width - 20.0).max(96.0);
                     egui::Frame::none()
                         .fill(Theme::bg_subtle())
                         .stroke(stroke)
                         .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-                        .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 0.0))
                         .show(ui, |ui| {
-                            ui.set_width((capsule_width - 22.0).max(96.0));
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new(icons::MAGNIFYING_GLASS).size(13.0).color(
-                                if focused {
-                                    Theme::accent_text()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                            ));
-                            let has_clear = !view.search.is_empty();
-                            let show_kbd = capsule_width > 250.0;
-                            let right_reserve = (if show_kbd { 58.0 } else { 0.0 })
-                                + (if has_clear { 24.0 } else { 0.0 });
-                            let input_w = (ui.available_width() - right_reserve).max(60.0);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut view.search)
-                                    .id(search_id)
-                                    .frame(false)
-                                    .hint_text("Buscar por título o autor…")
-                                    .desired_width(input_w),
-                            );
-                            if show_kbd || has_clear {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        if show_kbd {
-                                            crate::theme::kbd_pill(ui, "Ctrl K");
-                                        }
-                                        if has_clear
-                                            && ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(icons::X)
-                                                            .size(11.0)
-                                                            .color(Theme::text_muted()),
-                                                    )
-                                                    .frame(false),
-                                                )
-                                                .on_hover_text("Limpiar búsqueda")
-                                                .clicked()
-                                        {
-                                            view.search.clear();
-                                        }
+                            ui.set_min_size(Vec2::new(inner_w, CONTROL_HEIGHT));
+                            ui.set_max_size(Vec2::new(inner_w, CONTROL_HEIGHT));
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new(icons::MAGNIFYING_GLASS).size(13.0).color(
+                                    if focused {
+                                        Theme::accent_text()
+                                    } else {
+                                        Theme::text_muted()
                                     },
+                                ));
+                                let has_clear = !view.search.is_empty();
+                                let show_kbd = capsule_width > 250.0;
+                                let right_reserve = (if show_kbd { 58.0 } else { 0.0 })
+                                    + (if has_clear { 24.0 } else { 0.0 });
+                                let input_w = (ui.available_width() - right_reserve).max(60.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut view.search)
+                                        .id(search_id)
+                                        .frame(false)
+                                        .hint_text("Buscar por título o autor…")
+                                        .desired_width(input_w),
                                 );
-                            }
+                                if show_kbd || has_clear {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if show_kbd {
+                                                crate::theme::kbd_pill(ui, "Ctrl K");
+                                            }
+                                            if has_clear
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(icons::X)
+                                                                .size(11.0)
+                                                                .color(Theme::text_muted()),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text("Limpiar búsqueda")
+                                                    .clicked()
+                                            {
+                                                view.search.clear();
+                                            }
+                                        },
+                                    );
+                                }
+                            });
                         });
                 });
             });
@@ -359,7 +368,12 @@ pub fn render_library(
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_canvas())
-                .inner_margin(egui::Margin::same(24.0)),
+                .inner_margin(egui::Margin {
+                    left: 24.0,
+                    right: 24.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                }),
         )
         .show(ctx, |ui| {
             render_header(ui, view, documents);
@@ -376,6 +390,78 @@ pub fn render_library(
         });
 
     action
+}
+
+/// Botón primario de la barra superior con altura unificada (`CONTROL_HEIGHT`).
+fn topbar_primary_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    square_icon: bool,
+    enabled: bool,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = Theme::accent_fill();
+        visuals.widgets.inactive.bg_fill = Theme::accent_fill();
+        visuals.widgets.hovered.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
+        let button = egui::Button::new(
+            RichText::new(label)
+                .size(12.5)
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+        let min_size = if square_icon {
+            Vec2::splat(CONTROL_HEIGHT)
+        } else {
+            Vec2::new(0.0, CONTROL_HEIGHT)
+        };
+        let response = ui
+            .add_enabled(enabled, button.min_size(min_size))
+            .on_hover_cursor(if enabled {
+                egui::CursorIcon::PointingHand
+            } else {
+                egui::CursorIcon::Default
+            });
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(
+                ui.painter(),
+                response.rect,
+                Rounding::same(crate::theme::RADIUS_CONTROL),
+            );
+        }
+        response
+    })
+    .inner
+}
+
+/// Botón fantasma de la barra superior con la misma altura que el buscador (`34 px`).
+fn topbar_ghost_button(ui: &mut egui::Ui, label: &str, square_icon: bool) -> egui::Response {
+    let min_size = if square_icon {
+        Vec2::splat(CONTROL_HEIGHT)
+    } else {
+        Vec2::new(0.0, CONTROL_HEIGHT)
+    };
+    let button = egui::Button::new(RichText::new(label).size(12.0).color(Theme::text_primary()))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+        .min_size(min_size);
+    let response = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.has_focus() {
+        crate::theme::paint_focus_ring(
+            ui.painter(),
+            response.rect,
+            Rounding::same(crate::theme::RADIUS_CONTROL),
+        );
+    }
+    response
 }
 
 /// Indica si los botones de la barra superior caben con su texto y dejan al
@@ -455,51 +541,169 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
     } else {
         SIDEBAR_WIDTH
     };
-    let margin_x = if rail { 10.0 } else { 14.0 };
+    let margin_x = if rail { 8.0 } else { 14.0 };
+    let card_frame = crate::theme::floating_panel_frame(egui::Margin::symmetric(margin_x, 16.0));
 
     egui::SidePanel::left("library_sidebar")
         .resizable(false)
+        .show_separator_line(false)
         .exact_width(panel_width)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(egui::Margin::symmetric(margin_x, 16.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin {
+                    left: 12.0,
+                    right: 8.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                }),
         )
         .show(ctx, |ui| {
-            crate::theme::right_rule(ui, Vec2::new(margin_x, 16.0));
-            ui.spacing_mut().item_spacing.y = 3.0;
+            card_frame.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.spacing_mut().item_spacing.y = 3.0;
 
-            if rail {
-                ui.vertical_centered(|ui| {
-                    if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
-                        ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(30.0)));
-                    }
-                    if !narrow_window {
-                        ui.add_space(6.0);
-                        if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                            .on_hover_text("Expandir barra lateral")
-                            .clicked()
+                if rail {
+                    ui.vertical_centered(|ui| {
+                        if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
+                            ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(30.0)));
+                        }
+                        if !narrow_window {
+                            ui.add_space(6.0);
+                            if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
+                                .on_hover_text("Expandir barra lateral")
+                                .clicked()
+                            {
+                                view.sidebar_collapsed = false;
+                            }
+                        }
+                    });
+                    ui.add_space(16.0);
+                    for scope in SCOPES {
+                        let selected =
+                            view.filter == scope && view.status.is_none() && !view.only_scanned;
+                        let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
+                        if sidebar_rail_item(
+                            ui,
+                            scope_icon(scope),
+                            selected,
+                            Theme::text_secondary(),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
                         {
-                            view.sidebar_collapsed = false;
+                            view.filter = scope;
+                            view.status = None;
+                            view.only_scanned = false;
                         }
                     }
+                    crate::theme::hairline_divider_spaced(ui, 6.0);
+                    for (status, icon, label, count) in [
+                        (
+                            DocumentStatus::Failed,
+                            icons::X_CIRCLE,
+                            "Fallidos",
+                            counts.failed,
+                        ),
+                        (
+                            DocumentStatus::Missing,
+                            icons::WARNING,
+                            "Faltantes",
+                            counts.missing,
+                        ),
+                    ] {
+                        let selected = view.status == Some(status);
+                        let color = if count > 0 {
+                            Theme::danger()
+                        } else {
+                            Theme::text_muted()
+                        };
+                        if sidebar_rail_item(ui, icon, selected, color)
+                            .on_hover_text(format!("{label} ({count})"))
+                            .clicked()
+                        {
+                            view.only_scanned = false;
+                            view.status = if selected { None } else { Some(status) };
+                        }
+                    }
+                    let scanned_color = if counts.scanned > 0 {
+                        Theme::warning()
+                    } else {
+                        Theme::text_muted()
+                    };
+                    if sidebar_rail_item(ui, icons::FILE_TEXT, view.only_scanned, scanned_color)
+                        .on_hover_text(format!("Sin texto ({})", counts.scanned))
+                        .clicked()
+                    {
+                        view.status = None;
+                        view.only_scanned = !view.only_scanned;
+                    }
+                    return;
+                }
+
+                ui.horizontal(|ui| {
+                    if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
+                        ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(34.0)));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            Theme::display("Woffices", 20.0)
+                                .strong()
+                                .color(Theme::text_primary()),
+                        );
+                        ui.label(
+                            RichText::new("Documentos")
+                                .size(10.0)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
+                            .on_hover_text("Plegar a raíl de iconos")
+                            .clicked()
+                        {
+                            view.sidebar_collapsed = true;
+                        }
+                    });
                 });
-                ui.add_space(16.0);
+
+                ui.add_space(22.0);
+                ui.label(
+                    RichText::new("BIBLIOTECA")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::text_muted()),
+                );
+                ui.add_space(6.0);
+
                 for scope in SCOPES {
                     let selected =
                         view.filter == scope && view.status.is_none() && !view.only_scanned;
-                    let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
-                    if sidebar_rail_item(ui, scope_icon(scope), selected, Theme::text_secondary())
-                        .on_hover_text(tip)
-                        .clicked()
+                    if sidebar_row(
+                        ui,
+                        scope_icon(scope),
+                        scope_label(scope),
+                        counts.for_scope(scope),
+                        selected,
+                        Theme::text_secondary(),
+                    )
+                    .clicked()
                     {
                         view.filter = scope;
                         view.status = None;
                         view.only_scanned = false;
                     }
                 }
-                ui.add_space(10.0);
-                ui.separator();
+
+                ui.add_space(22.0);
+                ui.label(
+                    RichText::new("ESTADO")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::text_muted()),
+                );
                 ui.add_space(6.0);
                 for (status, icon, label, count) in [
                     (
@@ -521,10 +725,7 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                     } else {
                         Theme::text_muted()
                     };
-                    if sidebar_rail_item(ui, icon, selected, color)
-                        .on_hover_text(format!("{label} ({count})"))
-                        .clicked()
-                    {
+                    if sidebar_row(ui, icon, label, count, selected, color).clicked() {
                         view.only_scanned = false;
                         view.status = if selected { None } else { Some(status) };
                     }
@@ -534,216 +735,133 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                 } else {
                     Theme::text_muted()
                 };
-                if sidebar_rail_item(ui, icons::FILE_TEXT, view.only_scanned, scanned_color)
-                    .on_hover_text(format!("Sin texto ({})", counts.scanned))
-                    .clicked()
+                if sidebar_row(
+                    ui,
+                    icons::FILE_TEXT,
+                    "Sin texto",
+                    counts.scanned,
+                    view.only_scanned,
+                    scanned_color,
+                )
+                .clicked()
                 {
                     view.status = None;
                     view.only_scanned = !view.only_scanned;
                 }
-                return;
-            }
 
-            ui.horizontal(|ui| {
-                if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
-                    ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(34.0)));
-                    ui.add_space(4.0);
-                }
-                ui.vertical(|ui| {
+                if !counts.tags.is_empty() {
+                    ui.add_space(22.0);
                     ui.label(
-                        Theme::display("Woffices", 20.0)
-                            .strong()
-                            .color(Theme::text_primary()),
-                    );
-                    ui.label(
-                        RichText::new("Documentos")
-                            .size(10.0)
+                        RichText::new("ETIQUETAS")
+                            .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
                     );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                        .on_hover_text("Plegar a raíl de iconos")
-                        .clicked()
-                    {
-                        view.sidebar_collapsed = true;
-                    }
-                });
-            });
-
-            ui.add_space(22.0);
-            ui.label(
-                RichText::new("BIBLIOTECA")
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.add_space(6.0);
-
-            for scope in SCOPES {
-                let selected = view.filter == scope && view.status.is_none() && !view.only_scanned;
-                if sidebar_row(
-                    ui,
-                    scope_icon(scope),
-                    scope_label(scope),
-                    counts.for_scope(scope),
-                    selected,
-                    Theme::text_secondary(),
-                )
-                .clicked()
-                {
-                    view.filter = scope;
-                    view.status = None;
-                    view.only_scanned = false;
-                }
-            }
-
-            ui.add_space(22.0);
-            ui.label(
-                RichText::new("ESTADO")
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.add_space(6.0);
-            for (status, icon, label, count) in [
-                (
-                    DocumentStatus::Failed,
-                    icons::X_CIRCLE,
-                    "Fallidos",
-                    counts.failed,
-                ),
-                (
-                    DocumentStatus::Missing,
-                    icons::WARNING,
-                    "Faltantes",
-                    counts.missing,
-                ),
-            ] {
-                let selected = view.status == Some(status);
-                let color = if count > 0 {
-                    Theme::danger()
-                } else {
-                    Theme::text_muted()
-                };
-                if sidebar_row(ui, icon, label, count, selected, color).clicked() {
-                    view.only_scanned = false;
-                    view.status = if selected { None } else { Some(status) };
-                }
-            }
-            let scanned_color = if counts.scanned > 0 {
-                Theme::warning()
-            } else {
-                Theme::text_muted()
-            };
-            if sidebar_row(
-                ui,
-                icons::FILE_TEXT,
-                "Sin texto",
-                counts.scanned,
-                view.only_scanned,
-                scanned_color,
-            )
-            .clicked()
-            {
-                view.status = None;
-                view.only_scanned = !view.only_scanned;
-            }
-
-            if !counts.tags.is_empty() {
-                ui.add_space(22.0);
-                ui.label(
-                    RichText::new("ETIQUETAS")
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
-                ui.add_space(6.0);
-                let limit = if view.show_all_tags {
-                    counts.tags.len()
-                } else {
-                    TAGS_VISIBLE.min(counts.tags.len())
-                };
-                for (tag, count) in counts.tags.iter().take(limit) {
-                    let selected = view.tag.as_deref() == Some(tag.as_str());
-                    if sidebar_row(
-                        ui,
-                        icons::TAG,
-                        tag,
-                        *count,
-                        selected,
-                        Theme::text_secondary(),
-                    )
-                    .clicked()
-                    {
-                        view.tag = if selected { None } else { Some(tag.clone()) };
-                    }
-                }
-                if counts.tags.len() > TAGS_VISIBLE {
-                    let label = if view.show_all_tags {
-                        "Ver menos".to_owned()
+                    ui.add_space(6.0);
+                    let limit = if view.show_all_tags {
+                        counts.tags.len()
                     } else {
-                        format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
+                        TAGS_VISIBLE.min(counts.tags.len())
                     };
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new(label).size(11.0).color(Theme::text_muted()),
+                    for (tag, count) in counts.tags.iter().take(limit) {
+                        let selected = view.tag.as_deref() == Some(tag.as_str());
+                        if sidebar_row(
+                            ui,
+                            icons::TAG,
+                            tag,
+                            *count,
+                            selected,
+                            Theme::text_secondary(),
                         )
                         .clicked()
-                    {
-                        view.show_all_tags = !view.show_all_tags;
+                        {
+                            view.tag = if selected { None } else { Some(tag.clone()) };
+                        }
+                    }
+                    if counts.tags.len() > TAGS_VISIBLE {
+                        let label = if view.show_all_tags {
+                            "Ver menos".to_owned()
+                        } else {
+                            format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
+                        };
+                        let width = ui.available_width();
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if ui.is_rect_visible(rect) {
+                            let painter = ui.painter();
+                            let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                            if resp.hovered() {
+                                painter.rect_filled(rect, rounding, Theme::bg_hover());
+                            }
+                            if resp.has_focus() {
+                                crate::theme::paint_focus_ring(painter, rect, rounding);
+                            }
+                            painter.text(
+                                egui::pos2(rect.left() + 10.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                egui::FontId::proportional(11.0),
+                                if resp.hovered() {
+                                    Theme::text_primary()
+                                } else {
+                                    Theme::text_muted()
+                                },
+                            );
+                        }
+                        if resp.clicked() {
+                            view.show_all_tags = !view.show_all_tags;
+                        }
                     }
                 }
-            }
 
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.label(
-                    RichText::new(concat!(env!("CARGO_PKG_VERSION"), " · win-x64"))
-                        .size(10.0)
-                        .color(Theme::text_muted()),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Local-first · sin telemetría")
-                        .size(10.0)
-                        .color(Theme::text_muted()),
-                );
-                if counts.indexing_total > counts.indexing_done {
-                    ui.add_space(10.0);
-                    let ratio = (counts.indexing_done as f32 / counts.indexing_total as f32)
-                        .clamp(0.02, 1.0);
-                    let bar_w = ui.available_width().max(40.0);
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
-                    if ui.is_rect_visible(bar_rect) {
-                        let painter = ui.painter();
-                        painter.rect_filled(
-                            bar_rect,
-                            Rounding::same(crate::theme::RADIUS_PILL),
-                            Theme::bg_subtle(),
-                        );
-                        let fill_rect = Rect::from_min_size(
-                            bar_rect.min,
-                            Vec2::new(bar_rect.width() * ratio, bar_rect.height()),
-                        );
-                        painter.rect_filled(
-                            fill_rect,
-                            Rounding::same(crate::theme::RADIUS_PILL),
-                            Theme::accent(),
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.label(
+                        RichText::new(concat!(env!("CARGO_PKG_VERSION"), " · win-x64"))
+                            .size(10.0)
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Local-first · sin telemetría")
+                            .size(10.0)
+                            .color(Theme::text_muted()),
+                    );
+                    if counts.indexing_total > counts.indexing_done {
+                        ui.add_space(10.0);
+                        let ratio = (counts.indexing_done as f32 / counts.indexing_total as f32)
+                            .clamp(0.02, 1.0);
+                        let bar_w = ui.available_width().max(40.0);
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
+                        if ui.is_rect_visible(bar_rect) {
+                            let painter = ui.painter();
+                            painter.rect_filled(
+                                bar_rect,
+                                Rounding::same(crate::theme::RADIUS_PILL),
+                                Theme::bg_subtle(),
+                            );
+                            let fill_rect = Rect::from_min_size(
+                                bar_rect.min,
+                                Vec2::new(bar_rect.width() * ratio, bar_rect.height()),
+                            );
+                            painter.rect_filled(
+                                fill_rect,
+                                Rounding::same(crate::theme::RADIUS_PILL),
+                                Theme::accent(),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Indexando texto: {} de {}",
+                                counts.indexing_done, counts.indexing_total
+                            ))
+                            .size(10.5)
+                            .color(Theme::text_secondary()),
                         );
                     }
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Indexando texto: {} de {}",
-                            counts.indexing_done, counts.indexing_total
-                        ))
-                        .size(10.5)
-                        .color(Theme::text_secondary()),
-                    );
-                }
+                });
             });
         });
 }
@@ -904,13 +1022,13 @@ fn count_label(count: u64, one: &str, many: &str) -> String {
 
 fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize) {
     egui::TopBottomPanel::bottom("library_status")
+        .show_separator_line(false)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(egui::Margin::symmetric(16.0, 6.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin::symmetric(24.0, 8.0)),
         )
         .show(ctx, |ui| {
-            crate::theme::top_rule(ui, Vec2::new(16.0, 6.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -951,141 +1069,263 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
 }
 
 fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[LibraryDocument]) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            // Sin antetítulo cuando el título ya dice dónde estás: repetirlo
-            // añade una línea que no informa. La etiqueta y el estado sí lo
-            // llevan, porque su título es solo el nombre y falta el contexto.
-            let (eyebrow, title) = if !view.search.trim().is_empty() {
-                (None, "Resultados".to_owned())
-            } else if let Some(tag) = view.tag.as_deref() {
-                (Some("ETIQUETA"), tag.to_owned())
-            } else if view.only_scanned {
-                (Some("ESTADO"), "Sin texto".to_owned())
-            } else if let Some(status) = view.status {
-                (
-                    Some("ESTADO"),
-                    match status {
-                        DocumentStatus::Missing => "Archivos faltantes".to_owned(),
-                        other => status_label(other).to_owned(),
-                    },
-                )
-            } else {
-                (
-                    None,
-                    match view.filter {
-                        DocumentScope::All => "Biblioteca".to_owned(),
-                        other => scope_label(other).to_owned(),
-                    },
-                )
-            };
-            if let Some(eyebrow) = eyebrow {
-                ui.label(
-                    RichText::new(eyebrow)
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
-            }
+    // Sin antetítulo cuando el título ya dice dónde estás: repetirlo añade una
+    // línea que no informa. La etiqueta y el estado sí lo llevan.
+    let (eyebrow, title) = if !view.search.trim().is_empty() {
+        (None, "Resultados".to_owned())
+    } else if let Some(tag) = view.tag.as_deref() {
+        (Some("ETIQUETA"), tag.to_owned())
+    } else if view.only_scanned {
+        (Some("ESTADO"), "Sin texto".to_owned())
+    } else if let Some(status) = view.status {
+        (
+            Some("ESTADO"),
+            match status {
+                DocumentStatus::Missing => "Archivos faltantes".to_owned(),
+                other => status_label(other).to_owned(),
+            },
+        )
+    } else {
+        (
+            None,
+            match view.filter {
+                DocumentScope::All => "Biblioteca".to_owned(),
+                other => scope_label(other).to_owned(),
+            },
+        )
+    };
+    let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
+    let subtitle = format!(
+        "{} · {}",
+        count_label(documents.len() as u64, "documento", "documentos"),
+        count_label(pages, "página", "páginas")
+    );
+    let stacked = ui.available_width() < 560.0;
+
+    if stacked {
+        header_title_block(ui, eyebrow, &title, &subtitle);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            sort_dropdown(ui, &mut view.sort);
+            segmented_view_toggle(ui, &mut view.mode);
+        });
+    } else {
+        // Anclar la altura evita que `Layout::right_to_left(Align::Center)` consuma
+        // todo el alto restante del panel central y empuje la retícula/lista fuera.
+        let header_h = if eyebrow.is_some() { 72.0 } else { 56.0 };
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), header_h),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                segmented_view_toggle(ui, &mut view.mode);
+                sort_dropdown(ui, &mut view.sort);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    header_title_block(ui, eyebrow, &title, &subtitle);
+                });
+            },
+        );
+    }
+}
+
+fn header_title_block(ui: &mut egui::Ui, eyebrow: Option<&str>, title: &str, subtitle: &str) {
+    ui.vertical(|ui| {
+        if let Some(eyebrow) = eyebrow {
             ui.label(
-                Theme::display(title, 26.0)
+                RichText::new(eyebrow)
+                    .size(9.5)
                     .strong()
-                    .color(Theme::text_primary()),
+                    .color(Theme::text_muted()),
             );
-            let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
-            ui.label(
-                RichText::new(format!(
-                    "{} · {} · {}",
-                    count_label(documents.len() as u64, "documento", "documentos"),
-                    count_label(pages, "página", "páginas"),
-                    sort_label(view.sort)
-                ))
+        }
+        ui.label(
+            Theme::display(title, 26.0)
+                .strong()
+                .color(Theme::text_primary()),
+        );
+        ui.label(
+            RichText::new(subtitle)
                 .size(11.5)
                 .color(Theme::text_secondary()),
-            );
-        });
-
-        // El orden es una decisión del usuario, no un texto fijo.
-        ui.add_space(12.0);
-        egui::ComboBox::from_id_salt("library_sort")
-            .selected_text(RichText::new(sort_label(view.sort)).size(11.5))
-            .width(118.0)
-            .show_ui(ui, |ui| {
-                for sort in [
-                    SortKey::RecentActivity,
-                    SortKey::Title,
-                    SortKey::PageCount,
-                    SortKey::Size,
-                    SortKey::AddedAt,
-                ] {
-                    ui.selectable_value(&mut view.sort, sort, sort_label(sort));
-                }
-            })
-            .response
-            .on_hover_text("Orden de la lista");
-
-        ui.add_space(12.0);
-        segmented_view_toggle(ui, &mut view.mode);
+        );
     });
 }
 
-/// Selector segmentado en cápsula para alternar entre Cuadrícula y Lista.
+/// Desplegable de orden con la misma altura (`34 px`), radio y superficie que
+/// el selector segmentado de vista.
+fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
+    let popup_id = ui.make_persistent_id("library_sort_popup");
+    let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(SORT_DROPDOWN_WIDTH, CONTROL_HEIGHT),
+        egui::Sense::click(),
+    );
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Orden de la lista");
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || is_open,
+        Theme::anim_time(0.12),
+    );
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+        let fill = crate::theme::lerp_color(Theme::bg_subtle(), Theme::bg_hover(), hover_t);
+        let border = if is_open {
+            Theme::border_card()
+        } else {
+            Theme::border_subtle()
+        };
+        painter.rect(rect, rounding, fill, Stroke::new(1.0_f32, border));
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+        painter.text(
+            egui::pos2(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            sort_label(*sort),
+            egui::FontId::proportional(12.0),
+            Theme::text_primary(),
+        );
+        painter.text(
+            egui::pos2(rect.right() - 12.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            icons::CARET_DOWN,
+            egui::FontId::proportional(11.5),
+            Theme::text_muted(),
+        );
+    }
+    if response.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+    }
+
+    egui::popup::popup_below_widget(
+        ui,
+        popup_id,
+        &response,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(SORT_DROPDOWN_WIDTH + 12.0);
+            ui.set_max_width(SORT_DROPDOWN_WIDTH + 12.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for option in [
+                SortKey::RecentActivity,
+                SortKey::Title,
+                SortKey::PageCount,
+                SortKey::Size,
+                SortKey::AddedAt,
+            ] {
+                let selected = *sort == option;
+                let width = ui.available_width();
+                let (row_rect, row_resp) =
+                    ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
+                let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if ui.is_rect_visible(row_rect) {
+                    let painter = ui.painter();
+                    let row_rounding = Rounding::same(crate::theme::RADIUS_SM);
+                    if selected {
+                        painter.rect_filled(row_rect, row_rounding, Theme::accent_subtle());
+                    } else if row_resp.hovered() {
+                        painter.rect_filled(row_rect, row_rounding, Theme::bg_hover());
+                    }
+                    if selected {
+                        painter.text(
+                            egui::pos2(row_rect.left() + 8.0, row_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            icons::CHECK,
+                            egui::FontId::proportional(11.5),
+                            Theme::accent_text(),
+                        );
+                    }
+                    painter.text(
+                        egui::pos2(row_rect.left() + 26.0, row_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        sort_label(option),
+                        egui::FontId::proportional(12.0),
+                        if selected {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_secondary()
+                        },
+                    );
+                }
+                if row_resp.clicked() {
+                    *sort = option;
+                    ui.memory_mut(|mem| mem.close_popup());
+                }
+            }
+        },
+    );
+}
+
+/// Selector segmentado en cápsula (`34 px` exactos) para alternar entre Cuadrícula y Lista.
 fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
+    let inner_h = CONTROL_HEIGHT - 6.0;
     egui::Frame::none()
         .fill(Theme::bg_subtle())
         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
         .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
         .inner_margin(egui::Margin::same(3.0))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (target, icon, label) in [
-                (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
-                (LibraryMode::List, icons::LIST, "Lista"),
-            ] {
-                let active = *mode == target;
-                let fill = if active {
-                    Theme::bg_card()
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let stroke = if active {
-                    Stroke::new(1.0_f32, Theme::border_subtle())
-                } else {
-                    Stroke::NONE
-                };
-                let color = if active {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_muted()
-                };
-                let resp = egui::Frame::none()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .rounding(Rounding::same(crate::theme::RADIUS_SM))
-                    .inner_margin(egui::Margin::symmetric(9.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(RichText::new(icon).size(12.5).color(color));
-                        ui.label(RichText::new(label).size(12.0).color(color));
-                    });
-                let click = ui
-                    .interact(
-                        resp.response.rect,
-                        ui.id().with(("view_mode_seg", label)),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if click.has_focus() {
-                    crate::theme::paint_focus_ring(
-                        ui.painter(),
-                        resp.response.rect,
-                        Rounding::same(crate::theme::RADIUS_SM),
-                    );
+            ui.set_min_height(inner_h);
+            ui.set_max_height(inner_h);
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (target, icon, label) in [
+                    (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
+                    (LibraryMode::List, icons::LIST, "Lista"),
+                ] {
+                    let active = *mode == target;
+                    let fill = if active {
+                        Theme::bg_card()
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke = if active {
+                        Stroke::new(1.0_f32, Theme::border_subtle())
+                    } else {
+                        Stroke::NONE
+                    };
+                    let color = if active {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_muted()
+                    };
+                    let resp = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                        .inner_margin(egui::Margin::symmetric(10.0, 0.0))
+                        .show(ui, |ui| {
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(RichText::new(icon).size(12.5).color(color));
+                                ui.label(RichText::new(label).size(12.0).color(color));
+                            });
+                        });
+                    let click = ui
+                        .interact(
+                            resp.response.rect,
+                            ui.id().with(("view_mode_seg", label)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if click.has_focus() {
+                        crate::theme::paint_focus_ring(
+                            ui.painter(),
+                            resp.response.rect,
+                            Rounding::same(crate::theme::RADIUS_SM),
+                        );
+                    }
+                    if click.clicked() {
+                        *mode = target;
+                    }
                 }
-                if click.clicked() {
-                    *mode = target;
-                }
-            }
+            });
         });
 }
 
@@ -1507,7 +1747,7 @@ fn render_list(
         });
 }
 
-/// Panel de detalles del documento seleccionado (368 px, a la derecha).
+/// Panel de detalles del documento seleccionado (368 px, tarjeta flotante a la derecha).
 ///
 /// Muestra lo que ya está en el catálogo y las acciones básicas. Copiar la ruta
 /// lo hace la propia vista; abrir y cambiar el favorito se delegan al anfitrión.
@@ -1536,189 +1776,341 @@ fn render_details(
     };
 
     let mut close = false;
-    egui::SidePanel::right("library_details")
-        .resizable(false)
-        .exact_width(DETAILS_WIDTH)
-        .frame(
-            egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
-        )
-        .show(ctx, |ui| {
-            crate::theme::left_rule(ui, Vec2::new(18.0, 16.0));
+    show_details_panel(ctx, |ui| {
+        crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("DETALLES")
-                        .size(9.5)
+                        .size(10.0)
                         .strong()
                         .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::theme::ghost_button(ui, format!("{}  Cerrar", icons::X), false)
-                        .on_hover_text("Cerrar los detalles")
-                        .clicked()
-                    {
+                    if crate::theme::close_icon_button(ui, "Cerrar los detalles") {
                         close = true;
                     }
                 });
             });
+        });
 
-            // La ventana puede ser baja: el contenido se desplaza.
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(12.0);
-                    let cover_width = 132.0_f32;
-                    let (cover, _) = ui.allocate_exact_size(
-                        Vec2::new(cover_width, cover_width * COVER_RATIO),
-                        egui::Sense::hover(),
-                    );
-                    {
-                        let painter = ui.painter();
-                        paint_cover_or_thumbnail(
-                            painter,
-                            cover,
-                            Rounding::same(crate::theme::RADIUS_SM),
-                            &selected.id,
-                            7.0,
-                            thumbnails.get(&selected.id).copied(),
+        ui.add_space(6.0);
+
+        // La ventana puede ser baja: el contenido se desplaza dentro de la tarjeta.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                crate::theme::scroll_gutter(ui, |ui| {
+                    let content_width = ui.available_width().max(180.0);
+                    ui.add_space(6.0);
+
+                    // Cabecera editorial compacta: portada con sombra sutil + título,
+                    // autor y estado en pastilla (color + icono + texto).
+                    let cover_width = 88.0_f32;
+                    let cover_size = Vec2::new(cover_width, cover_width * COVER_RATIO);
+                    let cover_rounding = Rounding::same(crate::theme::RADIUS_SM);
+                    let text_width = (content_width - cover_width - 14.0).max(120.0);
+                    let cover_shadow = if Theme::is_light_mode() {
+                        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
+                    } else {
+                        Color32::from_black_alpha(130)
+                    };
+
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        egui::Frame::none()
+                            .fill(Theme::bg_card())
+                            .rounding(cover_rounding)
+                            .shadow(egui::Shadow {
+                                offset: egui::vec2(0.0, 4.0),
+                                blur: 12.0,
+                                spread: 0.0,
+                                color: cover_shadow,
+                            })
+                            .show(ui, |ui| {
+                                let (cover, _) =
+                                    ui.allocate_exact_size(cover_size, egui::Sense::hover());
+                                paint_cover_or_thumbnail(
+                                    ui.painter(),
+                                    cover,
+                                    cover_rounding,
+                                    &selected.id,
+                                    6.0,
+                                    thumbnails.get(&selected.id).copied(),
+                                );
+                            });
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(text_width, cover_size.y),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_max_width(text_width);
+                                ui.add(
+                                    egui::Label::new(
+                                        Theme::display(&selected.title, 17.5)
+                                            .strong()
+                                            .color(Theme::text_primary()),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            selected.author.as_deref().unwrap_or("Sin autor"),
+                                        )
+                                        .size(12.0)
+                                        .color(Theme::text_secondary()),
+                                    )
+                                    .wrap(),
+                                );
+                                // Estado silencioso cuando está sano (`Ready`); solo
+                                // muestra pastilla si hay progreso, alerta o «Sin texto».
+                                if selected.status != DocumentStatus::Ready || selected.scanned {
+                                    ui.add_space(10.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                        if selected.status != DocumentStatus::Ready {
+                                            let (status_color, status_icon, status_text) =
+                                                status_badge(selected.status);
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                status_icon,
+                                                status_text,
+                                                status_color,
+                                            );
+                                        }
+                                        if selected.scanned {
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                icons::WARNING,
+                                                "Sin texto",
+                                                Theme::warning(),
+                                            );
+                                        }
+                                    });
+                                }
+                            },
                         );
-                    }
-
-                    ui.add_space(12.0);
-                    ui.add(
-                        egui::Label::new(
-                            Theme::display(&selected.title, 17.0)
-                                .strong()
-                                .color(Theme::text_primary()),
-                        )
-                        .wrap(),
-                    );
-                    ui.label(
-                        RichText::new(selected.author.as_deref().unwrap_or("Sin autor"))
-                            .size(11.5)
-                            .color(Theme::text_secondary()),
-                    );
-
-                    ui.add_space(8.0);
-                    let (status_color, status_text) = status_style(selected.status);
-                    ui.horizontal(|ui| {
-                        let (dot, _) =
-                            ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.0, status_color);
-                        ui.label(RichText::new(status_text).size(11.0).color(status_color));
                     });
 
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    detail_field(ui, "RUTA", &selected.path);
-                    detail_field(ui, "PÁGINAS", &selected.page_count.to_string());
-                    detail_field(ui, "TAMAÑO", &format_bytes(selected.size_bytes));
-                    detail_field(ui, "AÑADIDO", &date_only(&selected.added_at));
-                    detail_field(ui, "ÚLTIMO ACCESO", &opened_on(selected));
-
-                    // Antes de abrir, el panel dice en qué página se quedó la
-                    // lectura. Se limita al total conocido y la página 1 no
-                    // aporta nada: no se muestra.
+                    // Antes de abrir, el panel indica el progreso y en qué página se
+                    // quedó la lectura. Se limita al total conocido; la página 1 no
+                    // aporta contexto adicional.
                     let continue_page = selected
                         .reading_page
                         .map(|page| page.min(selected.page_count.max(1)))
                         .filter(|page| *page > 1);
                     if let Some(page) = continue_page {
-                        ui.add_space(8.0);
-                        // Enlace de verdad: abre el documento, que recupera la
-                        // posición guardada (página, zoom y desplazamiento).
-                        let link = egui::Link::new(format!("Continuar en la página {page}"));
-                        if ui
-                            .add(link)
-                            .on_hover_text("Abrir el documento y seguir en esa página")
-                            .clicked()
-                        {
-                            *action = Some(LibraryAction::Open(selected.id.clone()));
-                        }
+                        ui.add_space(14.0);
+                        let total = selected.page_count.max(1);
+                        let ratio = (page as f32 / total as f32).clamp(0.0, 1.0);
+                        let percent = (ratio * 100.0).round() as u32;
+                        let progress_inner_w = (content_width - 24.0).max(120.0);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(progress_inner_w);
+                                ui.set_max_width(progress_inner_w);
+                                ui.horizontal(|ui| {
+                                    let link = egui::Link::new(
+                                        RichText::new(format!("Continuar en la página {page}"))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Theme::accent_text()),
+                                    );
+                                    if ui
+                                        .add(link)
+                                        .on_hover_text("Abrir el documento y seguir en esa página")
+                                        .clicked()
+                                    {
+                                        *action = Some(LibraryAction::Open(selected.id.clone()));
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{percent}%"))
+                                                .size(11.0)
+                                                .monospace()
+                                                .color(Theme::text_muted()),
+                                        );
+                                    });
+                                });
+                                ui.add_space(7.0);
+                                let (bar_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(progress_inner_w, 4.0),
+                                    egui::Sense::hover(),
+                                );
+                                let track_rounding = Rounding::same(crate::theme::RADIUS_PILL);
+                                ui.painter().rect_filled(
+                                    bar_rect,
+                                    track_rounding,
+                                    Theme::border_subtle(),
+                                );
+                                let fill_rect = Rect::from_min_size(
+                                    bar_rect.min,
+                                    Vec2::new(
+                                        (bar_rect.width() * ratio).max(4.0),
+                                        bar_rect.height(),
+                                    ),
+                                );
+                                ui.painter().rect_filled(
+                                    fill_rect,
+                                    track_rounding,
+                                    Theme::accent(),
+                                );
+                            });
                     }
 
-                    ui.add_space(8.0);
-                    let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
-                    let open = egui::Button::new(
-                        RichText::new(format!("{}  Abrir documento", icons::FILE_PDF))
-                            .size(12.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Theme::accent_fill())
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                    if ui.add_sized([width, 30.0], open).clicked() {
+                    ui.add_space(14.0);
+                    if crate::theme::panel_primary_button(
+                        ui,
+                        content_width,
+                        &format!("{}  Abrir documento", icons::FILE_PDF),
+                    ) {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
                     }
-                    ui.add_space(6.0);
-
-                    let new_tab = egui::Button::new(
-                        RichText::new(format!("{}  Abrir en pestaña nueva", icons::PLUS))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                    if ui.add_sized([width, 28.0], new_tab).clicked() {
+                    ui.add_space(8.0);
+                    if crate::theme::panel_secondary_button(
+                        ui,
+                        content_width,
+                        &format!("{}  Abrir en pestaña nueva", icons::PLUS),
+                    ) {
                         *action = Some(LibraryAction::OpenInNewTab(selected.id.clone()));
                     }
-                    ui.add_space(6.0);
 
-                    let secondary = egui::Button::new(
-                        RichText::new(format!("{}  Copiar ruta", icons::CLIPBOARD))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                    if ui.add_sized([width, 28.0], secondary).clicked() {
-                        ui.ctx().copy_text(selected.path.clone());
+                    ui.add_space(8.0);
+                    let copy_id = egui::Id::new("details_path_copied_at").with(&selected.id);
+                    let now = ctx.input(|input| input.time);
+                    let copied_recently = ctx
+                        .data(|data| data.get_temp::<f64>(copy_id))
+                        .is_some_and(|at| now >= at && now - at < 1.6);
+                    if copied_recently {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
                     }
-                    ui.add_space(6.0);
-
-                    let reveal = egui::Button::new(
-                        RichText::new(format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                    if ui.add_sized([width, 28.0], reveal).clicked() {
+                    let (copy_label, copy_color) = if copied_recently {
+                        (format!("{}  Ruta copiada", icons::CHECK), Theme::success())
+                    } else {
+                        (
+                            format!("{}  Copiar ruta", icons::CLIPBOARD),
+                            Theme::text_secondary(),
+                        )
+                    };
+                    if crate::theme::panel_action_row(ui, content_width, &copy_label, copy_color) {
+                        ui.ctx().copy_text(selected.path.clone());
+                        ctx.data_mut(|data| data.insert_temp(copy_id, now));
+                    }
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+                        Theme::text_secondary(),
+                    ) {
                         *action = Some(LibraryAction::Reveal(selected.id.clone()));
                     }
-                    ui.add_space(6.0);
-
-                    let favorite_label = if selected.favorite {
-                        format!("{}  Quitar de favoritos", icons::STAR)
+                    let (favorite_label, favorite_color) = if selected.favorite {
+                        (
+                            format!("{}  Quitar de favoritos", icons::STAR),
+                            Theme::warning(),
+                        )
                     } else {
-                        format!("{}  Añadir a favoritos", icons::STAR)
+                        (
+                            format!("{}  Añadir a favoritos", icons::STAR),
+                            Theme::text_secondary(),
+                        )
                     };
-                    let favorite = egui::Button::new(
-                        RichText::new(favorite_label)
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                    if ui.add_sized([width, 28.0], favorite).clicked() {
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &favorite_label,
+                        favorite_color,
+                    ) {
                         *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
                     }
-                    ui.add_space(10.0);
-                    ui.separator();
+
+                    crate::theme::hairline_divider(ui);
+
+                    ui.label(
+                        RichText::new("INFORMACIÓN")
+                            .size(9.5)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
                     ui.add_space(8.0);
-                    // Las etiquetas van después de las acciones: así el botón
-                    // «Abrir documento» no queda bajo el pliegue en ventanas
-                    // bajas (ver nota en `04-ui-ux.md`).
-                    tags_field(ui, selected, view, available_tags, action);
+                    let col_gap = 14.0_f32;
+                    let col_width = ((content_width - col_gap) * 0.5).max(80.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            "PÁGINAS",
+                            &selected.page_count.to_string(),
+                            true,
+                        );
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            "TAMAÑO",
+                            &format_bytes(selected.size_bytes),
+                            true,
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            "AÑADIDO",
+                            &date_only(&selected.added_at),
+                            false,
+                        );
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            "ÚLTIMO ACCESO",
+                            &opened_on(selected),
+                            false,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("RUTA")
+                            .size(9.0)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(4.0);
+                    let path_inner_w = (content_width - 20.0).max(120.0);
+                    egui::Frame::none()
+                        .fill(Theme::bg_subtle())
+                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(path_inner_w);
+                            ui.set_max_width(path_inner_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&selected.path)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(Theme::text_secondary()),
+                                )
+                                .wrap(),
+                            )
+                            .on_hover_text("Ubicación local del archivo PDF");
+                        });
+
+                    crate::theme::hairline_divider(ui);
+
+                    // Las etiquetas van al final para que las acciones principales
+                    // sigan visibles sobre el pliegue en ventanas bajas.
+                    tags_field(ui, selected, view, available_tags, content_width, action);
                 });
-        });
+            });
+    });
 
     if close {
         view.selection.clear();
@@ -1727,9 +2119,8 @@ fn render_details(
 
 /// Resumen cuando hay más de un documento seleccionado.
 ///
-/// Reutiliza el mismo ancho que los detalles para que la retícula no salte al
-/// pasar de una selección a otra. La acción principal abre el primero, que es
-/// el que el usuario seleccionó antes.
+/// Reutiliza el mismo marco flotante y ancho que los detalles individuales para
+/// que la retícula no salte al cambiar el tamaño de la selección.
 fn render_bulk_details(
     ctx: &egui::Context,
     view: &mut LibraryView,
@@ -1747,109 +2138,101 @@ fn render_bulk_details(
     let size: u64 = selected.iter().map(|doc| doc.size_bytes).sum();
     let mut close = false;
 
-    egui::SidePanel::right("library_details")
-        .resizable(false)
-        .exact_width(DETAILS_WIDTH)
-        .frame(
-            egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
-        )
-        .show(ctx, |ui| {
+    show_details_panel(ctx, |ui| {
+        let mut content_width = 180.0_f32;
+        crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("{} DOCUMENTOS", selected.len()))
-                        .size(9.5)
+                        .size(10.0)
                         .strong()
                         .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("{}  Cerrar", icons::X)).size(10.5),
-                            )
-                            .frame(false),
-                        )
-                        .on_hover_text("Quitar la selección")
-                        .clicked()
-                    {
+                    if crate::theme::close_icon_button(ui, "Quitar la selección") {
                         close = true;
                     }
                 });
             });
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
+            content_width = ui.available_width().max(180.0);
             ui.label(
                 Theme::display(
                     format!(
                         "{} seleccionados",
                         count_label(selected.len() as u64, "documento", "documentos")
                     ),
-                    17.0,
+                    18.5,
                 )
                 .strong()
                 .color(Theme::text_primary()),
             );
-            ui.label(
-                RichText::new(format!(
-                    "{} · {}",
-                    count_label(pages, "página", "páginas"),
-                    format_bytes(size)
-                ))
-                .size(11.5)
-                .color(Theme::text_secondary()),
-            );
-
             ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(8.0);
+            let col_gap = 14.0_f32;
+            let col_width = ((content_width - col_gap) * 0.5).max(80.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
+                crate::theme::metric_cell(
+                    ui,
+                    col_width,
+                    "PÁGINAS TOTALES",
+                    &pages.to_string(),
+                    true,
+                );
+                crate::theme::metric_cell(ui, col_width, "TAMAÑO TOTAL", &format_bytes(size), true);
+            });
 
-            egui::ScrollArea::vertical()
-                .max_height(220.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
+            crate::theme::hairline_divider(ui);
+        });
+
+        egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                crate::theme::scroll_gutter(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     for doc in &selected {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&doc.title)
-                                    .size(11.5)
-                                    .color(Theme::text_primary()),
-                            )
-                            .truncate(),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(icons::FILE_PDF)
+                                    .size(12.0)
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&doc.title)
+                                        .size(11.5)
+                                        .color(Theme::text_primary()),
+                                )
+                                .truncate(),
+                            );
+                        });
                     }
                 });
+            });
 
-            ui.add_space(12.0);
-            let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
-            let open = egui::Button::new(
-                RichText::new(format!("{}  Abrir el primero", icons::FILE_PDF))
-                    .size(12.5)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(Theme::accent_fill())
-            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-            if ui.add_sized([width, 30.0], open).clicked() {
+        crate::theme::scroll_gutter(ui, |ui| {
+            ui.add_space(16.0);
+            if crate::theme::panel_primary_button(
+                ui,
+                content_width,
+                &format!("{}  Abrir el primero", icons::FILE_PDF),
+            ) {
                 *action = Some(LibraryAction::Open(first.id.clone()));
                 close = true;
             }
-
             ui.add_space(6.0);
-            let clear = egui::Button::new(
-                RichText::new(format!("{}  Quitar selección", icons::X))
-                    .size(12.0)
-                    .color(Theme::text_primary()),
-            )
-            .fill(Theme::bg_card())
-            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-            if ui.add_sized([width, 28.0], clear).clicked() {
+            if crate::theme::panel_action_row(
+                ui,
+                content_width,
+                &format!("{}  Quitar selección", icons::X),
+                Theme::text_secondary(),
+            ) {
                 close = true;
             }
         });
+    });
 
     if close {
         view.selection.clear();
@@ -1908,7 +2291,7 @@ fn document_context_menu(
         .truncate(),
     );
     ui.add_space(2.0);
-    ui.separator();
+    crate::theme::hairline_divider_spaced(ui, 4.0);
 
     let mut close = false;
     if crate::theme::context_menu_item(ui, icons::FILE_PDF, "Abrir", Some("Intro"), true) {
@@ -1923,7 +2306,7 @@ fn document_context_menu(
         view.selection = vec![doc.id.clone()];
         close = true;
     }
-    ui.separator();
+    crate::theme::hairline_divider_spaced(ui, 4.0);
     let fav_label = if doc.favorite {
         "Quitar de favoritos"
     } else {
@@ -1952,61 +2335,89 @@ fn document_context_menu(
     }
 }
 
-/// Una pareja etiqueta/valor del panel de detalles.
-fn detail_field(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(
-        RichText::new(label)
-            .size(9.0)
-            .strong()
-            .color(Theme::text_muted()),
-    );
-    ui.add(
-        egui::Label::new(
-            RichText::new(value)
-                .size(10.5)
-                .monospace()
-                .color(Theme::text_secondary()),
+/// Marco flotante redondeado compartido por los paneles de detalles simple y múltiple.
+fn show_details_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let card_frame = crate::theme::floating_panel_frame(egui::Margin {
+        left: 18.0,
+        right: 6.0,
+        top: 16.0,
+        bottom: 16.0,
+    });
+    egui::SidePanel::right("library_details")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_width(DETAILS_WIDTH)
+        .frame(
+            egui::Frame::none()
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin {
+                    left: 8.0,
+                    right: 12.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                }),
         )
-        .wrap(),
-    );
-    ui.add_space(8.0);
+        .show(ctx, |ui| {
+            card_frame.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                add_contents(ui);
+            });
+        });
 }
 
-/// Etiquetas del documento: una ficha por etiqueta y campo para añadir.
+/// Etiquetas del documento: pastillas activas, entrada redondeada y sugerencias.
 fn tags_field(
     ui: &mut egui::Ui,
     document: &LibraryDocument,
     view: &mut LibraryView,
     available_tags: &[(String, usize)],
+    content_width: f32,
     action: &mut Option<LibraryAction>,
 ) {
-    ui.label(
-        RichText::new("ETIQUETAS")
-            .size(9.0)
-            .strong()
-            .color(Theme::text_muted()),
-    );
-    ui.add_space(3.0);
-
-    let mut remove = None;
-    ui.horizontal_wrapped(|ui| {
-        if document.tags.is_empty() {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("ETIQUETAS")
+                .size(9.5)
+                .strong()
+                .color(Theme::text_muted()),
+        );
+        if !document.tags.is_empty() {
             ui.label(
-                RichText::new("Sin etiquetas")
-                    .size(10.5)
+                RichText::new(document.tags.len().to_string())
+                    .size(9.5)
+                    .monospace()
                     .color(Theme::text_muted()),
             );
         }
+    });
+    ui.add_space(6.0);
+
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        if document.tags.is_empty() {
+            ui.label(
+                RichText::new("Sin etiquetas")
+                    .size(11.0)
+                    .color(Theme::text_muted()),
+            );
+        }
+        let chip_border = crate::theme::lerp_color(Theme::bg_surface(), Theme::accent(), 0.35);
         for tag in &document.tags {
             let chip = egui::Button::new(
                 RichText::new(format!("{tag}  ×"))
-                    .size(10.5)
-                    .color(Theme::text_secondary()),
+                    .size(11.0)
+                    .color(Theme::accent_text()),
             )
-            .fill(Theme::bg_card())
-            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-            .rounding(Rounding::same(crate::theme::RADIUS_CARD));
-            if ui.add(chip).on_hover_text("Quitar la etiqueta").clicked() {
+            .fill(Theme::accent_subtle())
+            .stroke(Stroke::new(1.0_f32, chip_border))
+            .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+            if ui
+                .add(chip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Quitar la etiqueta")
+                .clicked()
+            {
                 remove = Some(tag.clone());
             }
         }
@@ -2022,14 +2433,24 @@ fn tags_field(
         return;
     }
 
-    ui.add_space(4.0);
-    let width = ui.available_width().min(DETAILS_WIDTH - 36.0);
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut view.tag_input)
-            .id(egui::Id::new(TAG_INPUT_ID))
-            .hint_text("Añadir etiqueta…")
-            .desired_width(width),
-    );
+    ui.add_space(8.0);
+    let response = ui
+        .scope(|ui| {
+            let visuals = ui.visuals_mut();
+            visuals.extreme_bg_color = Theme::bg_subtle();
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Theme::border_subtle());
+            visuals.widgets.inactive.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+            visuals.widgets.hovered.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+            visuals.widgets.active.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+            ui.add(
+                egui::TextEdit::singleline(&mut view.tag_input)
+                    .id(egui::Id::new(TAG_INPUT_ID))
+                    .hint_text("Añadir etiqueta…")
+                    .margin(egui::Margin::symmetric(10.0, 7.0))
+                    .desired_width(content_width),
+            )
+        })
+        .inner;
     if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
         let candidate = view.tag_input.trim().to_owned();
         if !candidate.is_empty()
@@ -2056,7 +2477,7 @@ fn tags_field(
         .take(8)
         .collect();
     if !suggestions.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             for tag in suggestions {

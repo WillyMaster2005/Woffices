@@ -174,13 +174,18 @@ pub fn render_settings(
     let mut action = None;
 
     egui::TopBottomPanel::top("settings_top")
+        .show_separator_line(false)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .inner_margin(egui::Margin::symmetric(24.0, 14.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin {
+                    left: 24.0,
+                    right: 24.0,
+                    top: 16.0,
+                    bottom: 6.0,
+                }),
         )
         .show(ctx, |ui| {
-            crate::theme::bottom_rule(ui, Vec2::new(24.0, 14.0));
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -255,62 +260,109 @@ pub fn render_settings(
 }
 
 fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
+    let card_frame = crate::theme::floating_panel_frame(egui::Margin::symmetric(12.0, 16.0));
     egui::SidePanel::left("settings_nav")
         .resizable(false)
-        .exact_width(216.0)
+        .show_separator_line(false)
+        .exact_width(228.0)
         .frame(
             egui::Frame::none()
-                .fill(Theme::bg_surface())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .inner_margin(egui::Margin::symmetric(12.0, 16.0)),
+                .fill(Theme::bg_canvas())
+                .inner_margin(egui::Margin {
+                    left: 12.0,
+                    right: 8.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                }),
         )
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new("SECCIONES")
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.add_space(6.0);
-            for section in SettingsSection::ALL {
-                let selected = state.section == section;
-                let width = ui.available_width();
-                let text = format!("{}  {}", section_icon(section), section.label());
-                let button = egui::Button::new(RichText::new(text).size(12.0).color(if selected {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_secondary()
-                }))
-                .fill(if selected {
-                    Theme::accent_subtle()
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .stroke(if selected {
-                    Stroke::new(1.0_f32, Theme::accent())
-                } else {
-                    Stroke::NONE
-                })
-                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-                if ui.add_sized([width, 30.0], button).clicked() {
-                    state.section = section;
+            card_frame.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.label(
+                    RichText::new("SECCIONES")
+                        .size(9.5)
+                        .strong()
+                        .color(Theme::text_muted()),
+                );
+                ui.add_space(8.0);
+                for section in SettingsSection::ALL {
+                    let selected = state.section == section;
+                    if settings_nav_row(ui, section_icon(section), section.label(), selected) {
+                        state.section = section;
+                    }
+                    ui.add_space(2.0);
                 }
-                ui.add_space(2.0);
-            }
+            });
         });
+}
+
+/// Fila de navegación alineada a la izquierda con transición suave en hover y foco.
+fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        Theme::anim_time(0.12),
+    );
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+        let fill = if selected {
+            Theme::accent_subtle()
+        } else {
+            crate::theme::lerp_color(Color32::TRANSPARENT, Theme::bg_hover(), hover_t)
+        };
+        if fill != Color32::TRANSPARENT {
+            painter.rect_filled(rect, rounding, fill);
+        }
+        if selected {
+            let border = crate::theme::lerp_color(Theme::bg_surface(), Theme::accent(), 0.45);
+            painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border));
+        }
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+        let icon_color = if selected {
+            Theme::accent_text()
+        } else {
+            crate::theme::lerp_color(Theme::text_muted(), Theme::text_primary(), hover_t)
+        };
+        let text_color = if selected {
+            Theme::text_primary()
+        } else {
+            crate::theme::lerp_color(Theme::text_secondary(), Theme::text_primary(), hover_t)
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::proportional(13.5),
+            icon_color,
+        );
+        painter.text(
+            egui::pos2(rect.left() + 32.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.5),
+            text_color,
+        );
+    }
+    response.clicked()
 }
 
 fn section_head(ui: &mut egui::Ui, title: &str, description: &str) {
     ui.label(
-        RichText::new(title)
-            .size(19.0)
+        Theme::display(title, 22.0)
             .strong()
             .color(Theme::text_primary()),
     );
+    ui.add_space(2.0);
     ui.add(
         egui::Label::new(
             RichText::new(description)
-                .size(11.0)
+                .size(11.5)
                 .color(Theme::text_secondary()),
         )
         .wrap(),
@@ -375,48 +427,101 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> Option<T> {
     let mut chosen = None;
-    for (value, label) in options.iter().rev() {
-        if ui
-            .selectable_label(current == *value, RichText::new(*label).size(10.5))
-            .clicked()
-        {
-            chosen = Some(*value);
-        }
-    }
+    let inner_h = 26.0_f32;
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+        .inner_margin(egui::Margin::same(3.0))
+        .show(ui, |ui| {
+            ui.set_min_height(inner_h);
+            ui.set_max_height(inner_h);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (value, label) in options {
+                    let active = current == *value;
+                    let fill = if active {
+                        Theme::bg_card()
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke = if active {
+                        Stroke::new(1.0_f32, Theme::border_subtle())
+                    } else {
+                        Stroke::NONE
+                    };
+                    let color = if active {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_muted()
+                    };
+                    let resp = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                        .inner_margin(egui::Margin::symmetric(10.0, 0.0))
+                        .show(ui, |ui| {
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
+                            ui.horizontal_centered(|ui| {
+                                ui.label(RichText::new(*label).size(11.5).color(color));
+                            });
+                        });
+                    let click = ui
+                        .interact(
+                            resp.response.rect,
+                            ui.id().with(("settings_seg", *label)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if click.has_focus() {
+                        crate::theme::paint_focus_ring(
+                            ui.painter(),
+                            resp.response.rect,
+                            Rounding::same(crate::theme::RADIUS_SM),
+                        );
+                    }
+                    if click.clicked() {
+                        chosen = Some(*value);
+                    }
+                }
+            });
+        });
     chosen
 }
 
 fn toggle(ui: &mut egui::Ui, value: &mut bool) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let on = *value;
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        Rounding::same(crate::theme::RADIUS_CARD),
-        if on {
-            Theme::accent_fill()
-        } else {
-            Theme::bg_subtle()
-        },
-    );
-    painter.rect_stroke(
-        rect,
-        Rounding::same(crate::theme::RADIUS_CARD),
-        Stroke::new(
-            1.0_f32,
-            if on {
-                Theme::accent()
-            } else {
-                Theme::border_strong()
-            },
-        ),
-    );
-    let knob = if on {
-        egui::pos2(rect.right() - 11.0, rect.center().y)
-    } else {
-        egui::pos2(rect.left() + 11.0, rect.center().y)
-    };
-    painter.circle_filled(knob, 8.0, Color32::WHITE);
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, on, Theme::anim_time(0.14));
+    let rounding = Rounding::same(crate::theme::RADIUS_PILL);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let track_fill = crate::theme::lerp_color(Theme::bg_subtle(), Theme::accent_fill(), t);
+        let track_border = crate::theme::lerp_color(Theme::border_strong(), Theme::accent(), t);
+        painter.rect(
+            rect,
+            rounding,
+            track_fill,
+            Stroke::new(1.0_f32, track_border),
+        );
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+        let knob_x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+        let knob = egui::pos2(knob_x, rect.center().y);
+        painter.circle_filled(knob, 7.5, Color32::WHITE);
+        if Theme::is_light_mode() {
+            painter.circle_stroke(
+                knob,
+                7.5,
+                Stroke::new(0.75_f32, Color32::from_black_alpha(30)),
+            );
+        }
+    }
     if response.clicked() {
         *value = !on;
     }
@@ -586,17 +691,26 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             "Cruza las carpetas con el catálogo al abrir la aplicación.",
             |ui| toggle(ui, &mut model.scan_on_startup),
         );
-        ui.separator();
+        crate::theme::hairline_divider(ui);
         setting_row(
             ui,
             "Cada cuántos minutos",
             "0 desactiva el barrido periódico. Se aplica sin reiniciar.",
             |ui| {
-                ui.add(
-                    egui::Slider::new(&mut model.rescan_minutes, 0..=1440)
-                        .suffix(" min")
-                        .show_value(true),
-                );
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = 160.0;
+                    ui.spacing_mut().slider_rail_height = 6.0;
+                    let visuals = ui.visuals_mut();
+                    visuals.selection.bg_fill = Theme::accent_fill();
+                    visuals.widgets.inactive.bg_fill = Theme::bg_subtle();
+                    visuals.widgets.hovered.bg_fill = Theme::bg_hover();
+                    visuals.widgets.active.bg_fill = Theme::accent_fill();
+                    ui.add(
+                        egui::Slider::new(&mut model.rescan_minutes, 0..=1440)
+                            .suffix(" min")
+                            .show_value(true),
+                    );
+                });
             },
         );
     });
@@ -700,9 +814,7 @@ fn index(
             });
         });
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
+        crate::theme::hairline_divider(ui);
         ui.horizontal(|ui| {
             let open = egui::Button::new(
                 RichText::new("Abrir carpeta de datos")
@@ -771,21 +883,79 @@ fn index(
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             if state.confirm_reset_stats {
                 ui.label(
                     RichText::new("¿Reiniciar las estadísticas guardadas?")
-                        .size(11.0)
+                        .size(11.5)
                         .color(Theme::warning()),
                 );
-                if ui.button("Sí, reiniciar").clicked() {
+                let confirm = egui::Button::new(
+                    RichText::new("Sí, reiniciar")
+                        .size(11.5)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(Theme::danger_fill())
+                .stroke(Stroke::NONE)
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+                let confirm_resp = ui
+                    .add(confirm.min_size(Vec2::new(0.0, 30.0)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if confirm_resp.has_focus() {
+                    crate::theme::paint_focus_ring(
+                        ui.painter(),
+                        confirm_resp.rect,
+                        Rounding::same(crate::theme::RADIUS_CONTROL),
+                    );
+                }
+                if confirm_resp.clicked() {
                     state.confirm_reset_stats = false;
                     *action = Some(SettingsAction::ResetStats);
                 }
-                if ui.button("Cancelar").clicked() {
+                let cancel = egui::Button::new(
+                    RichText::new("Cancelar")
+                        .size(11.5)
+                        .color(Theme::text_primary()),
+                )
+                .fill(Theme::bg_subtle())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+                let cancel_resp = ui
+                    .add(cancel.min_size(Vec2::new(0.0, 30.0)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if cancel_resp.has_focus() {
+                    crate::theme::paint_focus_ring(
+                        ui.painter(),
+                        cancel_resp.rect,
+                        Rounding::same(crate::theme::RADIUS_CONTROL),
+                    );
+                }
+                if cancel_resp.clicked() {
                     state.confirm_reset_stats = false;
                 }
-            } else if ui.button("Reiniciar estadísticas").clicked() {
-                state.confirm_reset_stats = true;
+            } else {
+                let reset = egui::Button::new(
+                    RichText::new("Reiniciar estadísticas")
+                        .size(11.5)
+                        .color(Theme::text_primary()),
+                )
+                .fill(Theme::bg_subtle())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+                let reset_resp = ui
+                    .add(reset.min_size(Vec2::new(0.0, 30.0)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if reset_resp.has_focus() {
+                    crate::theme::paint_focus_ring(
+                        ui.painter(),
+                        reset_resp.rect,
+                        Rounding::same(crate::theme::RADIUS_CONTROL),
+                    );
+                }
+                if reset_resp.clicked() {
+                    state.confirm_reset_stats = true;
+                }
             }
         });
     });
@@ -911,9 +1081,7 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
             });
         });
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(8.0);
+        crate::theme::hairline_divider(ui);
         ui.horizontal(|ui| {
             let open = egui::Button::new(
                 RichText::new("Elegir como predeterminada en Windows")
@@ -982,9 +1150,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 );
             });
         });
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
+        crate::theme::hairline_divider(ui);
         setting_row(
             ui,
             "Modelo",
@@ -998,7 +1164,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 );
             },
         );
-        ui.separator();
+        crate::theme::hairline_divider(ui);
         setting_row(
             ui,
             "Plataforma",
@@ -1007,7 +1173,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 keycap(ui, "win-x64");
             },
         );
-        ui.separator();
+        crate::theme::hairline_divider(ui);
         setting_row(
             ui,
             "Tecnología",
