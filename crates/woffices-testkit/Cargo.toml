@@ -1,0 +1,18 @@
+[package]
+name = "woffices-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+woffices-core.workspace = true
+
+[dev-dependencies]
+woffices-import.workspace = true
+woffices-search.workspace = true
+woffices-store.workspace = true
+
+[lints]
+workspace = true

@@ -5116,6 +5116,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "woffices-testkit"
+version = "0.6.0"
+dependencies = [
+ "woffices-core",
+ "woffices-import",
+ "woffices-search",
+ "woffices-store",
+]
+
+[[package]]
 name = "woffices-ui"
 version = "0.6.0"
 dependencies = [
