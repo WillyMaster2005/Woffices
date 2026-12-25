@@ -16,7 +16,7 @@ use woffices_import::{
     ScanOptions, canonical_path, document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
-use woffices_search::{SearchIndex, parse_query};
+use woffices_search::{IsFilter, ParsedQuery, SearchIndex, parse_query};
 use woffices_store::{
     CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore, decode_backup_json,
     encode_backup_json,
@@ -1632,13 +1632,26 @@ impl WofficesApp {
         ) && parsed.has_text_terms();
         if use_full_text
             && let Some(index) = self.search_index.as_ref()
-            && let Ok(hits) = index.search(&parsed, 200)
+            && let Ok(hits) = index.search(
+                &parsed,
+                if has_catalog_filters(&parsed) {
+                    1000
+                } else {
+                    200
+                },
+            )
         {
-            let mut items = Vec::with_capacity(hits.len());
+            let mut items = Vec::with_capacity(hits.len().min(200));
             for hit in hits {
+                if items.len() >= 200 {
+                    break;
+                }
                 let Some(record) = self.records.iter().find(|r| r.id == hit.doc_id) else {
                     continue;
                 };
+                if !matches_parsed_filters(record, &parsed) {
+                    continue;
+                }
                 let snippet = self
                     .texts
                     .as_ref()
@@ -1667,10 +1680,15 @@ impl WofficesApp {
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
             return;
         };
-        match catalog.query(&query) {
+        let text_query = parsed.text_terms().join(" ");
+        let catalog_filter = DocumentFilter::new()
+            .with_search(&text_query)
+            .with_search_field(self.search_view.scope.field());
+        match catalog.query(&catalog_filter) {
             Ok(records) => {
                 self.search_results = records
                     .iter()
+                    .filter(|record| matches_parsed_filters(record, &parsed))
                     .map(|record| SearchResultItem {
                         doc: to_library_document(record, self.page_for(&record.id)),
                         matched_page: None,
@@ -2171,6 +2189,7 @@ impl WofficesApp {
                 let _ = catalog.upsert_document(&record);
             }
         }
+        self.search_filter = None;
         self.refresh_library();
     }
 
@@ -2194,6 +2213,7 @@ impl WofficesApp {
         if self.current_document_id.as_deref() == Some(id) {
             self.auto_read_suppressed = !read;
         }
+        self.search_filter = None;
         self.refresh_library();
         if show_toast {
             self.toast = Some(Toast {
@@ -2246,6 +2266,7 @@ impl WofficesApp {
             };
             let _ = catalog.set_tags(id, &clean, &now);
         }
+        self.search_filter = None;
         self.refresh_library();
     }
 
@@ -7175,6 +7196,63 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
     back
 }
 
+/// `true` si la consulta incluye algún filtro de catálogo que se aplica sobre registros.
+fn has_catalog_filters(parsed: &ParsedQuery) -> bool {
+    !parsed.tags.is_empty()
+        || !parsed.is_filters.is_empty()
+        || parsed.after.is_some()
+        || parsed.before.is_some()
+        || !parsed.paths.is_empty()
+}
+
+/// Evalúa los filtros estructurados (`tag:`, `is:`, `after:`, `before:`, `path:`).
+fn matches_parsed_filters(record: &DocumentRecord, parsed: &ParsedQuery) -> bool {
+    for tag in &parsed.tags {
+        if !record
+            .tags
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(tag))
+        {
+            return false;
+        }
+    }
+    for flag in &parsed.is_filters {
+        let ok = match flag {
+            IsFilter::Favorite => record.favorite,
+            IsFilter::Read => record.read,
+            IsFilter::Unread => !record.read,
+            IsFilter::Missing => record.status == DocumentStatus::Missing,
+            IsFilter::Failed => record.status == DocumentStatus::Failed,
+            IsFilter::Scanned => record.scanned,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    let added_date = record.added_at.get(..10).unwrap_or("");
+    if let Some(after) = parsed.after.as_deref()
+        && (added_date.is_empty() || added_date < after)
+    {
+        return false;
+    }
+    if let Some(before) = parsed.before.as_deref()
+        && (added_date.is_empty() || added_date > before)
+    {
+        return false;
+    }
+    if !parsed.paths.is_empty() {
+        let path_lower = record.display_path.to_lowercase();
+        if !parsed
+            .paths
+            .iter()
+            .all(|sub| path_lower.contains(&sub.to_lowercase()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Nombre sugerido para el archivo de respaldo portable (`RF-SIS-03`).
 fn backup_default_filename(now_rfc3339: &str) -> String {
     match now_rfc3339.get(..10) {
@@ -7501,5 +7579,53 @@ mod tests {
             "woffices-respaldo-2026-12-25.json"
         );
         assert_eq!(backup_default_filename(""), "woffices-respaldo.json");
+    }
+
+    #[test]
+    fn matches_parsed_filters_handles_is_tag_date_and_path() {
+        let mut record = DocumentRecord::new_pending(
+            DocumentId::new("doc-1"),
+            PathBuf::from(r"C:\Libros\Rust\Arquitectura.pdf"),
+            "hash".to_owned(),
+            2048,
+            0,
+            "2026-06-15T10:00:00Z".to_owned(),
+        );
+        record.favorite = true;
+        record.read = true;
+        record.scanned = true;
+        record.status = DocumentStatus::Failed;
+        record.tags = vec!["Arquitectura".to_owned()];
+
+        let ok = parse_query(
+            "is:favorite is:read is:scanned is:failed tag:arquitectura after:2026-06-01 before:2026-06-30 path:rust",
+        )
+        .expect("parse");
+        assert!(matches_parsed_filters(&record, &ok));
+
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("is:unread").expect("parse")
+        ));
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("is:missing").expect("parse")
+        ));
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("after:2026-06-16").expect("parse")
+        ));
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("before:2026-06-14").expect("parse")
+        ));
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("tag:otro").expect("parse")
+        ));
+        assert!(!matches_parsed_filters(
+            &record,
+            &parse_query("path:novelas").expect("parse")
+        ));
     }
 }
