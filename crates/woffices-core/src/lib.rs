@@ -14,7 +14,7 @@ pub mod text;
 pub mod theme;
 
 pub use document::{DocumentId, DocumentStatus};
-pub use edit::{EditDraft, EditOperation, PdfColor, PdfRect};
+pub use edit::{EditDraft, EditOperation, PdfColor, PdfFontFamily, PdfRect};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{

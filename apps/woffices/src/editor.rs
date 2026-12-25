@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use woffices_core::{EditDraft, EditOperation, PdfColor, PdfRect};
+use eframe::egui;
+use woffices_core::{EditDraft, EditOperation, PdfColor, PdfFontFamily, PdfRect};
 use woffices_pdf_edit::EditReport;
 
 /// Herramienta activa dentro de la barra de edición del lector.
@@ -29,15 +30,31 @@ pub enum ReplaceMode {
     Redact,
 }
 
-/// Estado temporal del diálogo para añadir o reemplazar texto sobre una página.
+/// Arrastre activo (mover o redimensionar) sobre un overlay ya colocado.
+#[derive(Clone, Debug)]
+pub struct OverlayDrag {
+    pub id: u64,
+    pub resize: bool,
+    pub start_screen: egui::Pos2,
+    pub before: EditOperation,
+    pub aspect_ratio: Option<f32>,
+}
+
+/// Estado temporal del editor en línea para añadir o reemplazar texto sobre una página.
 #[derive(Clone, Debug)]
 pub struct EditTextDraft {
+    /// Identificador del overlay existente si se está reeditando.
+    pub editing_id: Option<u64>,
     pub page: usize,
     pub x: f32,
     pub y: f32,
     pub original_text: String,
     pub text: String,
     pub font_size: f32,
+    pub font_family: PdfFontFamily,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: PdfColor,
     /// Áreas del texto original que se reemplazarán (vacío en modo «Añadir texto»).
     pub replace_rects: Vec<(usize, PdfRect)>,
     pub replace_mode: ReplaceMode,
@@ -82,7 +99,10 @@ impl EditTextDraft {
             y: self.y,
             text,
             font_size: self.font_size.clamp(6.0, 72.0),
-            color: PdfColor::black(),
+            color: self.color,
+            family: self.font_family,
+            bold: self.bold,
+            italic: self.italic,
         });
         ops
     }
@@ -140,6 +160,126 @@ impl DraftStore {
     pub fn is_dirty(&self, path: &PathBuf) -> bool {
         self.by_path.get(path).is_some_and(EditDraft::is_dirty)
     }
+}
+
+/// Página (base 0) afectada por una operación de edición.
+#[must_use]
+pub fn edit_op_page(op: &EditOperation) -> Option<usize> {
+    match op {
+        EditOperation::CoverRect { page, .. }
+        | EditOperation::RedactRect { page, .. }
+        | EditOperation::ReplaceText { page, .. }
+        | EditOperation::AddText { page, .. }
+        | EditOperation::InsertImage { page, .. } => Some(*page),
+        _ => None,
+    }
+}
+
+/// Desplaza o redimensiona una operación de edición según un delta en puntos PDF.
+#[must_use]
+pub fn transform_edit_operation(
+    before: &EditOperation,
+    delta_pdf: egui::Vec2,
+    resize: bool,
+    aspect_ratio: Option<f32>,
+) -> EditOperation {
+    match before.clone() {
+        EditOperation::CoverRect { page, rect, color } => EditOperation::CoverRect {
+            page,
+            rect: transform_rect(rect, delta_pdf, resize, None),
+            color,
+        },
+        EditOperation::RedactRect { page, rect } => EditOperation::RedactRect {
+            page,
+            rect: transform_rect(rect, delta_pdf, resize, None),
+        },
+        EditOperation::ReplaceText {
+            page,
+            rect,
+            original,
+            replacement,
+        } => EditOperation::ReplaceText {
+            page,
+            rect: transform_rect(rect, delta_pdf, resize, None),
+            original,
+            replacement,
+        },
+        EditOperation::InsertImage {
+            page,
+            rect,
+            pixels,
+            pixel_width,
+            pixel_height,
+        } => EditOperation::InsertImage {
+            page,
+            rect: transform_rect(rect, delta_pdf, resize, aspect_ratio),
+            pixels,
+            pixel_width,
+            pixel_height,
+        },
+        EditOperation::AddText {
+            page,
+            x,
+            y,
+            text,
+            font_size,
+            color,
+            family,
+            bold,
+            italic,
+        } => {
+            if resize {
+                let next_size = (font_size + delta_pdf.y * 0.4).clamp(6.0, 72.0);
+                EditOperation::AddText {
+                    page,
+                    x,
+                    y,
+                    text,
+                    font_size: next_size,
+                    color,
+                    family,
+                    bold,
+                    italic,
+                }
+            } else {
+                EditOperation::AddText {
+                    page,
+                    x: (x + delta_pdf.x).max(0.0),
+                    y: (y + delta_pdf.y).max(font_size),
+                    text,
+                    font_size,
+                    color,
+                    family,
+                    bold,
+                    italic,
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+fn transform_rect(
+    rect: PdfRect,
+    delta: egui::Vec2,
+    resize: bool,
+    aspect_ratio: Option<f32>,
+) -> PdfRect {
+    if !resize {
+        return PdfRect::new(
+            (rect.x + delta.x).max(0.0),
+            (rect.y + delta.y).max(0.0),
+            rect.width,
+            rect.height,
+        );
+    }
+    let width = (rect.width + delta.x).max(12.0);
+    let height = if let Some(ratio) = aspect_ratio.filter(|r| *r > 0.0) {
+        (width / ratio).max(12.0)
+    } else {
+        (rect.height + delta.y).max(10.0)
+    };
+    PdfRect::new(rect.x, rect.y, width, height)
 }
 
 /// Lanza `woffices_pdf_edit::apply_edits` en un hilo de fondo sin bloquear la UI.
@@ -209,12 +349,17 @@ mod tests {
     fn edit_text_draft_replaces_with_cover_or_redact_and_add_text() {
         let rect = PdfRect::new(10.0, 20.0, 80.0, 12.0);
         let mut draft = EditTextDraft {
+            editing_id: None,
             page: 0,
             x: rect.x,
             y: rect.y + 10.0,
             original_text: "Viejo".to_owned(),
             text: "Nuevo".to_owned(),
             font_size: 10.5,
+            font_family: PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            color: PdfColor::black(),
             replace_rects: vec![(0, rect)],
             replace_mode: ReplaceMode::Cover,
             bg_color: PdfColor::white(),
@@ -236,5 +381,26 @@ mod tests {
         let native_ops = draft.build_operations("Nuevo".to_owned());
         assert_eq!(native_ops.len(), 1);
         assert!(matches!(native_ops[0], EditOperation::ReplaceText { .. }));
+    }
+
+    #[test]
+    fn transform_edit_operation_moves_and_keeps_image_aspect_ratio() {
+        let img = EditOperation::InsertImage {
+            page: 0,
+            rect: PdfRect::new(10.0, 20.0, 100.0, 50.0),
+            pixels: vec![0; 4],
+            pixel_width: 1,
+            pixel_height: 1,
+        };
+        assert!(matches!(
+            transform_edit_operation(&img, egui::vec2(15.0, -5.0), false, None),
+            EditOperation::InsertImage { rect, .. }
+                if rect == PdfRect::new(25.0, 15.0, 100.0, 50.0)
+        ));
+        assert!(matches!(
+            transform_edit_operation(&img, egui::vec2(40.0, 99.0), true, Some(2.0)),
+            EditOperation::InsertImage { rect, .. }
+                if (rect.width - 140.0).abs() < 0.01 && (rect.height - 70.0).abs() < 0.01
+        ));
     }
 }

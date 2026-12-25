@@ -141,6 +141,9 @@ pub fn render_canvas(
     texts: &HashMap<usize, PageText>,
     selection: Option<TextSelection>,
     edit_overlays: &[EditOperation],
+    edit_ids: &[u64],
+    selected_edit_id: Option<u64>,
+    edit_image_textures: &HashMap<u64, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
     current_page: usize,
@@ -240,6 +243,9 @@ pub fn render_canvas(
                             texts,
                             selection,
                             edit_overlays,
+                            edit_ids,
+                            selected_edit_id,
+                            edit_image_textures,
                             object_selections,
                             object_marquee,
                             page_theme,
@@ -262,6 +268,9 @@ pub fn render_canvas(
                                 texts,
                                 selection,
                                 edit_overlays,
+                                edit_ids,
+                                selected_edit_id,
+                                edit_image_textures,
                                 object_selections,
                                 object_marquee,
                                 page_theme,
@@ -380,6 +389,9 @@ fn render_page_sheet(
     texts: &HashMap<usize, PageText>,
     selection: Option<TextSelection>,
     edit_overlays: &[EditOperation],
+    edit_ids: &[u64],
+    selected_edit_id: Option<u64>,
+    edit_image_textures: &HashMap<u64, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
     page_theme: ReaderTheme,
@@ -519,7 +531,17 @@ fn render_page_sheet(
                     object_marquee,
                     page_theme,
                 );
-                paint_edit_overlays(ui, rect, page, zoom, edit_overlays, page_theme);
+                paint_edit_overlays(
+                    ui,
+                    rect,
+                    page,
+                    zoom,
+                    edit_overlays,
+                    edit_ids,
+                    selected_edit_id,
+                    edit_image_textures,
+                    page_theme,
+                );
             } else {
                 let text_rect = egui::Rect::from_center_size(
                     rect.center(),
@@ -710,12 +732,65 @@ fn paint_object_selections(
         );
     }
 }
+/// Rectángulo en pantalla de una operación de edición para dibujo y *hit-testing*.
+#[must_use]
+pub fn edit_operation_screen_rect(
+    origin: egui::Pos2,
+    op: &EditOperation,
+    zoom: f32,
+) -> Option<egui::Rect> {
+    match op {
+        EditOperation::CoverRect { rect, .. }
+        | EditOperation::RedactRect { rect, .. }
+        | EditOperation::ReplaceText { rect, .. }
+        | EditOperation::InsertImage { rect, .. } => Some(pdf_rect_to_screen(origin, *rect, zoom)),
+        EditOperation::AddText {
+            x,
+            y,
+            text,
+            font_size,
+            family,
+            ..
+        } => {
+            let line_count = text.split('\n').count().max(1);
+            let max_chars = text
+                .split('\n')
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let glyph_ratio = if matches!(family, woffices_core::PdfFontFamily::Courier) {
+                0.62
+            } else {
+                0.56
+            };
+            let w_pdf = (max_chars as f32 * font_size * glyph_ratio).max(28.0);
+            let h_pdf = (line_count as f32 * font_size * 1.2).max(*font_size);
+            Some(egui::Rect::from_min_size(
+                origin + egui::vec2(*x * zoom, (*y - *font_size) * zoom),
+                egui::vec2(w_pdf * zoom, h_pdf * zoom),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Rectángulo interactivo del asa de redimensionado (esquina inferior derecha).
+#[must_use]
+pub fn edit_resize_handle_rect(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(10.0, 10.0))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_edit_overlays(
     ui: &egui::Ui,
     page_rect: egui::Rect,
     page: usize,
     zoom: f32,
     overlays: &[EditOperation],
+    edit_ids: &[u64],
+    selected_edit_id: Option<u64>,
+    edit_image_textures: &HashMap<u64, egui::TextureId>,
     page_theme: ReaderTheme,
 ) {
     if overlays.is_empty() {
@@ -730,7 +805,11 @@ fn paint_edit_overlays(
     } else {
         Color32::from_rgb(240, 242, 246)
     };
-    for op in overlays {
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    for (idx, op) in overlays.iter().enumerate() {
+        let op_id = edit_ids.get(idx).copied();
+        let is_selected = selected_edit_id.is_some() && op_id == selected_edit_id;
+        let mut drawn_rect: Option<egui::Rect> = None;
         match op {
             EditOperation::CoverRect {
                 page: p,
@@ -744,6 +823,7 @@ fn paint_edit_overlays(
                     Rounding::ZERO,
                     Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
                 );
+                drawn_rect = Some(r);
             }
             EditOperation::RedactRect { page: p, rect } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
@@ -765,6 +845,7 @@ fn paint_edit_overlays(
                         Theme::danger_fill(),
                     );
                 }
+                drawn_rect = Some(r);
             }
             EditOperation::ReplaceText {
                 page: p,
@@ -790,6 +871,7 @@ fn paint_edit_overlays(
                     egui::FontId::proportional(font_size),
                     paper_ink,
                 );
+                drawn_rect = Some(cover);
             }
             EditOperation::AddText {
                 page: p,
@@ -798,26 +880,94 @@ fn paint_edit_overlays(
                 text,
                 font_size,
                 color,
-                ..
+                family,
+                bold,
+                italic,
             } if *p == page => {
-                let pos = origin + egui::vec2(*x * zoom, (*y - *font_size) * zoom);
-                painter.text(
-                    pos,
-                    egui::Align2::LEFT_TOP,
-                    text,
-                    egui::FontId::proportional((*font_size * zoom).max(6.0)),
-                    pdf_color(*color),
-                );
+                let px_size = (*font_size * zoom).max(6.0);
+                let line_step = px_size * 1.2;
+                let font_id = if matches!(family, woffices_core::PdfFontFamily::Courier) {
+                    egui::FontId::monospace(px_size)
+                } else {
+                    egui::FontId::proportional(px_size)
+                };
+                let fg = pdf_color(*color);
+                for (line_idx, line) in text.split('\n').enumerate() {
+                    let pos = origin
+                        + egui::vec2(
+                            *x * zoom,
+                            (*y - *font_size) * zoom + line_idx as f32 * line_step,
+                        );
+                    painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
+                    if *bold {
+                        painter.text(
+                            pos + egui::vec2(0.45, 0.0),
+                            egui::Align2::LEFT_TOP,
+                            line,
+                            font_id.clone(),
+                            fg,
+                        );
+                    }
+                }
+                drawn_rect = edit_operation_screen_rect(origin, op, zoom);
+                if is_selected
+                    && (*bold || *italic)
+                    && let Some(r) = drawn_rect
+                {
+                    let style_tag = match (*bold, *italic) {
+                        (true, true) => "B I",
+                        (true, false) => "B",
+                        _ => "I",
+                    };
+                    painter.text(
+                        egui::pos2(r.left(), r.top() - 12.0),
+                        egui::Align2::LEFT_TOP,
+                        style_tag,
+                        egui::FontId::monospace(9.0),
+                        Theme::accent_text(),
+                    );
+                }
             }
             EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
+                if let Some(id) = op_id
+                    && let Some(&tex_id) = edit_image_textures.get(&id)
+                {
+                    painter.image(tex_id, r, uv, Color32::WHITE);
+                } else {
+                    painter.rect_filled(
+                        r,
+                        Rounding::same(crate::theme::RADIUS_XS),
+                        Theme::accent().gamma_multiply(0.12),
+                    );
+                }
                 painter.rect_stroke(
                     r,
                     Rounding::same(crate::theme::RADIUS_XS),
-                    Stroke::new(1.0_f32, Theme::accent()),
+                    Stroke::new(
+                        1.0_f32,
+                        Theme::accent().gamma_multiply(if is_selected { 0.95 } else { 0.45 }),
+                    ),
                 );
+                drawn_rect = Some(r);
             }
             _ => {}
+        }
+
+        if is_selected && let Some(r) = drawn_rect {
+            let sel_rect = r.expand(2.0);
+            painter.rect_stroke(
+                sel_rect,
+                Rounding::ZERO,
+                Stroke::new(1.5_f32, Theme::accent()),
+            );
+            let handle = edit_resize_handle_rect(sel_rect);
+            painter.rect(
+                handle,
+                Rounding::same(2.0),
+                Theme::accent_fill(),
+                Stroke::new(1.0_f32, Color32::WHITE),
+            );
         }
     }
 }
@@ -923,7 +1073,17 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
-                super::paint_edit_overlays(ui, page_rect, 0, 1.0, &ops, super::ReaderTheme::Light);
+                super::paint_edit_overlays(
+                    ui,
+                    page_rect,
+                    0,
+                    1.0,
+                    &ops,
+                    &[1],
+                    Some(1),
+                    &super::HashMap::new(),
+                    super::ReaderTheme::Light,
+                );
             });
         });
 

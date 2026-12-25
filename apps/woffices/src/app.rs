@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use woffices_core::{
     DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, EditDraft,
-    EditOperation, OutlineItem, PageObjects, PageText, PdfColor, PdfRect, RasterImage, ReaderTheme,
-    RenderQuality, TextHit, TextPoint, TextSelection,
+    EditOperation, OutlineItem, PageObjects, PageText, PdfColor, PdfFontFamily, PdfRect,
+    RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
 };
 use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
@@ -26,7 +26,8 @@ use crate::config::{
     Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{
-    DraftStore, EditSaveEvent, EditTextDraft, EditorTool, ReplaceMode, spawn_save_copy,
+    DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag, ReplaceMode, edit_op_page,
+    spawn_save_copy, transform_edit_operation,
 };
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
@@ -37,8 +38,8 @@ use woffices_ui::reader::{
     OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
     PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
     TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput,
-    render_canvas, render_find_bar, render_outline_panel, render_reader_hud, render_tabs,
-    render_toolbar,
+    edit_operation_screen_rect, edit_resize_handle_rect, render_canvas, render_find_bar,
+    render_outline_panel, render_reader_hud, render_tabs, render_toolbar,
 };
 use woffices_ui::{
     DensityPreference, LanguagePreference, LibraryAction, LibraryCounts, LibraryDocument,
@@ -330,6 +331,12 @@ pub struct WofficesApp {
     edit_mode: bool,
     /// Herramienta activa dentro de la barra de edición.
     edit_tool: EditorTool,
+    /// Operación de edición seleccionada en el lienzo para mover/redimensionar/borrar.
+    selected_edit_id: Option<u64>,
+    /// Arrastre activo (mover o redimensionar) sobre un overlay seleccionado.
+    overlay_drag: Option<OverlayDrag>,
+    /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
+    edit_image_textures: HashMap<u64, egui::TextureHandle>,
     /// Rectángulos de pantalla de las hojas visibles.
     edit_page_rects: Vec<(usize, egui::Rect)>,
     /// Copia pedida que espera el texto de alguna hoja.
@@ -582,6 +589,9 @@ impl WofficesApp {
             edit_text: None,
             edit_mode: false,
             edit_tool: EditorTool::Select,
+            selected_edit_id: None,
+            overlay_drag: None,
+            edit_image_textures: HashMap::new(),
             edit_page_rects: Vec::new(),
             pending_copy: None,
             text_queue: VecDeque::new(),
@@ -1515,6 +1525,9 @@ impl WofficesApp {
         let target_key = path.to_path_buf();
         self.edit_draft = self.edit_drafts.take(&target_key);
         self.edit_text = None;
+        self.selected_edit_id = None;
+        self.overlay_drag = None;
+        self.edit_image_textures.clear();
         self.edit_page_rects.clear();
         self.pending_copy = None;
         self.pending_region_export = None;
@@ -1696,6 +1709,9 @@ impl WofficesApp {
             self.object_marquee = None;
             self.edit_draft.clear();
             self.edit_text = None;
+            self.selected_edit_id = None;
+            self.overlay_drag = None;
+            self.edit_image_textures.clear();
             self.edit_page_rects.clear();
             self.refresh_library();
             self.persist_tabs();
@@ -4324,6 +4340,9 @@ impl WofficesApp {
                 EditSaveEvent::Saved { source, report } => {
                     if self.current_path.as_ref() == Some(&source) {
                         self.edit_draft.clear();
+                        self.selected_edit_id = None;
+                        self.overlay_drag = None;
+                        self.edit_image_textures.clear();
                     }
                     self.edit_drafts.remove(&source);
                     let redaction_note = if report.redactions_applied > 0 {
@@ -4420,6 +4439,8 @@ impl WofficesApp {
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_save = false;
+        let mut do_insert_image = false;
+        let mut delete_selected = None;
         let count = self.edit_draft.operations().len();
 
         egui::Area::new(egui::Id::new("reader_edit_mode_bar"))
@@ -4464,6 +4485,37 @@ impl WofficesApp {
                                 } else {
                                     EditorTool::AddText
                                 };
+                            }
+                            if woffices_ui::ghost_button(
+                                ui,
+                                format!(
+                                    "{} {}",
+                                    woffices_ui::icons::IMAGE,
+                                    woffices_ui::tr("Imagen", "Image")
+                                ),
+                                false,
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Insertar imagen o firma PNG sobre la página actual",
+                                "Insert PNG image or signature on current page",
+                            ))
+                            .clicked()
+                            {
+                                do_insert_image = true;
+                            }
+                            if let Some(sel_id) = self.selected_edit_id
+                                && woffices_ui::ghost_button(
+                                    ui,
+                                    woffices_ui::icons::X_CIRCLE,
+                                    false,
+                                )
+                                .on_hover_text(woffices_ui::tr(
+                                    "Eliminar el cambio seleccionado (Supr)",
+                                    "Delete selected change (Del)",
+                                ))
+                                .clicked()
+                            {
+                                delete_selected = Some(sel_id);
                             }
                             if woffices_ui::ghost_button(
                                 ui,
@@ -4566,6 +4618,15 @@ impl WofficesApp {
         if do_cover {
             self.cover_selection();
         }
+        if do_insert_image {
+            self.insert_image_dialog();
+        }
+        if let Some(sel_id) = delete_selected
+            && self.edit_draft.remove(sel_id)
+        {
+            self.selected_edit_id = None;
+            self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
+        }
         if do_redact {
             self.redact_selection();
         }
@@ -4581,6 +4642,300 @@ impl WofficesApp {
         if close_mode {
             self.edit_mode = false;
             self.edit_tool = EditorTool::Select;
+            self.selected_edit_id = None;
+            self.overlay_drag = None;
+        }
+    }
+
+    /// Mantiene subidas a GPU las texturas de los overlays `InsertImage` activos.
+    fn sync_edit_image_textures(&mut self, ctx: &egui::Context) {
+        let active_ids: HashSet<u64> = self.edit_draft.ids().iter().copied().collect();
+        self.edit_image_textures
+            .retain(|id, _| active_ids.contains(id));
+
+        for (&id, op) in self
+            .edit_draft
+            .ids()
+            .iter()
+            .zip(self.edit_draft.operations())
+        {
+            if self.edit_image_textures.contains_key(&id) {
+                continue;
+            }
+            if let EditOperation::InsertImage {
+                pixels,
+                pixel_width,
+                pixel_height,
+                ..
+            } = op
+            {
+                let size = [*pixel_width as usize, *pixel_height as usize];
+                if size[0] > 0 && size[1] > 0 && pixels.len() == size[0] * size[1] * 4 {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(size, pixels);
+                    let handle = ctx.load_texture(
+                        format!("edit_img_{id}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.edit_image_textures.insert(id, handle);
+                }
+            }
+        }
+    }
+
+    /// Abre el selector de archivo PNG e inserta la imagen centrada en la página actual.
+    fn insert_image_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(woffices_ui::tr("Imagen PNG", "PNG image"), &["png"])
+            .pick_file()
+        else {
+            return;
+        };
+        let rgba = match image::open(&path) {
+            Ok(img) => img.to_rgba8(),
+            Err(err) => {
+                self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not load image: {err}")
+                } else {
+                    format!("No se pudo cargar la imagen: {err}")
+                });
+                return;
+            }
+        };
+        let (pw, ph) = rgba.dimensions();
+        if pw == 0 || ph == 0 {
+            self.show_toast(woffices_ui::tr(
+                "La imagen está vacía.",
+                "The image is empty.",
+            ));
+            return;
+        }
+        let page = self.current_page;
+        let page_size = self
+            .page_sizes
+            .get(page)
+            .copied()
+            .unwrap_or(egui::vec2(595.0, 842.0));
+        let max_w = (page_size.x * 0.45).clamp(60.0, 220.0);
+        let target_w = max_w.min(pw as f32);
+        let target_h = (target_w * (ph as f32 / pw as f32)).max(12.0);
+        let x = ((page_size.x - target_w) * 0.5).max(8.0);
+        let y = ((page_size.y - target_h) * 0.5).max(8.0);
+        let id = self.edit_draft.push_with_id(EditOperation::InsertImage {
+            page,
+            rect: PdfRect::new(x, y, target_w, target_h),
+            pixels: rgba.into_raw(),
+            pixel_width: pw,
+            pixel_height: ph,
+        });
+        self.selected_edit_id = Some(id);
+        self.show_toast(woffices_ui::tr(
+            "Imagen insertada. Arrastra o redimensiona desde la esquina.",
+            "Image inserted. Drag or resize from the corner.",
+        ));
+    }
+
+    /// Gestiona selección, arrastre, redimensionado, doble clic y borrado de overlays.
+    fn handle_edit_overlay_interactions(&mut self, ctx: &egui::Context) {
+        if !self.edit_mode
+            || self.edit_tool != EditorTool::Select
+            || self.edit_text.is_some()
+            || self.context_menu.is_some()
+            || self.edit_draft.operations().is_empty()
+        {
+            return;
+        }
+
+        // Tecla Supr/Backspace borra el overlay seleccionado si no hay foco en texto.
+        let editing_text = ctx.memory(|m| m.focused()).is_some();
+        if !editing_text
+            && let Some(sel_id) = self.selected_edit_id
+            && ctx
+                .input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        {
+            if self.edit_draft.remove(sel_id) {
+                self.selected_edit_id = None;
+                self.overlay_drag = None;
+                self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
+            }
+            return;
+        }
+
+        let (pressed, down, released, double_clicked, pos) = ctx.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary),
+                input.pointer.interact_pos(),
+            )
+        });
+        let Some(pointer_pos) = pos else {
+            if released
+                && let Some(drag) = self.overlay_drag.take()
+                && let Some((_, after)) = self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
+            {
+                self.edit_draft.commit_replace(drag.id, drag.before, after);
+            }
+            return;
+        };
+
+        // Ignorar clics dentro de la barra flotante de edición.
+        if pressed && pointer_pos.y <= self.canvas_rect.top() + 56.0 {
+            return;
+        }
+
+        if let Some(drag) = self.overlay_drag.clone() {
+            if down {
+                let delta = (pointer_pos - drag.start_screen) / self.zoom.max(0.1);
+                let next =
+                    transform_edit_operation(&drag.before, delta, drag.resize, drag.aspect_ratio);
+                self.edit_draft.update_in_place(drag.id, next);
+                return;
+            }
+            if released {
+                self.overlay_drag = None;
+                if let Some((_, after)) = self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
+                {
+                    self.edit_draft.commit_replace(drag.id, drag.before, after);
+                }
+                return;
+            }
+        }
+
+        if !self.canvas_rect.contains(pointer_pos) {
+            return;
+        }
+
+        if double_clicked {
+            if let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos) {
+                self.open_edit_existing_overlay(id, &op);
+            }
+            return;
+        }
+
+        if pressed {
+            // Prioridad 1: asa de redimensionado del elemento seleccionado.
+            if let Some(sel_id) = self.selected_edit_id
+                && let Some((_, op)) = self.edit_draft.find(sel_id)
+                && let Some(op_page) = edit_op_page(op)
+                && let Some((_, page_rect)) =
+                    self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
+                && let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
+                && edit_resize_handle_rect(screen_rect.expand(2.0))
+                    .expand(4.0)
+                    .contains(pointer_pos)
+            {
+                let aspect_ratio = match op {
+                    EditOperation::InsertImage { rect, .. } if rect.height > 0.0 => {
+                        Some(rect.width / rect.height)
+                    }
+                    _ => None,
+                };
+                self.overlay_drag = Some(OverlayDrag {
+                    id: sel_id,
+                    resize: true,
+                    start_screen: pointer_pos,
+                    before: op.clone(),
+                    aspect_ratio,
+                });
+                return;
+            }
+
+            // Prioridad 2: seleccionar / empezar a mover cualquier overlay visible.
+            if let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos) {
+                self.selected_edit_id = Some(id);
+                self.overlay_drag = Some(OverlayDrag {
+                    id,
+                    resize: false,
+                    start_screen: pointer_pos,
+                    before: op,
+                    aspect_ratio: None,
+                });
+            } else {
+                self.selected_edit_id = None;
+            }
+        }
+    }
+
+    fn hit_test_edit_overlay(&self, screen: egui::Pos2) -> Option<(u64, EditOperation)> {
+        let ids = self.edit_draft.ids();
+        let ops = self.edit_draft.operations();
+        for idx in (0..ops.len()).rev() {
+            let op = &ops[idx];
+            let Some(op_page) = edit_op_page(op) else {
+                continue;
+            };
+            let Some((_, page_rect)) = self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
+            else {
+                continue;
+            };
+            if let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
+                && screen_rect.expand(3.0).contains(screen)
+            {
+                let id = ids.get(idx).copied()?;
+                return Some((id, op.clone()));
+            }
+        }
+        None
+    }
+
+    fn open_edit_existing_overlay(&mut self, id: u64, op: &EditOperation) {
+        match op {
+            EditOperation::AddText {
+                page,
+                x,
+                y,
+                text,
+                font_size,
+                color,
+                family,
+                bold,
+                italic,
+            } => {
+                self.edit_text = Some(EditTextDraft {
+                    editing_id: Some(id),
+                    page: *page,
+                    x: *x,
+                    y: *y,
+                    original_text: String::new(),
+                    text: text.clone(),
+                    font_size: *font_size,
+                    font_family: *family,
+                    bold: *bold,
+                    italic: *italic,
+                    color: *color,
+                    replace_rects: Vec::new(),
+                    replace_mode: ReplaceMode::Cover,
+                    bg_color: PdfColor::white(),
+                });
+            }
+            EditOperation::ReplaceText {
+                page,
+                rect,
+                original,
+                replacement,
+            } => {
+                self.edit_text = Some(EditTextDraft {
+                    editing_id: Some(id),
+                    page: *page,
+                    x: rect.x,
+                    y: rect.y + rect.height,
+                    original_text: original.clone(),
+                    text: replacement.clone(),
+                    font_size: (rect.height * 0.86).clamp(6.0, 72.0),
+                    font_family: PdfFontFamily::Helvetica,
+                    bold: false,
+                    italic: false,
+                    color: PdfColor::black(),
+                    replace_rects: vec![(*page, *rect)],
+                    replace_mode: ReplaceMode::Native,
+                    bg_color: PdfColor::white(),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -4702,6 +5057,9 @@ impl WofficesApp {
         }
         if do_discard {
             self.edit_draft.clear();
+            self.selected_edit_id = None;
+            self.overlay_drag = None;
+            self.edit_image_textures.clear();
             if let Some(path) = self.current_path.as_ref() {
                 self.edit_drafts.remove(path);
             }
@@ -4957,12 +5315,17 @@ impl WofficesApp {
             return;
         };
         self.edit_text = Some(EditTextDraft {
+            editing_id: None,
             page,
             x,
             y,
             original_text: String::new(),
             text: String::new(),
             font_size: 12.0,
+            font_family: PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            color: PdfColor::black(),
             replace_rects: Vec::new(),
             replace_mode: ReplaceMode::Cover,
             bg_color: PdfColor::white(),
@@ -4985,157 +5348,254 @@ impl WofficesApp {
         }
     }
 
-    /// Diálogo para añadir o reemplazar texto sobre la página en puntos PDF.
+    /// Editor de texto en línea posicionado directamente sobre la hoja PDF.
     fn render_edit_text_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut draft) = self.edit_text.take() else {
             return;
         };
         let is_replace = draft.is_replace();
-        let title = if is_replace {
-            woffices_ui::tr("Editar texto", "Edit text")
-        } else {
-            woffices_ui::tr("Añadir texto sobre la página", "Add text on page")
-        };
-        let confirm_label = if is_replace {
-            woffices_ui::tr("Reemplazar", "Replace")
-        } else {
-            woffices_ui::tr("Añadir", "Add")
-        };
         let needs_focus = ctx.memory(|memory| memory.focused().is_none());
-        let mut open = true;
         let mut save = false;
         let mut cancel = false;
 
-        egui::Window::new(title)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
+        let (paper_bg, _) = woffices_ui::paper_swatch(self.page_theme);
+        let luminance = u16::from(paper_bg.r()) + u16::from(paper_bg.g()) + u16::from(paper_bg.b());
+        let paper_ink = if luminance > 384 {
+            egui::Color32::from_rgb(24, 24, 28)
+        } else {
+            egui::Color32::from_rgb(240, 242, 246)
+        };
+
+        let target_screen = self
+            .edit_page_rects
+            .iter()
+            .find(|(p, _)| *p == draft.page)
+            .map(|(_, page_rect)| {
+                page_rect.min
+                    + egui::vec2(draft.x * self.zoom, (draft.y - draft.font_size) * self.zoom)
+            })
+            .unwrap_or_else(|| self.canvas_rect.center() - egui::vec2(120.0, 24.0));
+
+        let box_w = if let Some((_, rect)) = draft.replace_rects.first() {
+            (rect.width * self.zoom).clamp(160.0, 420.0)
+        } else {
+            240.0
+        };
+        let max_x =
+            (self.canvas_rect.right() - box_w.max(280.0) - 12.0).max(self.canvas_rect.left() + 8.0);
+        let max_y = (self.canvas_rect.bottom() - 120.0).max(self.canvas_rect.top() + 58.0);
+        let anchor = egui::pos2(
+            target_screen.x.clamp(self.canvas_rect.left() + 8.0, max_x),
+            target_screen.y.clamp(self.canvas_rect.top() + 58.0, max_y),
+        );
+
+        let font_px = (draft.font_size * self.zoom).clamp(11.0, 40.0);
+        let text_font = if matches!(draft.font_family, PdfFontFamily::Courier) {
+            egui::FontId::monospace(font_px)
+        } else {
+            egui::FontId::proportional(font_px)
+        };
+
+        egui::Area::new(egui::Id::new("inline_pdf_text_editor"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor)
             .show(ctx, |ui| {
-                ui.set_min_width(320.0);
-                ui.label(if is_replace {
-                    woffices_ui::tr("Nuevo texto:", "New text:")
-                } else {
-                    woffices_ui::tr("Texto:", "Text:")
-                });
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut draft.text).desired_width(f32::INFINITY),
-                );
-                if needs_focus {
-                    response.request_focus();
-                }
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    save = true;
-                }
-                ui.add_space(6.0);
-                if !is_replace || draft.replace_mode != ReplaceMode::Native {
-                    ui.add(
-                        egui::Slider::new(&mut draft.font_size, 6.0..=72.0)
-                            .text(woffices_ui::tr("Tamaño (pt)", "Size (pt)")),
-                    );
-                }
-                if is_replace {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr(
-                            "Modo de reemplazo:",
-                            "Replacement mode:",
-                        ))
-                        .size(11.5)
-                        .color(Theme::text_secondary()),
-                    );
-                    ui.radio_value(
-                        &mut draft.replace_mode,
-                        ReplaceMode::Native,
-                        woffices_ui::tr("Nativo (reescribir Tj/TJ)", "Native (rewrite Tj/TJ)"),
-                    )
-                    .on_hover_text(woffices_ui::tr(
-                        "Modifica el operador de texto dentro del PDF conservando la tipografía original. Puede fallar con fuentes subset o Type0/CID.",
-                        "Edits the text operator inside the PDF preserving original typography. May fail with subset or Type0/CID fonts.",
-                    ));
-                    ui.radio_value(
-                        &mut draft.replace_mode,
-                        ReplaceMode::Cover,
-                        woffices_ui::tr(
-                            "Tapar y escribir encima (solo visual)",
-                            "Cover and write on top (visual only)",
-                        ),
-                    )
-                    .on_hover_text(woffices_ui::tr(
-                        "Cubre el texto original con el color de fondo; sigue dentro del PDF.",
-                        "Covers original text with background color; original stays inside PDF.",
-                    ));
-                    ui.radio_value(
-                        &mut draft.replace_mode,
-                        ReplaceMode::Redact,
-                        woffices_ui::tr(
-                            "Eliminar original y escribir encima",
-                            "Remove original and write on top",
-                        ),
-                    )
-                    .on_hover_text(woffices_ui::tr(
-                        "Borra el texto original del archivo al guardar la copia.",
-                        "Deletes original text from the file when saving the copy.",
-                    ));
-                    if draft.replace_mode == ReplaceMode::Cover {
+                egui::Frame::none()
+                    .fill(paper_bg)
+                    .stroke(egui::Stroke::new(1.5_f32, Theme::accent()))
+                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_SM))
+                    .shadow(egui::Shadow {
+                        offset: egui::vec2(0.0, 6.0),
+                        blur: 18.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(120),
+                    })
+                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                    .show(ui, |ui| {
+                        let edit = if is_replace {
+                            egui::TextEdit::singleline(&mut draft.text)
+                        } else {
+                            egui::TextEdit::multiline(&mut draft.text).desired_rows(2)
+                        }
+                        .id(egui::Id::new("inline_pdf_text_input"))
+                        .frame(false)
+                        .font(text_font)
+                        .text_color(if is_replace {
+                            paper_ink
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(
+                                (draft.color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (draft.color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (draft.color.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                                255,
+                            )
+                        })
+                        .hint_text(if is_replace {
+                            woffices_ui::tr("Nuevo texto…", "New text…")
+                        } else {
+                            woffices_ui::tr("Escribe aquí…", "Type here…")
+                        })
+                        .desired_width(box_w);
+                        let resp = ui.add(edit);
+                        if needs_focus {
+                            resp.request_focus();
+                        }
+                        let (enter, ctrl_enter, escape) = ui.input(|i| {
+                            (
+                                i.key_pressed(egui::Key::Enter),
+                                i.modifiers.ctrl && i.key_pressed(egui::Key::Enter),
+                                i.key_pressed(egui::Key::Escape),
+                            )
+                        });
+                        if escape {
+                            cancel = true;
+                        } else if (is_replace && enter && resp.lost_focus()) || ctrl_enter {
+                            save = true;
+                        }
+                    });
+
+                ui.add_space(4.0);
+                egui::Frame::none()
+                    .fill(Theme::bg_surface())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_PILL))
+                    .shadow(egui::Shadow {
+                        offset: egui::vec2(0.0, 4.0),
+                        blur: 14.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(120),
+                    })
+                    .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(woffices_ui::tr("Color de fondo:", "Background color:"));
-                            let mut rgb = [
-                                draft.bg_color.r.clamp(0.0, 1.0),
-                                draft.bg_color.g.clamp(0.0, 1.0),
-                                draft.bg_color.b.clamp(0.0, 1.0),
-                            ];
-                            if ui.color_edit_button_rgb(&mut rgb).changed() {
-                                draft.bg_color = PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0);
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if is_replace {
+                                for (mode, label, tip) in [
+                                    (
+                                        ReplaceMode::Native,
+                                        woffices_ui::tr("Nativo", "Native"),
+                                        woffices_ui::tr(
+                                            "Reescribe el operador Tj/TJ dentro del PDF",
+                                            "Rewrites Tj/TJ operator inside PDF",
+                                        ),
+                                    ),
+                                    (
+                                        ReplaceMode::Cover,
+                                        woffices_ui::tr("Tapar", "Cover"),
+                                        woffices_ui::tr(
+                                            "Cubre visualmente y escribe encima",
+                                            "Covers visually and writes on top",
+                                        ),
+                                    ),
+                                    (
+                                        ReplaceMode::Redact,
+                                        woffices_ui::tr("Redactar", "Redact"),
+                                        woffices_ui::tr(
+                                            "Elimina el texto original al guardar",
+                                            "Removes original text when saving",
+                                        ),
+                                    ),
+                                ] {
+                                    if woffices_ui::ghost_button(
+                                        ui,
+                                        label,
+                                        draft.replace_mode == mode,
+                                    )
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                    {
+                                        draft.replace_mode = mode;
+                                    }
+                                }
+                                if draft.replace_mode == ReplaceMode::Cover {
+                                    let mut rgb = [
+                                        draft.bg_color.r.clamp(0.0, 1.0),
+                                        draft.bg_color.g.clamp(0.0, 1.0),
+                                        draft.bg_color.b.clamp(0.0, 1.0),
+                                    ];
+                                    if ui.color_edit_button_rgb(&mut rgb).changed() {
+                                        draft.bg_color =
+                                            PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0);
+                                    }
+                                }
+                            } else {
+                                if woffices_ui::ghost_button(ui, draft.font_family.label(), false)
+                                    .on_hover_text(woffices_ui::tr(
+                                        "Cambiar familia tipográfica",
+                                        "Cycle font family",
+                                    ))
+                                    .clicked()
+                                {
+                                    draft.font_family = draft.font_family.next();
+                                }
+                                if woffices_ui::ghost_button(ui, "B", draft.bold)
+                                    .on_hover_text(woffices_ui::tr("Negrita", "Bold"))
+                                    .clicked()
+                                {
+                                    draft.bold = !draft.bold;
+                                }
+                                if woffices_ui::ghost_button(ui, "I", draft.italic)
+                                    .on_hover_text(woffices_ui::tr("Cursiva", "Italic"))
+                                    .clicked()
+                                {
+                                    draft.italic = !draft.italic;
+                                }
+                                if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false)
+                                    .clicked()
+                                {
+                                    draft.font_size = (draft.font_size - 1.0).max(6.0);
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("{:.0}", draft.font_size))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(Theme::text_secondary()),
+                                );
+                                if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false)
+                                    .clicked()
+                                {
+                                    draft.font_size = (draft.font_size + 1.0).min(72.0);
+                                }
+                                let mut rgb = [
+                                    draft.color.r.clamp(0.0, 1.0),
+                                    draft.color.g.clamp(0.0, 1.0),
+                                    draft.color.b.clamp(0.0, 1.0),
+                                ];
+                                if ui.color_edit_button_rgb(&mut rgb).changed() {
+                                    draft.color = PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0);
+                                }
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(woffices_ui::icons::CHECK)
+                                            .size(12.0)
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(Theme::accent_fill())
+                                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_SM)),
+                                )
+                                .on_hover_text(woffices_ui::tr(
+                                    "Aplicar (Ctrl+Enter)",
+                                    "Apply (Ctrl+Enter)",
+                                ))
+                                .clicked()
+                            {
+                                save = true;
+                            }
+                            if woffices_ui::ghost_button(ui, woffices_ui::icons::X, false)
+                                .on_hover_text(woffices_ui::tr("Cancelar (Esc)", "Cancel (Esc)"))
+                                .clicked()
+                            {
+                                cancel = true;
                             }
                         });
-                    }
-                    if draft.replace_rects.len() > 1 {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(if woffices_ui::is_english() {
-                                format!(
-                                    "{} selected lines will be covered; new text is written on one line.",
-                                    draft.replace_rects.len()
-                                )
-                            } else {
-                                format!(
-                                    "Se cubrirán {} líneas seleccionadas; el texto nuevo se escribe en una línea.",
-                                    draft.replace_rects.len()
-                                )
-                            })
-                            .size(10.5)
-                            .color(Theme::text_muted()),
-                        );
-                    }
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(confirm_label)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
-                        )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui
-                        .button(woffices_ui::tr("Cancelar", "Cancel"))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+                    });
             });
 
         if save {
-            let text = draft.text.trim().to_owned();
-            if text.is_empty() {
+            let text = draft.text.trim_end().to_owned();
+            if text.trim().is_empty() {
                 self.show_toast(woffices_ui::tr(
                     "Escribe texto para continuar.",
                     "Type text to continue.",
@@ -5143,9 +5603,21 @@ impl WofficesApp {
                 self.edit_text = Some(draft);
                 return;
             }
-            for op in draft.build_operations(text) {
-                self.edit_draft.push(op);
+            let mut ops = draft.build_operations(text);
+            if let Some(editing_id) = draft.editing_id
+                && ops.len() == 1
+                && let Some(op) = ops.pop()
+            {
+                self.edit_draft.update(editing_id, op);
+                self.selected_edit_id = Some(editing_id);
+                self.show_toast(woffices_ui::tr("Cambio actualizado.", "Change updated."));
+                return;
             }
+            let mut last_id = None;
+            for op in ops {
+                last_id = Some(self.edit_draft.push_with_id(op));
+            }
+            self.selected_edit_id = last_id;
             if is_replace {
                 self.selection = None;
                 self.object_selection = None;
@@ -5167,11 +5639,11 @@ impl WofficesApp {
                 self.show_toast(msg);
             } else {
                 self.show_toast(woffices_ui::tr(
-                    "Texto añadido. Guarda una copia para aplicar.",
-                    "Text added. Save a copy to apply.",
+                    "Texto añadido. Arrastra para mover o pulsa Supr para borrar.",
+                    "Text added. Drag to move or press Del to remove.",
                 ));
             }
-        } else if open && !cancel {
+        } else if !cancel {
             self.edit_text = Some(draft);
         }
     }
@@ -6866,6 +7338,12 @@ impl WofficesApp {
                             map
                         })
                         .unwrap_or_default();
+                    self.sync_edit_image_textures(ctx);
+                    let edit_img_ids: HashMap<u64, egui::TextureId> = self
+                        .edit_image_textures
+                        .iter()
+                        .map(|(&id, handle)| (id, handle.id()))
+                        .collect();
                     let output: CanvasOutput = render_canvas(
                         ui,
                         &self.row_layout,
@@ -6875,6 +7353,9 @@ impl WofficesApp {
                         &self.page_texts,
                         self.selection,
                         self.edit_draft.operations(),
+                        self.edit_draft.ids(),
+                        self.selected_edit_id,
+                        &edit_img_ids,
                         &object_selections,
                         self.object_marquee,
                         self.current_page,
@@ -7032,6 +7513,7 @@ impl WofficesApp {
         }
 
         self.render_edit_text_dialog(ctx);
+        self.handle_edit_overlay_interactions(ctx);
         self.render_edit_mode_bar(ctx);
         self.render_edit_pending_pill(ctx);
         self.render_close_tab_confirm(ctx);

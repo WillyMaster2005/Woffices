@@ -301,7 +301,7 @@ fn apply_page_ops(
     let mut reserved_fonts = Vec::new();
     let mut reserved_gs = Vec::new();
     let mut reserved_images = Vec::new();
-    let mut font_name: Option<Vec<u8>> = None;
+    let mut font_map: BTreeMap<&'static str, Vec<u8>> = BTreeMap::new();
     let mut alpha_gs: Option<(Vec<u8>, f32)> = None;
     let mut image_placements: Vec<ImagePlacement> = Vec::new();
 
@@ -343,12 +343,16 @@ fn apply_page_ops(
                 text,
                 font_size,
                 color,
+                family,
+                bold,
+                italic,
                 ..
             } => {
                 if text.is_empty() || *font_size <= 0.0 {
                     continue;
                 }
-                let fname = match &font_name {
+                let base_font = family.base_font_name(*bold, *italic);
+                let fname = match font_map.get(base_font) {
                     Some(name) => name.clone(),
                     None => {
                         let name = pick_unique_resource_name(
@@ -358,7 +362,7 @@ fn apply_page_ops(
                             "WoffF",
                             &mut reserved_fonts,
                         );
-                        font_name = Some(name.clone());
+                        font_map.insert(base_font, name.clone());
                         name
                     }
                 };
@@ -426,16 +430,19 @@ fn apply_page_ops(
 
     content.operations.push(Operation::new("Q", vec![]));
 
-    let encoded = content.encode().map_err(|detail| PdfEditError::Save {
+    let mut encoded = content.encode().map_err(|detail| PdfEditError::Save {
         path: target.to_path_buf(),
         detail,
     })?;
+    // Separa el stream añadido del anterior para evitar que tokens como `ET` y `q` se fusionen.
+    encoded.insert(0, b'\n');
     let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
 
+    let fonts: Vec<(&'static str, Vec<u8>)> = font_map.into_iter().collect();
     ensure_page_resources(
         doc,
         page_id,
-        font_name.as_deref(),
+        &fonts,
         alpha_gs.as_ref().map(|(n, a)| (n.as_slice(), *a)),
         &image_placements,
         target,
@@ -483,30 +490,37 @@ struct TextOp<'a> {
 }
 
 fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: Option<&[u8]>) {
-    let [a, b, c, d, tx, ty] = page_box.text_matrix(op.x, op.top_y);
     if let Some(name) = gs_name {
         content
             .operations
             .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
     }
-    content.operations.push(Operation::new("BT", vec![]));
-    content.operations.push(Operation::new(
-        "rg",
-        vec![op.color.r.into(), op.color.g.into(), op.color.b.into()],
-    ));
-    content.operations.push(Operation::new(
-        "Tf",
-        vec![Object::Name(op.font_name.to_vec()), op.font_size.into()],
-    ));
-    content.operations.push(Operation::new(
-        "Tm",
-        vec![a.into(), b.into(), c.into(), d.into(), tx.into(), ty.into()],
-    ));
-    content.operations.push(Operation::new(
-        "Tj",
-        vec![Object::string_literal(encode_pdf_text(op.text))],
-    ));
-    content.operations.push(Operation::new("ET", vec![]));
+    let line_height = op.font_size * 1.2;
+    for (line_idx, line) in op.text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let y = op.top_y + (line_idx as f32) * line_height;
+        let [a, b, c, d, tx, ty] = page_box.text_matrix(op.x, y);
+        content.operations.push(Operation::new("BT", vec![]));
+        content.operations.push(Operation::new(
+            "rg",
+            vec![op.color.r.into(), op.color.g.into(), op.color.b.into()],
+        ));
+        content.operations.push(Operation::new(
+            "Tf",
+            vec![Object::Name(op.font_name.to_vec()), op.font_size.into()],
+        ));
+        content.operations.push(Operation::new(
+            "Tm",
+            vec![a.into(), b.into(), c.into(), d.into(), tx.into(), ty.into()],
+        ));
+        content.operations.push(Operation::new(
+            "Tj",
+            vec![Object::string_literal(encode_pdf_text(line))],
+        ));
+        content.operations.push(Operation::new("ET", vec![]));
+    }
 }
 
 fn push_image(content: &mut Content, name: &[u8], rect: PdfRect, page_box: PageBox) {
@@ -626,21 +640,26 @@ fn add_image_xobject(
 fn ensure_page_resources(
     doc: &mut Document,
     page_id: ObjectId,
-    font_name: Option<&[u8]>,
+    fonts: &[(&'static str, Vec<u8>)],
     alpha_gs: Option<(&[u8], f32)>,
     images: &[ImagePlacement],
     target: &Path,
 ) -> Result<(), PdfEditError> {
     let resources_id = ensure_resources_dict(doc, page_id, target)?;
 
-    if let Some(name) = font_name {
-        let font_id = find_or_create_helvetica(doc);
+    if !fonts.is_empty() {
+        let font_ids: Vec<(Vec<u8>, ObjectId)> = fonts
+            .iter()
+            .map(|(base_font, name)| (name.clone(), find_or_create_standard_font(doc, base_font)))
+            .collect();
         let font_dict_id = ensure_subdict(doc, resources_id, b"Font", target)?;
-        if let Ok(fonts) = doc
+        if let Ok(font_dict) = doc
             .get_object_mut(font_dict_id)
             .and_then(Object::as_dict_mut)
         {
-            fonts.set(name.to_vec(), Object::Reference(font_id));
+            for (name, font_id) in font_ids {
+                font_dict.set(name, Object::Reference(font_id));
+            }
         }
     }
 
@@ -737,7 +756,8 @@ fn ensure_subdict(
     }
 }
 
-fn find_or_create_helvetica(doc: &mut Document) -> ObjectId {
+fn find_or_create_standard_font(doc: &mut Document, base_font: &str) -> ObjectId {
+    let target_name = base_font.as_bytes();
     for (id, obj) in &doc.objects {
         if let Ok(dict) = obj.as_dict() {
             let is_font = dict
@@ -748,11 +768,11 @@ fn find_or_create_helvetica(doc: &mut Document) -> ObjectId {
                 .get(b"Subtype")
                 .and_then(Object::as_name)
                 .is_ok_and(|n| n == b"Type1");
-            let is_helvetica = dict
+            let matches_name = dict
                 .get(b"BaseFont")
                 .and_then(Object::as_name)
-                .is_ok_and(|n| n == b"Helvetica");
-            if is_font && is_type1 && is_helvetica {
+                .is_ok_and(|n| n == target_name);
+            if is_font && is_type1 && matches_name {
                 return *id;
             }
         }
@@ -761,7 +781,7 @@ fn find_or_create_helvetica(doc: &mut Document) -> ObjectId {
     let mut font = Dictionary::new();
     font.set("Type", Object::Name(b"Font".to_vec()));
     font.set("Subtype", Object::Name(b"Type1".to_vec()));
-    font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+    font.set("BaseFont", Object::Name(target_name.to_vec()));
     font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
     doc.add_object(Object::Dictionary(font))
 }
@@ -941,6 +961,9 @@ mod tests {
                 text: "Hola Woffices".to_owned(),
                 font_size: 12.0,
                 color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Helvetica,
+                bold: false,
+                italic: false,
             },
         ];
 
@@ -1290,6 +1313,9 @@ mod tests {
                 text: "Nuevo".to_owned(),
                 font_size: 12.0,
                 color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Helvetica,
+                bold: false,
+                italic: false,
             },
             EditOperation::InsertImage {
                 page: 0,
@@ -1513,6 +1539,115 @@ mod tests {
         let text = String::from_utf8_lossy(&content);
         assert!(text.contains("(Hola Woffices) Tj"), "content: {text}");
         assert!(text.contains("/F1 12 Tf"), "content: {text}");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn applies_styled_multiline_add_text_with_standard_fonts() {
+        let dir = std::env::temp_dir().join(format!("woffices_styled_text_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let ops = vec![
+            EditOperation::AddText {
+                page: 0,
+                x: 40.0,
+                y: 50.0,
+                text: "Linea 1\n\nLinea 3".to_owned(),
+                font_size: 10.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Times,
+                bold: true,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 40.0,
+                y: 120.0,
+                text: "Codigo".to_owned(),
+                font_size: 11.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Courier,
+                bold: false,
+                italic: true,
+            },
+        ];
+
+        let report = apply_edits(&source, &out, &ops).expect("guardar texto con estilo");
+        assert_eq!(report.operations_applied, 2);
+
+        let edited = Document::load(&out).expect("leer pdf editado");
+        let page_id = *edited.get_pages().values().next().expect("primera página");
+        let content = edited
+            .get_page_content(page_id)
+            .expect("leer contenido editado");
+        let text = String::from_utf8_lossy(&content);
+        assert!(text.contains("(Linea 1) Tj"), "content: {text}");
+        assert!(text.contains("(Linea 3) Tj"), "content: {text}");
+        assert!(text.contains("(Codigo) Tj"), "content: {text}");
+        let decoded = Content::decode(&content).expect("decodificar contenido");
+        let bt_count = decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "BT")
+            .count();
+        // 1 bloque original (`Hola`) + 3 líneas añadidas (`Linea 1`, `Linea 3`, `Codigo`).
+        assert_eq!(bt_count, 4, "content: {text}");
+        let tm_ys: Vec<f32> = decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "Tm")
+            .filter_map(|op| op.operands.get(5)?.as_float().ok())
+            .collect();
+        assert_eq!(tm_ys.len(), 3, "tm_ys: {tm_ys:?}");
+        assert!(
+            ((tm_ys[0] - tm_ys[1]) - 24.0).abs() < 0.01,
+            "salto de línea doble esperado (24 pt): {tm_ys:?}"
+        );
+        assert!(
+            (tm_ys[2] - 80.0).abs() < 0.01,
+            "posición Y esperada para tercera línea: {tm_ys:?}"
+        );
+
+        let res_obj = edited
+            .get_dictionary(page_id)
+            .expect("diccionario de página")
+            .get(b"Resources")
+            .expect("entrada Resources");
+        let res = edited
+            .dereference(res_obj)
+            .expect("deref Resources")
+            .1
+            .as_dict()
+            .expect("diccionario de recursos");
+        let font_obj = res.get(b"Font").expect("subdiccionario Font");
+        let fonts = edited
+            .dereference(font_obj)
+            .expect("deref Font")
+            .1
+            .as_dict()
+            .expect("Font dict");
+        let base_fonts: Vec<String> = fonts
+            .iter()
+            .filter_map(|(_, obj)| edited.dereference(obj).ok())
+            .filter_map(|(_, obj)| obj.as_dict().ok())
+            .filter_map(|d| d.get(b"BaseFont").ok())
+            .filter_map(|bf| bf.as_name().ok())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        assert!(
+            base_fonts.iter().any(|f| f == "Times-Bold"),
+            "fonts: {base_fonts:?}"
+        );
+        assert!(
+            base_fonts.iter().any(|f| f == "Courier-Oblique"),
+            "fonts: {base_fonts:?}"
+        );
 
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&source);
