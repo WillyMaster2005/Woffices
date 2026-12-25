@@ -5,7 +5,8 @@ use woffices_core::ReaderTheme;
 
 use crate::icons;
 use crate::theme::{
-    RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, Theme, ghost_button, paint_focus_ring, paper_swatch,
+    RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, paint_focus_ring,
+    paper_swatch,
 };
 
 /// Identificador del campo de salto numérico de página.
@@ -45,12 +46,20 @@ pub enum ToolbarAction {
     ToggleTwoPage,
 }
 
+/// Metadatos editoriales del documento activo en la cabecera del lector.
+#[derive(Clone, Copy, Debug)]
+pub struct ReaderDocMeta<'a> {
+    pub title: &'a str,
+    pub author: Option<&'a str>,
+    pub thumbnail: Option<egui::TextureId>,
+}
+
 /// Dibuja la barra superior minimalista del lector (botones *ghost* y selector de papel).
 #[allow(clippy::too_many_arguments)]
 pub fn render_toolbar(
     ui: &mut egui::Ui,
     has_document: bool,
-    doc_name: Option<&str>,
+    doc_meta: Option<ReaderDocMeta<'_>>,
     current_page: usize,
     total_pages: usize,
     current_theme: ReaderTheme,
@@ -123,26 +132,67 @@ pub fn render_toolbar(
                 action = Some(ToolbarAction::ToggleFind);
             }
 
-            if let Some(name) = doc_name {
+            if let Some(meta) = doc_meta {
                 let remaining = (ui.available_width() - 8.0).max(0.0);
                 if remaining > 72.0 {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_max_width(remaining);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new(icons::FILE_PDF)
-                                .size(13.5)
-                                .color(Theme::accent_text()),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .size(12.5)
-                                    .strong()
-                                    .color(Theme::text_primary()),
-                            )
-                            .truncate(),
-                        );
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(tex_id) = meta.thumbnail {
+                            let (thumb_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(21.0, 28.0), egui::Sense::hover());
+                            let rounding = Rounding::same(RADIUS_XS);
+                            ui.painter().add(egui::epaint::RectShape {
+                                rect: thumb_rect,
+                                rounding,
+                                fill: Color32::WHITE,
+                                stroke: Stroke::NONE,
+                                blur_width: 0.0,
+                                fill_texture_id: tex_id,
+                                uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            });
+                            ui.painter().rect_stroke(
+                                thumb_rect,
+                                rounding,
+                                Stroke::new(1.0_f32, Theme::border_subtle()),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(icons::FILE_PDF)
+                                    .size(14.5)
+                                    .color(Theme::accent_text()),
+                            );
+                        }
+                        if let Some(author) = meta.author.filter(|a| !a.trim().is_empty()) {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(meta.title)
+                                            .size(12.5)
+                                            .strong()
+                                            .color(Theme::text_primary()),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(author).size(10.0).color(Theme::text_muted()),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(meta.title)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(Theme::text_primary()),
+                                )
+                                .truncate(),
+                            );
+                        }
                     });
                 }
             }
@@ -571,7 +621,11 @@ mod tests {
                 let _ = render_toolbar(
                     ui,
                     true,
-                    Some("CLASE 5.pdf"),
+                    Some(ReaderDocMeta {
+                        title: "CLASE 5.pdf",
+                        author: Some("Autor de prueba"),
+                        thumbnail: None,
+                    }),
                     0,
                     13,
                     ReaderTheme::Light,

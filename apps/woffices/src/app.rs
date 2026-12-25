@@ -28,10 +28,10 @@ use woffices_ui::messages;
 use woffices_ui::reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
     OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
-    PageBand, PageView, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring, TabAction, TabView,
-    TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput, render_canvas,
-    render_empty_state, render_find_bar, render_outline_panel, render_reader_hud, render_tabs,
-    render_toolbar,
+    PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
+    TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput,
+    render_canvas, render_empty_state, render_find_bar, render_outline_panel, render_reader_hud,
+    render_tabs, render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
@@ -5311,6 +5311,25 @@ impl WofficesApp {
             .and_then(|path| path.file_name())
             .and_then(|name| name.to_str())
             .map(str::to_string);
+        let active_catalog_doc = self.current_path.as_ref().and_then(|path| {
+            let path_str = path.display().to_string();
+            self.all_documents
+                .iter()
+                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+        });
+        let doc_meta = active_catalog_doc
+            .map(|doc| ReaderDocMeta {
+                title: doc.title.as_str(),
+                author: doc.author.as_deref(),
+                thumbnail: self.thumbnails.get(&doc.id).map(egui::TextureHandle::id),
+            })
+            .or_else(|| {
+                doc_name.as_deref().map(|title| ReaderDocMeta {
+                    title,
+                    author: None,
+                    thumbnail: None,
+                })
+            });
 
         if !self.fullscreen {
             let action = egui::TopBottomPanel::top("top_toolbar")
@@ -5324,7 +5343,7 @@ impl WofficesApp {
                     render_toolbar(
                         ui,
                         has_document,
-                        doc_name.as_deref(),
+                        doc_meta,
                         self.current_page,
                         self.total_pages,
                         self.page_theme,
@@ -5733,12 +5752,22 @@ impl WofficesApp {
         self.request_missing_thumbnails(false);
         let thumb_ids = self.thumbnail_ids();
 
+        let mut suggestions: Vec<&LibraryDocument> = self.all_documents.iter().collect();
+        suggestions.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                .then_with(|| b.added_at.cmp(&a.added_at))
+        });
+        suggestions.truncate(4);
+
         if let Some(action) = render_search(
             ctx,
             &mut self.search_view,
             &self.search_results,
             self.counts.all,
             &thumb_ids,
+            &suggestions,
         ) {
             // Las capas abiertas tienen prioridad: «Enter» no abre un documento
             // detrás de la paleta.

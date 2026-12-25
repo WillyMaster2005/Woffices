@@ -30,8 +30,8 @@ pub const RADIUS_PILL: f32 = 999.0;
 pub struct Theme;
 
 impl Theme {
-    pub const BG_CANVAS: Color32 = Color32::from_rgb(11, 13, 18);
-    pub const BG_READER: Color32 = Color32::from_rgb(8, 10, 14);
+    pub const BG_CANVAS: Color32 = Color32::from_rgb(17, 20, 26);
+    pub const BG_READER: Color32 = Color32::from_rgb(14, 16, 21);
     pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 23, 30);
     pub const BG_CARD: Color32 = Color32::from_rgb(27, 31, 40);
     pub const BG_SUBTLE: Color32 = Color32::from_rgb(35, 40, 52);

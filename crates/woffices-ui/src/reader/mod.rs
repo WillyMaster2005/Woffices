@@ -16,4 +16,4 @@ pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
 pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
-pub use toolbar::{PAGE_INPUT_ID, ToolbarAction, render_reader_hud, render_toolbar};
+pub use toolbar::{PAGE_INPUT_ID, ReaderDocMeta, ToolbarAction, render_reader_hud, render_toolbar};

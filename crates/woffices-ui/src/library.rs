@@ -312,8 +312,8 @@ pub fn render_library(
                             ));
                             let has_clear = !view.search.is_empty();
                             let show_kbd = capsule_width > 250.0;
-                            let right_reserve = (if show_kbd { 48.0 } else { 0.0 })
-                                + (if has_clear { 20.0 } else { 0.0 });
+                            let right_reserve = (if show_kbd { 58.0 } else { 0.0 })
+                                + (if has_clear { 24.0 } else { 0.0 });
                             let input_w = (ui.available_width() - right_reserve).max(60.0);
                             ui.add(
                                 egui::TextEdit::singleline(&mut view.search)
@@ -322,26 +322,29 @@ pub fn render_library(
                                     .hint_text("Buscar por título o autor…")
                                     .desired_width(input_w),
                             );
-                            if has_clear
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(icons::X)
-                                                .size(11.0)
-                                                .color(Theme::text_muted()),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text("Limpiar búsqueda")
-                                    .clicked()
-                            {
-                                view.search.clear();
-                            }
-                            if show_kbd {
+                            if show_kbd || has_clear {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        crate::theme::kbd_pill(ui, "Ctrl K");
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if show_kbd {
+                                            crate::theme::kbd_pill(ui, "Ctrl K");
+                                        }
+                                        if has_clear
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(icons::X)
+                                                            .size(11.0)
+                                                            .color(Theme::text_muted()),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text("Limpiar búsqueda")
+                                                .clicked()
+                                        {
+                                            view.search.clear();
+                                        }
                                     },
                                 );
                             }

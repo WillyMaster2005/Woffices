@@ -30,10 +30,10 @@ pub use overlays::{
 pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
     OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, ObjectDrag, OutlineAction, OutlineState, OutlineTab,
-    PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, RecentTabItem, RowLayout, SPREAD_GAP,
-    ScrollSpring, TabAction, TabView, TextDrag, ToolbarAction, WheelInput, render_canvas,
-    render_empty_state, render_find_bar, render_outline, render_outline_panel, render_reader_hud,
-    render_tabs, render_toolbar,
+    PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout,
+    SPREAD_GAP, ScrollSpring, TabAction, TabView, TextDrag, ToolbarAction, WheelInput,
+    render_canvas, render_empty_state, render_find_bar, render_outline, render_outline_panel,
+    render_reader_hud, render_tabs, render_toolbar,
 };
 pub use search::{
     SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView, render_search,

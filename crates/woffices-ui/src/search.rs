@@ -108,6 +108,7 @@ pub fn render_search(
     results: &[SearchResultItem],
     total: usize,
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    suggestions: &[&LibraryDocument],
 ) -> Option<SearchAction> {
     let mut action = None;
     if view.active >= results.len() {
@@ -118,7 +119,7 @@ pub fn render_search(
     if ctx.screen_rect().width() >= 900.0 {
         render_preview(ctx, view, results, thumbnails, &mut action);
     }
-    render_results(ctx, view, results, thumbnails, &mut action);
+    render_results(ctx, view, results, thumbnails, suggestions, &mut action);
 
     let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
     if enter && let Some(item) = results.get(view.active) {
@@ -190,7 +191,7 @@ fn render_top(
                                 }),
                         );
                         let has_clear = !view.query.is_empty();
-                        let reserve = (if has_clear { 20.0 } else { 0.0 }) + 38.0;
+                        let reserve = (if has_clear { 24.0 } else { 0.0 }) + 44.0;
                         let input_w = (ui.available_width() - reserve).max(80.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut view.query)
@@ -201,23 +202,24 @@ fn render_top(
                                 )
                                 .desired_width(input_w),
                         );
-                        if has_clear
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::X)
-                                            .size(11.0)
-                                            .color(Theme::text_muted()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_text("Limpiar consulta")
-                                .clicked()
-                        {
-                            view.query.clear();
-                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             kbd_pill(ui, "Esc");
+                            if has_clear
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::X)
+                                                .size(11.0)
+                                                .color(Theme::text_muted()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Limpiar consulta")
+                                    .clicked()
+                            {
+                                view.query.clear();
+                            }
                         });
                     });
 
@@ -498,6 +500,7 @@ fn render_results(
     view: &mut SearchView,
     results: &[SearchResultItem],
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    suggestions: &[&LibraryDocument],
     action: &mut Option<SearchAction>,
 ) {
     egui::CentralPanel::default()
@@ -551,22 +554,99 @@ fn render_results(
             }
 
             if results.is_empty() {
-                ui.add_space((ui.available_height() * 0.18).max(24.0));
+                ui.add_space(if suggestions.is_empty() {
+                    (ui.available_height() * 0.18).max(24.0)
+                } else {
+                    24.0
+                });
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        Theme::display("Sin coincidencias", 22.0)
+                        Theme::display("Sin coincidencias", 24.0)
                             .strong()
                             .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Prueba con otros términos, sin comillas o cambia el ámbito a «Todo».",
+                            "Nada en la biblioteca coincide con esa búsqueda. Prueba sin comillas o cambia el ámbito.",
                         )
-                        .size(12.0)
+                        .size(12.5)
                         .color(Theme::text_secondary()),
                     );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let show_all_btn = view.scope != SearchScope::All;
+                        let btns_w = if show_all_btn { 268.0_f32 } else { 130.0_f32 }
+                            .min(ui.available_width());
+                        ui.add_space(((ui.available_width() - btns_w) * 0.5).max(0.0));
+                        let clear_btn = egui::Button::new(
+                            RichText::new(format!("{}  Limpiar búsqueda", icons::X))
+                                .size(11.5)
+                                .color(Theme::text_primary()),
+                        )
+                        .fill(Theme::bg_card())
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                        .rounding(Rounding::same(RADIUS_PILL));
+                        if ui
+                            .add(clear_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            view.query.clear();
+                        }
+                        if show_all_btn {
+                            let scope_btn = egui::Button::new(
+                                RichText::new("Buscar en «Todo»")
+                                    .size(11.5)
+                                    .color(Theme::accent_text()),
+                            )
+                            .fill(Theme::accent_subtle())
+                            .stroke(Stroke::new(1.0_f32, Theme::accent()))
+                            .rounding(Rounding::same(RADIUS_PILL));
+                            if ui
+                                .add(scope_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                view.scope = SearchScope::All;
+                            }
+                        }
+                    });
                 });
+
+                if !suggestions.is_empty() {
+                    ui.add_space(28.0);
+                    ui.label(
+                        RichText::new("RECIENTES Y FAVORITOS")
+                            .size(9.5)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(10.0);
+                    let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
+                    let gap = 12.0;
+                    let card_w = ((ui.available_width() - gap * (columns - 1) as f32)
+                        / columns as f32)
+                        .max(200.0);
+                    for chunk in suggestions.iter().take(4).copied().collect::<Vec<_>>().chunks(columns) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for doc in chunk {
+                                if suggestion_card(
+                                    ui,
+                                    doc,
+                                    thumbnails.get(&doc.id).copied(),
+                                    card_w,
+                                )
+                                .clicked()
+                                {
+                                    *action = Some(SearchAction::Open(doc.id.clone()));
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+                }
                 return;
             }
 
@@ -601,6 +681,93 @@ fn render_results(
                     }
                 });
         });
+}
+
+fn suggestion_card(
+    ui: &mut egui::Ui,
+    doc: &LibraryDocument,
+    thumbnail: Option<egui::TextureId>,
+    width: f32,
+) -> egui::Response {
+    let height = 78.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let hovered = response.hovered();
+        let rounding = Rounding::same(RADIUS_CARD);
+        painter.rect(
+            rect,
+            rounding,
+            if hovered {
+                Theme::bg_hover()
+            } else {
+                Theme::bg_card()
+            },
+            Stroke::new(
+                1.0_f32,
+                if hovered {
+                    Theme::border_card()
+                } else {
+                    Theme::border_subtle()
+                },
+            ),
+        );
+        if response.has_focus() {
+            paint_focus_ring(painter, rect, rounding);
+        }
+
+        let cover = Rect::from_min_size(
+            egui::pos2(rect.left() + 10.0, rect.top() + 9.0),
+            Vec2::new(44.0, 60.0),
+        );
+        paint_cover_or_thumbnail(
+            painter,
+            cover,
+            Rounding::same(RADIUS_XS),
+            &doc.id,
+            4.0,
+            thumbnail,
+        );
+
+        let text_left = cover.right() + 12.0;
+        let max_w = (rect.right() - 12.0 - text_left).max(40.0);
+        let mut title_job = egui::text::LayoutJob::simple(
+            doc.title.clone(),
+            FontId::proportional(12.5),
+            Theme::text_primary(),
+            max_w,
+        );
+        title_job.wrap.max_rows = 2;
+        title_job.wrap.break_anywhere = false;
+        let title_galley = painter.layout_job(title_job);
+        painter.galley(
+            egui::pos2(text_left, rect.top() + 14.0),
+            title_galley,
+            Theme::text_primary(),
+        );
+
+        let author = doc.author.as_deref().unwrap_or("Sin autor");
+        let meta = if doc.page_count > 0 {
+            format!("{author} · {} pág.", doc.page_count)
+        } else {
+            author.to_owned()
+        };
+        let mut meta_job = egui::text::LayoutJob::simple(
+            meta,
+            FontId::proportional(10.5),
+            Theme::text_muted(),
+            max_w,
+        );
+        meta_job.wrap.max_rows = 1;
+        let meta_galley = painter.layout_job(meta_job);
+        painter.galley(
+            egui::pos2(text_left, rect.bottom() - 22.0),
+            meta_galley,
+            Theme::text_muted(),
+        );
+    }
+    response
 }
 
 fn open_action(item: &SearchResultItem) -> SearchAction {
