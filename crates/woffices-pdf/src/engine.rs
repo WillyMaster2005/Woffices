@@ -645,7 +645,7 @@ impl PdfEngine {
         Ok(PageObjects { items })
     }
 
-    /// Renderiza una región de la página como imagen RGBA (para exportar objetos).
+    /// Renderiza una región de la página (en puntos PDF sin escalar) como imagen RGBA.
     pub fn render_region(
         &self,
         page_index: usize,
@@ -653,24 +653,15 @@ impl PdfEngine {
         target_scale: f32,
         theme: ReaderTheme,
     ) -> Result<RasterImage, PdfError> {
+        let clamped_zoom = target_scale.clamp(0.25, 4.0);
         let rendered =
-            self.render_page(page_index, target_scale, 1.0, theme, RenderQuality::Sharp)?;
-        let page_w = rendered.display_width.max(1.0);
-        let page_h = rendered.display_height.max(1.0);
+            self.render_page(page_index, clamped_zoom, 1.0, theme, RenderQuality::Sharp)?;
+        let page_w = (rendered.display_width / clamped_zoom).max(1.0);
+        let page_h = (rendered.display_height / clamped_zoom).max(1.0);
         let img_w = rendered.image.width.max(1);
         let img_h = rendered.image.height.max(1);
 
-        let scale_x = img_w as f32 / page_w;
-        let scale_y = img_h as f32 / page_h;
-
-        let x0 = (rect.x.max(0.0) * scale_x).floor() as usize;
-        let y0 = (rect.y.max(0.0) * scale_y).floor() as usize;
-        let x1 = ((rect.x + rect.width).max(0.0) * scale_x).ceil() as usize;
-        let y1 = ((rect.y + rect.height).max(0.0) * scale_y).ceil() as usize;
-        let x0 = x0.min(img_w.saturating_sub(1));
-        let y0 = y0.min(img_h.saturating_sub(1));
-        let x1 = x1.clamp(x0 + 1, img_w);
-        let y1 = y1.clamp(y0 + 1, img_h);
+        let (x0, y0, x1, y1) = crop_bounds_for_region(rect, page_w, page_h, img_w, img_h);
         let out_w = x1 - x0;
         let out_h = y1 - y0;
 
@@ -872,6 +863,22 @@ fn render_page_miniature(
 ///
 /// Para formatos no empaquetados en 4 bytes (BGR/Gray) se delega a
 /// `as_rgba_bytes()`, que maneja stride y expansión.
+fn crop_bounds_for_region(
+    rect: PdfRect,
+    page_w: f32,
+    page_h: f32,
+    img_w: usize,
+    img_h: usize,
+) -> (usize, usize, usize, usize) {
+    let scale_x = img_w as f32 / page_w.max(1.0);
+    let scale_y = img_h as f32 / page_h.max(1.0);
+    let x0 = ((rect.x.max(0.0) * scale_x).floor() as usize).min(img_w.saturating_sub(1));
+    let y0 = ((rect.y.max(0.0) * scale_y).floor() as usize).min(img_h.saturating_sub(1));
+    let x1 = (((rect.x + rect.width).max(0.0) * scale_x).ceil() as usize).clamp(x0 + 1, img_w);
+    let y1 = (((rect.y + rect.height).max(0.0) * scale_y).ceil() as usize).clamp(y0 + 1, img_h);
+    (x0, y0, x1, y1)
+}
+
 fn bitmap_to_rgba(bitmap: &PdfBitmap<'_>) -> (usize, usize, Vec<u8>) {
     let width = bitmap.width() as usize;
     let height = bitmap.height() as usize;
@@ -1533,5 +1540,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn crop_bounds_map_pdf_points_independent_of_render_scale() {
+        // Página de 600×800 pt renderizada a 3× (1800×2400 px).
+        let object = PdfRect::new(100.0, 200.0, 250.0, 150.0);
+        assert_eq!(
+            crop_bounds_for_region(object, 600.0, 800.0, 1800, 2400),
+            (300, 600, 1050, 1050)
+        );
+        // Rectángulo de página completa cubre toda la imagen.
+        let full = PdfRect::new(0.0, 0.0, 600.0, 800.0);
+        assert_eq!(
+            crop_bounds_for_region(full, 600.0, 800.0, 1800, 2400),
+            (0, 0, 1800, 2400)
+        );
     }
 }

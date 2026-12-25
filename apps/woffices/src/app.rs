@@ -4326,14 +4326,7 @@ impl WofficesApp {
             target
         };
 
-        // `render_region` recorta usando el espacio `display_width = base * scale`,
-        // por lo que multiplicamos el rectángulo de página por la misma escala.
-        let rect = PdfRect::new(
-            0.0,
-            0.0,
-            size.x.max(1.0) * PAGE_EXPORT_SCALE,
-            size.y.max(1.0) * PAGE_EXPORT_SCALE,
-        );
+        let rect = PdfRect::new(0.0, 0.0, size.x.max(1.0), size.y.max(1.0));
         self.pending_region_export = Some(target);
         let _ = self.requests.send(RenderRequest::ExportRegion {
             page,
