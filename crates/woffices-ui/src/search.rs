@@ -964,7 +964,7 @@ fn render_results(
             }
 
             ui.label(
-                RichText::new("RESULTADOS")
+                RichText::new(tr("RESULTADOS", "RESULTS"))
                     .size(9.5)
                     .strong()
                     .color(Theme::text_muted()),
@@ -990,7 +990,42 @@ fn render_results(
                         if response.double_clicked() {
                             *action = Some(open_action(item));
                         }
-                        response.on_hover_text(item.doc.path.as_str());
+                        let response = response.on_hover_text(item.doc.path.as_str());
+                        response.context_menu(|ui| {
+                            ui.set_min_width(224.0);
+                            ui.set_max_width(224.0);
+                            if crate::theme::context_menu_item(
+                                ui,
+                                icons::FILE_PDF,
+                                tr("Abrir", "Open"),
+                                Some(tr("Intro", "Enter")),
+                                true,
+                            ) {
+                                *action = Some(open_action(item));
+                                ui.close_menu();
+                            }
+                            if crate::theme::context_menu_item(
+                                ui,
+                                icons::FOLDER_OPEN,
+                                tr("Mostrar en el Explorador", "Show in Explorer"),
+                                None,
+                                true,
+                            ) {
+                                *action = Some(SearchAction::Reveal(item.doc.id.clone()));
+                                ui.close_menu();
+                            }
+                            crate::theme::hairline_divider_spaced(ui, 4.0);
+                            if crate::theme::context_menu_item(
+                                ui,
+                                icons::CLIPBOARD,
+                                tr("Copiar ruta", "Copy path"),
+                                None,
+                                true,
+                            ) {
+                                ui.ctx().copy_text(item.doc.path.clone());
+                                ui.close_menu();
+                            }
+                        });
                     }
                 });
         });

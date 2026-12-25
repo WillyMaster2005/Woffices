@@ -312,7 +312,9 @@ fn paper_theme_popover(
         );
     }
 
-    response.clone().on_hover_text("Apariencia del papel");
+    response
+        .clone()
+        .on_hover_text(tr("Apariencia del papel", "Paper appearance"));
 
     egui::popup_below_widget(
         ui,
@@ -468,7 +470,10 @@ pub fn render_reader_hud(
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(RADIUS_PILL)),
                         )
-                        .on_hover_text("Página anterior (← / RePág)")
+                        .on_hover_text(tr(
+                            "Página anterior (← / RePág)",
+                            "Previous page (← / PgUp)",
+                        ))
                         .clicked()
                     {
                         action = Some(ToolbarAction::PrevPage);
@@ -521,7 +526,7 @@ pub fn render_reader_hud(
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(RADIUS_PILL)),
                         )
-                        .on_hover_text("Página siguiente (→ / AvPág)")
+                        .on_hover_text(tr("Página siguiente (→ / AvPág)", "Next page (→ / PgDn)"))
                         .clicked()
                     {
                         action = Some(ToolbarAction::NextPage);
@@ -537,7 +542,7 @@ pub fn render_reader_hud(
 
                     // Bloque de zoom.
                     if ghost_button(ui, icons::MINUS, false)
-                        .on_hover_text("Reducir zoom (Ctrl −)")
+                        .on_hover_text(tr("Reducir zoom (Ctrl −)", "Zoom out (Ctrl −)"))
                         .clicked()
                     {
                         action = Some(ToolbarAction::ZoomOut);
@@ -556,28 +561,31 @@ pub fn render_reader_hud(
                     if ui
                         .add(reset_btn)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Restablecer zoom al 100 % (Ctrl 0)")
+                        .on_hover_text(tr(
+                            "Restablecer zoom al 100 % (Ctrl 0)",
+                            "Reset zoom to 100% (Ctrl 0)",
+                        ))
                         .clicked()
                     {
                         action = Some(ToolbarAction::ResetZoom);
                     }
 
                     if ghost_button(ui, icons::PLUS, false)
-                        .on_hover_text("Aumentar zoom (Ctrl +)")
+                        .on_hover_text(tr("Aumentar zoom (Ctrl +)", "Zoom in (Ctrl +)"))
                         .clicked()
                     {
                         action = Some(ToolbarAction::ZoomIn);
                     }
 
                     if ghost_button(ui, icons::ARROWS_HORIZONTAL, false)
-                        .on_hover_text("Ajustar al ancho de la ventana")
+                        .on_hover_text(tr("Ajustar al ancho de la ventana", "Fit to window width"))
                         .clicked()
                     {
                         action = Some(ToolbarAction::FitWidth);
                     }
 
                     if ghost_button(ui, icons::BOOK_OPEN, two_page)
-                        .on_hover_text("Vista a doble página (D)")
+                        .on_hover_text(tr("Vista a doble página (D)", "Two-page view (D)"))
                         .clicked()
                     {
                         action = Some(ToolbarAction::ToggleTwoPage);

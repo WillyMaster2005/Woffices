@@ -472,7 +472,11 @@ pub fn render_library(
                                 ));
                                 let has_clear = !view.search.is_empty();
                                 let show_kbd = capsule_width > 260.0;
-                                let deep_label = "En contenido ↵";
+                                let deep_label = format!(
+                                    "{} {}",
+                                    tr("En contenido", "In content"),
+                                    icons::ARROW_RIGHT
+                                );
                                 let right_reserve = if has_clear {
                                     if show_kbd { 132.0 } else { 24.0 }
                                 } else if show_kbd {
@@ -517,9 +521,10 @@ pub fn render_library(
                                                 if ui
                                                     .add(deep_btn)
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text(
+                                                    .on_hover_text(tr(
                                                         "Buscar dentro del texto de los PDFs (Enter)",
-                                                    )
+                                                        "Search inside PDF text (Enter)",
+                                                    ))
                                                     .clicked()
                                                 {
                                                     let query = view.search.trim();
@@ -549,9 +554,10 @@ pub fn render_library(
                                                         .min_size(Vec2::new(42.0, 20.0)),
                                                     )
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text(
+                                                    .on_hover_text(tr(
                                                         "Abrir búsqueda profunda en contenido (Ctrl+F)",
-                                                    );
+                                                        "Open deep content search (Ctrl+F)",
+                                                    ));
                                                 if ctrl_f.clicked() {
                                                     action = Some(LibraryAction::DeepSearch(
                                                         String::new(),
@@ -568,7 +574,10 @@ pub fn render_library(
                                                         )
                                                         .frame(false),
                                                     )
-                                                    .on_hover_text("Limpiar filtro")
+                                                    .on_hover_text(tr(
+                                                        "Limpiar filtro",
+                                                        "Clear filter",
+                                                    ))
                                                     .clicked()
                                             {
                                                 view.search.clear();
@@ -4986,7 +4995,11 @@ mod tests {
                 "{}  Buscar «cláusula» en contenido",
                 icons::MAGNIFYING_GLASS
             ),
-            "En contenido ↵".to_owned(),
+            format!(
+                "{} {}",
+                tr("En contenido", "In content"),
+                icons::ARROW_RIGHT
+            ),
             "Limpiar filtro".to_owned(),
         ] {
             assert!(

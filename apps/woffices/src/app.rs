@@ -698,6 +698,7 @@ pub(crate) enum LibraryShortcut {
     OpenSelected,
     ShowDetails,
     CloseDetails,
+    SelectAll,
 }
 
 /// Traduce una tecla pulsada a una acción de la biblioteca.
@@ -715,6 +716,7 @@ pub(crate) fn library_shortcut(
             egui::Key::O => Some(LibraryShortcut::Import),
             egui::Key::Num1 => Some(LibraryShortcut::Grid),
             egui::Key::Num2 => Some(LibraryShortcut::List),
+            egui::Key::A if !editing => Some(LibraryShortcut::SelectAll),
             _ => None,
         };
     }
@@ -3107,6 +3109,10 @@ impl WofficesApp {
                 }
                 // «Esc» cierra los detalles; sin panel abierto no hace nada.
                 LibraryShortcut::CloseDetails => self.library_view.selection.clear(),
+                LibraryShortcut::SelectAll => {
+                    self.library_view.selection =
+                        self.visible.iter().map(|doc| doc.id.clone()).collect();
+                }
             }
         }
     }
@@ -7893,6 +7899,15 @@ mod tests {
         assert_eq!(
             library_shortcut(egui::Key::O, egui::Modifiers::CTRL, true),
             Some(LibraryShortcut::Import)
+        );
+        // «Ctrl+A» selecciona todo solo cuando no se está escribiendo.
+        assert_eq!(
+            library_shortcut(egui::Key::A, egui::Modifiers::CTRL, false),
+            Some(LibraryShortcut::SelectAll)
+        );
+        assert_eq!(
+            library_shortcut(egui::Key::A, egui::Modifiers::CTRL, true),
+            None
         );
     }
 

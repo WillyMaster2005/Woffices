@@ -293,7 +293,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
     let response = ui
         .add(button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Abrir otra pestaña");
+        .on_hover_text(crate::i18n::tr("Abrir otra pestaña", "Open another tab"));
     if response.has_focus() {
         paint_focus_ring(ui.painter(), response.rect, Rounding::same(RADIUS_CONTROL));
     }
