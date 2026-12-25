@@ -5,6 +5,15 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.4.3] - 2026-12-25
+
+### Añadido
+- activar selector Sistema/Oscuro/Claro y endurecer diseño responsive (`d157f3f`)
+- añadir presets de acento editorial con Tinta por defecto (`9fdc1d4`)
+
+### Corregido
+- adaptar sombreado de Tinta al color de la hoja (`c2b2566`)
+
 ## [0.4.2] - 2026-12-24
 
 ### Corregido
