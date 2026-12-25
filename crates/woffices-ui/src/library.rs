@@ -127,6 +127,8 @@ pub struct LibraryView {
     pub edit_title: String,
     /// Borrador de autor durante la edición manual (`RF-CAT-02`).
     pub edit_author: String,
+    /// Búsquedas guardadas mostradas en la barra lateral (`RF-BUS-08`).
+    pub saved_searches: Vec<String>,
 }
 
 impl Default for LibraryView {
@@ -147,6 +149,7 @@ impl Default for LibraryView {
             editing_doc_id: None,
             edit_title: String::new(),
             edit_author: String::new(),
+            saved_searches: Vec::new(),
         }
     }
 }
@@ -178,6 +181,8 @@ pub enum LibraryAction {
     ToggleUiTheme,
     /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
     DeepSearch(String),
+    /// Quita una búsqueda guardada desde la barra lateral (`RF-BUS-08`).
+    RemoveSavedSearch(String),
     /// Abre la paleta de comandos (`Ctrl+K`).
     OpenPalette,
     /// Abre el diálogo de atajos de teclado (`F1`).
@@ -210,7 +215,7 @@ pub fn render_library(
         view.tag = None;
     }
 
-    render_sidebar(ctx, view, counts);
+    render_sidebar(ctx, view, counts, &mut action);
     render_details(ctx, view, documents, &counts.tags, thumbnails, &mut action);
 
     egui::TopBottomPanel::top("library_topbar")
@@ -625,7 +630,12 @@ impl LibraryCounts {
     }
 }
 
-fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryCounts) {
+fn render_sidebar(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    counts: &LibraryCounts,
+    action: &mut Option<LibraryAction>,
+) {
     let narrow_window = ctx.screen_rect().width() < 920.0;
     let rail = narrow_window || view.sidebar_collapsed;
     let panel_width = if rail {
@@ -904,6 +914,97 @@ fn render_sidebar(ctx: &egui::Context, view: &mut LibraryView, counts: &LibraryC
                         if resp.clicked() {
                             view.show_all_tags = !view.show_all_tags;
                         }
+                    }
+                }
+
+                if !rail && !view.saved_searches.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new("GUARDADAS")
+                            .size(9.5)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(6.0);
+                    let mut remove_saved = None;
+                    for query in view.saved_searches.iter().take(6) {
+                        let width = ui.available_width();
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!("Buscar «{query}»"));
+                        let remove_rect = Rect::from_center_size(
+                            egui::pos2(rect.right() - 14.0, rect.center().y),
+                            Vec2::splat(18.0),
+                        );
+                        let remove_resp = ui
+                            .interact(
+                                remove_rect,
+                                ui.id().with(("remove_saved_search", query)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Quitar búsqueda guardada");
+                        if ui.is_rect_visible(rect) {
+                            let painter = ui.painter();
+                            let hovered = resp.hovered() || remove_resp.hovered();
+                            if hovered {
+                                painter.rect_filled(
+                                    rect,
+                                    Rounding::same(crate::theme::RADIUS_SM),
+                                    Theme::bg_hover(),
+                                );
+                            }
+                            if resp.has_focus() {
+                                crate::theme::paint_focus_ring(
+                                    painter,
+                                    rect,
+                                    Rounding::same(crate::theme::RADIUS_SM),
+                                );
+                            }
+                            let text_color = if hovered {
+                                Theme::text_primary()
+                            } else {
+                                Theme::text_secondary()
+                            };
+                            painter.text(
+                                egui::pos2(rect.left() + 8.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                icons::BOOKMARK_SIMPLE,
+                                egui::FontId::proportional(12.0),
+                                text_color,
+                            );
+                            let shown = ellipsize_two_lines(query, 20);
+                            painter.text(
+                                egui::pos2(rect.left() + 26.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                shown,
+                                egui::FontId::proportional(11.5),
+                                text_color,
+                            );
+                            if hovered {
+                                painter.text(
+                                    remove_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    icons::X,
+                                    egui::FontId::proportional(10.0),
+                                    if remove_resp.hovered() {
+                                        Theme::danger()
+                                    } else {
+                                        Theme::text_muted()
+                                    },
+                                );
+                            }
+                        }
+                        if remove_resp.clicked() {
+                            remove_saved = Some(query.clone());
+                        } else if resp.clicked() {
+                            *action = Some(LibraryAction::DeepSearch(query.clone()));
+                        }
+                    }
+                    if let Some(query) = remove_saved {
+                        *action = Some(LibraryAction::RemoveSavedSearch(query));
                     }
                 }
 
@@ -3853,5 +3954,40 @@ mod tests {
             let ratio = crate::theme::contrast_ratio(tint.spine, tint.paper);
             assert!(ratio >= 4.5, "tinte con contraste {ratio:.2}:1");
         }
+    }
+
+    #[test]
+    fn sidebar_shows_saved_searches_when_present() {
+        let mut view = LibraryView {
+            saved_searches: vec!["arquitectura hexagonal".to_owned()],
+            ..LibraryView::default()
+        };
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_sidebar(ctx, &mut view, &counts, &mut action);
+        });
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"GUARDADAS"), "faltó GUARDADAS: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("arquitectura")),
+            "faltó la búsqueda guardada: {texts:?}"
+        );
     }
 }

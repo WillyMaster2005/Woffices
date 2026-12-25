@@ -152,6 +152,7 @@ pub struct SettingsModel {
     pub watch_folders: bool,
     pub rescan_minutes: u32,
     pub roots: Vec<String>,
+    pub exclude_patterns: Vec<String>,
     pub reduce_motion: bool,
 }
 
@@ -168,6 +169,7 @@ impl Default for SettingsModel {
             watch_folders: true,
             rescan_minutes: 360,
             roots: Vec::new(),
+            exclude_patterns: Vec::new(),
             reduce_motion: false,
         }
     }
@@ -183,6 +185,8 @@ pub struct SettingsState {
     pub confirm_reset_stats: bool,
     /// Estado actual de la asociación de `.pdf` en Windows.
     pub association: FileAssociationStatus,
+    /// Borrador del campo para añadir patrones `[library].exclude`.
+    pub exclude_input: String,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -290,7 +294,9 @@ pub fn render_settings(
                     }
                     match state.section {
                         SettingsSection::Appearance => appearance(ui, model),
-                        SettingsSection::Library => library(ui, model, &mut action),
+                        SettingsSection::Library => {
+                            library(ui, model, &mut state.exclude_input, &mut action);
+                        }
                         SettingsSection::Reader => reader(ui, model),
                         SettingsSection::Index => index(ui, state, counts, &mut action),
                         SettingsSection::Shortcuts => shortcuts(ui),
@@ -845,7 +851,12 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     });
 }
 
-fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<SettingsAction>) {
+fn library(
+    ui: &mut egui::Ui,
+    model: &mut SettingsModel,
+    exclude_input: &mut String,
+    action: &mut Option<SettingsAction>,
+) {
     section_head(
         ui,
         "Biblioteca",
@@ -985,6 +996,106 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
                 });
             },
         );
+    });
+
+    card(ui, |ui| {
+        ui.label(
+            RichText::new("PATRONES EXCLUIDOS")
+                .size(9.5)
+                .strong()
+                .color(Theme::text_muted()),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Rutas glob que se ignoran al escanear y vigilar carpetas (soporta **, * y ?).",
+                )
+                .size(10.5)
+                .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        if model.exclude_patterns.is_empty() {
+            ui.label(
+                RichText::new("Sin exclusiones configuradas.")
+                    .size(10.5)
+                    .color(Theme::text_muted()),
+            );
+        } else {
+            let mut remove_idx = None;
+            for (idx, pattern) in model.exclude_patterns.iter().enumerate() {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 22.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Quitar").size(10.0).color(Theme::danger()),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            remove_idx = Some(idx);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(pattern)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(Theme::text_primary()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    },
+                );
+                ui.add_space(2.0);
+            }
+            if let Some(idx) = remove_idx {
+                model.exclude_patterns.remove(idx);
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let input_w = (ui.available_width() - 96.0).max(120.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(exclude_input)
+                    .hint_text("p. ej. **/borradores/**")
+                    .desired_width(input_w),
+            );
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let add_clicked = ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("+  Añadir")
+                            .size(11.0)
+                            .color(Theme::text_primary()),
+                    )
+                    .fill(Theme::bg_subtle())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked();
+            if enter || add_clicked {
+                let candidate = exclude_input.trim();
+                if !candidate.is_empty()
+                    && !model
+                        .exclude_patterns
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(candidate))
+                {
+                    model.exclude_patterns.push(candidate.to_owned());
+                }
+                exclude_input.clear();
+            }
+        });
     });
 }
 
@@ -1591,5 +1702,64 @@ mod tests {
                 prev_right = rect.right();
             }
         }
+    }
+
+    #[test]
+    fn library_settings_show_exclude_patterns_editor() {
+        let mut state = SettingsState {
+            section: SettingsSection::Library,
+            ..SettingsState::default()
+        };
+        let mut model = SettingsModel {
+            exclude_patterns: vec!["**/borradores/**".to_owned()],
+            ..SettingsModel::default()
+        };
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let size = Vec2::new(640.0, 1200.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut draw = |ctx: &egui::Context| {
+            let _ = render_settings(ctx, &mut state, &mut model, &counts);
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+
+        let find_rect = |needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    let texts: Vec<&str> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|c| match &c.shape {
+                            egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    panic!("faltó «{needle}» en Ajustes → Biblioteca. textos={texts:?}")
+                })
+        };
+        for needle in ["PATRONES EXCLUIDOS", "**/borradores/**", "Quitar", "Añadir"] {
+            let rect = find_rect(needle);
+            assert!(
+                rect.right() <= size.x,
+                "«{needle}» se salió a 640 px: {rect:?}"
+            );
+        }
+        assert!(
+            find_rect("**/borradores/**").right() < find_rect("Quitar").left(),
+            "el patrón se solapó con «Quitar»"
+        );
     }
 }

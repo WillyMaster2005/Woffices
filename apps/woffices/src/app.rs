@@ -527,6 +527,7 @@ impl WofficesApp {
             screen = Screen::Onboarding;
         }
 
+        let saved_searches = load_saved_searches(&paths.data_dir);
         let mut app = Self {
             requests,
             responses,
@@ -612,7 +613,10 @@ impl WofficesApp {
             visible: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
-            library_view: LibraryView::default(),
+            library_view: LibraryView {
+                saved_searches: saved_searches.clone(),
+                ..LibraryView::default()
+            },
             import_status: None,
             import_sender,
             import_receiver,
@@ -632,6 +636,7 @@ impl WofficesApp {
             all_documents: Vec::new(),
             search_view: SearchView {
                 history: load_search_history(&paths.data_dir),
+                saved: saved_searches,
                 ..SearchView::default()
             },
             search_results: Vec::new(),
@@ -796,6 +801,7 @@ fn settings_from_config(config: &Config) -> SettingsModel {
             .iter()
             .map(|root| root.display().to_string())
             .collect(),
+        exclude_patterns: config.library.exclude.clone(),
         reduce_motion: config.ui.reduce_motion,
     }
 }
@@ -940,28 +946,40 @@ fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
         .collect()
 }
 
-fn search_history_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("search-history.txt")
-}
-
-fn load_search_history(data_dir: &Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(search_history_path(data_dir)) else {
+fn load_search_list(path: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut history = Vec::new();
+    let mut items = Vec::new();
     for line in raw.lines().rev() {
-        record_search_history(&mut history, line);
+        record_search_history(&mut items, line);
     }
-    history
+    items
 }
 
-fn save_search_history(data_dir: &Path, history: &[String]) {
-    let path = search_history_path(data_dir);
+fn save_search_list(data_dir: &Path, filename: &str, items: &[String]) {
+    let path = data_dir.join(filename);
     let tmp = path.with_extension("txt.tmp");
-    let content = history.join("\n");
+    let content = items.join("\n");
     if std::fs::create_dir_all(data_dir).is_ok() && std::fs::write(&tmp, content).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
+}
+
+fn load_search_history(data_dir: &Path) -> Vec<String> {
+    load_search_list(&data_dir.join("search-history.txt"))
+}
+
+fn save_search_history(data_dir: &Path, history: &[String]) {
+    save_search_list(data_dir, "search-history.txt", history);
+}
+
+fn load_saved_searches(data_dir: &Path) -> Vec<String> {
+    load_search_list(&data_dir.join("saved-searches.txt"))
+}
+
+fn save_saved_searches(data_dir: &Path, saved: &[String]) {
+    save_search_list(data_dir, "saved-searches.txt", saved);
 }
 
 fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> LibraryDocument {
@@ -1670,6 +1688,16 @@ impl WofficesApp {
             .collect();
         let roots_changed = roots != self.config.library.roots;
 
+        let exclude: Vec<String> = self
+            .settings_model
+            .exclude_patterns
+            .iter()
+            .map(|pattern| pattern.trim())
+            .filter(|pattern| !pattern.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let exclude_changed = exclude != self.config.library.exclude;
+
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
@@ -1681,14 +1709,15 @@ impl WofficesApp {
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
         self.config.ui.reduce_motion = self.settings_model.reduce_motion;
         self.config.library.roots = roots;
+        self.config.library.exclude = exclude;
 
         match crate::config::save(&self.config_file, &self.config) {
             Ok(()) => self.settings.notice = None,
             Err(error) => self.settings.notice = Some(error),
         }
         self.apply_config_live();
-        // Añadir una carpeta debe indexarla sin obligar a pulsar «Reconciliar».
-        if roots_changed {
+        // Añadir una carpeta o cambiar exclusiones debe reflejarse sin obligar a pulsar «Reconciliar».
+        if roots_changed || exclude_changed {
             self.start_reconcile();
         }
         self.settings_applied = self.settings_model.clone();
@@ -6089,6 +6118,7 @@ impl WofficesApp {
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
             Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
             Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
+            Some(LibraryAction::RemoveSavedSearch(query)) => self.remove_saved_search(&query),
             Some(LibraryAction::OpenPalette) => {
                 self.palette.open = true;
                 self.palette.query.clear();
@@ -6151,6 +6181,8 @@ impl WofficesApp {
                     self.search_view.history.clear();
                     save_search_history(&self.data_dir, &self.search_view.history);
                 }
+                SearchAction::SaveSearch(query) => self.save_search_query(&query),
+                SearchAction::RemoveSavedSearch(query) => self.remove_saved_search(&query),
                 SearchAction::Back => self.screen = Screen::Library,
             }
         }
@@ -6165,6 +6197,25 @@ impl WofficesApp {
         }
         record_search_history(&mut self.search_view.history, &query);
         save_search_history(&self.data_dir, &self.search_view.history);
+    }
+
+    fn save_search_query(&mut self, query: &str) {
+        record_search_history(&mut self.search_view.saved, query);
+        self.library_view
+            .saved_searches
+            .clone_from(&self.search_view.saved);
+        save_saved_searches(&self.data_dir, &self.search_view.saved);
+    }
+
+    fn remove_saved_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        self.search_view
+            .saved
+            .retain(|item| !item.eq_ignore_ascii_case(trimmed));
+        self.library_view
+            .saved_searches
+            .clone_from(&self.search_view.saved);
+        save_saved_searches(&self.data_dir, &self.search_view.saved);
     }
 
     fn update_settings(&mut self, ctx: &egui::Context) {

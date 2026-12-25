@@ -76,6 +76,8 @@ pub struct SearchView {
     pub query_error: Option<String>,
     /// Historial de consultas recientes (`RF-BUS-07`, más reciente primero).
     pub history: Vec<String>,
+    /// Búsquedas guardadas por el usuario (`RF-BUS-08`).
+    pub saved: Vec<String>,
 }
 
 impl Default for SearchView {
@@ -86,6 +88,7 @@ impl Default for SearchView {
             active: 0,
             query_error: None,
             history: Vec::new(),
+            saved: Vec::new(),
         }
     }
 }
@@ -117,6 +120,10 @@ pub enum SearchAction {
     Reveal(String),
     /// Limpia el historial de búsquedas recientes.
     ClearHistory,
+    /// Guarda la consulta actual como búsqueda guardada (`RF-BUS-08`).
+    SaveSearch(String),
+    /// Quita una búsqueda guardada (`RF-BUS-08`).
+    RemoveSavedSearch(String),
     /// Vuelve a la biblioteca.
     Back,
 }
@@ -329,6 +336,49 @@ fn render_top(
                             .size(10.5)
                             .color(Theme::text_muted()),
                     );
+                }
+
+                let trimmed_query = view.query.trim().to_owned();
+                if !trimmed_query.is_empty() {
+                    let is_saved = view
+                        .saved
+                        .iter()
+                        .any(|item| item.eq_ignore_ascii_case(&trimmed_query));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (label, fill, stroke, color, tip) = if is_saved {
+                            (
+                                format!("{}  Guardada", icons::BOOKMARK_SIMPLE),
+                                Theme::accent_subtle(),
+                                Stroke::new(1.0_f32, Theme::accent()),
+                                Theme::accent_text(),
+                                "Quitar de búsquedas guardadas",
+                            )
+                        } else {
+                            (
+                                format!("{}  Guardar búsqueda", icons::BOOKMARK_SIMPLE),
+                                Theme::bg_card(),
+                                Stroke::new(1.0_f32, Theme::border_subtle()),
+                                Theme::text_secondary(),
+                                "Fijar en la barra lateral de la biblioteca",
+                            )
+                        };
+                        let btn = egui::Button::new(RichText::new(label).size(10.5).color(color))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .rounding(Rounding::same(RADIUS_PILL));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            *action = Some(if is_saved {
+                                SearchAction::RemoveSavedSearch(trimmed_query)
+                            } else {
+                                SearchAction::SaveSearch(trimmed_query)
+                            });
+                        }
+                    });
                 }
             });
         });
@@ -673,6 +723,60 @@ fn render_results(
                             }
                         }
                     });
+                    if !view.saved.is_empty() {
+                        ui.add_space(20.0);
+                        let box_w = 420.0_f32.min(ui.available_width().max(200.0));
+                        let mut picked = None;
+                        let mut removed = None;
+                        egui::Frame::none()
+                            .fill(Theme::bg_surface())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+                            .rounding(Rounding::same(RADIUS_CARD))
+                            .inner_margin(Margin::symmetric(14.0, 12.0))
+                            .show(ui, |ui| {
+                                ui.set_width((box_w - 28.0).max(160.0));
+                                ui.label(
+                                    RichText::new("GUARDADAS")
+                                        .size(9.5)
+                                        .strong()
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(6.0);
+                                let row_w = (ui.available_width() - 26.0).max(100.0);
+                                for entry in &view.saved {
+                                    ui.horizontal(|ui| {
+                                        if panel_action_row(
+                                            ui,
+                                            row_w,
+                                            &format!("{}  {entry}", icons::BOOKMARK_SIMPLE),
+                                            Theme::text_primary(),
+                                        ) {
+                                            picked = Some(entry.clone());
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(icons::X)
+                                                        .size(10.5)
+                                                        .color(Theme::text_muted()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text("Quitar búsqueda guardada")
+                                            .clicked()
+                                        {
+                                            removed = Some(entry.clone());
+                                        }
+                                    });
+                                }
+                            });
+                        if let Some(query) = picked {
+                            view.query = query;
+                        } else if let Some(query) = removed {
+                            *action = Some(SearchAction::RemoveSavedSearch(query));
+                        }
+                    }
                     if !view.history.is_empty() {
                         ui.add_space(24.0);
                         let box_w = 420.0_f32.min(ui.available_width().max(200.0));
