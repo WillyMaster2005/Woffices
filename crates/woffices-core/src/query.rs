@@ -74,6 +74,10 @@ pub trait QueryDocument {
     fn scanned(&self) -> bool {
         false
     }
+    /// `true` si el documento está marcado como leído (`RF-ORG-05`).
+    fn read(&self) -> bool {
+        false
+    }
 }
 
 /// Campo del documento sobre el que actúa el texto de búsqueda en el catálogo.
@@ -196,7 +200,7 @@ impl DocumentFilter {
             DocumentScope::All => true,
             DocumentScope::Recent => document.last_opened_at().is_some(),
             DocumentScope::Favorites => document.favorite(),
-            DocumentScope::Unread => document.last_opened_at().is_none(),
+            DocumentScope::Unread => !document.read(),
         }
     }
 
@@ -293,6 +297,7 @@ mod tests {
         size_bytes: u64,
         tags: Vec<String>,
         status: DocumentStatus,
+        read: bool,
     }
 
     impl QueryDocument for Row {
@@ -335,6 +340,10 @@ mod tests {
         fn status(&self) -> DocumentStatus {
             self.status
         }
+
+        fn read(&self) -> bool {
+            self.read
+        }
     }
 
     fn library() -> Vec<Row> {
@@ -350,6 +359,7 @@ mod tests {
                 size_bytes: 1_000,
                 tags: vec!["Impuestos".to_owned()],
                 status: DocumentStatus::Failed,
+                read: false,
             },
             Row {
                 title: "alfa",
@@ -362,6 +372,7 @@ mod tests {
                 size_bytes: 3_000,
                 tags: vec!["Trabajo".to_owned()],
                 status: DocumentStatus::Ready,
+                read: true,
             },
             Row {
                 title: "Beta",
@@ -374,6 +385,7 @@ mod tests {
                 size_bytes: 2_000,
                 tags: Vec::new(),
                 status: DocumentStatus::Missing,
+                read: false,
             },
         ]
     }
@@ -409,6 +421,17 @@ mod tests {
                 &DocumentFilter::new()
                     .with_scope(DocumentScope::Unread)
                     .apply(library())
+            ),
+            ["Beta", "Zeta"]
+        );
+
+        let mut started_but_unread = library();
+        started_but_unread[0].last_opened_at = Some("2026-12-06T00:00:00Z");
+        assert_eq!(
+            titles(
+                &DocumentFilter::new()
+                    .with_scope(DocumentScope::Unread)
+                    .apply(started_but_unread)
             ),
             ["Beta", "Zeta"]
         );

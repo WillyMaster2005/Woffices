@@ -58,6 +58,9 @@ pub struct DocumentRecord {
     /// `true` cuando el autor fue fijado manualmente por el usuario (`RF-CAT-02`).
     #[serde(default)]
     pub manual_author: bool,
+    /// `true` cuando el documento está marcado como leído (`RF-ORG-05`).
+    #[serde(default)]
+    pub read: bool,
 }
 
 impl DocumentRecord {
@@ -101,6 +104,7 @@ impl DocumentRecord {
             scanned: false,
             manual_title: false,
             manual_author: false,
+            read: false,
         }
     }
 }
@@ -150,6 +154,10 @@ impl QueryDocument for DocumentRecord {
 
     fn scanned(&self) -> bool {
         self.scanned
+    }
+
+    fn read(&self) -> bool {
+        self.read
     }
 }
 
@@ -389,6 +397,14 @@ impl CatalogStore {
     ) -> Result<bool, StoreError> {
         self.update_document(id, |record| {
             record.favorite = favorite;
+            record.updated_at = updated_at.to_owned();
+        })
+    }
+
+    /// Marca o desmarca un documento como leído (`RF-ORG-05`).
+    pub fn set_read(&self, id: &str, read: bool, updated_at: &str) -> Result<bool, StoreError> {
+        self.update_document(id, |record| {
+            record.read = read;
             record.updated_at = updated_at.to_owned();
         })
     }
@@ -858,5 +874,36 @@ mod tests {
         assert_eq!(loaded.author.as_deref(), Some("Miguel de Cervantes"));
         assert!(loaded.manual_title);
         assert!(loaded.manual_author);
+    }
+
+    #[test]
+    fn set_read_persists_read_state() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let record = sample_record("doc-1", r"C:\docs\manual.pdf");
+        assert!(!record.read);
+        store.upsert_document(&record).expect("upsert");
+
+        assert!(
+            store
+                .set_read("doc-1", true, "2026-12-25T16:10:00Z")
+                .expect("set read true")
+        );
+        let loaded = store
+            .get_document("doc-1")
+            .expect("get")
+            .expect("record exists");
+        assert!(loaded.read);
+
+        assert!(
+            store
+                .set_read("doc-1", false, "2026-12-25T16:11:00Z")
+                .expect("set read false")
+        );
+        let loaded = store
+            .get_document("doc-1")
+            .expect("get")
+            .expect("record exists");
+        assert!(!loaded.read);
     }
 }

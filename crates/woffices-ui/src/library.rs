@@ -59,6 +59,8 @@ pub struct LibraryDocument {
     pub scanned: bool,
     /// Detalle legible del último fallo al analizar el PDF, si existe.
     pub failure: Option<String>,
+    /// `true` si el documento está marcado como leído (`RF-ORG-05`).
+    pub read: bool,
 }
 
 /// Ámbitos de la barra lateral, en el orden en que se muestran.
@@ -163,6 +165,8 @@ pub enum LibraryAction {
     Import,
     /// Marca o desmarca el documento como favorito.
     ToggleFavorite(String),
+    /// Marca o desmarca el documento como leído (`RF-ORG-05`).
+    ToggleRead(String),
     /// Abre el Explorador del sistema con el archivo seleccionado.
     Reveal(String),
     /// Abre el documento en el visor externo del sistema (`RF-LEC-05`).
@@ -1815,7 +1819,8 @@ fn document_card(
 
             // Barra de progreso de lectura (2.5 px) integrada al pie de la portada,
             // retraída lo justo para no invadir el radio de las esquinas inferiores.
-            if let Some(reading_page) = doc.reading_page
+            if !doc.read
+                && let Some(reading_page) = doc.reading_page
                 && doc.page_count > 0
             {
                 let progress = (reading_page as f32 / doc.page_count as f32).clamp(0.04, 1.0);
@@ -1896,6 +1901,16 @@ fn document_card(
                         .size(10.5)
                         .color(Theme::warning()),
                 );
+            });
+        } else if doc.read {
+            text_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new(icons::CHECK)
+                        .size(10.5)
+                        .color(Theme::success()),
+                );
+                ui.label(RichText::new("Leído").size(10.5).color(Theme::success()));
             });
         } else if let Some(page) = doc.reading_page {
             let shown = page.min(doc.page_count.max(1));
@@ -2213,8 +2228,11 @@ fn render_details(
                                     .wrap(),
                                 );
                                 // Estado silencioso cuando está sano (`Ready`); solo
-                                // muestra pastilla si hay progreso, alerta o «Sin texto».
-                                if selected.status != DocumentStatus::Ready || selected.scanned {
+                                // muestra pastilla si hay alerta, «Sin texto» o «Leído».
+                                if selected.status != DocumentStatus::Ready
+                                    || selected.scanned
+                                    || selected.read
+                                {
                                     ui.add_space(10.0);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -2234,6 +2252,14 @@ fn render_details(
                                                 icons::WARNING,
                                                 "Sin texto",
                                                 Theme::warning(),
+                                            );
+                                        }
+                                        if selected.read {
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                icons::CHECK,
+                                                "Leído",
+                                                Theme::success(),
                                             );
                                         }
                                     });
@@ -2512,6 +2538,20 @@ fn render_details(
                         favorite_color,
                     ) {
                         *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
+                    }
+                    let (read_label, read_color) = if selected.read {
+                        (
+                            format!("{}  Marcar como no leído", icons::BOOK_OPEN),
+                            Theme::text_secondary(),
+                        )
+                    } else {
+                        (
+                            format!("{}  Marcar como leído", icons::CHECK),
+                            Theme::success(),
+                        )
+                    };
+                    if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+                        *action = Some(LibraryAction::ToggleRead(selected.id.clone()));
                     }
 
                     crate::theme::hairline_divider(ui);
@@ -2797,6 +2837,15 @@ fn document_context_menu(
     };
     if crate::theme::context_menu_item(ui, icons::STAR, fav_label, None, true) {
         *action = Some(LibraryAction::ToggleFavorite(doc.id.clone()));
+        close = true;
+    }
+    let (read_icon, read_label) = if doc.read {
+        (icons::BOOK_OPEN, "Marcar como no leído")
+    } else {
+        (icons::CHECK, "Marcar como leído")
+    };
+    if crate::theme::context_menu_item(ui, read_icon, read_label, None, true) {
+        *action = Some(LibraryAction::ToggleRead(doc.id.clone()));
         close = true;
     }
     if crate::theme::context_menu_item(ui, icons::CLIPBOARD, "Copiar ruta", None, true) {
@@ -3159,6 +3208,12 @@ fn list_row(
                     .size(10.5)
                     .color(Theme::warning()),
             );
+        } else if doc.read {
+            ui.label(
+                RichText::new(format!("{} Leído", icons::CHECK))
+                    .size(10.5)
+                    .color(Theme::success()),
+            );
         }
         ui.label(
             RichText::new(format!(
@@ -3403,6 +3458,7 @@ mod tests {
             reading_page: None,
             scanned: false,
             failure: None,
+            read: false,
         }
     }
 
@@ -3988,6 +4044,71 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("arquitectura")),
             "faltó la búsqueda guardada: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn details_panel_shows_read_pill_and_toggle_label() {
+        let mut unread = sample_document();
+        unread.read = false;
+        let mut read = sample_document();
+        read.read = true;
+
+        let render_texts = |doc: LibraryDocument| {
+            let mut view = LibraryView {
+                selection: vec![doc.id.clone()],
+                ..LibraryView::default()
+            };
+            let ctx = egui::Context::default();
+            Theme::apply(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    Vec2::new(1200.0, 900.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            let mut action = None;
+            let docs = [doc];
+            let output = ctx.run(input, |ctx| {
+                render_details(
+                    ctx,
+                    &mut view,
+                    &docs,
+                    &[],
+                    &std::collections::HashMap::new(),
+                    &mut action,
+                );
+            });
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let unread_texts = render_texts(unread);
+        assert!(
+            unread_texts.iter().any(|t| t.contains("Marcar como leído")),
+            "faltó botón Marcar como leído: {unread_texts:?}"
+        );
+        assert!(!unread_texts.iter().any(|t| t.trim() == "Leído"));
+
+        let read_texts = render_texts(read);
+        assert!(
+            read_texts
+                .iter()
+                .any(|t| t.contains("Leído") && !t.contains("no leído")),
+            "faltó pastilla Leído: {read_texts:?}"
+        );
+        assert!(
+            read_texts
+                .iter()
+                .any(|t| t.contains("Marcar como no leído")),
+            "faltó botón Marcar como no leído: {read_texts:?}"
         );
     }
 }

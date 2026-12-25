@@ -401,6 +401,8 @@ pub struct WofficesApp {
     rescan_interval: Option<Duration>,
     last_reconcile: Instant,
     current_document_id: Option<String>,
+    /// Evita volver a marcar como leído el documento abierto si el usuario lo desmarcó en la última página.
+    auto_read_suppressed: bool,
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
     /// Miniaturas ya subidas a GPU para biblioteca y búsqueda.
@@ -626,6 +628,7 @@ impl WofficesApp {
             rescan_interval,
             last_reconcile: Instant::now(),
             current_document_id: None,
+            auto_read_suppressed: false,
             probing: HashSet::new(),
             thumbnails: HashMap::new(),
             pending_thumbnails: HashSet::new(),
@@ -914,7 +917,8 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
         }
         if record.last_opened_at.is_some() {
             counts.recent += 1;
-        } else {
+        }
+        if !record.read {
             counts.unread += 1;
         }
         match record.status {
@@ -998,6 +1002,7 @@ fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> Li
         reading_page,
         scanned: record.scanned,
         failure: record.failure.clone(),
+        read: record.read,
     }
 }
 
@@ -1254,6 +1259,7 @@ impl WofficesApp {
         self.edit_page_rects.clear();
         self.pending_copy = None;
         self.pending_region_export = None;
+        self.auto_read_suppressed = false;
         self.text_queue.clear();
         self.context_menu = None;
         self.toast = None;
@@ -1902,6 +1908,11 @@ impl WofficesApp {
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
+            PaletteAction::ToggleRead => {
+                if let Some(id) = self.current_document_id.clone() {
+                    self.toggle_read(&id, true);
+                }
+            }
             PaletteAction::GotoPage(page) => self.goto_page(page),
             PaletteAction::Open(id) => self.open_document_by_id(&id),
         }
@@ -1960,6 +1971,7 @@ impl WofficesApp {
     /// Guarda página, desplazamiento, zoom y estadísticas del documento abierto.
     fn save_reading_state(&mut self) {
         self.flush_reading_stats();
+        self.maybe_mark_current_doc_read();
         if !self.config.reader.restore_position || self.total_pages == 0 {
             return;
         }
@@ -2157,6 +2169,57 @@ impl WofficesApp {
             }
         }
         self.refresh_library();
+    }
+
+    /// Alterna el estado leído / no leído de un documento (`RF-ORG-05`).
+    fn toggle_read(&mut self, id: &str, from_reader: bool) {
+        let next_read = !self
+            .records
+            .iter()
+            .any(|record| record.id == id && record.read);
+        self.set_document_read(id, next_read, from_reader);
+    }
+
+    fn set_document_read(&mut self, id: &str, read: bool, show_toast: bool) {
+        let now = crate::clock::now_rfc3339();
+        {
+            let Some(catalog) = self.catalog.as_ref() else {
+                return;
+            };
+            let _ = catalog.set_read(id, read, &now);
+        }
+        if self.current_document_id.as_deref() == Some(id) {
+            self.auto_read_suppressed = !read;
+        }
+        self.refresh_library();
+        if show_toast {
+            self.toast = Some(Toast {
+                text: if read {
+                    "Marcado como leído".to_owned()
+                } else {
+                    "Marcado como no leído".to_owned()
+                },
+                since: Instant::now(),
+            });
+        }
+    }
+
+    fn maybe_mark_current_doc_read(&mut self) {
+        if self.auto_read_suppressed
+            || !reached_last_page(self.current_page, self.total_pages, self.two_page)
+        {
+            return;
+        }
+        let Some(id) = self.current_document_id.clone() else {
+            return;
+        };
+        let already_read = self
+            .records
+            .iter()
+            .any(|record| record.id == id && record.read);
+        if !already_read {
+            self.set_document_read(&id, true, false);
+        }
     }
 
     /// Sustituye las etiquetas de un documento y refresca la lista.
@@ -2783,6 +2846,7 @@ impl WofficesApp {
             self.desired_scroll_offset = Some(egui::vec2(0.0, target.y));
         }
         self.mark_interacted();
+        self.maybe_mark_current_doc_read();
     }
 
     /// Abre la barra de búsqueda o la cierra si ya estaba abierta.
@@ -6170,6 +6234,7 @@ impl WofficesApp {
             Some(LibraryAction::OpenInNewTab(id)) => self.open_document_in_new_tab(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
+            Some(LibraryAction::ToggleRead(id)) => self.toggle_read(&id, false),
             Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
             Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
             Some(LibraryAction::Retry(id)) => self.retry_document(&id),
@@ -6582,10 +6647,16 @@ impl WofficesApp {
     }
 
     fn render_layers(&mut self, ctx: &egui::Context) {
+        let doc_read = self.current_document_id.as_deref().is_some_and(|id| {
+            self.records
+                .iter()
+                .any(|record| record.id == id && record.read)
+        });
         let palette_ctx = PaletteContext {
             in_reader: self.screen == Screen::Reader && self.total_pages > 0,
             total_pages: self.total_pages,
             fullscreen: self.fullscreen,
+            doc_read,
         };
         if let Some(action) =
             render_palette(ctx, &mut self.palette, &self.all_documents, palette_ctx)
@@ -6964,6 +7035,19 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
     back
 }
 
+/// Indica si el lector alcanzó la última página de un documento de varias páginas (`RF-ORG-05`).
+const fn reached_last_page(current_page: usize, total_pages: usize, two_page: bool) -> bool {
+    if total_pages <= 1 {
+        return false;
+    }
+    let rightmost = if two_page {
+        current_page.saturating_add(1)
+    } else {
+        current_page
+    };
+    rightmost.saturating_add(1) >= total_pages
+}
+
 /// Nombre sugerido para exportar una página como imagen PNG (`RF-LEC-07`).
 fn page_export_filename(path: Option<&Path>, page: usize) -> String {
     let stem = path
@@ -7249,5 +7333,16 @@ mod tests {
             "manual.v2 - p12.png"
         );
         assert_eq!(page_export_filename(None, 2), "documento - p3.png");
+    }
+
+    #[test]
+    fn reached_last_page_handles_single_and_two_page_modes() {
+        assert!(!reached_last_page(0, 0, false));
+        assert!(!reached_last_page(0, 1, false));
+        assert!(!reached_last_page(0, 1, true));
+        assert!(!reached_last_page(8, 10, false));
+        assert!(reached_last_page(9, 10, false));
+        assert!(!reached_last_page(7, 10, true));
+        assert!(reached_last_page(8, 10, true));
     }
 }

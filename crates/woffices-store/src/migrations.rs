@@ -299,6 +299,7 @@ impl LegacyDocument {
             scanned: false,
             manual_title: false,
             manual_author: false,
+            read: false,
         }
     }
 }
@@ -527,6 +528,7 @@ mod tests {
             scanned: false,
             manual_title: false,
             manual_author: false,
+            read: false,
         }
     }
 

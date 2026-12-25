@@ -1262,7 +1262,7 @@ fn index(
                 "Tiempo aproximado",
                 &format_approx_duration(counts.reading_seconds_total),
             );
-            stat_metric(ui, "Sin abrir", &counts.unread.to_string());
+            stat_metric(ui, "Sin leer", &counts.unread.to_string());
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {

@@ -37,6 +37,7 @@ pub struct PaletteContext {
     pub in_reader: bool,
     pub total_pages: usize,
     pub fullscreen: bool,
+    pub doc_read: bool,
 }
 
 /// Acción elegida en la paleta.
@@ -70,6 +71,8 @@ pub enum PaletteAction {
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Alterna el estado leído / no leído del documento activo (`RF-ORG-05`).
+    ToggleRead,
     /// Salta a una página concreta (base 0) dentro del documento abierto.
     GotoPage(usize),
     /// Abre un documento por su identificador.
@@ -258,6 +261,23 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     icon: icons::IMAGE,
                     label: "Exportar página actual como PNG".to_owned(),
                     subtitle: "Guarda la página visible con sus colores originales".to_owned(),
+                    keys: "",
+                },
+            );
+            let (read_icon, read_label) = if context.doc_read {
+                (icons::BOOK_OPEN, "Marcar documento como no leído")
+            } else {
+                (icons::CHECK, "Marcar documento como leído")
+            };
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: "LECTOR",
+                    action: PaletteAction::ToggleRead,
+                    icon: read_icon,
+                    label: read_label.to_owned(),
+                    subtitle: "Actualiza la vista Sin leer de la biblioteca".to_owned(),
                     keys: "",
                 },
             );
@@ -787,6 +807,7 @@ mod tests {
             in_reader: true,
             total_pages: 5,
             fullscreen: false,
+            doc_read: false,
         };
         let list = items("exportar", &[], reader_ctx);
         assert!(
@@ -794,11 +815,28 @@ mod tests {
                 .any(|item| item.action == PaletteAction::ExportPage),
             "faltó ExportPage en la paleta del lector"
         );
+        let read_items = items("leído", &[], reader_ctx);
+        assert!(
+            read_items.iter().any(|item| {
+                item.action == PaletteAction::ToggleRead
+                    && item.label == "Marcar documento como leído"
+            }),
+            "faltó ToggleRead en la paleta del lector"
+        );
+        let read_done_ctx = PaletteContext {
+            doc_read: true,
+            ..reader_ctx
+        };
+        assert!(items("no leído", &[], read_done_ctx).iter().any(|item| {
+            item.action == PaletteAction::ToggleRead
+                && item.label == "Marcar documento como no leído"
+        }));
 
         let empty_ctx = PaletteContext {
             in_reader: true,
             total_pages: 0,
             fullscreen: false,
+            doc_read: false,
         };
         assert!(
             !items("exportar", &[], empty_ctx)
