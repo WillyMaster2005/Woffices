@@ -1253,6 +1253,7 @@ impl WofficesApp {
         self.edit_text = None;
         self.edit_page_rects.clear();
         self.pending_copy = None;
+        self.pending_region_export = None;
         self.text_queue.clear();
         self.context_menu = None;
         self.toast = None;
@@ -1900,6 +1901,7 @@ impl WofficesApp {
             }
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
+            PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
             PaletteAction::GotoPage(page) => self.goto_page(page),
             PaletteAction::Open(id) => self.open_document_by_id(&id),
         }
@@ -4291,6 +4293,61 @@ impl WofficesApp {
         })
     }
 
+    fn export_page_as_image(&mut self, page: usize) {
+        const PAGE_EXPORT_SCALE: f32 = 1.5;
+
+        let Some(size) = self.page_sizes.get(page).copied() else {
+            self.toast = Some(Toast {
+                text: "No hay una página cargada para exportar.".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        };
+        if self.pending_region_export.is_some() {
+            self.toast = Some(Toast {
+                text: "Ya hay una exportación de imagen en curso.".to_owned(),
+                since: Instant::now(),
+            });
+            return;
+        }
+
+        let default_name = page_export_filename(self.current_path.as_deref(), page);
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Exportar página como PNG")
+            .set_file_name(&default_name)
+            .add_filter("PNG", &["png"])
+            .save_file()
+        else {
+            return;
+        };
+        let target = if target.extension().is_none() {
+            target.with_extension("png")
+        } else {
+            target
+        };
+
+        // `render_region` recorta usando el espacio `display_width = base * scale`,
+        // por lo que multiplicamos el rectángulo de página por la misma escala.
+        let rect = PdfRect::new(
+            0.0,
+            0.0,
+            size.x.max(1.0) * PAGE_EXPORT_SCALE,
+            size.y.max(1.0) * PAGE_EXPORT_SCALE,
+        );
+        self.pending_region_export = Some(target);
+        let _ = self.requests.send(RenderRequest::ExportRegion {
+            page,
+            rect,
+            scale: PAGE_EXPORT_SCALE,
+            theme: ReaderTheme::Light,
+            generation: self.generation,
+        });
+        self.toast = Some(Toast {
+            text: format!("Exportando página {} como PNG...", page + 1),
+            since: Instant::now(),
+        });
+    }
+
     fn export_selected_object_as_image(&mut self) {
         let Some(selection) = self.object_selection.clone() else {
             self.toast = Some(Toast {
@@ -4699,6 +4756,16 @@ impl WofficesApp {
                             self.point_in_page(pos).is_some(),
                         ) {
                             self.open_add_text(pos);
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::IMAGE,
+                            "Exportar página como PNG...",
+                            None,
+                            self.total_pages > 0,
+                        ) {
+                            self.export_page_as_image(page_for_menu);
                             close = true;
                         }
                         if has_page_images
@@ -5626,6 +5693,7 @@ impl WofficesApp {
             }
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
+            ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
         }
     }
 }
@@ -6903,6 +6971,16 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
     back
 }
 
+/// Nombre sugerido para exportar una página como imagen PNG (`RF-LEC-07`).
+fn page_export_filename(path: Option<&Path>, page: usize) -> String {
+    let stem = path
+        .and_then(Path::file_stem)
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("documento");
+    format!("{stem} - p{}.png", page + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -7165,5 +7243,18 @@ mod tests {
         assert!(!target.with_extension("png.tmp").exists());
         let bytes = std::fs::read(&target).expect("Should read output PNG");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn page_export_filename_uses_stem_and_one_based_page() {
+        assert_eq!(
+            page_export_filename(Some(Path::new(r"C:\docs\informe.pdf")), 0),
+            "informe - p1.png"
+        );
+        assert_eq!(
+            page_export_filename(Some(Path::new("manual.v2.pdf")), 11),
+            "manual.v2 - p12.png"
+        );
+        assert_eq!(page_export_filename(None, 2), "documento - p3.png");
     }
 }

@@ -68,6 +68,8 @@ pub enum PaletteAction {
     ToggleFullscreen,
     /// Cierra la pestaña activa del lector.
     CloseTab,
+    /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
+    ExportPage,
     /// Salta a una página concreta (base 0) dentro del documento abierto.
     GotoPage(usize),
     /// Abre un documento por su identificador.
@@ -246,6 +248,20 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 keys: "Ctrl W",
             },
         );
+        if context.total_pages > 0 {
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: "LECTOR",
+                    action: PaletteAction::ExportPage,
+                    icon: icons::IMAGE,
+                    label: "Exportar página actual como PNG".to_owned(),
+                    subtitle: "Guarda la página visible con sus colores originales".to_owned(),
+                    keys: "",
+                },
+            );
+        }
         for (theme, title) in [
             (ReaderTheme::Light, "Papel claro"),
             (ReaderTheme::Sepia, "Papel sepia cálido"),
@@ -758,5 +774,41 @@ pub const fn reader_theme_name(theme: ReaderTheme) -> &'static str {
         ReaderTheme::DarkSoft => "Oscuro suave",
         ReaderTheme::DarkInverted => "Oscuro invertido",
         ReaderTheme::Sepia => "Sepia",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_offers_export_page_only_in_reader_with_pages() {
+        let reader_ctx = PaletteContext {
+            in_reader: true,
+            total_pages: 5,
+            fullscreen: false,
+        };
+        let list = items("exportar", &[], reader_ctx);
+        assert!(
+            list.iter()
+                .any(|item| item.action == PaletteAction::ExportPage),
+            "faltó ExportPage en la paleta del lector"
+        );
+
+        let empty_ctx = PaletteContext {
+            in_reader: true,
+            total_pages: 0,
+            fullscreen: false,
+        };
+        assert!(
+            !items("exportar", &[], empty_ctx)
+                .iter()
+                .any(|item| item.action == PaletteAction::ExportPage)
+        );
+        assert!(
+            !items("exportar", &[], PaletteContext::default())
+                .iter()
+                .any(|item| item.action == PaletteAction::ExportPage)
+        );
     }
 }

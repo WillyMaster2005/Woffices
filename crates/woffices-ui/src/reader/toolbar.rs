@@ -44,6 +44,8 @@ pub enum ToolbarAction {
     ToggleFullscreen,
     /// Alterna entre vista de 1 página y vista de 2 páginas lado a lado (`D`).
     ToggleTwoPage,
+    /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
+    ExportPage,
 }
 
 /// Metadatos editoriales del documento activo en la cabecera del lector.
@@ -123,6 +125,13 @@ pub fn render_toolbar(
 
             if let Some(next_theme) = paper_theme_popover(ui, current_theme, narrow) {
                 action = Some(ToolbarAction::ChangeTheme(next_theme));
+            }
+
+            if ghost_button(ui, icons::IMAGE, false)
+                .on_hover_text("Exportar página actual como PNG")
+                .clicked()
+            {
+                action = Some(ToolbarAction::ExportPage);
             }
 
             if ghost_button(ui, icons::MAGNIFYING_GLASS, find_open)
