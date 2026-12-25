@@ -5,6 +5,21 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.8.0] - 2026-12-25
+
+> **Aviso importante (WIP):** La edición de PDF está **en desarrollo** y el resultado puede variar o fallar en algunos documentos (especialmente PDFs complejos, fuentes `Type3`/`Type0` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+
+### Añadido
+- pulir edición WIP, resaltador interactivo, agrupación por párrafos, vista previa y diálogo de cierre seguro (`8274f83`)
+- editor por bloques, anotaciones PDF (`/Highlight`, `/Text`), operaciones de página y respaldo `.bak` (`dd31f8e`)
+- completar fase 3 con vista previa en vivo de PDFium (`38d775c`)
+- completar fase 2 con codificación, `TJ`, `Form XObjects` y fix de trailer (`cc101c3`)
+- completar fase 1 con editor en línea, estilos e imágenes PNG (`617c338`)
+- completar fase 0 con barra de edición, vista limpia e i18n (`7bb90e9`)
+
+### Rendimiento y refactor
+- vista previa de 1 página, refactor de `app` y fix de fuentes subset (`bac14ec`)
+
 ## [0.7.1] - 2026-12-25
 
 ### Corregido
