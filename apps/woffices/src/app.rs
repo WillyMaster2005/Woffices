@@ -338,6 +338,9 @@ pub struct WofficesApp {
     search_generation: Arc<AtomicU64>,
     page_input: String,
     generation: u64,
+    /// Generación exclusiva de apertura de documento: no se invalida al cambiar
+    /// escala HiDPI, zoom o tema de papel mientras `Open` sigue en vuelo.
+    open_generation: u64,
     is_loading: bool,
     scroll_offset: egui::Vec2,
     prev_scroll_offset: egui::Vec2,
@@ -558,6 +561,7 @@ impl WofficesApp {
             search_generation,
             page_input: "1".to_string(),
             generation: 0,
+            open_generation: 0,
             is_loading: false,
             scroll_offset: egui::Vec2::ZERO,
             prev_scroll_offset: egui::Vec2::ZERO,
@@ -1067,6 +1071,7 @@ impl WofficesApp {
     fn load_active(&mut self, path: &Path, restore: Option<(usize, f32, f32)>) {
         self.screen = Screen::Reader;
         self.bump_generation();
+        self.open_generation += 1;
         self.page_views.clear();
         self.page_texts.clear();
         self.page_objects.clear();
@@ -1130,7 +1135,7 @@ impl WofficesApp {
 
         let _ = self.requests.send(RenderRequest::Open {
             path: path.to_path_buf(),
-            generation: self.generation,
+            generation: self.open_generation,
         });
     }
 
@@ -1245,6 +1250,8 @@ impl WofficesApp {
             self.edit_drafts.remove(path);
         }
         if self.tabs.close(index).is_none() {
+            self.open_generation += 1;
+            self.is_loading = false;
             self.screen = Screen::Library;
             self.current_path = None;
             self.current_document_id = None;
@@ -2568,7 +2575,9 @@ impl WofficesApp {
     fn drain_responses(&mut self, ctx: &egui::Context) {
         while let Ok(response) = self.responses.try_recv() {
             match response {
-                RenderResponse::Opened { generation, info } if generation == self.generation => {
+                RenderResponse::Opened { generation, info }
+                    if generation == self.open_generation =>
+                {
                     self.total_pages = info.total_pages;
                     self.page_sizes = info
                         .page_sizes
@@ -2801,7 +2810,9 @@ impl WofficesApp {
                 RenderResponse::Error {
                     generation,
                     message,
-                } if generation == self.generation => {
+                } if (self.is_loading && generation == self.open_generation)
+                    || (!self.is_loading && generation == self.generation) =>
+                {
                     self.error_message = Some(message);
                     self.is_loading = false;
                 }
@@ -5523,7 +5534,9 @@ impl WofficesApp {
         let ppp = ctx.pixels_per_point();
         if (ppp - self.pixels_per_point).abs() > 0.01 {
             self.pixels_per_point = ppp;
-            self.invalidate_render_cache();
+            if self.total_pages > 0 {
+                self.invalidate_render_cache();
+            }
         }
 
         if let Some(deadline) = self.zoom_settle_deadline {
@@ -6414,6 +6427,7 @@ fn render_reader_loading(ui: &mut egui::Ui, filename: &str) {
                     .size(24.0)
                     .color(Theme::accent_text()),
             );
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
         } else {
             ui.add(egui::Spinner::new().size(24.0).color(Theme::accent_text()));
         }
