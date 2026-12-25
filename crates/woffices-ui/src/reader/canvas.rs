@@ -507,10 +507,18 @@ fn render_page_sheet(
                     && let Some(text) = texts.get(&page)
                     && let Some((from, to)) = selected.range_in(page, text.chars.len())
                 {
-                    paint_selection(ui, rect, text, from, to, zoom);
+                    paint_selection(ui, rect, text, from, to, zoom, page_theme);
                 }
-                paint_find_hits(ui, page, zoom, find_hits, find_active);
-                paint_object_selections(ui, rect, page, zoom, object_selections, object_marquee);
+                paint_find_hits(ui, page, zoom, find_hits, find_active, page_theme);
+                paint_object_selections(
+                    ui,
+                    rect,
+                    page,
+                    zoom,
+                    object_selections,
+                    object_marquee,
+                    page_theme,
+                );
                 paint_edit_overlays(ui, rect, page, zoom, edit_overlays);
             } else {
                 let text_rect = egui::Rect::from_center_size(
@@ -531,6 +539,28 @@ fn render_page_sheet(
     });
 }
 
+/// Color de acento calibrado para superponerse a la hoja del lector.
+///
+/// En `Tinta`, la interfaz oscura usa gris claro (`#9aa4b5`), que lava el texto
+/// negro sobre papel claro o sepia en lugar de sombrearlo; y la interfaz clara
+/// usa grafito oscuro (`#2b303a`), que desaparece sobre hojas oscuras.
+fn sheet_accent_for(
+    preset: woffices_core::AccentPreset,
+    light_ui: bool,
+    page_theme: ReaderTheme,
+) -> Color32 {
+    let light_sheet = matches!(page_theme, ReaderTheme::Light | ReaderTheme::Sepia);
+    if preset == woffices_core::AccentPreset::Ink {
+        crate::theme::accent_colors(preset, light_sheet).accent
+    } else {
+        crate::theme::accent_colors(preset, light_ui).accent
+    }
+}
+
+fn sheet_accent(page_theme: ReaderTheme) -> Color32 {
+    sheet_accent_for(Theme::accent_preset(), Theme::is_light_mode(), page_theme)
+}
+
 /// Pinta la selección de texto sobre la hoja ya dibujada.
 ///
 /// Las cajas llegan en puntos PDF con origen arriba a la izquierda: basta
@@ -542,9 +572,15 @@ fn paint_selection(
     start: usize,
     end: usize,
     zoom: f32,
+    page_theme: ReaderTheme,
 ) {
-    let accent = Theme::accent();
-    let color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 70);
+    let accent = sheet_accent(page_theme);
+    let alpha = if Theme::accent_preset() == woffices_core::AccentPreset::Ink {
+        76
+    } else {
+        70
+    };
+    let color = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
     let painter = ui.painter();
 
     for (x, y, width, height) in text.selection_boxes(start, end) {
@@ -560,20 +596,19 @@ fn paint_selection(
 ///
 /// Las cajas llegan en puntos PDF con origen arriba a la izquierda, así que
 /// solo hay que multiplicar por el zoom y sumar el origen de la página.
-fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], active: Option<usize>) {
+fn paint_find_hits(
+    ui: &egui::Ui,
+    page: usize,
+    zoom: f32,
+    hits: &[TextHit],
+    active: Option<usize>,
+    page_theme: ReaderTheme,
+) {
     if hits.is_empty() {
         return;
     }
 
-    // En `Tinta` oscuro el acento gris claro se pierde sobre hojas blancas; usar
-    // el tono pizarra de relleno mantiene las coincidencias legibles sin añadir
-    // un segundo color.
-    let accent =
-        if !Theme::is_light_mode() && Theme::accent_preset() == woffices_core::AccentPreset::Ink {
-            Theme::accent_fill()
-        } else {
-            Theme::accent()
-        };
+    let accent = sheet_accent(page_theme);
     let origin = ui.min_rect().min;
     let painter = ui.painter();
 
@@ -609,10 +644,16 @@ fn paint_object_selections(
     zoom: f32,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
+    page_theme: ReaderTheme,
 ) {
     let painter = ui.painter();
     let origin = page_rect.min;
-    let accent = Theme::accent();
+    let accent = sheet_accent(page_theme);
+    let badge_text_color = if Theme::accent_preset() == woffices_core::AccentPreset::Ink {
+        Color32::from_rgb(242, 244, 247)
+    } else {
+        accent
+    };
 
     if let Some(rects) = object_selections.get(&page) {
         let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45);
@@ -630,8 +671,9 @@ fn paint_object_selections(
                 } else {
                     format!("{} objetos seleccionados", rects.len())
                 };
-                let galley =
-                    ui.fonts(|f| f.layout_no_wrap(label, egui::FontId::proportional(10.0), accent));
+                let galley = ui.fonts(|f| {
+                    f.layout_no_wrap(label, egui::FontId::proportional(10.0), badge_text_color)
+                });
                 let label_pos =
                     egui::pos2(r.left() + 4.0, (r.top() - 14.0).max(page_rect.top() + 2.0));
                 let bg = egui::Rect::from_min_size(
@@ -643,7 +685,7 @@ fn paint_object_selections(
                     Rounding::same(crate::theme::RADIUS_XS),
                     Color32::from_rgba_unmultiplied(15, 23, 42, 160),
                 );
-                painter.galley(label_pos, galley, accent);
+                painter.galley(label_pos, galley, badge_text_color);
             }
         }
     }
@@ -817,5 +859,35 @@ mod tests {
         assert_eq!(auto_scroll_speed(60.0, 0.0, 120.0), 0.0);
         assert!(auto_scroll_speed(10.0, 0.0, 120.0) < 0.0);
         assert!(auto_scroll_speed(110.0, 0.0, 120.0) > 0.0);
+    }
+
+    #[test]
+    fn ink_sheet_accent_adapts_to_light_and_dark_paper() {
+        use woffices_core::{AccentPreset, ReaderTheme};
+
+        let on_light_from_dark =
+            super::sheet_accent_for(AccentPreset::Ink, false, ReaderTheme::Light);
+        let on_sepia_from_dark =
+            super::sheet_accent_for(AccentPreset::Ink, false, ReaderTheme::Sepia);
+        let on_dark_from_light =
+            super::sheet_accent_for(AccentPreset::Ink, true, ReaderTheme::DarkSoft);
+
+        assert_eq!(
+            on_light_from_dark,
+            crate::theme::accent_colors(AccentPreset::Ink, true).accent
+        );
+        assert_eq!(on_sepia_from_dark, on_light_from_dark);
+        assert_eq!(
+            on_dark_from_light,
+            crate::theme::accent_colors(AccentPreset::Ink, false).accent
+        );
+        assert!(
+            on_light_from_dark.r() < 80,
+            "debe ser grafito oscuro sobre hoja clara"
+        );
+        assert!(
+            on_dark_from_light.r() > 140,
+            "debe ser pizarra clara sobre hoja oscura"
+        );
     }
 }
