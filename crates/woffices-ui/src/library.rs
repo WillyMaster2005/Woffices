@@ -1261,73 +1261,109 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
 }
 
 /// Selector segmentado en cápsula (`34 px` exactos) para alternar entre Cuadrícula y Lista.
+///
+/// Mide sus dos segmentos y los posiciona de izquierda a derecha sobre un único
+/// rectángulo fijo para que nunca se estire ni se invierta dentro de `right_to_left`.
 fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
-    let inner_h = CONTROL_HEIGHT - 6.0;
-    egui::Frame::none()
-        .fill(Theme::bg_subtle())
-        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-        .inner_margin(egui::Margin::same(3.0))
-        .show(ui, |ui| {
-            ui.set_min_height(inner_h);
-            ui.set_max_height(inner_h);
-            // Fija izquierda→derecha porque la cabecera aloja este control en `right_to_left`.
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (target, icon, label) in [
-                    (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
-                    (LibraryMode::List, icons::LIST, "Lista"),
-                ] {
-                    let active = *mode == target;
-                    let fill = if active {
-                        Theme::bg_card()
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let stroke = if active {
-                        Stroke::new(1.0_f32, Theme::border_subtle())
-                    } else {
-                        Stroke::NONE
-                    };
-                    let color = if active {
-                        Theme::text_primary()
-                    } else {
-                        Theme::text_muted()
-                    };
-                    let resp = egui::Frame::none()
-                        .fill(fill)
-                        .stroke(stroke)
-                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
-                        .inner_margin(egui::Margin::symmetric(10.0, 0.0))
-                        .show(ui, |ui| {
-                            ui.set_min_height(inner_h);
-                            ui.set_max_height(inner_h);
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                ui.label(RichText::new(icon).size(12.5).color(color));
-                                ui.label(RichText::new(label).size(12.0).color(color));
-                            });
-                        });
-                    let click = ui
-                        .interact(
-                            resp.response.rect,
-                            ui.id().with(("view_mode_seg", label)),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if click.has_focus() {
-                        crate::theme::paint_focus_ring(
-                            ui.painter(),
-                            resp.response.rect,
-                            Rounding::same(crate::theme::RADIUS_SM),
-                        );
-                    }
-                    if click.clicked() {
-                        *mode = target;
-                    }
-                }
-            });
-        });
+    let items = [
+        (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
+        (LibraryMode::List, icons::LIST, "Lista"),
+    ];
+    let icon_font = egui::FontId::proportional(12.5);
+    let label_font = egui::FontId::proportional(12.0);
+    let pad = 3.0_f32;
+    let gap = 2.0_f32;
+    let seg_pad_x = 10.0_f32;
+    let icon_gap = 5.0_f32;
+    let inner_h = CONTROL_HEIGHT - pad * 2.0;
+
+    let metrics = items.map(|(_, icon, label)| {
+        let icon_w = ui
+            .fonts(|f| f.layout_no_wrap(icon.to_owned(), icon_font.clone(), Color32::WHITE))
+            .size()
+            .x;
+        let label_w = ui
+            .fonts(|f| f.layout_no_wrap(label.to_owned(), label_font.clone(), Color32::WHITE))
+            .size()
+            .x;
+        let seg_w = seg_pad_x + icon_w + icon_gap + label_w + seg_pad_x;
+        (icon_w, seg_w)
+    });
+
+    let total_w = pad * 2.0 + metrics.iter().map(|(_, w)| *w).sum::<f32>() + gap;
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(total_w, CONTROL_HEIGHT), egui::Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            Rounding::same(crate::theme::RADIUS_CONTROL),
+            Theme::bg_subtle(),
+            Stroke::new(1.0_f32, Theme::border_subtle()),
+        );
+    }
+
+    let mut x = rect.left() + pad;
+    for ((target, icon, label), (icon_w, seg_w)) in items.into_iter().zip(metrics) {
+        let seg_rect =
+            Rect::from_min_size(egui::pos2(x, rect.top() + pad), Vec2::new(seg_w, inner_h));
+        x += seg_w + gap;
+
+        let click = ui
+            .interact(
+                seg_rect,
+                ui.id().with(("view_mode_seg", label)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+        if ui.is_rect_visible(seg_rect) {
+            let active = *mode == target;
+            let painter = ui.painter();
+            let rounding = Rounding::same(crate::theme::RADIUS_SM);
+            if active {
+                painter.rect(
+                    seg_rect,
+                    rounding,
+                    Theme::bg_card(),
+                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                );
+            } else if click.hovered() {
+                painter.rect_filled(seg_rect, rounding, Theme::bg_hover());
+            }
+            if click.has_focus() {
+                crate::theme::paint_focus_ring(painter, seg_rect, rounding);
+            }
+            let color = if active {
+                Theme::text_primary()
+            } else if click.hovered() {
+                Theme::text_secondary()
+            } else {
+                Theme::text_muted()
+            };
+            painter.text(
+                egui::pos2(seg_rect.left() + seg_pad_x, seg_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                icon,
+                icon_font.clone(),
+                color,
+            );
+            painter.text(
+                egui::pos2(
+                    seg_rect.left() + seg_pad_x + icon_w + icon_gap,
+                    seg_rect.center().y,
+                ),
+                egui::Align2::LEFT_CENTER,
+                label,
+                label_font.clone(),
+                color,
+            );
+        }
+
+        if click.clicked() {
+            *mode = target;
+        }
+    }
 }
 
 fn render_grid(
@@ -2897,6 +2933,69 @@ mod tests {
         assert!(
             texts.iter().any(|text| text == "Cuadrícula"),
             "faltó «Cuadrícula»: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_header_controls_keep_order_and_compact_width() {
+        let mut view = LibraryView::default();
+        let documents = [sample_document()];
+        let size = Vec2::new(1200.0, 800.0);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
+                .show(ctx, |ui| render_header(ui, &mut view, &documents));
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+
+        let rect_of = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no se dibujó «{label}»"))
+        };
+
+        let title_rect = rect_of("Biblioteca");
+        let sort_rect = rect_of("Más recientes");
+        let grid_rect = rect_of("Cuadrícula");
+        let list_rect = rect_of("Lista");
+
+        assert!(
+            title_rect.right() < sort_rect.left(),
+            "el título y el orden se solapan o invierten: {title_rect:?} vs {sort_rect:?}"
+        );
+        assert!(
+            sort_rect.right() < grid_rect.left(),
+            "el orden y «Cuadrícula» se solapan o invierten: {sort_rect:?} vs {grid_rect:?}"
+        );
+        assert!(
+            grid_rect.right() < list_rect.left(),
+            "«Cuadrícula» y «Lista» se solapan o invierten: {grid_rect:?} vs {list_rect:?}"
+        );
+        assert!(
+            list_rect.right() <= size.x,
+            "el selector se sale de la ventana: {list_rect:?}"
+        );
+        assert!(
+            (list_rect.right() - grid_rect.left()) < 220.0,
+            "el selector segmentado se estiró demasiado: grid={grid_rect:?}, list={list_rect:?}"
+        );
+        assert!(
+            title_rect.bottom() < 120.0 && grid_rect.bottom() < 120.0,
+            "la cabecera creció verticalmente: title={title_rect:?}, grid={grid_rect:?}"
         );
     }
 
