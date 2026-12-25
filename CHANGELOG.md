@@ -5,6 +5,22 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.7.0] - 2026-12-25
+
+### Añadido
+- mostrar hash BLAKE3 copiable y pulir traducciones es/en (`85bfb78`)
+- añadir acciones masivas y gestión de etiquetas (`75775fd`)
+- añadir árbol de carpetas importadas estilo explorador (`a4a2f46`)
+- completar traducción en atajos, primeros pasos y resúmenes (`18a7fd1`)
+- añadir soporte español/inglés en vivo y corregir ID duplicado (`2ab2170`)
+- pausar y reanudar la ingesta en segundo plano (`427c9d6`)
+
+### Rendimiento y refactor
+- optimizar inserciones por lote y extractos de 100 KB (`887ccc1`)
+
+### Documentación y mantenimiento
+- test(testkit): añadir fixtures deterministas, integración y benchmarks (`4d068fc`)
+
 ## [0.6.0] - 2026-12-25
 
 ### Añadido
