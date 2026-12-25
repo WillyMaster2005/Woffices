@@ -1033,6 +1033,7 @@ fn snippet_layout_job(snippet: &TextSnippet, font_size: f32) -> LayoutJob {
         font_id: FontId::proportional(font_size),
         color: Theme::accent_text(),
         background: Theme::accent_subtle(),
+        underline: Stroke::new(1.0_f32, Theme::accent()),
         ..TextFormat::default()
     };
     if !snippet.before.is_empty() {

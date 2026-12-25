@@ -40,7 +40,7 @@ pub use search::{
 };
 pub use settings::{
     FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection, SettingsState,
-    ZoomPreference, render_settings,
+    UiThemePreference, ZoomPreference, render_settings,
 };
 pub use theme::{
     Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,

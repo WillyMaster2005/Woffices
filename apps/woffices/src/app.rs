@@ -38,8 +38,8 @@ use woffices_ui::{
     OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep, PALETTE_INPUT_ID,
     PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction, SearchResultItem,
     SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection, SettingsState, Theme,
-    ZoomPreference, render_library, render_onboarding, render_palette, render_search,
-    render_settings, render_shortcuts_dialog,
+    UiThemePreference, ZoomPreference, render_library, render_onboarding, render_palette,
+    render_search, render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
@@ -750,6 +750,7 @@ fn open_catalog(path: &Path) -> (Option<Arc<CatalogStore>>, Option<String>) {
 fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
+        ui_theme: ui_theme_preference(config.ui.theme),
         accent: config.ui.accent.accent_preset(),
         zoom: match config.reader.default_zoom {
             ZoomMode::FitWidth => ZoomPreference::FitWidth,
@@ -765,6 +766,30 @@ fn settings_from_config(config: &Config) -> SettingsModel {
             .map(|root| root.display().to_string())
             .collect(),
         reduce_motion: config.ui.reduce_motion,
+    }
+}
+
+const fn ui_theme_preference(theme: UiTheme) -> UiThemePreference {
+    match theme {
+        UiTheme::System => UiThemePreference::System,
+        UiTheme::Dark => UiThemePreference::Dark,
+        UiTheme::Light => UiThemePreference::Light,
+    }
+}
+
+const fn ui_theme_from_preference(preference: UiThemePreference) -> UiTheme {
+    match preference {
+        UiThemePreference::System => UiTheme::System,
+        UiThemePreference::Dark => UiTheme::Dark,
+        UiThemePreference::Light => UiTheme::Light,
+    }
+}
+
+fn resolve_light_mode(theme: UiTheme) -> bool {
+    match theme {
+        UiTheme::Light => true,
+        UiTheme::Dark => false,
+        UiTheme::System => crate::platform::system_prefers_light_theme(),
     }
 }
 
@@ -1560,6 +1585,7 @@ impl WofficesApp {
         let roots_changed = roots != self.config.library.roots;
 
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
+        self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
         self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
@@ -1594,6 +1620,7 @@ impl WofficesApp {
             self.page_theme = next_theme;
             self.clear_outline_thumbnails();
         }
+        woffices_ui::Theme::set_light_mode(resolve_light_mode(self.config.ui.theme));
         woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
         self.library_roots.clone_from(&self.config.library.roots);
@@ -1700,7 +1727,10 @@ impl WofficesApp {
         woffices_ui::Theme::set_light_mode(next);
         woffices_ui::Theme::apply(ctx);
         // La preferencia sobrevive al cierre, como el resto de ajustes.
-        self.config.ui.theme = if next { UiTheme::Light } else { UiTheme::Dark };
+        let ui_theme = if next { UiTheme::Light } else { UiTheme::Dark };
+        self.config.ui.theme = ui_theme;
+        self.settings_model.ui_theme = ui_theme_preference(ui_theme);
+        self.settings_applied.ui_theme = self.settings_model.ui_theme;
         if let Err(error) = crate::config::save(&self.config_file, &self.config) {
             self.library_error = Some(error);
         }
@@ -5888,6 +5918,7 @@ impl WofficesApp {
     }
 
     fn update_settings(&mut self, ctx: &egui::Context) {
+        let prev_ui_theme = self.settings_model.ui_theme;
         let action = render_settings(
             ctx,
             &mut self.settings,
@@ -5895,8 +5926,17 @@ impl WofficesApp {
             &self.counts,
         );
         // Aplica las preferencias al instante para que el usuario vea el efecto.
+        let ui_theme_changed = self.settings_model.ui_theme != prev_ui_theme;
+        let next_light = if ui_theme_changed {
+            resolve_light_mode(ui_theme_from_preference(self.settings_model.ui_theme))
+        } else {
+            woffices_ui::Theme::is_light_mode()
+        };
         let next_accent = self.settings_model.accent;
-        if next_accent != woffices_ui::Theme::accent_preset() {
+        let theme_changed = (ui_theme_changed && next_light != woffices_ui::Theme::is_light_mode())
+            || next_accent != woffices_ui::Theme::accent_preset();
+        if theme_changed {
+            woffices_ui::Theme::set_light_mode(next_light);
             woffices_ui::Theme::set_accent_preset(next_accent);
             woffices_ui::Theme::apply(ctx);
         }

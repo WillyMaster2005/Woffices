@@ -565,7 +565,15 @@ fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], acti
         return;
     }
 
-    let accent = Theme::accent();
+    // En `Tinta` oscuro el acento gris claro se pierde sobre hojas blancas; usar
+    // el tono pizarra de relleno mantiene las coincidencias legibles sin añadir
+    // un segundo color.
+    let accent =
+        if !Theme::is_light_mode() && Theme::accent_preset() == woffices_core::AccentPreset::Ink {
+            Theme::accent_fill()
+        } else {
+            Theme::accent()
+        };
     let origin = ui.min_rect().min;
     let painter = ui.painter();
 
@@ -578,7 +586,7 @@ fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], acti
             origin + egui::vec2(hit.x * zoom, hit.y * zoom),
             egui::vec2(hit.width * zoom, hit.height * zoom),
         );
-        let alpha = if is_active { 110 } else { 55 };
+        let alpha = if is_active { 125 } else { 65 };
         painter.rect_filled(
             rect,
             Rounding::same(crate::theme::RADIUS_XS),
@@ -588,7 +596,7 @@ fn paint_find_hits(ui: &egui::Ui, page: usize, zoom: f32, hits: &[TextHit], acti
             painter.rect_stroke(
                 rect,
                 Rounding::same(crate::theme::RADIUS_XS),
-                Stroke::new(1.0_f32, accent),
+                Stroke::new(1.5_f32, accent),
             );
         }
     }
@@ -680,7 +688,7 @@ fn paint_edit_overlays(
                 painter.rect_stroke(
                     r,
                     Rounding::ZERO,
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(37, 99, 235, 120)),
+                    Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
                 );
             }
             EditOperation::RedactRect { page: p, rect } if *p == page => {

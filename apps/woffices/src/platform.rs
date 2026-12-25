@@ -410,6 +410,30 @@ pub(crate) fn wheel_scroll_lines() -> f32 {
     3.0
 }
 
+/// Indica si Windows prefiere modo claro para aplicaciones (`AppsUseLightTheme`).
+#[cfg(target_os = "windows")]
+pub(crate) fn system_prefers_light_theme() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(personalize) = hkcu.open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        KEY_READ,
+    ) else {
+        return false;
+    };
+    personalize
+        .get_value::<u32, _>("AppsUseLightTheme")
+        .is_ok_and(|value| value != 0)
+}
+
+/// Respaldo fuera de Windows: arranca en modo oscuro.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn system_prefers_light_theme() -> bool {
+    false
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;

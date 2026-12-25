@@ -80,6 +80,18 @@ pub struct FileAssociationStatus {
     pub is_default: bool,
 }
 
+/// Preferencia de tema de la interfaz editable en Ajustes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UiThemePreference {
+    /// Sigue el tema del sistema operativo.
+    #[default]
+    System,
+    /// Siempre oscuro.
+    Dark,
+    /// Siempre claro.
+    Light,
+}
+
 /// Cómo se abre un documento por primera vez.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ZoomPreference {
@@ -109,6 +121,7 @@ impl ZoomPreference {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SettingsModel {
     pub page_theme: ReaderTheme,
+    pub ui_theme: UiThemePreference,
     pub accent: AccentPreset,
     pub zoom: ZoomPreference,
     pub scan_on_startup: bool,
@@ -121,6 +134,7 @@ impl Default for SettingsModel {
     fn default() -> Self {
         Self {
             page_theme: ReaderTheme::DarkSoft,
+            ui_theme: UiThemePreference::System,
             accent: AccentPreset::Ink,
             zoom: ZoomPreference::FitWidth,
             scan_on_startup: true,
@@ -241,7 +255,7 @@ pub fn render_settings(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_max_width(780.0);
+                    ui.set_max_width(ui.available_width().min(780.0));
                     if let Some(notice) = state.notice.as_deref() {
                         ui.label(RichText::new(notice).size(11.0).color(Theme::danger()));
                         ui.add_space(8.0);
@@ -391,104 +405,155 @@ fn setting_row(
     description: &str,
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.horizontal(|ui| {
-        let total = ui.available_width();
-        // 50 % y no 56 %: con cuatro opciones (Original, Suave, Invertido,
-        // Sepia) el selector se salía por el borde derecho de la ventana.
-        let label_width = (total * 0.50).max(180.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(label_width, 0.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.label(
-                    RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .color(Theme::text_primary()),
-                );
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(description)
-                            .size(10.5)
-                            .color(Theme::text_secondary()),
-                    )
-                    .wrap(),
-                );
-            },
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let stacked = ui.available_width() < 560.0;
+    if stacked {
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(Theme::text_primary()),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(description)
+                        .size(10.5)
+                        .color(Theme::text_secondary()),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
             control(ui);
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            let total = ui.available_width();
+            // 46 % y no 56 %: en ventanas medianas deja aire suficiente para cuatro
+            // opciones sin desbordar el borde derecho.
+            let label_width = (total * 0.46).max(160.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_width, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(11.5)
+                            .strong()
+                            .color(Theme::text_primary()),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description)
+                                .size(10.5)
+                                .color(Theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                control(ui);
+            });
+        });
+    }
     ui.add_space(4.0);
 }
 
+/// Selector segmentado en cápsula (`32 px` exactos) con ancho medido.
+///
+/// Evita anidar `left_to_right` dentro de `right_to_left`, que en `egui`
+/// puede estirar el control a todo el ancho disponible.
 fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     current: T,
     options: &[(T, &str)],
 ) -> Option<T> {
     let mut chosen = None;
-    let inner_h = 26.0_f32;
-    egui::Frame::none()
-        .fill(Theme::bg_subtle())
-        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-        .inner_margin(egui::Margin::same(3.0))
-        .show(ui, |ui| {
-            ui.set_min_height(inner_h);
-            ui.set_max_height(inner_h);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (value, label) in options {
-                    let active = current == *value;
-                    let fill = if active {
-                        Theme::bg_card()
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let stroke = if active {
-                        Stroke::new(1.0_f32, Theme::border_subtle())
-                    } else {
-                        Stroke::NONE
-                    };
-                    let color = if active {
-                        Theme::text_primary()
-                    } else {
-                        Theme::text_muted()
-                    };
-                    let resp = egui::Frame::none()
-                        .fill(fill)
-                        .stroke(stroke)
-                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
-                        .inner_margin(egui::Margin::symmetric(10.0, 0.0))
-                        .show(ui, |ui| {
-                            ui.set_min_height(inner_h);
-                            ui.set_max_height(inner_h);
-                            ui.horizontal_centered(|ui| {
-                                ui.label(RichText::new(*label).size(11.5).color(color));
-                            });
-                        });
-                    let click = ui
-                        .interact(
-                            resp.response.rect,
-                            ui.id().with(("settings_seg", *label)),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if click.has_focus() {
-                        crate::theme::paint_focus_ring(
-                            ui.painter(),
-                            resp.response.rect,
-                            Rounding::same(crate::theme::RADIUS_SM),
-                        );
-                    }
-                    if click.clicked() {
-                        chosen = Some(*value);
-                    }
-                }
-            });
-        });
+    let label_font = egui::FontId::proportional(11.5);
+    let pad = 3.0_f32;
+    let gap = 2.0_f32;
+    let seg_pad_x = 10.0_f32;
+    let height = 32.0_f32;
+    let inner_h = height - pad * 2.0;
+
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|(_, label)| {
+            let label_w = ui
+                .fonts(|f| {
+                    f.layout_no_wrap((*label).to_owned(), label_font.clone(), Color32::WHITE)
+                })
+                .size()
+                .x;
+            seg_pad_x + label_w + seg_pad_x
+        })
+        .collect();
+
+    let total_w =
+        pad * 2.0 + widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1) as f32);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            Rounding::same(crate::theme::RADIUS_CONTROL),
+            Theme::bg_subtle(),
+            Stroke::new(1.0_f32, Theme::border_subtle()),
+        );
+    }
+
+    let mut x = rect.left() + pad;
+    for ((value, label), seg_w) in options.iter().zip(widths) {
+        let seg_rect =
+            Rect::from_min_size(egui::pos2(x, rect.top() + pad), Vec2::new(seg_w, inner_h));
+        x += seg_w + gap;
+
+        let click = ui
+            .interact(
+                seg_rect,
+                ui.id().with(("settings_seg", *label)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+        if ui.is_rect_visible(seg_rect) {
+            let active = current == *value;
+            let painter = ui.painter();
+            let rounding = Rounding::same(crate::theme::RADIUS_SM);
+            if active {
+                painter.rect(
+                    seg_rect,
+                    rounding,
+                    Theme::bg_card(),
+                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                );
+            } else if click.hovered() {
+                painter.rect_filled(seg_rect, rounding, Theme::bg_hover());
+            }
+            if click.has_focus() {
+                crate::theme::paint_focus_ring(painter, seg_rect, rounding);
+            }
+            let color = if active {
+                Theme::text_primary()
+            } else if click.hovered() {
+                Theme::text_secondary()
+            } else {
+                Theme::text_muted()
+            };
+            painter.text(
+                seg_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                label_font.clone(),
+                color,
+            );
+        }
+
+        if click.clicked() {
+            chosen = Some(*value);
+        }
+    }
+
     chosen
 }
 
@@ -683,22 +748,19 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
         setting_row(
             ui,
             "Tema de la interfaz",
-            "Los dos temas comparten contraste y tipografía. El botón del sol y la luna, en la barra superior, cambia de tema y lo recuerda al cerrar.",
+            "Sigue la preferencia de Windows o fija el modo oscuro o claro. El botón de la barra superior alterna entre claro y oscuro.",
             |ui| {
-                let current = if Theme::is_light_mode() {
-                    "Claro"
-                } else {
-                    "Oscuro"
-                };
-                let label = egui::Button::new(
-                    RichText::new(current)
-                        .size(10.5)
-                        .color(Theme::text_secondary()),
-                )
-                .fill(Theme::bg_subtle())
-                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                .rounding(Rounding::same(crate::theme::RADIUS_SM));
-                ui.add_enabled(false, label);
+                if let Some(theme) = segmented(
+                    ui,
+                    model.ui_theme,
+                    &[
+                        (UiThemePreference::System, "Sistema"),
+                        (UiThemePreference::Dark, "Oscuro"),
+                        (UiThemePreference::Light, "Claro"),
+                    ],
+                ) {
+                    model.ui_theme = theme;
+                }
             },
         );
     });
@@ -1391,6 +1453,66 @@ mod tests {
                 "el preset «{label}» se salió de la ventana: {rect:?}"
             );
             prev_right = rect.right();
+        }
+    }
+
+    #[test]
+    fn appearance_settings_fit_minimum_window() {
+        let mut state = SettingsState::default();
+        let mut model = SettingsModel::default();
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let size = Vec2::new(640.0, 900.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut draw = |ctx: &egui::Context| {
+            let _ = render_settings(ctx, &mut state, &mut model, &counts);
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+
+        for group in [
+            vec!["Sistema", "Oscuro", "Claro"],
+            AccentPreset::ALL
+                .into_iter()
+                .map(crate::theme::accent_preset_label)
+                .collect(),
+        ] {
+            let mut prev_right = 0.0_f32;
+            for label in group {
+                let rect = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        let texts: Vec<&str> = output
+                            .shapes
+                            .iter()
+                            .filter_map(|c| match &c.shape {
+                                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        panic!("faltó «{label}» a 640 px de ancho. textos={texts:?}")
+                    });
+                assert!(
+                    rect.left() > prev_right,
+                    "«{label}» se solapó o invirtió a 640 px: {rect:?} vs {prev_right}"
+                );
+                assert!(
+                    rect.right() <= size.x,
+                    "«{label}» se salió a 640 px: {rect:?}"
+                );
+                prev_right = rect.right();
+            }
         }
     }
 }
