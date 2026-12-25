@@ -96,6 +96,10 @@ fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
             };
             Theme::set_light_mode(light);
             Theme::set_accent_preset(loaded.config.ui.accent.accent_preset());
+            Theme::set_compact_density(matches!(
+                loaded.config.ui.density,
+                config::Density::Compact
+            ));
             Theme::apply(&creation_context.egui_ctx);
             // Georgia, Segoe UI y Consolas del sistema, si están. La fuente
             // de iconos se añade siempre: las vistas la usan para todo icono.

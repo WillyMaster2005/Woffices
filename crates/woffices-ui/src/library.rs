@@ -1366,6 +1366,24 @@ fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
     }
 }
 
+/// Métricas de la retícula según la densidad elegida (sin cambiar tipografía).
+const fn grid_metrics(compact: bool) -> (f32, f32, f32, f32) {
+    if compact {
+        (6.0, 12.0, 152.0, 56.0)
+    } else {
+        (CARD_PAD, GRID_GAP, MIN_CELL, CARD_TEXT_HEIGHT)
+    }
+}
+
+/// Métricas de la lista según la densidad elegida (sin cambiar tipografía).
+const fn list_metrics(compact: bool) -> (f32, f32, f32, f32) {
+    if compact {
+        (58.0, 4.0, 32.0, 42.0)
+    } else {
+        (67.0, 6.0, 40.0, 52.0)
+    }
+}
+
 fn render_grid(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
@@ -1373,14 +1391,15 @@ fn render_grid(
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
+    let (card_pad, grid_gap, min_cell, text_height) = grid_metrics(Theme::is_compact_density());
     let available = ui.available_width();
-    let columns = (((available + GRID_GAP) / (MIN_CELL + GRID_GAP)).floor() as usize).max(1);
+    let columns = (((available + grid_gap) / (min_cell + grid_gap)).floor() as usize).max(1);
     let cell_width =
-        ((available - GRID_GAP * (columns as f32 - 1.0)) / columns as f32).max(MIN_CELL);
-    let cover_height = (cell_width - CARD_PAD * 2.0) * COVER_RATIO;
-    let card_height = CARD_PAD + cover_height + 8.0 + CARD_TEXT_HEIGHT + CARD_PAD;
+        ((available - grid_gap * (columns as f32 - 1.0)) / columns as f32).max(min_cell);
+    let cover_height = (cell_width - card_pad * 2.0) * COVER_RATIO;
+    let card_height = card_pad + cover_height + 8.0 + text_height + card_pad;
 
-    ui.spacing_mut().item_spacing = Vec2::new(GRID_GAP, GRID_GAP);
+    ui.spacing_mut().item_spacing = Vec2::new(grid_gap, grid_gap);
     let rows = documents.len().div_ceil(columns);
 
     egui::ScrollArea::vertical()
@@ -1388,14 +1407,14 @@ fn render_grid(
         .show_rows(ui, card_height, rows, |ui, range| {
             for row in range {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GRID_GAP;
+                    ui.spacing_mut().item_spacing.x = grid_gap;
                     let start = row * columns;
                     let end = (start + columns).min(documents.len());
                     // Las filas incompletas se centran: con pocos documentos,
                     // una tarjeta suelta pegada a la izquierda deja un vacío
                     // que parece un fallo de carga.
                     let count = (end - start) as f32;
-                    let row_width = cell_width * count + GRID_GAP * (count - 1.0).max(0.0);
+                    let row_width = cell_width * count + grid_gap * (count - 1.0).max(0.0);
                     ui.add_space(((ui.available_width() - row_width) / 2.0).max(0.0));
 
                     for doc in &documents[start..end] {
@@ -1406,6 +1425,7 @@ fn render_grid(
                             cell_width,
                             cover_height,
                             card_height,
+                            card_pad,
                             selected,
                             thumbnails.get(&doc.id).copied(),
                         );
@@ -1422,12 +1442,14 @@ fn render_grid(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn document_card(
     ui: &mut egui::Ui,
     doc: &LibraryDocument,
     width: f32,
     cover_height: f32,
     height: f32,
+    card_pad: f32,
     selected: bool,
     thumbnail: Option<egui::TextureId>,
 ) -> egui::Response {
@@ -1449,8 +1471,8 @@ fn document_card(
     if ui.is_rect_visible(rect) {
         let lift = -2.0 * hover_t;
         let cover = Rect::from_min_size(
-            rect.min + Vec2::new(CARD_PAD, CARD_PAD + lift),
-            Vec2::new(width - CARD_PAD * 2.0, cover_height),
+            rect.min + Vec2::new(card_pad, card_pad + lift),
+            Vec2::new(width - card_pad * 2.0, cover_height),
         );
         {
             let painter = ui.painter();
@@ -1550,10 +1572,10 @@ fn document_card(
 
         let text_rect = Rect::from_min_max(
             egui::pos2(
-                rect.left() + CARD_PAD,
-                rect.min.y + CARD_PAD + cover_height + 9.0,
+                rect.left() + card_pad,
+                rect.min.y + card_pad + cover_height + 9.0,
             ),
-            egui::pos2(rect.right() - CARD_PAD, rect.bottom() - 4.0),
+            egui::pos2(rect.right() - card_pad, rect.bottom() - 4.0),
         );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1776,15 +1798,26 @@ fn render_list(
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
-    ui.spacing_mut().item_spacing.y = 6.0;
+    let compact = Theme::is_compact_density();
+    let (row_height, row_gap, thumb_w, thumb_h) = list_metrics(compact);
+    ui.spacing_mut().item_spacing.y = row_gap;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show_rows(ui, 67.0, documents.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+        .show_rows(ui, row_height, documents.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = row_gap;
             for idx in range {
                 let doc = &documents[idx];
                 let selected = view.selection.iter().any(|id| id == &doc.id);
-                let response = list_row(ui, doc, selected, thumbnails.get(&doc.id).copied());
+                let response = list_row(
+                    ui,
+                    doc,
+                    selected,
+                    thumbnails.get(&doc.id).copied(),
+                    compact,
+                    row_height,
+                    thumb_w,
+                    thumb_h,
+                );
                 handle_document_response(&response, ui, view, doc, action);
                 response.context_menu(|ui| {
                     document_context_menu(ui, view, doc, action);
@@ -2571,14 +2604,20 @@ fn date_only(stamp: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn list_row(
     ui: &mut egui::Ui,
     doc: &LibraryDocument,
     selected: bool,
     thumbnail: Option<egui::TextureId>,
+    compact: bool,
+    row_height: f32,
+    thumb_w: f32,
+    thumb_h: f32,
 ) -> egui::Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 67.0), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
     let hover_t = ui.ctx().animate_bool_with_time(
@@ -2595,10 +2634,10 @@ fn list_row(
         return response;
     }
 
-    // Miniatura 40 × 52.
+    let pad_y = (row_height - thumb_h) * 0.5;
     let thumb = Rect::from_min_size(
-        egui::pos2(rect.left() + 10.0, rect.top() + 8.0),
-        Vec2::new(40.0, 52.0),
+        egui::pos2(rect.left() + 10.0, rect.top() + pad_y),
+        Vec2::new(thumb_w, thumb_h),
     );
     {
         let painter = ui.painter();
@@ -2630,16 +2669,18 @@ fn list_row(
         );
     }
 
-    let text_left = thumb.right() + 14.0;
+    let text_left = thumb.right() + if compact { 12.0 } else { 14.0 };
+    let text_top = if compact { 6.0 } else { 9.0 };
+    let text_bottom = if compact { 5.0 } else { 7.0 };
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(
-                egui::pos2(text_left, rect.top() + 9.0),
-                egui::pos2(rect.right() - 12.0, rect.bottom() - 7.0),
+                egui::pos2(text_left, rect.top() + text_top),
+                egui::pos2(rect.right() - 12.0, rect.bottom() - text_bottom),
             ))
             .layout(Layout::top_down(Align::Min)),
     );
-    text_ui.spacing_mut().item_spacing.y = 2.0;
+    text_ui.spacing_mut().item_spacing.y = if compact { 1.0 } else { 2.0 };
     text_ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if doc.favorite {
@@ -2895,6 +2936,22 @@ mod tests {
         ] {
             assert!(!sort_label(sort).is_empty());
         }
+    }
+
+    #[test]
+    fn compact_density_tightens_grid_and_list_metrics() {
+        let (comf_pad, comf_gap, comf_min, comf_text) = grid_metrics(false);
+        let (comp_pad, comp_gap, comp_min, comp_text) = grid_metrics(true);
+        assert!(comp_pad < comf_pad);
+        assert!(comp_gap < comf_gap);
+        assert!(comp_min < comf_min);
+        assert!(comp_text <= comf_text);
+
+        let (comf_h, comf_row_gap, comf_tw, comf_th) = list_metrics(false);
+        let (comp_h, comp_row_gap, comp_tw, comp_th) = list_metrics(true);
+        assert!(comp_h < comf_h);
+        assert!(comp_row_gap < comf_row_gap);
+        assert!(comp_tw < comf_tw && comp_th < comf_th);
     }
 
     /// Dibuja sin ventana y devuelve los textos que quedan dentro del recorte.

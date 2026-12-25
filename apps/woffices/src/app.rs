@@ -19,7 +19,9 @@ use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker
 use woffices_search::{SearchIndex, parse_query};
 use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore};
 
-use crate::config::{Accent, Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
+use crate::config::{
+    Accent, Config, Density, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
+};
 use crate::editor::{DraftStore, EditSaveEvent, EditTextDraft, ReplaceMode, spawn_save_copy};
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
@@ -34,12 +36,12 @@ use woffices_ui::reader::{
     render_toolbar,
 };
 use woffices_ui::{
-    LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
-    OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep, PALETTE_INPUT_ID,
-    PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction, SearchResultItem,
-    SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection, SettingsState, Theme,
-    UiThemePreference, ZoomPreference, render_library, render_onboarding, render_palette,
-    render_search, render_settings, render_shortcuts_dialog,
+    DensityPreference, LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView,
+    OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep,
+    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction,
+    SearchResultItem, SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection,
+    SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference, render_library,
+    render_onboarding, render_palette, render_search, render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
@@ -445,6 +447,8 @@ pub struct WofficesApp {
     /// Guardia de instancia única y cola de comandos de procesos secundarios.
     instance_guard: Option<crate::single_instance::InstanceGuard>,
     instance_commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
+    /// Último estado de foco de la ventana para refrescar el tema del sistema.
+    was_focused: bool,
 }
 
 impl WofficesApp {
@@ -503,7 +507,9 @@ impl WofficesApp {
         let page_theme = config.ui.page_theme.reader_theme();
 
         let settings_model = settings_from_config(&config);
+        let start_view = config.ui.start_view;
         woffices_ui::Theme::set_accent_preset(config.ui.accent.accent_preset());
+        woffices_ui::Theme::set_compact_density(matches!(config.ui.density, Density::Compact));
         woffices_ui::Theme::set_reduce_motion(config.ui.reduce_motion);
         let mut onboarding = OnboardingState::default();
         let mut screen = Screen::Library;
@@ -638,7 +644,15 @@ impl WofficesApp {
             find_hits: Vec::new(),
             instance_guard: None,
             instance_commands: None,
+            was_focused: true,
         };
+        app.refresh_library();
+        let start_scope = match start_view {
+            StartView::Recent if app.counts.recent > 0 => DocumentScope::Recent,
+            StartView::Recent | StartView::All => DocumentScope::All,
+            StartView::Favorites => DocumentScope::Favorites,
+        };
+        app.library_view.filter = start_scope;
         app.refresh_library();
         app.restore_tabs();
         if scan_on_startup {
@@ -752,6 +766,8 @@ fn settings_from_config(config: &Config) -> SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
         ui_theme: ui_theme_preference(config.ui.theme),
         accent: config.ui.accent.accent_preset(),
+        density: density_preference(config.ui.density),
+        start_view: start_view_preference(config.ui.start_view),
         zoom: match config.reader.default_zoom {
             ZoomMode::FitWidth => ZoomPreference::FitWidth,
             ZoomMode::FitPage => ZoomPreference::FitPage,
@@ -790,6 +806,36 @@ fn resolve_light_mode(theme: UiTheme) -> bool {
         UiTheme::Light => true,
         UiTheme::Dark => false,
         UiTheme::System => crate::platform::system_prefers_light_theme(),
+    }
+}
+
+const fn density_preference(density: Density) -> DensityPreference {
+    match density {
+        Density::Comfortable => DensityPreference::Comfortable,
+        Density::Compact => DensityPreference::Compact,
+    }
+}
+
+const fn density_from_preference(preference: DensityPreference) -> Density {
+    match preference {
+        DensityPreference::Comfortable => Density::Comfortable,
+        DensityPreference::Compact => Density::Compact,
+    }
+}
+
+const fn start_view_preference(start_view: StartView) -> StartViewPreference {
+    match start_view {
+        StartView::Recent => StartViewPreference::Recent,
+        StartView::All => StartViewPreference::All,
+        StartView::Favorites => StartViewPreference::Favorites,
+    }
+}
+
+const fn start_view_from_preference(preference: StartViewPreference) -> StartView {
+    match preference {
+        StartViewPreference::Recent => StartView::Recent,
+        StartViewPreference::All => StartView::All,
+        StartViewPreference::Favorites => StartView::Favorites,
     }
 }
 
@@ -1587,6 +1633,8 @@ impl WofficesApp {
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
+        self.config.ui.density = density_from_preference(self.settings_model.density);
+        self.config.ui.start_view = start_view_from_preference(self.settings_model.start_view);
         self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
@@ -1622,6 +1670,7 @@ impl WofficesApp {
         }
         woffices_ui::Theme::set_light_mode(resolve_light_mode(self.config.ui.theme));
         woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
+        woffices_ui::Theme::set_compact_density(matches!(self.config.ui.density, Density::Compact));
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
@@ -5940,6 +5989,10 @@ impl WofficesApp {
             woffices_ui::Theme::set_accent_preset(next_accent);
             woffices_ui::Theme::apply(ctx);
         }
+        woffices_ui::Theme::set_compact_density(matches!(
+            self.settings_model.density,
+            DensityPreference::Compact
+        ));
         woffices_ui::Theme::set_reduce_motion(self.settings_model.reduce_motion);
         if let Some(action) = action {
             match action {
@@ -6469,6 +6522,16 @@ impl eframe::App for WofficesApp {
             self.remember_position();
             self.persist_tabs();
         }
+        // Solo relee `AppsUseLightTheme` al recuperar el foco cuando la app sigue al SO.
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        if focused && !self.was_focused && self.config.ui.theme == UiTheme::System {
+            let system_light = crate::platform::system_prefers_light_theme();
+            if system_light != woffices_ui::Theme::is_light_mode() {
+                woffices_ui::Theme::set_light_mode(system_light);
+                woffices_ui::Theme::apply(ctx);
+            }
+        }
+        self.was_focused = focused;
 
         self.drain_instance_commands(ctx);
         self.drain_responses(ctx);

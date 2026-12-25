@@ -92,6 +92,28 @@ pub enum UiThemePreference {
     Light,
 }
 
+/// Preferencia de densidad de la biblioteca.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DensityPreference {
+    /// Espaciado cómodo (predeterminado).
+    #[default]
+    Comfortable,
+    /// Filas y tarjetas más compactas sin reducir el texto.
+    Compact,
+}
+
+/// Vista inicial de la biblioteca al arrancar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum StartViewPreference {
+    /// Documentos abiertos recientemente.
+    #[default]
+    Recent,
+    /// Toda la biblioteca.
+    All,
+    /// Solo favoritos.
+    Favorites,
+}
+
 /// Cómo se abre un documento por primera vez.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ZoomPreference {
@@ -123,6 +145,8 @@ pub struct SettingsModel {
     pub page_theme: ReaderTheme,
     pub ui_theme: UiThemePreference,
     pub accent: AccentPreset,
+    pub density: DensityPreference,
+    pub start_view: StartViewPreference,
     pub zoom: ZoomPreference,
     pub scan_on_startup: bool,
     pub rescan_minutes: u32,
@@ -136,6 +160,8 @@ impl Default for SettingsModel {
             page_theme: ReaderTheme::DarkSoft,
             ui_theme: UiThemePreference::System,
             accent: AccentPreset::Ink,
+            density: DensityPreference::Comfortable,
+            start_view: StartViewPreference::Recent,
             zoom: ZoomPreference::FitWidth,
             scan_on_startup: true,
             rescan_minutes: 360,
@@ -788,6 +814,26 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     card(ui, |ui| {
         setting_row(
             ui,
+            "Densidad",
+            "Compacta reduce el alto de filas y los huecos en la biblioteca sin achicar el texto.",
+            |ui| {
+                if let Some(density) = segmented(
+                    ui,
+                    model.density,
+                    &[
+                        (DensityPreference::Comfortable, "Cómoda"),
+                        (DensityPreference::Compact, "Compacta"),
+                    ],
+                ) {
+                    model.density = density;
+                }
+            },
+        );
+    });
+
+    card(ui, |ui| {
+        setting_row(
+            ui,
             "Reducir animaciones",
             "Desactiva las transiciones suaves de la interfaz.",
             |ui| {
@@ -803,6 +849,27 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
         "Biblioteca",
         "Woffices guarda referencias a tus PDF, no copias. Si un archivo cambia de sitio, se marca como faltante hasta que la reconciliación lo encuentre.",
     );
+
+    card(ui, |ui| {
+        setting_row(
+            ui,
+            "Vista inicial",
+            "Filtro con el que se abre la biblioteca al iniciar. Si «Recientes» está vacío, se muestra «Todas».",
+            |ui| {
+                if let Some(start_view) = segmented(
+                    ui,
+                    model.start_view,
+                    &[
+                        (StartViewPreference::Recent, "Recientes"),
+                        (StartViewPreference::All, "Todas"),
+                        (StartViewPreference::Favorites, "Favoritos"),
+                    ],
+                ) {
+                    model.start_view = start_view;
+                }
+            },
+        );
+    });
 
     card(ui, |ui| {
         ui.label(
@@ -1476,6 +1543,7 @@ mod tests {
 
         for group in [
             vec!["Sistema", "Oscuro", "Claro"],
+            vec!["Cómoda", "Compacta"],
             AccentPreset::ALL
                 .into_iter()
                 .map(crate::theme::accent_preset_label)

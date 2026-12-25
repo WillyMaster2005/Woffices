@@ -12,6 +12,7 @@ pub const SERIF_FAMILY: &str = "serif";
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static COMPACT_DENSITY: AtomicBool = AtomicBool::new(false);
 static ACCENT_PRESET: AtomicU8 = AtomicU8::new(preset_code(AccentPreset::Ink));
 
 /// Colores derivados de un preset de acento en claro u oscuro.
@@ -271,6 +272,15 @@ impl Theme {
     #[must_use]
     pub fn anim_time(normal: f32) -> f32 {
         if Self::reduce_motion() { 0.0 } else { normal }
+    }
+
+    pub fn set_compact_density(compact: bool) {
+        COMPACT_DENSITY.store(compact, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_compact_density() -> bool {
+        COMPACT_DENSITY.load(Ordering::Relaxed)
     }
 
     /// Paleta activa. Todas las vistas leen sus colores de aquí; nunca de las

@@ -894,6 +894,8 @@ root = ["C:/docs"]
             .push(std::path::PathBuf::from(r"C:\Users\ana\Documents"));
         config.ui.page_theme = PageTheme::Sepia;
         config.ui.accent = Accent::Sage;
+        config.ui.density = Density::Compact;
+        config.ui.start_view = StartView::Favorites;
         config.library.scan_on_startup = false;
 
         save(file.path(), &config).expect("Should save config");
@@ -903,6 +905,8 @@ root = ["C:/docs"]
         assert_eq!(loaded.config.library.roots, config.library.roots);
         assert_eq!(loaded.config.ui.page_theme, PageTheme::Sepia);
         assert_eq!(loaded.config.ui.accent, Accent::Sage);
+        assert_eq!(loaded.config.ui.density, Density::Compact);
+        assert_eq!(loaded.config.ui.start_view, StartView::Favorites);
         assert!(!loaded.config.library.scan_on_startup);
     }
 }

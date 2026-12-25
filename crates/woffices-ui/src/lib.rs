@@ -39,8 +39,8 @@ pub use search::{
     SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView, render_search,
 };
 pub use settings::{
-    FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection, SettingsState,
-    UiThemePreference, ZoomPreference, render_settings,
+    DensityPreference, FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection,
+    SettingsState, StartViewPreference, UiThemePreference, ZoomPreference, render_settings,
 };
 pub use theme::{
     Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,
