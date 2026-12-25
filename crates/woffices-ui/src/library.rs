@@ -28,6 +28,8 @@ pub const LIBRARY_SEARCH_INPUT_ID: &str = "library_search_input";
 const DETAILS_WIDTH: f32 = 368.0;
 /// Identificador del campo para añadir una etiqueta desde los detalles.
 pub const TAG_INPUT_ID: &str = "details_tag_input";
+/// Identificador del campo para añadir una etiqueta en selección múltiple.
+pub const BULK_TAG_INPUT_ID: &str = "bulk_details_tag_input";
 /// Etiquetas visibles en la barra lateral antes de «Ver n más».
 const TAGS_VISIBLE: usize = 7;
 const CARD_PAD: f32 = 8.0;
@@ -143,6 +145,14 @@ pub struct LibraryView {
     pub folders_initialized: bool,
     /// Texto del campo para añadir una etiqueta desde los detalles.
     pub tag_input: String,
+    /// Texto del campo para añadir una etiqueta a varios documentos.
+    pub bulk_tag_input: String,
+    /// Etiqueta del sidebar actualmente en edición en línea (`RF-ORG-01`).
+    pub renaming_tag: Option<String>,
+    /// Borrador del nuevo nombre al renombrar una etiqueta.
+    pub rename_tag_input: String,
+    /// `true` para enfocar el campo de renombrado en el siguiente frame.
+    pub rename_tag_focus: bool,
     /// `true` si la lista de etiquetas de la barra lateral muestra todas.
     pub show_all_tags: bool,
     /// `true` si el usuario plegó manualmente la barra lateral a raíl de iconos.
@@ -176,6 +186,10 @@ impl Default for LibraryView {
             expanded_folders: std::collections::HashSet::new(),
             folders_initialized: false,
             tag_input: String::new(),
+            bulk_tag_input: String::new(),
+            renaming_tag: None,
+            rename_tag_input: String::new(),
+            rename_tag_focus: false,
             show_all_tags: false,
             sidebar_collapsed: false,
             only_scanned: false,
@@ -215,6 +229,33 @@ pub enum LibraryAction {
     },
     /// Sustituye las etiquetas del documento por la lista dada.
     SetTags(String, Vec<String>),
+    /// Renombra una etiqueta en toda la biblioteca (`RF-ORG-01`).
+    RenameTag {
+        old: String,
+        new: String,
+    },
+    /// Elimina una etiqueta de toda la biblioteca (`RF-ORG-01`).
+    DeleteTag(String),
+    /// Marca o desmarca favoritos en lote (`RF-ORG-02`).
+    BulkSetFavorite {
+        ids: Vec<String>,
+        favorite: bool,
+    },
+    /// Marca o desmarca como leídos en lote (`RF-ORG-02`, `RF-ORG-05`).
+    BulkSetRead {
+        ids: Vec<String>,
+        read: bool,
+    },
+    /// Añade una etiqueta a todos los documentos seleccionados (`RF-ORG-02`).
+    BulkAddTag {
+        ids: Vec<String>,
+        tag: String,
+    },
+    /// Quita una etiqueta de todos los documentos seleccionados (`RF-ORG-02`).
+    BulkRemoveTag {
+        ids: Vec<String>,
+        tag: String,
+    },
     /// Alterna entre modo claro y modo oscuro de la interfaz.
     ToggleUiTheme,
     /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
@@ -982,20 +1023,90 @@ fn render_sidebar(
                                 TAGS_VISIBLE.min(counts.tags.len())
                             };
                             for (tag, count) in counts.tags.iter().take(limit) {
+                                let is_renaming =
+                                    view.renaming_tag.as_deref() == Some(tag.as_str());
+                                if is_renaming {
+                                    let response = ui
+                                        .scope(|ui| {
+                                            let visuals = ui.visuals_mut();
+                                            visuals.extreme_bg_color = Theme::bg_subtle();
+                                            visuals.widgets.inactive.bg_stroke =
+                                                Stroke::new(1.0_f32, Theme::accent());
+                                            visuals.widgets.inactive.rounding =
+                                                Rounding::same(crate::theme::RADIUS_CONTROL);
+                                            visuals.widgets.active.rounding =
+                                                Rounding::same(crate::theme::RADIUS_CONTROL);
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut view.rename_tag_input,
+                                                )
+                                                .id(ui.id().with(("rename_tag_input", tag)))
+                                                .margin(egui::Margin::symmetric(8.0, 5.0))
+                                                .desired_width(ui.available_width()),
+                                            )
+                                        })
+                                        .inner;
+                                    if view.rename_tag_focus {
+                                        response.request_focus();
+                                        view.rename_tag_focus = false;
+                                    }
+                                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                    if escape {
+                                        view.renaming_tag = None;
+                                    } else if response.lost_focus() && enter {
+                                        let next = view.rename_tag_input.trim().to_owned();
+                                        if !next.is_empty() && next != *tag {
+                                            *action = Some(LibraryAction::RenameTag {
+                                                old: tag.clone(),
+                                                new: next,
+                                            });
+                                        }
+                                        view.renaming_tag = None;
+                                    }
+                                    continue;
+                                }
+
                                 let selected = view.tag.as_deref() == Some(tag.as_str());
-                                if sidebar_row(
+                                let resp = sidebar_row(
                                     ui,
                                     icons::TAG,
                                     tag,
                                     *count,
                                     selected,
                                     Theme::text_secondary(),
-                                )
-                                .clicked()
-                                {
+                                );
+                                if resp.clicked() {
                                     view.folder = None;
                                     view.tag = if selected { None } else { Some(tag.clone()) };
                                 }
+                                resp.context_menu(|ui| {
+                                    ui.set_min_width(224.0);
+                                    ui.set_max_width(224.0);
+                                    if crate::theme::context_menu_item(
+                                        ui,
+                                        icons::PENCIL_SIMPLE,
+                                        tr("Renombrar etiqueta", "Rename tag"),
+                                        None,
+                                        true,
+                                    ) {
+                                        view.renaming_tag = Some(tag.clone());
+                                        view.rename_tag_input.clone_from(tag);
+                                        view.rename_tag_focus = true;
+                                        ui.close_menu();
+                                    }
+                                    crate::theme::hairline_divider_spaced(ui, 4.0);
+                                    if crate::theme::context_menu_item(
+                                        ui,
+                                        icons::X,
+                                        tr("Eliminar etiqueta", "Delete tag"),
+                                        None,
+                                        true,
+                                    ) {
+                                        *action = Some(LibraryAction::DeleteTag(tag.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                             if counts.tags.len() > TAGS_VISIBLE {
                                 let label = if view.show_all_tags {
@@ -2733,7 +2844,7 @@ fn render_details(
         return;
     }
     if view.selection.len() > 1 {
-        render_bulk_details(ctx, view, documents, action);
+        render_bulk_details(ctx, view, documents, available_tags, action);
         return;
     }
     let selected_id = view.selection[0].clone();
@@ -3308,6 +3419,7 @@ fn render_bulk_details(
     ctx: &egui::Context,
     view: &mut LibraryView,
     documents: &[LibraryDocument],
+    available_tags: &[(String, usize)],
     action: &mut Option<LibraryAction>,
 ) {
     let selected: Vec<&LibraryDocument> = documents
@@ -3317,6 +3429,18 @@ fn render_bulk_details(
     let Some(first) = selected.first() else {
         return;
     };
+    let ids: Vec<String> = selected.iter().map(|doc| doc.id.clone()).collect();
+    let all_favorite = selected.iter().all(|doc| doc.favorite);
+    let all_read = selected.iter().all(|doc| doc.read);
+    let mut present_tags: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for doc in &selected {
+        for tag in &doc.tags {
+            present_tags
+                .entry(tag.to_lowercase())
+                .or_insert_with(|| tag.clone());
+        }
+    }
     let pages: u64 = selected.iter().map(|doc| u64::from(doc.page_count)).sum();
     let size: u64 = selected.iter().map(|doc| doc.size_bytes).sum();
     let mut close = false;
@@ -3387,10 +3511,192 @@ fn render_bulk_details(
             });
 
             crate::theme::hairline_divider(ui);
+
+            ui.label(
+                RichText::new(tr("ACCIONES EN LOTE", "BULK ACTIONS"))
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            ui.add_space(6.0);
+            let (read_label, read_color, next_read) = if all_read {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::BOOK_OPEN,
+                        tr("Marcar todos como no leídos", "Mark all as unread")
+                    ),
+                    Theme::text_secondary(),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::CHECK,
+                        tr("Marcar todos como leídos", "Mark all as read")
+                    ),
+                    Theme::success(),
+                    true,
+                )
+            };
+            if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+                *action = Some(LibraryAction::BulkSetRead {
+                    ids: ids.clone(),
+                    read: next_read,
+                });
+            }
+            let (fav_label, fav_color, next_fav) = if all_favorite {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::STAR,
+                        tr("Quitar todos de favoritos", "Remove all from favorites")
+                    ),
+                    Theme::warning(),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::STAR,
+                        tr("Añadir todos a favoritos", "Add all to favorites")
+                    ),
+                    Theme::text_secondary(),
+                    true,
+                )
+            };
+            if crate::theme::panel_action_row(ui, content_width, &fav_label, fav_color) {
+                *action = Some(LibraryAction::BulkSetFavorite {
+                    ids: ids.clone(),
+                    favorite: next_fav,
+                });
+            }
+
+            crate::theme::hairline_divider(ui);
+
+            ui.label(
+                RichText::new(tr("ETIQUETAS", "TAGS"))
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            ui.add_space(6.0);
+            let mut remove_tag = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                if present_tags.is_empty() {
+                    ui.label(
+                        RichText::new(tr("Sin etiquetas", "No tags"))
+                            .size(11.0)
+                            .color(Theme::text_muted()),
+                    );
+                }
+                let chip_border =
+                    crate::theme::lerp_color(Theme::bg_surface(), Theme::accent(), 0.35);
+                for tag in present_tags.values() {
+                    let chip = egui::Button::new(
+                        RichText::new(format!("{tag}  ×"))
+                            .size(11.0)
+                            .color(Theme::accent_text()),
+                    )
+                    .fill(Theme::accent_subtle())
+                    .stroke(Stroke::new(1.0_f32, chip_border))
+                    .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+                    if ui
+                        .add(chip)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tr("Quitar de los seleccionados", "Remove from selected"))
+                        .clicked()
+                    {
+                        remove_tag = Some(tag.clone());
+                    }
+                }
+            });
+            if let Some(tag) = remove_tag {
+                *action = Some(LibraryAction::BulkRemoveTag {
+                    ids: ids.clone(),
+                    tag,
+                });
+            }
+
+            ui.add_space(8.0);
+            let response = ui
+                .scope(|ui| {
+                    let visuals = ui.visuals_mut();
+                    visuals.extreme_bg_color = Theme::bg_subtle();
+                    visuals.widgets.inactive.bg_stroke =
+                        Stroke::new(1.0_f32, Theme::border_subtle());
+                    visuals.widgets.inactive.rounding =
+                        Rounding::same(crate::theme::RADIUS_CONTROL);
+                    visuals.widgets.hovered.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                    visuals.widgets.active.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut view.bulk_tag_input)
+                            .id(egui::Id::new(BULK_TAG_INPUT_ID))
+                            .hint_text(tr("Añadir etiqueta a todos…", "Add tag to all…"))
+                            .margin(egui::Margin::symmetric(10.0, 7.0))
+                            .desired_width(content_width),
+                    )
+                })
+                .inner;
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                let candidate = view.bulk_tag_input.trim().to_owned();
+                if !candidate.is_empty() {
+                    *action = Some(LibraryAction::BulkAddTag {
+                        ids: ids.clone(),
+                        tag: candidate,
+                    });
+                }
+                view.bulk_tag_input.clear();
+            }
+
+            let typed = view.bulk_tag_input.trim().to_lowercase();
+            let suggestions: Vec<&str> = available_tags
+                .iter()
+                .map(|(tag, _)| tag.as_str())
+                .filter(|tag| {
+                    let missing_on_some = selected
+                        .iter()
+                        .any(|doc| !doc.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                    missing_on_some && (typed.is_empty() || tag.to_lowercase().contains(&typed))
+                })
+                .take(6)
+                .collect();
+            if !suggestions.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for tag in suggestions {
+                        let chip = egui::Button::new(
+                            RichText::new(format!("+ {tag}"))
+                                .size(10.5)
+                                .color(Theme::text_secondary()),
+                        )
+                        .fill(Theme::bg_subtle())
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                        .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+                        if ui
+                            .add(chip)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *action = Some(LibraryAction::BulkAddTag {
+                                ids: ids.clone(),
+                                tag: tag.to_owned(),
+                            });
+                            view.bulk_tag_input.clear();
+                        }
+                    }
+                });
+            }
+
+            crate::theme::hairline_divider(ui);
         });
 
         egui::ScrollArea::vertical()
-            .max_height(260.0)
+            .max_height(180.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 crate::theme::scroll_gutter(ui, |ui| {
@@ -5031,5 +5337,68 @@ mod tests {
             .collect();
         assert!(collapsed_texts.contains(&"Documents"));
         assert!(!collapsed_texts.contains(&"Universidad / Redes"));
+    }
+
+    #[test]
+    fn bulk_details_renders_batch_actions_and_tag_controls() {
+        let mut doc1 = sample_document();
+        doc1.id = "doc-1".to_owned();
+        doc1.title = "Primero".to_owned();
+        let mut doc2 = sample_document();
+        doc2.id = "doc-2".to_owned();
+        doc2.title = "Segundo".to_owned();
+        doc2.tags = vec!["Archivo".to_owned()];
+
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned(), "doc-2".to_owned()],
+            ..LibraryView::default()
+        };
+        let docs = [doc1, doc2];
+        let available_tags = [
+            ("Impuestos".to_owned(), 1),
+            ("Archivo".to_owned(), 1),
+            ("Urgente".to_owned(), 2),
+        ];
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 900.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_bulk_details(ctx, &mut view, &docs, &available_tags, &mut action);
+        });
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "ACCIONES EN LOTE",
+            "ETIQUETAS",
+            "Impuestos  ×",
+            "Archivo  ×",
+            "+ Urgente",
+        ] {
+            assert!(
+                texts.contains(&expected),
+                "faltó «{expected}» en acciones en lote: {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("Marcar todos como leídos")),
+            "faltó marcar todos como leídos: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Añadir todos a favoritos")),
+            "faltó añadir todos a favoritos: {texts:?}"
+        );
     }
 }

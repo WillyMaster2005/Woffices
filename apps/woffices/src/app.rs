@@ -1199,6 +1199,29 @@ fn save_search_history(data_dir: &Path, history: &[String]) {
     save_search_list(data_dir, "search-history.txt", history);
 }
 
+/// Renombra `old` a `new_tag` en `tags`, evitando duplicados sin distinguir mayúsculas.
+fn rename_tag_in_vec(tags: &mut Vec<String>, old: &str, new_tag: &str) -> bool {
+    let has_new_other = tags
+        .iter()
+        .any(|t| !t.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new_tag));
+    let mut changed = false;
+    let mut out = Vec::with_capacity(tags.len());
+    let mut inserted_new = false;
+    for tag in tags.drain(..) {
+        if tag.eq_ignore_ascii_case(old) {
+            changed |= tag != new_tag || has_new_other;
+            if !has_new_other && !inserted_new {
+                out.push(new_tag.to_owned());
+                inserted_new = true;
+            }
+        } else {
+            out.push(tag);
+        }
+    }
+    *tags = out;
+    changed
+}
+
 fn load_saved_searches(data_dir: &Path) -> Vec<String> {
     load_search_list(&data_dir.join("saved-searches.txt"))
 }
@@ -2502,14 +2525,192 @@ impl WofficesApp {
         }
 
         let now = crate::clock::now_rfc3339();
+        let mut updated_record = None;
         {
             let Some(catalog) = self.catalog.as_ref() else {
                 return;
             };
-            let _ = catalog.set_tags(id, &clean, &now);
+            if catalog.set_tags(id, &clean, &now).is_ok() {
+                updated_record = catalog.get_document(id).ok().flatten();
+            }
+        }
+        if let Some(record) = updated_record {
+            self.reindex_document_tags(&[record]);
         }
         self.search_filter = None;
         self.refresh_library();
+    }
+
+    /// Reindexa el campo `tags` en Tantivy para los registros ya extraídos.
+    fn reindex_document_tags(&self, records: &[DocumentRecord]) {
+        let (Some(index), Some(texts)) = (self.search_index.as_ref(), self.texts.as_ref()) else {
+            return;
+        };
+        let mut dirty = false;
+        for record in records {
+            if !self.indexed_docs.contains(&record.id) {
+                continue;
+            }
+            let Ok(pages) = texts.document_pages(&record.id) else {
+                continue;
+            };
+            let borrowed = pages.iter().map(|(page, text)| (*page, text.as_str()));
+            if index
+                .index_document(&record.id, &record.title, &record.tags, borrowed, false)
+                .is_ok()
+            {
+                dirty = true;
+            }
+        }
+        if dirty {
+            let _ = index.commit();
+        }
+    }
+
+    /// Aplica una mutación en lote a los documentos indicados con una sola transacción `redb`.
+    fn apply_batch_update<F>(&mut self, ids: &[String], mut mutate: F, reindex_tags: bool)
+    where
+        F: FnMut(&mut DocumentRecord) -> bool,
+    {
+        if ids.is_empty() {
+            return;
+        }
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let now = crate::clock::now_rfc3339();
+        let mut updated = Vec::new();
+        for record in &self.records {
+            if !id_set.contains(record.id.as_str()) {
+                continue;
+            }
+            let mut next = record.clone();
+            if mutate(&mut next) {
+                next.updated_at.clone_from(&now);
+                updated.push(next);
+            }
+        }
+        if updated.is_empty() {
+            return;
+        }
+        if let Some(catalog) = self.catalog.as_ref() {
+            let _ = catalog.upsert_documents_batch(&updated);
+        }
+        if reindex_tags {
+            self.reindex_document_tags(&updated);
+        }
+        self.search_filter = None;
+        self.refresh_library();
+    }
+
+    fn bulk_set_favorite(&mut self, ids: &[String], favorite: bool) {
+        self.apply_batch_update(
+            ids,
+            |record| {
+                if record.favorite == favorite {
+                    return false;
+                }
+                record.favorite = favorite;
+                true
+            },
+            false,
+        );
+    }
+
+    fn bulk_set_read(&mut self, ids: &[String], read: bool) {
+        self.apply_batch_update(
+            ids,
+            |record| {
+                if record.read == read {
+                    return false;
+                }
+                record.read = read;
+                true
+            },
+            false,
+        );
+    }
+
+    fn bulk_add_tag(&mut self, ids: &[String], raw_tag: &str) {
+        let tag = raw_tag.trim();
+        if tag.is_empty() {
+            return;
+        }
+        self.apply_batch_update(
+            ids,
+            |record| {
+                if record
+                    .tags
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(tag))
+                {
+                    return false;
+                }
+                record.tags.push(tag.to_owned());
+                true
+            },
+            true,
+        );
+    }
+
+    fn bulk_remove_tag(&mut self, ids: &[String], target: &str) {
+        self.apply_batch_update(
+            ids,
+            |record| {
+                let before = record.tags.len();
+                record
+                    .tags
+                    .retain(|known| !known.eq_ignore_ascii_case(target));
+                record.tags.len() != before
+            },
+            true,
+        );
+    }
+
+    /// Renombra una etiqueta en todo el catálogo (`RF-ORG-01`), evitando duplicados.
+    fn rename_tag(&mut self, old: &str, new_raw: &str) {
+        let new_tag = new_raw.trim();
+        if new_tag.is_empty() || old == new_tag {
+            return;
+        }
+        let ids: Vec<String> = self
+            .records
+            .iter()
+            .filter(|record| record.tags.iter().any(|t| t.eq_ignore_ascii_case(old)))
+            .map(|record| record.id.clone())
+            .collect();
+        self.apply_batch_update(
+            &ids,
+            |record| rename_tag_in_vec(&mut record.tags, old, new_tag),
+            true,
+        );
+        if self
+            .library_view
+            .tag
+            .as_deref()
+            .is_some_and(|active| active.eq_ignore_ascii_case(old))
+        {
+            self.library_view.tag = Some(new_tag.to_owned());
+            self.refresh_visible();
+        }
+    }
+
+    /// Elimina una etiqueta de todo el catálogo (`RF-ORG-01`) sin borrar los PDFs.
+    fn delete_tag(&mut self, target: &str) {
+        let ids: Vec<String> = self
+            .records
+            .iter()
+            .filter(|record| record.tags.iter().any(|t| t.eq_ignore_ascii_case(target)))
+            .map(|record| record.id.clone())
+            .collect();
+        self.bulk_remove_tag(&ids, target);
+        if self
+            .library_view
+            .tag
+            .as_deref()
+            .is_some_and(|active| active.eq_ignore_ascii_case(target))
+        {
+            self.library_view.tag = None;
+            self.refresh_visible();
+        }
     }
 
     fn touch_opened(&mut self, id: &str) {
@@ -6538,6 +6739,14 @@ impl WofficesApp {
                 self.update_document_metadata(&id, &title, author);
             }
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
+            Some(LibraryAction::RenameTag { old, new }) => self.rename_tag(&old, &new),
+            Some(LibraryAction::DeleteTag(tag)) => self.delete_tag(&tag),
+            Some(LibraryAction::BulkSetFavorite { ids, favorite }) => {
+                self.bulk_set_favorite(&ids, favorite);
+            }
+            Some(LibraryAction::BulkSetRead { ids, read }) => self.bulk_set_read(&ids, read),
+            Some(LibraryAction::BulkAddTag { ids, tag }) => self.bulk_add_tag(&ids, &tag),
+            Some(LibraryAction::BulkRemoveTag { ids, tag }) => self.bulk_remove_tag(&ids, &tag),
             Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
             Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
             Some(LibraryAction::RemoveSavedSearch(query)) => self.remove_saved_search(&query),
@@ -7982,5 +8191,20 @@ mod tests {
                 ("Work", r"C:\Users\Ana\Documents\Work", 0, false, 1),
             ]
         );
+    }
+
+    #[test]
+    fn rename_tag_in_vec_merges_duplicates_and_updates_case() {
+        let mut tags = vec!["rust".to_owned(), "Redes".to_owned()];
+        assert!(rename_tag_in_vec(&mut tags, "rust", "Rust"));
+        assert_eq!(tags, vec!["Rust", "Redes"]);
+
+        let mut dup = vec!["Vieja".to_owned(), "Nueva".to_owned()];
+        assert!(rename_tag_in_vec(&mut dup, "Vieja", "nueva"));
+        assert_eq!(dup, vec!["Nueva"]);
+
+        let mut untouched = vec!["Otra".to_owned()];
+        assert!(!rename_tag_in_vec(&mut untouched, "Falta", "Nueva"));
+        assert_eq!(untouched, vec!["Otra"]);
     }
 }
