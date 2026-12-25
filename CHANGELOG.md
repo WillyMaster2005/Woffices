@@ -5,6 +5,20 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.5.0] - 2026-12-25
+
+### Añadido
+- exportar la página actual como imagen PNG (`106ce5c`)
+- añadir búsquedas guardadas y editor de exclusiones (`2e51e71`)
+- unificar filtro de biblioteca con búsqueda profunda y atajos (`d0e4a98`)
+- aplicar filtros exclude y añadir historial de búsquedas (`95afc9d`)
+- editar metadatos, abrir con otra app y reintentar fallidos (`7984dba`)
+- añadir vigilancia de carpetas en tiempo real con debounce (`f9e325f`)
+- conectar densidad, vista inicial y tema Sistema al enfocar (`7ade9bf`)
+
+### Corregido
+- recortar regiones en puntos PDF sin escalar (`18b0612`)
+
 ## [0.4.3] - 2026-12-25
 
 ### Añadido
