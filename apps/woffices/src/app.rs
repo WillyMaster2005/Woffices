@@ -17,7 +17,10 @@ use woffices_import::{
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 use woffices_search::{SearchIndex, parse_query};
-use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore};
+use woffices_store::{
+    CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore, decode_backup_json,
+    encode_backup_json,
+};
 
 use crate::config::{
     Accent, Config, Density, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
@@ -5025,7 +5028,7 @@ impl WofficesApp {
             return;
         }
         let text = toast.text.clone();
-        let max_w = (self.canvas_rect.width() - 48.0).clamp(220.0, 520.0);
+        let max_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 520.0);
 
         egui::Area::new(egui::Id::new("reader_toast"))
             .order(egui::Order::Foreground)
@@ -6190,7 +6193,6 @@ impl WofficesApp {
         self.render_close_tab_confirm(ctx);
         self.render_redaction_fallback_dialog(ctx);
         self.render_context_menu(ctx);
-        self.render_toast(ctx);
         self.render_minimap(ctx);
 
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).
@@ -6344,6 +6346,141 @@ impl WofficesApp {
         save_saved_searches(&self.data_dir, &self.search_view.saved);
     }
 
+    fn export_catalog_backup(&mut self) {
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.settings.backup_status =
+                Some((false, "El catálogo no está disponible.".to_owned()));
+            return;
+        };
+        let now = crate::clock::now_rfc3339();
+        let default_name = backup_default_filename(&now);
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Exportar respaldo del catálogo")
+            .set_file_name(&default_name)
+            .add_filter("JSON", &["json"])
+            .save_file()
+        else {
+            return;
+        };
+        let target = if target.extension().is_none() {
+            target.with_extension("json")
+        } else {
+            target
+        };
+
+        let backup = match catalog.export_backup(self.search_view.saved.clone(), now) {
+            Ok(backup) => backup,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let json = match encode_backup_json(&backup) {
+            Ok(json) => json,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let tmp = target.with_extension("json.tmp");
+        let write_result = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &target));
+        match write_result {
+            Ok(()) => {
+                self.settings.notice = None;
+                let file_name = target
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("respaldo.json");
+                let msg = format!(
+                    "Respaldo exportado ({} documentos): {file_name}",
+                    backup.documents.len()
+                );
+                self.settings.backup_status = Some((true, msg.clone()));
+                self.show_toast(msg);
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                self.settings.backup_status =
+                    Some((false, format!("No se pudo guardar el respaldo: {error}")));
+            }
+        }
+    }
+
+    fn import_catalog_backup(&mut self) {
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.settings.backup_status =
+                Some((false, "El catálogo no está disponible.".to_owned()));
+            return;
+        };
+        let Some(source) = rfd::FileDialog::new()
+            .set_title("Importar respaldo del catálogo")
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let raw = match std::fs::read_to_string(&source) {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.settings.backup_status =
+                    Some((false, format!("No se pudo leer el respaldo: {error}")));
+                return;
+            }
+        };
+        let backup = match decode_backup_json(&raw) {
+            Ok(backup) => backup,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let now = crate::clock::now_rfc3339();
+        let report = match catalog.import_backup(&backup, &now) {
+            Ok(report) => report,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+
+        let mut added_searches = 0usize;
+        for entry in &backup.saved_searches {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty()
+                && !self
+                    .search_view
+                    .saved
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(trimmed))
+            {
+                self.search_view.saved.push(trimmed.to_owned());
+                added_searches += 1;
+            }
+        }
+        if added_searches > 0 {
+            self.library_view
+                .saved_searches
+                .clone_from(&self.search_view.saved);
+            save_saved_searches(&self.data_dir, &self.search_view.saved);
+        }
+
+        self.refresh_library();
+        self.settings.notice = None;
+        let summary = if report.unmatched_documents > 0 {
+            format!(
+                "Respaldo importado: {} actualizados, {} búsquedas nuevas, {} sin coincidencia local.",
+                report.updated_documents, added_searches, report.unmatched_documents
+            )
+        } else {
+            format!(
+                "Respaldo importado: {} actualizados, {} búsquedas nuevas.",
+                report.updated_documents, added_searches
+            )
+        };
+        self.settings.backup_status = Some((true, summary.clone()));
+        self.show_toast(summary);
+    }
+
     fn update_settings(&mut self, ctx: &egui::Context) {
         let prev_ui_theme = self.settings_model.ui_theme;
         let action = render_settings(
@@ -6434,6 +6571,8 @@ impl WofficesApp {
                 SettingsAction::OpenDefaultApps => {
                     self.settings.notice = crate::platform::open_default_apps_settings().err();
                 }
+                SettingsAction::ExportBackup => self.export_catalog_backup(),
+                SettingsAction::ImportBackup => self.import_catalog_backup(),
             }
         }
 
@@ -6943,6 +7082,7 @@ impl eframe::App for WofficesApp {
             Screen::Library => self.update_library(ctx),
         }
 
+        self.render_toast(ctx);
         self.render_layers(ctx);
         // `egui` llama a `request_repaint()` en `end_pass` cuando un widget se mueve
         // (p. ej. las hojas al desplazar). Mientras dura la animación del resorte lo
@@ -7033,6 +7173,14 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
         );
     });
     back
+}
+
+/// Nombre sugerido para el archivo de respaldo portable (`RF-SIS-03`).
+fn backup_default_filename(now_rfc3339: &str) -> String {
+    match now_rfc3339.get(..10) {
+        Some(day) => format!("woffices-respaldo-{day}.json"),
+        None => "woffices-respaldo.json".to_owned(),
+    }
 }
 
 /// Indica si el lector alcanzó la última página de un documento de varias páginas (`RF-ORG-05`).
@@ -7344,5 +7492,14 @@ mod tests {
         assert!(reached_last_page(9, 10, false));
         assert!(!reached_last_page(7, 10, true));
         assert!(reached_last_page(8, 10, true));
+    }
+
+    #[test]
+    fn backup_default_filename_uses_rfc3339_date_prefix() {
+        assert_eq!(
+            backup_default_filename("2026-12-25T16:30:00Z"),
+            "woffices-respaldo-2026-12-25.json"
+        );
+        assert_eq!(backup_default_filename(""), "woffices-respaldo.json");
     }
 }

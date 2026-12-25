@@ -31,6 +31,11 @@ pub enum StoreError {
         "la base de datos fue creada por una versión más reciente (encontrada {found}, soportada {supported})"
     )]
     NewerSchema { found: u32, supported: u32 },
+
+    #[error(
+        "el respaldo fue creado por una versión no compatible (encontrada {found}, soportada {supported})"
+    )]
+    UnsupportedBackupVersion { found: u32, supported: u32 },
 }
 
 /// Envuelve un fallo de redb indicando la tabla afectada.

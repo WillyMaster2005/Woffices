@@ -187,6 +187,8 @@ pub struct SettingsState {
     pub association: FileAssociationStatus,
     /// Borrador del campo para añadir patrones `[library].exclude`.
     pub exclude_input: String,
+    /// Resultado de la última exportación o importación (`(éxito, mensaje)`).
+    pub backup_status: Option<(bool, String)>,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -210,6 +212,10 @@ pub enum SettingsAction {
     UnassociatePdf,
     /// Abre la configuración de aplicaciones predeterminadas de Windows.
     OpenDefaultApps,
+    /// Exporta un respaldo portable JSON de metadatos y progreso (`RF-SIS-03`).
+    ExportBackup,
+    /// Importa y fusiona un respaldo portable JSON (`RF-SIS-03`).
+    ImportBackup,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -1342,6 +1348,86 @@ fn index(
             }
         });
     });
+
+    ui.add_space(12.0);
+    card(ui, |ui| {
+        ui.label(
+            RichText::new("RESPALDO PORTABLE")
+                .size(9.5)
+                .strong()
+                .color(Theme::text_muted()),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Exporta o importa metadatos manuales, etiquetas, favoritos, estado leído, \
+                     progreso y búsquedas guardadas en un JSON versionado. No copia ni modifica tus PDF.",
+                )
+                .size(10.5)
+                .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            let export = egui::Button::new(
+                RichText::new("Exportar respaldo…")
+                    .size(11.5)
+                    .color(Theme::text_primary()),
+            )
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui
+                .add(export.min_size(Vec2::new(0.0, 30.0)))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *action = Some(SettingsAction::ExportBackup);
+            }
+            let import = egui::Button::new(
+                RichText::new("Importar respaldo…")
+                    .size(11.5)
+                    .color(Theme::text_primary()),
+            )
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui
+                .add(import.min_size(Vec2::new(0.0, 30.0)))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *action = Some(SettingsAction::ImportBackup);
+            }
+        });
+        if let Some((ok, message)) = state.backup_status.as_ref() {
+            ui.add_space(10.0);
+            let (icon, color) = if *ok {
+                (icons::CHECK, Theme::success())
+            } else {
+                (icons::WARNING, Theme::danger())
+            };
+            let bg = crate::theme::lerp_color(Theme::bg_surface(), color, 0.12);
+            let border = crate::theme::lerp_color(Theme::bg_surface(), color, 0.30);
+            egui::Frame::none()
+                .fill(bg)
+                .stroke(Stroke::new(1.0_f32, border))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(icon).size(12.0).color(color));
+                        ui.add(
+                            egui::Label::new(RichText::new(message).size(11.0).color(color)).wrap(),
+                        );
+                    });
+                });
+        }
+    });
 }
 
 fn stat_metric(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -1761,5 +1847,50 @@ mod tests {
             find_rect("**/borradores/**").right() < find_rect("Quitar").left(),
             "el patrón se solapó con «Quitar»"
         );
+    }
+
+    #[test]
+    fn index_settings_show_backup_controls() {
+        let mut state = SettingsState {
+            section: SettingsSection::Index,
+            backup_status: Some((true, "Respaldo exportado (12 documentos).".to_owned())),
+            ..SettingsState::default()
+        };
+        let mut model = SettingsModel::default();
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let size = Vec2::new(640.0, 1200.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut draw = |ctx: &egui::Context| {
+            let _ = render_settings(ctx, &mut state, &mut model, &counts);
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+
+        for needle in [
+            "RESPALDO PORTABLE",
+            "Exportar respaldo…",
+            "Importar respaldo…",
+            "Respaldo exportado (12 documentos).",
+        ] {
+            let rect = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("faltó «{needle}» en Ajustes → Índice"));
+            assert!(
+                rect.right() <= size.x,
+                "«{needle}» se salió a 640 px: {rect:?}"
+            );
+        }
     }
 }

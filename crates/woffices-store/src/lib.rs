@@ -9,11 +9,16 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod backup;
 pub mod error;
 mod migrations;
 pub mod schema;
 pub mod texts;
 
+pub use backup::{
+    BACKUP_VERSION, BackupImportReport, CatalogBackup, DocumentBackup, ReadingStateBackup,
+    decode_backup_json, encode_backup_json,
+};
 pub use error::StoreError;
 pub use schema::{
     CatalogStore, DocumentRecord, ReadingStateRecord, ReadingStatsRecord, SCHEMA_VERSION,
