@@ -156,7 +156,7 @@ ejecución).
   diálogo de atajos; `config.toml` se guarda de forma atómica.
 - [x] Sustituir el tema provisional del lector por la biblioteca editorial del
   prototipo (M1).
-- [ ] Congelar tokens y añadir pruebas de contraste (M1).
+- [x] Congelar tokens y añadir pruebas de contraste (M1).
 
 ## 9. Definición de terminado
 

@@ -30,19 +30,21 @@ pub const RADIUS_PILL: f32 = 999.0;
 pub struct Theme;
 
 impl Theme {
-    pub const BG_CANVAS: Color32 = Color32::from_rgb(17, 20, 26);
-    pub const BG_READER: Color32 = Color32::from_rgb(14, 16, 21);
-    pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 23, 30);
-    pub const BG_CARD: Color32 = Color32::from_rgb(27, 31, 40);
-    pub const BG_SUBTLE: Color32 = Color32::from_rgb(35, 40, 52);
-    pub const BG_HOVER: Color32 = Color32::from_rgb(45, 52, 67);
-    pub const BG_ACTIVE: Color32 = Color32::from_rgb(50, 58, 76);
-    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(46, 52, 66);
-    pub const BORDER_CARD: Color32 = Color32::from_rgb(58, 66, 84);
-    pub const BORDER_STRONG: Color32 = Color32::from_rgb(80, 94, 120);
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 247);
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(184, 190, 200);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(144, 152, 166);
+    // Paleta oscura cercana al negro (obsidiana/grafito calibrado): evita el
+    // deslumbramiento de #000000 puro manteniendo separación nítida por capas.
+    pub const BG_READER: Color32 = Color32::from_rgb(6, 7, 10);
+    pub const BG_CANVAS: Color32 = Color32::from_rgb(8, 9, 12);
+    pub const BG_SURFACE: Color32 = Color32::from_rgb(13, 15, 19);
+    pub const BG_CARD: Color32 = Color32::from_rgb(19, 22, 28);
+    pub const BG_SUBTLE: Color32 = Color32::from_rgb(26, 30, 38);
+    pub const BG_HOVER: Color32 = Color32::from_rgb(34, 39, 50);
+    pub const BG_ACTIVE: Color32 = Color32::from_rgb(40, 46, 59);
+    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(34, 38, 48);
+    pub const BORDER_CARD: Color32 = Color32::from_rgb(46, 52, 66);
+    pub const BORDER_STRONG: Color32 = Color32::from_rgb(64, 74, 94);
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 244, 247);
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(182, 188, 198);
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(138, 146, 160);
     /// Foco, selección y enlaces. Nunca lleva texto blanco encima.
     pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
     /// Relleno de la acción primaria; blanco encima cumple AA (5,17:1).
@@ -54,7 +56,7 @@ impl Theme {
     // `from_rgba_unmultiplied` no es const en egui 0.29; el alfa 44/255
     // premultiplicado de #3b82f6 da (10, 22, 42).
     pub const ACCENT_SUBTLE: Color32 = Color32::from_rgba_premultiplied(10, 22, 42, 44);
-    pub const BADGE_BG: Color32 = Color32::from_rgb(30, 35, 46);
+    pub const BADGE_BG: Color32 = Color32::from_rgb(22, 26, 34);
     pub const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
     pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
     pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
@@ -456,6 +458,227 @@ pub fn left_rule(ui: &egui::Ui, margin: egui::Vec2) {
     );
 }
 
+/// Marco de tarjeta flotante redondeada compartido por paneles laterales (detalles,
+/// previsualización de búsqueda, navegación de ajustes).
+pub fn floating_panel_frame(inner_margin: egui::Margin) -> egui::Frame {
+    let shadow_color = if Theme::is_light_mode() {
+        Color32::from_rgba_unmultiplied(36, 30, 22, 28)
+    } else {
+        Color32::from_black_alpha(120)
+    };
+    egui::Frame::none()
+        .fill(Theme::bg_surface())
+        .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+        .rounding(egui::Rounding::same(RADIUS_PANEL))
+        .shadow(egui::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: shadow_color,
+        })
+        .inner_margin(inner_margin)
+}
+
+/// Reserva un canal derecho de 12 px para que la barra de scroll flotante no
+/// roce botones ni separadores manteniendo la simetría visual del panel.
+pub fn scroll_gutter(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .inner_margin(egui::Margin {
+            right: 12.0,
+            ..Default::default()
+        })
+        .show(ui, add_contents);
+}
+
+/// Separador horizontal fino calibrado al ritmo de paneles y tarjetas.
+pub fn hairline_divider(ui: &mut egui::Ui) {
+    hairline_divider_spaced(ui, 12.0);
+}
+
+/// Separador horizontal fino con espacio vertical configurable arriba y abajo.
+pub fn hairline_divider_spaced(ui: &mut egui::Ui, space: f32) {
+    if space > 0.0 {
+        ui.add_space(space);
+    }
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
+    if space > 0.0 {
+        ui.add_space(space);
+    }
+}
+
+/// Botón circular discreto de cierre (`×`) para cabeceras de paneles flotantes.
+pub fn close_icon_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        Theme::anim_time(0.12),
+    );
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if hover_t > 0.0 {
+            let fill = lerp_color(Color32::TRANSPARENT, Theme::bg_hover(), hover_t);
+            painter.rect_filled(rect, egui::Rounding::same(RADIUS_PILL), fill);
+        }
+        if response.has_focus() {
+            paint_focus_ring(painter, rect, egui::Rounding::same(RADIUS_PILL));
+        }
+        let icon_color = lerp_color(Theme::text_muted(), Theme::text_primary(), hover_t);
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            crate::icons::X,
+            egui::FontId::proportional(13.5),
+            icon_color,
+        );
+    }
+    response.clicked()
+}
+
+/// Pastilla semántica con icono, texto y tinte suave (color + texto + forma).
+pub fn semantic_pill(ui: &mut egui::Ui, icon: &str, label: &str, color: Color32) {
+    let bg = lerp_color(Theme::bg_surface(), color, 0.12);
+    let border = lerp_color(Theme::bg_surface(), color, 0.30);
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .rounding(egui::Rounding::same(RADIUS_PILL))
+        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("{icon}  {label}"))
+                    .size(10.5)
+                    .strong()
+                    .color(color),
+            );
+        });
+}
+
+/// Acción primaria sólida de panel con hover calibrado y anillo de foco visible.
+pub fn panel_primary_button(ui: &mut egui::Ui, width: f32, label: &str) -> bool {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = Theme::accent_fill();
+        visuals.widgets.inactive.bg_fill = Theme::accent_fill();
+        visuals.widgets.hovered.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
+        let button = egui::Button::new(
+            RichText::new(label)
+                .size(12.5)
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .stroke(egui::Stroke::NONE)
+        .rounding(egui::Rounding::same(RADIUS_CONTROL));
+        let response = ui
+            .add_sized([width, 36.0], button)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.has_focus() {
+            paint_focus_ring(
+                ui.painter(),
+                response.rect,
+                egui::Rounding::same(RADIUS_CONTROL),
+            );
+        }
+        response.clicked()
+    })
+    .inner
+}
+
+/// Acción secundaria con contorno suave para paneles flotantes.
+pub fn panel_secondary_button(ui: &mut egui::Ui, width: f32, label: &str) -> bool {
+    let button = egui::Button::new(RichText::new(label).size(12.0).color(Theme::text_primary()))
+        .fill(Theme::bg_card())
+        .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+        .rounding(egui::Rounding::same(RADIUS_CONTROL));
+    let response = ui
+        .add_sized([width, 32.0], button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.has_focus() {
+        paint_focus_ring(
+            ui.painter(),
+            response.rect,
+            egui::Rounding::same(RADIUS_CONTROL),
+        );
+    }
+    response.clicked()
+}
+
+/// Fila de acción ligera sin borde en reposo; evita la saturación de cajas apiladas.
+pub fn panel_action_row(ui: &mut egui::Ui, width: f32, label: &str, color: Color32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        Theme::anim_time(0.12),
+    );
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if hover_t > 0.0 {
+            let fill = lerp_color(Color32::TRANSPARENT, Theme::bg_hover(), hover_t);
+            painter.rect_filled(rect, egui::Rounding::same(RADIUS_CONTROL), fill);
+        }
+        if response.has_focus() {
+            paint_focus_ring(painter, rect, egui::Rounding::same(RADIUS_CONTROL));
+        }
+        let text_color = if color == Theme::text_secondary() {
+            lerp_color(Theme::text_secondary(), Theme::text_primary(), hover_t)
+        } else {
+            color
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            text_color,
+        );
+    }
+    response.clicked()
+}
+
+/// Celda de métrica abierta para retículas de metadatos dentro de paneles.
+pub fn metric_cell(ui: &mut egui::Ui, width: f32, label: &str, value: &str, prominent: bool) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_width(width);
+            ui.label(
+                RichText::new(label)
+                    .size(9.0)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            ui.add_space(2.0);
+            let text = if prominent {
+                RichText::new(value)
+                    .size(13.5)
+                    .strong()
+                    .color(Theme::text_primary())
+            } else {
+                RichText::new(value)
+                    .size(11.5)
+                    .monospace()
+                    .color(Theme::text_secondary())
+            };
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
+
 /// Colores de una paleta completa.
 ///
 /// Existe dos veces, clara y oscura, para que ninguna vista tenga que saber en
@@ -530,7 +753,7 @@ pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
     border_strong: Color32::from_rgb(0xb0, 0xab, 0xa0),
     text_primary: Color32::from_rgb(0x1a, 0x1c, 0x20),
     text_secondary: Color32::from_rgb(0x4a, 0x4d, 0x55),
-    text_muted: Color32::from_rgb(0x6a, 0x6e, 0x77),
+    text_muted: Color32::from_rgb(0x5e, 0x62, 0x6b),
     accent: Color32::from_rgb(0x25, 0x63, 0xeb),
     accent_fill: Color32::from_rgb(0x25, 0x63, 0xeb),
     accent_fill_hover: Color32::from_rgb(0x1d, 0x4e, 0xd8),
@@ -801,6 +1024,14 @@ mod tests {
         );
     }
 
+    fn blend_premultiplied_over(overlay: Color32, background: Color32) -> Color32 {
+        let inv = 1.0 - f32::from(overlay.a()) / 255.0;
+        let r = (f32::from(overlay.r()) + f32::from(background.r()) * inv).round() as u8;
+        let g = (f32::from(overlay.g()) + f32::from(background.g()) * inv).round() as u8;
+        let b = (f32::from(overlay.b()) + f32::from(background.b()) * inv).round() as u8;
+        Color32::from_rgb(r, g, b)
+    }
+
     #[test]
     fn critical_pairs_meet_wcag_aa_or_aaa() {
         assert_contrast(
@@ -808,6 +1039,12 @@ mod tests {
             Theme::BG_CANVAS,
             7.0,
             "primario/canvas",
+        );
+        assert_contrast(
+            Theme::TEXT_PRIMARY,
+            Theme::BG_READER,
+            7.0,
+            "primario/reader",
         );
         assert_contrast(
             Theme::TEXT_SECONDARY,
@@ -821,6 +1058,13 @@ mod tests {
             4.5,
             "muted/superficie",
         );
+        assert_contrast(Theme::TEXT_MUTED, Theme::BG_SUBTLE, 4.5, "muted/sutil");
+        assert_contrast(
+            Theme::TEXT_SECONDARY,
+            Theme::BG_SUBTLE,
+            4.5,
+            "secundario/sutil",
+        );
         assert_contrast(Theme::ACCENT, Theme::BG_CANVAS, 4.5, "acento/canvas");
         assert_contrast(
             Theme::ACCENT_TEXT,
@@ -828,6 +1072,35 @@ mod tests {
             4.5,
             "acento texto/canvas",
         );
+        assert_contrast(
+            Theme::ACCENT_TEXT,
+            Theme::BG_SUBTLE,
+            4.5,
+            "acento texto/sutil",
+        );
+        let accent_on_surface = blend_premultiplied_over(Theme::ACCENT_SUBTLE, Theme::BG_SURFACE);
+        assert_contrast(
+            Theme::ACCENT_TEXT,
+            accent_on_surface,
+            4.5,
+            "acento texto/acento sutil (superficie)",
+        );
+        let accent_on_card = blend_premultiplied_over(Theme::ACCENT_SUBTLE, Theme::BG_CARD);
+        assert_contrast(
+            Theme::ACCENT_TEXT,
+            accent_on_card,
+            4.5,
+            "acento texto/acento sutil (tarjeta)",
+        );
+        for (name, color) in [
+            ("éxito", Theme::SUCCESS),
+            ("aviso", Theme::WARNING),
+            ("peligro", Theme::DANGER),
+            ("muted", Theme::TEXT_MUTED),
+        ] {
+            let pill_bg = lerp_color(Theme::BG_SURFACE, color, 0.12);
+            assert_contrast(color, pill_bg, 4.5, &format!("pastilla oscura: {name}"));
+        }
         assert_contrast(Theme::FOCUS, Theme::BG_CANVAS, 7.0, "foco/canvas");
         assert_contrast(
             Color32::WHITE,
@@ -871,12 +1144,48 @@ mod tests {
             4.5,
             "claro: muted/superficie",
         );
+        assert_contrast(light.text_muted, light.bg_subtle, 4.5, "claro: muted/sutil");
+        assert_contrast(
+            light.text_secondary,
+            light.bg_subtle,
+            4.5,
+            "claro: secundario/sutil",
+        );
         assert_contrast(
             light.accent_text,
             light.bg_card,
             4.5,
             "claro: acento texto/tarjeta",
         );
+        assert_contrast(
+            light.accent_text,
+            light.bg_subtle,
+            4.5,
+            "claro: acento texto/sutil",
+        );
+        let accent_on_surface = blend_premultiplied_over(light.accent_subtle, light.bg_surface);
+        assert_contrast(
+            light.accent_text,
+            accent_on_surface,
+            4.5,
+            "claro: acento texto/acento sutil (superficie)",
+        );
+        let accent_on_card = blend_premultiplied_over(light.accent_subtle, light.bg_card);
+        assert_contrast(
+            light.accent_text,
+            accent_on_card,
+            4.5,
+            "claro: acento texto/acento sutil (tarjeta)",
+        );
+        for (name, color) in [
+            ("éxito", light.success),
+            ("aviso", light.warning),
+            ("peligro", light.danger),
+            ("muted", light.text_muted),
+        ] {
+            let pill_bg = lerp_color(light.bg_surface, color, 0.12);
+            assert_contrast(color, pill_bg, 4.5, &format!("pastilla clara: {name}"));
+        }
         assert_contrast(
             light.text_primary,
             light.bg_card,
@@ -892,6 +1201,20 @@ mod tests {
             4.5,
             "claro: blanco/relleno acento",
         );
+    }
+
+    #[test]
+    fn dark_surfaces_stay_deep_and_ordered() {
+        let luminance = |c: Color32| {
+            0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())
+        };
+        assert!(luminance(Theme::BG_READER) < luminance(Theme::BG_CANVAS));
+        assert!(luminance(Theme::BG_CANVAS) < luminance(Theme::BG_SURFACE));
+        assert!(luminance(Theme::BG_SURFACE) < luminance(Theme::BG_CARD));
+        assert!(luminance(Theme::BG_CARD) < luminance(Theme::BG_SUBTLE));
+        assert!(luminance(Theme::BG_SUBTLE) < luminance(Theme::BG_HOVER));
+        assert!(luminance(Theme::BG_HOVER) < luminance(Theme::BG_ACTIVE));
+        assert!(luminance(Theme::BG_CANVAS) < 12.0);
     }
 
     #[test]

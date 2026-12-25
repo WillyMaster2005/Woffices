@@ -2,24 +2,29 @@
 
 Los valores de esta tabla son la fuente de verdad usada en `src/theme.rs`.
 
-## 1. Paleta (dark calibrado)
+## 1. Paleta (dark obsidiana calibrado)
 
-Se evitan el negro absoluto y los grises lavados para prevenir deslumbramiento y pérdida de contraste.
+Se evitan el negro absoluto (`#000000`) y los grises lavados para ofrecer profundidad real cercana al negro sin deslumbramiento ni pérdida de contraste.
 
 | Token | Hex | RGB | Uso |
 | :--- | :--- | :--- | :--- |
-| `BG_CANVAS` | `#0d0e12` | 13, 14, 18 | Fondo del lienzo de lectura |
-| `BG_SURFACE` | `#16181e` | 22, 24, 30 | Barras de herramientas y paneles |
-| `BG_CARD` | `#1c1f27` | 28, 31, 39 | Tarjetas y contenedores |
-| `BG_SUBTLE` | `#242833` | 36, 40, 51 | Inputs, badges, pills de tecla |
-| `BG_HOVER` | `#303645` | 48, 54, 69 | Hover de controles |
-| `BORDER_SUBTLE` | `#2a2f3c` | 42, 47, 60 | Delimitadores suaves |
-| `BORDER_CARD` | `#343a4a` | 52, 58, 74 | Borde de tarjetas |
-| `TEXT_PRIMARY` | `#f3f4f6` | 243, 244, 246 | Títulos y valores |
-| `TEXT_SECONDARY` | `#b4bac4` | 180, 186, 196 | Texto secundario |
-| `TEXT_MUTED` | `#8c93a0` | 140, 147, 160 | Etiquetas y atajos |
-| `ACCENT` | `#3b82f6` | 59, 130, 246 | Acciones primarias y selección |
-| `ACCENT_HOVER` | `#60a5fa` | 96, 165, 250 | Hover de acento |
+| `BG_READER` | `#06070a` | 6, 7, 10 | Mesa de lectura profunda |
+| `BG_CANVAS` | `#08090c` | 8, 9, 12 | Lienzo de la biblioteca |
+| `BG_SURFACE` | `#0d0f13` | 13, 15, 19 | Barras y paneles flotantes |
+| `BG_CARD` | `#13161c` | 19, 22, 28 | Tarjetas y contenedores |
+| `BG_SUBTLE` | `#1a1e26` | 26, 30, 38 | Inputs, badges, pills de tecla |
+| `BG_HOVER` | `#222732` | 34, 39, 50 | Hover de controles |
+| `BG_ACTIVE` | `#282e3b` | 40, 46, 59 | Estado activo/presionado |
+| `BORDER_SUBTLE` | `#222630` | 34, 38, 48 | Delimitadores suaves |
+| `BORDER_CARD` | `#2e3442` | 46, 52, 66 | Borde de paneles y tarjetas |
+| `BORDER_STRONG` | `#404a5e` | 64, 74, 94 | Bordes de énfasis |
+| `TEXT_PRIMARY` | `#f2f4f7` | 242, 244, 247 | Títulos y valores |
+| `TEXT_SECONDARY` | `#b6bcc6` | 182, 188, 198 | Texto secundario |
+| `TEXT_MUTED` | `#8a92a0` | 138, 146, 160 | Etiquetas y atajos |
+| `ACCENT` | `#3b82f6` | 59, 130, 246 | Foco, selección y enlaces (sin texto blanco) |
+| `ACCENT_FILL` | `#2563eb` | 37, 99, 235 | Relleno de acción primaria |
+| `ACCENT_FILL_HOVER` | `#1d4ed8` | 29, 78, 216 | Hover de acción primaria |
+| `ACCENT_TEXT` | `#6eaafc` | 110, 170, 252 | Texto de acento sobre fondo oscuro |
 
 > Nota: `Visuals::override_text_color` se deja en `None` para no anular los colores explícitos de `RichText` ni el `fg_stroke` de los widgets no interactivos.
 

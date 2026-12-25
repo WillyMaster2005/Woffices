@@ -43,7 +43,9 @@ pub use settings::{
     ZoomPreference, render_settings,
 };
 pub use theme::{
-    Theme, bottom_rule, context_menu_frame, context_menu_item, context_menu_item_tipped,
-    ghost_button, kbd_pill, left_rule, paint_focus_ring, paper_swatch, reader_theme_label,
-    right_rule, top_rule,
+    Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,
+    context_menu_item_tipped, floating_panel_frame, ghost_button, hairline_divider,
+    hairline_divider_spaced, kbd_pill, left_rule, metric_cell, paint_focus_ring, panel_action_row,
+    panel_primary_button, panel_secondary_button, paper_swatch, reader_theme_label, right_rule,
+    scroll_gutter, semantic_pill, top_rule,
 };
