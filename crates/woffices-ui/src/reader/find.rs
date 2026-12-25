@@ -138,13 +138,19 @@ pub fn render_find_bar(
 
                         let enabled = state.hits > 0 && !state.searching;
                         if arrow_button(ui, icons::ARROW_DOWN, enabled)
-                            .on_hover_text("Coincidencia siguiente (Intro)")
+                            .on_hover_text(crate::i18n::tr(
+                                "Coincidencia siguiente (Intro)",
+                                "Next match (Enter)",
+                            ))
                             .clicked()
                         {
                             action = Some(FindAction::Next);
                         }
                         if arrow_button(ui, icons::ARROW_UP, enabled)
-                            .on_hover_text("Coincidencia anterior (Mayús+Intro)")
+                            .on_hover_text(crate::i18n::tr(
+                                "Coincidencia anterior (Mayús+Intro)",
+                                "Previous match (Shift+Enter)",
+                            ))
                             .clicked()
                         {
                             action = Some(FindAction::Previous);

@@ -224,12 +224,15 @@ fn render_no_chapters(ui: &mut egui::Ui, state: &mut OutlineState) {
     ui.add_space(16.0);
     ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new("Este PDF no incluye capítulos")
-                .size(12.0)
-                .color(Theme::text_secondary()),
+            RichText::new(crate::i18n::tr(
+                "Este PDF no incluye capítulos",
+                "This PDF has no outline",
+            ))
+            .size(12.0)
+            .color(Theme::text_secondary()),
         );
         ui.add_space(6.0);
-        if ghost_button(ui, "Ver páginas", false).clicked() {
+        if ghost_button(ui, crate::i18n::tr("Ver páginas", "View pages"), false).clicked() {
             state.tab = OutlineTab::Pages;
         }
     });

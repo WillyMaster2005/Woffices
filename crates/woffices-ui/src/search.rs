@@ -680,7 +680,10 @@ fn render_preview(
                                         )
                                         .wrap(),
                                     )
-                                    .on_hover_text("Ubicación local del archivo PDF");
+                                    .on_hover_text(tr(
+                                        "Ubicación local del archivo PDF",
+                                        "Local path to the PDF file",
+                                    ));
                                 });
                         });
                     });

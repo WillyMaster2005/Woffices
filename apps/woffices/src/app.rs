@@ -1247,6 +1247,7 @@ fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> Li
         scanned: record.scanned,
         failure: record.failure.clone(),
         read: record.read,
+        content_hash: record.content_hash.clone(),
     }
 }
 

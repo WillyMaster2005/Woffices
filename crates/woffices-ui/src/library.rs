@@ -64,6 +64,8 @@ pub struct LibraryDocument {
     pub failure: Option<String>,
     /// `true` si el documento está marcado como leído (`RF-ORG-05`).
     pub read: bool,
+    /// Hash BLAKE3 hexadecimal del contenido del archivo (`RF-CAT-06`).
+    pub content_hash: String,
 }
 
 /// Ámbitos de la barra lateral, en el orden en que se muestran.
@@ -1167,7 +1169,11 @@ fn render_sidebar(
                                 );
                                 let resp = resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!("Buscar «{query}»"));
+                                    .on_hover_text(if crate::i18n::is_english() {
+                                        format!("Search “{query}”")
+                                    } else {
+                                        format!("Buscar «{query}»")
+                                    });
                                 let remove_rect = Rect::from_center_size(
                                     egui::pos2(rect.right() - 14.0, rect.center().y),
                                     Vec2::splat(18.0),
@@ -1287,10 +1293,17 @@ fn render_sidebar(
                         }
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "Indexando texto: {} de {}",
-                                counts.indexing_done, counts.indexing_total
-                            ))
+                            RichText::new(if crate::i18n::is_english() {
+                                format!(
+                                    "Indexing text: {} of {}",
+                                    counts.indexing_done, counts.indexing_total
+                                )
+                            } else {
+                                format!(
+                                    "Indexando texto: {} de {}",
+                                    counts.indexing_done, counts.indexing_total
+                                )
+                            })
                             .size(10.5)
                             .color(Theme::text_secondary()),
                         );
@@ -2130,7 +2143,7 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
     );
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Orden de la lista");
+        .on_hover_text(tr("Orden de la lista", "Sort order"));
     let hover_t = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered() || is_open,
@@ -3397,6 +3410,82 @@ fn render_details(
                             ));
                         });
 
+                    if !selected.content_hash.is_empty() {
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(tr("HASH BLAKE3", "BLAKE3 HASH"))
+                                .size(9.0)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                        ui.add_space(4.0);
+                        let hash_copy_id =
+                            egui::Id::new(("details_hash_copied_at", selected.id.as_str()));
+                        let hash_copied = ctx
+                            .data(|data| data.get_temp::<f64>(hash_copy_id))
+                            .is_some_and(|at| now >= at && now - at < 1.6);
+                        if hash_copied {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                        }
+                        let short = short_hash(&selected.content_hash);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                            .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(path_inner_w);
+                                ui.set_max_width(path_inner_w);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&short)
+                                            .size(10.5)
+                                            .monospace()
+                                            .color(Theme::text_secondary()),
+                                    )
+                                    .on_hover_text(&selected.content_hash);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let (label, color) = if hash_copied {
+                                            (
+                                                format!(
+                                                    "{} {}",
+                                                    icons::CHECK,
+                                                    tr("Hash copiado", "Hash copied")
+                                                ),
+                                                Theme::success(),
+                                            )
+                                        } else {
+                                            (
+                                                format!(
+                                                    "{} {}",
+                                                    icons::CLIPBOARD,
+                                                    tr("Copiar hash", "Copy hash")
+                                                ),
+                                                Theme::text_muted(),
+                                            )
+                                        };
+                                        let btn = egui::Button::new(
+                                            RichText::new(label).size(10.5).color(color),
+                                        )
+                                        .frame(false);
+                                        if ui
+                                            .add(btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(tr(
+                                                "Copiar huella BLAKE3 completa",
+                                                "Copy full BLAKE3 digest",
+                                            ))
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(selected.content_hash.clone());
+                                            ctx.data_mut(|data| {
+                                                data.insert_temp(hash_copy_id, now);
+                                            });
+                                        }
+                                    });
+                                });
+                            });
+                    }
+
                     crate::theme::hairline_divider(ui);
 
                     // Las etiquetas van al final para que las acciones principales
@@ -4273,25 +4362,31 @@ fn render_empty_library(
         ui.add_space(ui.available_height() * 0.22);
         if !query.is_empty() && !library_is_empty {
             ui.label(
-                RichText::new("Sin coincidencias en título o autor")
-                    .size(19.0)
-                    .strong()
-                    .color(Theme::text_primary()),
+                RichText::new(tr(
+                    "Sin coincidencias en título o autor",
+                    "No matches in title or author",
+                ))
+                .size(19.0)
+                .strong()
+                .color(Theme::text_primary()),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!(
-                    "«{query}» podría aparecer dentro del texto de tus PDFs."
-                ))
+                RichText::new(if crate::i18n::is_english() {
+                    format!("“{query}” might appear inside the text of your PDFs.")
+                } else {
+                    format!("«{query}» podría aparecer dentro del texto de tus PDFs.")
+                })
                 .size(12.0)
                 .color(Theme::text_secondary()),
             );
             ui.add_space(18.0);
             let deep = egui::Button::new(
-                RichText::new(format!(
-                    "{}  Buscar «{query}» en contenido",
-                    icons::MAGNIFYING_GLASS
-                ))
+                RichText::new(if crate::i18n::is_english() {
+                    format!("{}  Search “{query}” in content", icons::MAGNIFYING_GLASS)
+                } else {
+                    format!("{}  Buscar «{query}» en contenido", icons::MAGNIFYING_GLASS)
+                })
                 .size(13.0)
                 .strong()
                 .color(Color32::WHITE),
@@ -4306,7 +4401,8 @@ fn render_empty_library(
                 *action = Some(LibraryAction::DeepSearch(query));
             }
             ui.add_space(8.0);
-            if crate::theme::ghost_button(ui, "Limpiar filtro", false).clicked() {
+            if crate::theme::ghost_button(ui, tr("Limpiar filtro", "Clear filter"), false).clicked()
+            {
                 view.search.clear();
             }
             return;
@@ -4390,8 +4486,19 @@ pub fn status_label(status: DocumentStatus) -> &'static str {
         DocumentStatus::Ready => tr("Listo", "Ready"),
         DocumentStatus::Failed => tr("No se pudo leer", "Failed to read"),
         DocumentStatus::Missing => tr("Archivo faltante", "Missing file"),
-        DocumentStatus::Stale => "Desactualizado",
+        DocumentStatus::Stale => tr("Desactualizado", "Stale"),
     }
+}
+
+/// Abrevia un hash hexadecimal largo conservando prefijo y sufijo legibles.
+fn short_hash(hash: &str) -> String {
+    let chars: Vec<char> = hash.chars().collect();
+    if chars.len() <= 24 {
+        return hash.to_owned();
+    }
+    let head: String = chars.iter().take(12).collect();
+    let tail: String = chars.iter().skip(chars.len() - 8).collect();
+    format!("{head}…{tail}")
 }
 
 pub(crate) fn status_style(status: DocumentStatus) -> (Color32, &'static str) {
@@ -4494,6 +4601,8 @@ mod tests {
             scanned: false,
             failure: None,
             read: false,
+            content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_owned(),
         }
     }
 
@@ -5399,6 +5508,56 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("Añadir todos a favoritos")),
             "faltó añadir todos a favoritos: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn details_panel_shows_short_blake3_hash_and_copy_button() {
+        let doc = sample_document();
+        let mut view = LibraryView {
+            selection: vec![doc.id.clone()],
+            ..LibraryView::default()
+        };
+        let docs = [doc];
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 1000.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_details(
+                ctx,
+                &mut view,
+                &docs,
+                &[],
+                &std::collections::HashMap::new(),
+                &mut action,
+            );
+        });
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"HASH BLAKE3"),
+            "faltó HASH BLAKE3: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"0123456789ab…89abcdef"),
+            "faltó hash abreviado: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Copiar hash")),
+            "faltó Copiar hash: {texts:?}"
         );
     }
 }
