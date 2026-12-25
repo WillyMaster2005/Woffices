@@ -7,6 +7,7 @@
 
 use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::library::{format_bytes, paint_cover_facsimile, tint_for};
 use crate::theme::Theme;
@@ -196,7 +197,13 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                 ui.add_space(24.0);
                 ui.add(
                     egui::Label::new(
-                        Theme::display("Tu biblioteca documental, en calma.", 26.0)
+                        Theme::display(
+                            tr(
+                                "Tu biblioteca documental, en calma.",
+                                "Your document library, calmly organized.",
+                            ),
+                            26.0,
+                        )
                             .strong()
                             .color(Theme::text_primary()),
                     )
@@ -205,10 +212,10 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                 ui.add_space(10.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Encuentra un PDF por su título o su autor. Sin cuenta, sin nube y \
-                         sin suscripción.",
-                        )
+                        RichText::new(tr(
+                            "Encuentra un PDF por su título o su autor. Sin cuenta, sin nube y sin suscripción.",
+                            "Find any PDF by title, author, or content. No account, no cloud, no subscription.",
+                        ))
                         .size(12.0)
                         .color(Theme::text_secondary()),
                     )
@@ -218,18 +225,27 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                 ui.add_space(22.0);
                 feature(
                     ui,
-                    "Búsqueda local",
-                    "El catálogo vive en tu disco; nada sale del equipo.",
+                    tr("Búsqueda local", "Local search"),
+                    tr(
+                        "El catálogo vive en tu disco; nada sale del equipo.",
+                        "Your catalog stays on disk; nothing leaves your device.",
+                    ),
                 );
                 feature(
                     ui,
-                    "Lector continuo",
-                    "Páginas reales, temas de hoja y zoom sin saltos.",
+                    tr("Lector continuo", "Continuous reader"),
+                    tr(
+                        "Páginas reales, temas de hoja y zoom sin saltos.",
+                        "Crisp pages, paper themes, and smooth zooming.",
+                    ),
                 );
                 feature(
                     ui,
-                    "Privado por diseño",
-                    "Sin telemetría. Tus archivos no se mueven ni se copian.",
+                    tr("Privado por diseño", "Private by design"),
+                    tr(
+                        "Sin telemetría. Tus archivos no se mueven ni se copian.",
+                        "No telemetry. Your files are never moved or copied.",
+                    ),
                 );
 
                 if width >= 270.0 {
@@ -373,17 +389,20 @@ fn folders_step(
     action: &mut Option<OnboardingAction>,
 ) {
     ui.label(
-        Theme::display("¿Dónde están tus documentos?", 24.0)
-            .strong()
-            .color(Theme::text_primary()),
+        Theme::display(
+            tr("¿Dónde están tus documentos?", "Where are your documents?"),
+            24.0,
+        )
+        .strong()
+        .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
     ui.add(
         egui::Label::new(
-            RichText::new(
-                "Woffices indexa los PDF que ya tienes, sin moverlos ni copiarlos. Elige las \
-                 carpetas que quieres vigilar; puedes cambiarlas cuando quieras.",
-            )
+            RichText::new(tr(
+                "Woffices indexa los PDF que ya tienes, sin moverlos ni copiarlos. Elige las carpetas que quieres vigilar; puedes cambiarlas cuando quieras.",
+                "Woffices indexes the PDFs you already have without moving or copying them. Pick the folders to watch; you can change them anytime.",
+            ))
             .size(12.0)
             .color(Theme::text_secondary()),
         )
@@ -403,9 +422,12 @@ fn folders_step(
             if state.folders.is_empty() {
                 ui.add_space(18.0);
                 ui.label(
-                    RichText::new("Todavía no hay carpetas. Añade una para empezar.")
-                        .size(11.5)
-                        .color(Theme::text_muted()),
+                    RichText::new(tr(
+                        "Todavía no hay carpetas. Añade una para empezar.",
+                        "No folders yet. Add one to get started.",
+                    ))
+                    .size(11.5)
+                    .color(Theme::text_muted()),
                 );
                 ui.add_space(18.0);
             }
@@ -416,9 +438,13 @@ fn folders_step(
                 ui.add_space(6.0);
             }
             let add = egui::Button::new(
-                RichText::new(format!("{}  Añadir otra carpeta…", icons::FOLDER_PLUS))
-                    .size(11.5)
-                    .color(Theme::text_secondary()),
+                RichText::new(format!(
+                    "{}  {}",
+                    icons::FOLDER_PLUS,
+                    tr("Añadir otra carpeta…", "Add another folder…")
+                ))
+                .size(11.5)
+                .color(Theme::text_secondary()),
             )
             .fill(Theme::bg_card())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -435,11 +461,18 @@ fn folders_step(
         .filter(|folder| folder.selected)
         .count();
     ui.label(
-        RichText::new(format!(
-            "{selected} {} seleccionada{} · los recuentos aparecerán al indexar",
-            if selected == 1 { "carpeta" } else { "carpetas" },
-            if selected == 1 { "" } else { "s" }
-        ))
+        RichText::new(if crate::i18n::is_english() {
+            format!(
+                "{selected} folder{} selected · counts will appear after indexing",
+                if selected == 1 { "" } else { "s" }
+            )
+        } else {
+            format!(
+                "{selected} {} seleccionada{} · los recuentos aparecerán al indexar",
+                if selected == 1 { "carpeta" } else { "carpetas" },
+                if selected == 1 { "" } else { "s" }
+            )
+        })
         .size(10.5)
         .color(Theme::text_muted()),
     );
@@ -594,17 +627,20 @@ fn indexing_step(
     action: &mut Option<OnboardingAction>,
 ) {
     ui.label(
-        Theme::display("Preparando la biblioteca", 24.0)
-            .strong()
-            .color(Theme::text_primary()),
+        Theme::display(
+            tr("Preparando la biblioteca", "Preparing your library"),
+            24.0,
+        )
+        .strong()
+        .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
     ui.add(
         egui::Label::new(
-            RichText::new(
-                "Estamos leyendo los metadatos de cada PDF y anotando su ruta. Puedes seguir \
-                 usando el equipo: la indexación continúa en segundo plano.",
-            )
+            RichText::new(tr(
+                "Estamos leyendo los metadatos de cada PDF y anotando su ruta. Puedes seguir usando el equipo: la indexación continúa en segundo plano.",
+                "Reading each PDF's metadata and recording its path. You can keep using your computer while indexing continues in the background.",
+            ))
             .size(12.0)
             .color(Theme::text_secondary()),
         )
@@ -616,16 +652,20 @@ fn indexing_step(
         ui.add(egui::Spinner::new().size(30.0));
         ui.add_space(12.0);
         ui.label(
-            RichText::new("Indexando en segundo plano…")
-                .size(13.0)
-                .strong()
-                .color(Theme::text_primary()),
+            RichText::new(tr(
+                "Indexando en segundo plano…",
+                "Indexing in the background…",
+            ))
+            .size(13.0)
+            .strong()
+            .color(Theme::text_primary()),
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new(
+            RichText::new(tr(
                 "El progreso exacto aparecerá en la barra de estado cuando termine la pasada.",
-            )
+                "Exact progress will appear in the status bar when the pass finishes.",
+            ))
             .size(10.5)
             .color(Theme::text_muted()),
         );
@@ -641,9 +681,13 @@ fn indexing_step(
         if ui
             .add(
                 egui::Button::new(
-                    RichText::new(format!("{}  Seguir en segundo plano", icons::CLOCK))
-                        .size(11.5)
-                        .color(Theme::text_primary()),
+                    RichText::new(format!(
+                        "{}  {}",
+                        icons::CLOCK,
+                        tr("Seguir en segundo plano", "Continue in background")
+                    ))
+                    .size(11.5)
+                    .color(Theme::text_primary()),
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -655,9 +699,12 @@ fn indexing_step(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                RichText::new("No cierres la aplicación durante la primera pasada.")
-                    .size(10.0)
-                    .color(Theme::text_muted()),
+                RichText::new(tr(
+                    "No cierres la aplicación durante la primera pasada.",
+                    "Keep the app open during the first pass.",
+                ))
+                .size(10.0)
+                .color(Theme::text_muted()),
             );
         });
     });
@@ -681,18 +728,24 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
     ui.add_space(14.0);
     ui.vertical_centered(|ui| {
         ui.label(
-            Theme::display("Tu biblioteca está lista", 24.0)
+            Theme::display(tr("Tu biblioteca está lista", "Your library is ready"), 24.0)
                 .strong()
                 .color(Theme::text_primary()),
         );
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(
-                RichText::new(format!(
-                    "El catálogo ya contiene {} documentos y {} páginas. Puedes abrir un PDF y \
-                     seguir donde lo dejaste.",
-                    state.stats.documents, state.stats.pages
-                ))
+                RichText::new(if crate::i18n::is_english() {
+                    format!(
+                        "The catalog now has {} documents and {} pages. Open any PDF to pick up where you left off.",
+                        state.stats.documents, state.stats.pages
+                    )
+                } else {
+                    format!(
+                        "El catálogo ya contiene {} documentos y {} páginas. Puedes abrir un PDF y seguir donde lo dejaste.",
+                        state.stats.documents, state.stats.pages
+                    )
+                })
                 .size(12.0)
                 .color(Theme::text_secondary()),
             )
@@ -703,25 +756,35 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
     ui.add_space(22.0);
     ui.horizontal(|ui| {
         let column = (ui.available_width() - 16.0) / 3.0;
-        stat(ui, column, &state.stats.documents.to_string(), "documentos");
+        stat(
+            ui,
+            column,
+            &state.stats.documents.to_string(),
+            tr("documentos", "documents"),
+        );
         ui.add_space(8.0);
-        stat(ui, column, &state.stats.pages.to_string(), "páginas");
+        stat(
+            ui,
+            column,
+            &state.stats.pages.to_string(),
+            tr("páginas", "pages"),
+        );
         ui.add_space(8.0);
         stat(
             ui,
             column,
             &format_bytes(state.stats.bytes),
-            "referenciados, no copiados",
+            tr("referenciados, no copiados", "referenced, not copied"),
         );
     });
 
     ui.add_space(18.0);
     ui.add(
         egui::Label::new(
-            RichText::new(
-                "Los documentos se referencian en su ruta original. Si mueves un archivo, la \
-                 reconciliación lo vuelve a enlazar cuando lo encuentra.",
-            )
+            RichText::new(tr(
+                "Los documentos se referencian en su ruta original. Si mueves un archivo, la reconciliación lo vuelve a enlazar cuando lo encuentra.",
+                "Documents stay referenced at their original path. If you move a file, reconciliation relinks it automatically.",
+            ))
             .size(10.5)
             .color(Theme::text_muted()),
         )
@@ -733,9 +796,13 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         if ui
             .add(
                 egui::Button::new(
-                    RichText::new(format!("{}  Repetir recorrido", icons::ARROWS_CLOCKWISE))
-                        .size(11.5)
-                        .color(Theme::text_primary()),
+                    RichText::new(format!(
+                        "{}  {}",
+                        icons::ARROWS_CLOCKWISE,
+                        tr("Repetir recorrido", "Restart walkthrough")
+                    ))
+                    .size(11.5)
+                    .color(Theme::text_primary()),
                 )
                 .fill(Theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -747,10 +814,14 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let enter = egui::Button::new(
-                RichText::new(format!("{}  Abrir la biblioteca", icons::HOUSE))
-                    .size(12.0)
-                    .strong()
-                    .color(Color32::WHITE),
+                RichText::new(format!(
+                    "{}  {}",
+                    icons::HOUSE,
+                    tr("Abrir la biblioteca", "Open library")
+                ))
+                .size(12.0)
+                .strong()
+                .color(Color32::WHITE),
             )
             .fill(Theme::accent_fill())
             .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));

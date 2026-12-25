@@ -1631,14 +1631,14 @@ fn shortcuts(ui: &mut egui::Ui) {
     card(ui, |ui| {
         for group in SHORTCUT_GROUPS {
             ui.label(
-                RichText::new(group.title.to_uppercase())
+                RichText::new(crate::overlays::shortcut_group_title(group.title).to_uppercase())
                     .size(9.5)
                     .strong()
                     .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
             for (label, keys) in group.rows {
-                shortcut_row(ui, label, keys);
+                shortcut_row(ui, crate::overlays::shortcut_row_label(label), keys);
             }
             ui.add_space(8.0);
         }

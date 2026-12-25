@@ -318,7 +318,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
                     if crate::theme::context_menu_item(
                         ui,
                         icons::FOLDER_OPEN,
-                        "Abrir archivo…",
+                        tr("Abrir archivo…", "Open file…"),
                         Some("Ctrl O"),
                         true,
                     ) {
@@ -328,7 +328,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
                     if crate::theme::context_menu_item(
                         ui,
                         icons::BOOK_OPEN,
-                        "Elegir de la biblioteca",
+                        tr("Elegir de la biblioteca", "Choose from library"),
                         None,
                         true,
                     ) {
@@ -341,7 +341,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
                         ui.horizontal(|ui| {
                             ui.add_space(10.0);
                             ui.label(
-                                egui::RichText::new("RECIENTES")
+                                egui::RichText::new(tr("RECIENTES", "RECENT"))
                                     .size(9.5)
                                     .strong()
                                     .color(Theme::text_muted()),

@@ -457,7 +457,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: "DOCUMENTOS",
             action: PaletteAction::Open(doc.id.clone()),
             icon: icons::FILE_PDF,
-            label: format!("Abrir «{}»", doc.title),
+            label: if crate::i18n::is_english() {
+                format!("Open “{}”", doc.title)
+            } else {
+                format!("Abrir «{}»", doc.title)
+            },
             subtitle: format!("{author} · {} páginas", doc.page_count),
             keys: "",
         });
@@ -536,7 +540,10 @@ pub fn render_palette(
                             );
                             let input = egui::TextEdit::singleline(&mut state.query)
                                 .id(Id::new(PALETTE_INPUT_ID))
-                                .hint_text("Escribe un comando o busca un documento…")
+                                .hint_text(tr(
+                                    "Escribe un comando o busca un documento…",
+                                    "Type a command or search for a document…",
+                                ))
                                 .frame(false)
                                 .desired_width(PALETTE_WIDTH - 110.0);
                             ui.add(input);
@@ -769,6 +776,41 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
     },
 ];
 
+/// Traduce el título de un grupo de [`SHORTCUT_GROUPS`].
+#[must_use]
+pub fn shortcut_group_title(title: &'static str) -> &'static str {
+    match title {
+        "Biblioteca" => tr("Biblioteca", "Library"),
+        "Lector" => tr("Lector", "Reader"),
+        other => other,
+    }
+}
+
+/// Traduce la descripción de un atajo dentro de [`SHORTCUT_GROUPS`].
+#[must_use]
+pub fn shortcut_row_label(label: &'static str) -> &'static str {
+    match label {
+        "Paleta de comandos" => tr("Paleta de comandos", "Command palette"),
+        "Importar carpeta" => tr("Importar carpeta", "Import folder"),
+        "Ajustes" => tr("Ajustes", "Settings"),
+        "Buscar en la biblioteca" => tr("Buscar en la biblioteca", "Search library"),
+        "Reconciliar biblioteca" => tr("Reconciliar biblioteca", "Reconcile library"),
+        "Modo lectura inmersivo" => tr("Modo lectura inmersivo", "Immersive reading mode"),
+        "Vista a doble página" => tr("Vista a doble página", "Two-page view"),
+        "Atajos de teclado" => tr("Atajos de teclado", "Keyboard shortcuts"),
+        "Cerrar capa o volver" => tr("Cerrar capa o volver", "Close overlay or go back"),
+        "Abrir documento" => tr("Abrir documento", "Open document"),
+        "Ver detalles" => tr("Ver detalles", "View details"),
+        "Cuadrícula / lista" => tr("Cuadrícula / lista", "Grid / list"),
+        "Selección múltiple" => tr("Selección múltiple", "Multiple selection"),
+        "Página siguiente / anterior" => tr("Página siguiente / anterior", "Next / previous page"),
+        "Desplazar" => tr("Desplazar", "Scroll"),
+        "Índice del documento" => tr("Índice del documento", "Document outline"),
+        "Volver a la biblioteca" => tr("Volver a la biblioteca", "Back to library"),
+        other => other,
+    }
+}
+
 /// Diálogo modal con todos los atajos.
 pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
     if !*open {
@@ -797,24 +839,31 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("Atajos de teclado")
+                                RichText::new(tr("Atajos de teclado", "Keyboard shortcuts"))
                                     .size(19.0)
                                     .strong()
                                     .color(Theme::text_primary()),
                             );
                             ui.label(
-                                RichText::new("Toda acción se puede alcanzar sin ratón.")
-                                    .size(11.0)
-                                    .color(Theme::text_secondary()),
+                                RichText::new(tr(
+                                    "Toda acción se puede alcanzar sin ratón.",
+                                    "Every action is reachable without a mouse.",
+                                ))
+                                .size(11.0)
+                                .color(Theme::text_secondary()),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!("{}  Cerrar", icons::X))
-                                            .size(11.0)
-                                            .color(Theme::text_primary()),
+                                        RichText::new(format!(
+                                            "{}  {}",
+                                            icons::X,
+                                            tr("Cerrar", "Close")
+                                        ))
+                                        .size(11.0)
+                                        .color(Theme::text_primary()),
                                     )
                                     .fill(Theme::bg_card())
                                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -835,14 +884,14 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                             for group in SHORTCUT_GROUPS {
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(group.title.to_uppercase())
+                                    RichText::new(shortcut_group_title(group.title).to_uppercase())
                                         .size(9.5)
                                         .strong()
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(4.0);
                                 for (label, keys) in group.rows {
-                                    shortcut_row(ui, label, keys);
+                                    shortcut_row(ui, shortcut_row_label(label), keys);
                                 }
                             }
                         });

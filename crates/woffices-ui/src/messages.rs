@@ -43,36 +43,67 @@ pub const RECONCILE_NO_CHANGES: &str = "Reconciliación completada: sin cambios.
 
 /// Mensaje cuando no caben más pestañas.
 pub fn max_tabs_reached(max: usize) -> String {
-    format!("No caben más pestañas: el máximo es {max}.")
+    if crate::i18n::is_english() {
+        format!("Cannot open more tabs: maximum is {max}.")
+    } else {
+        format!("No caben más pestañas: el máximo es {max}.")
+    }
 }
 
 /// Error al iniciar una importación en segundo plano.
 pub fn import_start_failed(error: impl std::fmt::Display) -> String {
-    format!("No se pudo iniciar la importación: {error}")
+    if crate::i18n::is_english() {
+        format!("Could not start import: {error}")
+    } else {
+        format!("No se pudo iniciar la importación: {error}")
+    }
 }
 
 /// Error al iniciar una reconciliación en segundo plano.
 pub fn reconcile_start_failed(error: impl std::fmt::Display) -> String {
-    format!("No se pudo iniciar la reconciliación: {error}")
+    if crate::i18n::is_english() {
+        format!("Could not start reconciliation: {error}")
+    } else {
+        format!("No se pudo iniciar la reconciliación: {error}")
+    }
 }
 
 /// Resumen de una importación para la barra de estado.
 pub fn import_summary(added: usize, updated: usize, duplicates: usize, unchanged: usize) -> String {
+    let en = crate::i18n::is_english();
     let mut parts = Vec::new();
     if added > 0 {
-        parts.push(format!("{added} nuevos"));
+        parts.push(if en {
+            format!("{added} added")
+        } else {
+            format!("{added} nuevos")
+        });
     }
     if updated > 0 {
-        parts.push(format!("{updated} actualizados"));
+        parts.push(if en {
+            format!("{updated} updated")
+        } else {
+            format!("{updated} actualizados")
+        });
     }
     if duplicates > 0 {
-        parts.push(format!("{duplicates} duplicados"));
+        parts.push(if en {
+            format!("{duplicates} duplicates")
+        } else {
+            format!("{duplicates} duplicados")
+        });
     }
     if unchanged > 0 {
-        parts.push(format!("{unchanged} sin cambios"));
+        parts.push(if en {
+            format!("{unchanged} unchanged")
+        } else {
+            format!("{unchanged} sin cambios")
+        });
     }
     if parts.is_empty() {
-        IMPORT_NO_PDFS.to_owned()
+        crate::i18n::tr(IMPORT_NO_PDFS, "No PDFs found in the folder.").to_owned()
+    } else if en {
+        format!("Import complete: {}.", parts.join(", "))
     } else {
         format!("Importación completada: {}.", parts.join(", "))
     }
@@ -86,25 +117,75 @@ pub fn reconcile_summary(
     missing: usize,
     stale: usize,
 ) -> String {
+    let en = crate::i18n::is_english();
     let mut parts = Vec::new();
     if added > 0 {
-        parts.push(format!("{added} nuevos"));
+        parts.push(if en {
+            format!("{added} added")
+        } else {
+            format!("{added} nuevos")
+        });
     }
     if updated > 0 {
-        parts.push(format!("{updated} actualizados"));
+        parts.push(if en {
+            format!("{updated} updated")
+        } else {
+            format!("{updated} actualizados")
+        });
     }
     if moved > 0 {
-        parts.push(format!("{moved} reenlazados"));
+        parts.push(if en {
+            format!("{moved} relinked")
+        } else {
+            format!("{moved} reenlazados")
+        });
     }
     if missing > 0 {
-        parts.push(format!("{missing} faltantes"));
+        parts.push(if en {
+            format!("{missing} missing")
+        } else {
+            format!("{missing} faltantes")
+        });
     }
     if stale > 0 {
-        parts.push(format!("{stale} obsoletos"));
+        parts.push(if en {
+            format!("{stale} stale")
+        } else {
+            format!("{stale} obsoletos")
+        });
     }
     if parts.is_empty() {
-        RECONCILE_NO_CHANGES.to_owned()
+        crate::i18n::tr(RECONCILE_NO_CHANGES, "Reconciliation complete: no changes.").to_owned()
+    } else if en {
+        format!("Reconciliation complete: {}.", parts.join(", "))
     } else {
         format!("Reconciliación completada: {}.", parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Locale, set_locale};
+
+    #[test]
+    fn summaries_follow_active_locale() {
+        set_locale(Locale::Es);
+        assert_eq!(
+            import_summary(2, 1, 0, 3),
+            "Importación completada: 2 nuevos, 1 actualizados, 3 sin cambios."
+        );
+        assert_eq!(reconcile_summary(0, 0, 0, 0, 0), RECONCILE_NO_CHANGES);
+
+        set_locale(Locale::En);
+        assert_eq!(
+            import_summary(2, 1, 0, 3),
+            "Import complete: 2 added, 1 updated, 3 unchanged."
+        );
+        assert_eq!(
+            reconcile_summary(0, 0, 0, 0, 0),
+            "Reconciliation complete: no changes."
+        );
+        set_locale(Locale::Es);
     }
 }

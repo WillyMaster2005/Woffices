@@ -910,7 +910,9 @@ fn render_sidebar(
                     }
                     if counts.tags.len() > TAGS_VISIBLE {
                         let label = if view.show_all_tags {
-                            "Ver menos".to_owned()
+                            tr("Ver menos", "Show less").to_owned()
+                        } else if crate::i18n::is_english() {
+                            format!("Show {} more", counts.tags.len() - TAGS_VISIBLE)
                         } else {
                             format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
                         };
