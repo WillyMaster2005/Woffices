@@ -297,6 +297,8 @@ impl LegacyDocument {
             tags: self.tags,
             text_chars: 0,
             scanned: false,
+            manual_title: false,
+            manual_author: false,
         }
     }
 }
@@ -523,6 +525,8 @@ mod tests {
             tags: Vec::new(),
             text_chars: 0,
             scanned: false,
+            manual_title: false,
+            manual_author: false,
         }
     }
 

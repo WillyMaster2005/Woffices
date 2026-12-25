@@ -39,6 +39,34 @@ pub(crate) fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
     Err("Mostrar en el Explorador solo está disponible en Windows.".to_owned())
 }
 
+/// Muestra el selector nativo «Abrir con…» de Windows (`RF-LEC-05`).
+///
+/// Evita `explorer.exe <pdf>` porque, si cualquier copia de Woffices (por
+/// ejemplo la instalada mientras se ejecuta un build debug) es el lector
+/// predeterminado de `.pdf`, el archivo volvería a abrirse en una pestaña de
+/// esta misma ventana.
+#[cfg(target_os = "windows")]
+pub(crate) fn open_in_external_viewer(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    if !path.is_file() {
+        return Err("No se pudo abrir el archivo: ya no está en su ruta.".to_owned());
+    }
+
+    // `OpenAs_RunDLL` lee la ruta literal tras la coma sin comillas, incluso con espacios.
+    std::process::Command::new("rundll32.exe")
+        .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display()))
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| format!("No se pudo abrir el selector del sistema: {error}"))
+}
+
+/// Respaldo fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn open_in_external_viewer(_path: &Path) -> Result<(), String> {
+    Err("Abrir con otra aplicación solo está disponible en Windows.".to_owned())
+}
+
 /// Abre `folder` en el Explorador de Windows.
 ///
 /// # Errors

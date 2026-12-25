@@ -950,6 +950,7 @@ fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> Li
         tags: record.tags.clone(),
         reading_page,
         scanned: record.scanned,
+        failure: record.failure.clone(),
     }
 }
 
@@ -2026,6 +2027,49 @@ impl WofficesApp {
         self.library_error = crate::platform::reveal_in_explorer(&path).err();
     }
 
+    /// Abre el archivo con el visor externo del sistema (`RF-LEC-05`).
+    fn open_external_document(&mut self, id: &str) {
+        let Some(path) = self
+            .records
+            .iter()
+            .find(|record| record.id == id)
+            .map(|record| PathBuf::from(&record.path))
+        else {
+            self.library_error = Some(messages::FILE_NOT_IN_LIBRARY.to_owned());
+            return;
+        };
+        self.library_error = crate::platform::open_in_external_viewer(&path).err();
+    }
+
+    /// Guarda título y autor editados manualmente y refresca la biblioteca (`RF-CAT-02`).
+    fn update_document_metadata(&mut self, id: &str, title: &str, author: Option<String>) {
+        let now = crate::clock::now_rfc3339();
+        if let Some(catalog) = self.catalog.as_ref()
+            && let Err(error) = catalog.set_metadata(id, title, author, &now)
+        {
+            self.library_error = Some(error.to_string());
+            return;
+        }
+        self.refresh_library();
+    }
+
+    /// Reencola un documento fallido o desactualizado para volver a sondearlo (`RF-BIB-08`).
+    fn retry_document(&mut self, id: &str) {
+        let now = crate::clock::now_rfc3339();
+        if let Some(catalog) = self.catalog.as_ref()
+            && let Err(error) = catalog.update_status(id, DocumentStatus::Pending, 0, None, &now)
+        {
+            self.library_error = Some(error.to_string());
+            return;
+        }
+        self.probing.remove(id);
+        self.extracting_text.remove(id);
+        self.indexed_docs.remove(id);
+        self.failed_thumbnails.remove(id);
+        self.refresh_library();
+        self.probe_unresolved();
+    }
+
     /// Marca o desmarca un documento como favorito y refresca la lista.
     fn toggle_favorite(&mut self, id: &str) {
         let now = crate::clock::now_rfc3339();
@@ -2338,10 +2382,14 @@ impl WofficesApp {
 
         record.page_count = metadata.page_count;
         record.pages_done = metadata.page_count;
-        if let Some(title) = metadata.title.as_ref() {
+        if !record.manual_title
+            && let Some(title) = metadata.title.as_ref()
+        {
             record.title.clone_from(title);
         }
-        if let Some(author) = metadata.author.as_ref() {
+        if !record.manual_author
+            && let Some(author) = metadata.author.as_ref()
+        {
             record.author = Some(author.clone());
         }
         record.status = DocumentStatus::Ready;
@@ -5984,6 +6032,11 @@ impl WofficesApp {
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
             Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
+            Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
+            Some(LibraryAction::Retry(id)) => self.retry_document(&id),
+            Some(LibraryAction::UpdateMetadata { id, title, author }) => {
+                self.update_document_metadata(&id, &title, author);
+            }
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
             Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
             Some(LibraryAction::OpenSettings) => self.open_settings(),

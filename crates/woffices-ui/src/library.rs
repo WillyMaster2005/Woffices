@@ -57,6 +57,8 @@ pub struct LibraryDocument {
     pub reading_page: Option<u32>,
     /// `true` si el documento fue detectado como escaneado («Sin texto»).
     pub scanned: bool,
+    /// Detalle legible del último fallo al analizar el PDF, si existe.
+    pub failure: Option<String>,
 }
 
 /// Ámbitos de la barra lateral, en el orden en que se muestran.
@@ -119,6 +121,12 @@ pub struct LibraryView {
     pub sidebar_collapsed: bool,
     /// `true` cuando está activo el filtro lateral de PDFs escaneados («Sin texto»).
     pub only_scanned: bool,
+    /// Documento cuyos metadatos se están editando en el panel de detalles.
+    pub editing_doc_id: Option<String>,
+    /// Borrador de título durante la edición manual (`RF-CAT-02`).
+    pub edit_title: String,
+    /// Borrador de autor durante la edición manual (`RF-CAT-02`).
+    pub edit_author: String,
 }
 
 impl Default for LibraryView {
@@ -136,6 +144,9 @@ impl Default for LibraryView {
             show_all_tags: false,
             sidebar_collapsed: false,
             only_scanned: false,
+            editing_doc_id: None,
+            edit_title: String::new(),
+            edit_author: String::new(),
         }
     }
 }
@@ -151,6 +162,16 @@ pub enum LibraryAction {
     ToggleFavorite(String),
     /// Abre el Explorador del sistema con el archivo seleccionado.
     Reveal(String),
+    /// Abre el documento en el visor externo del sistema (`RF-LEC-05`).
+    OpenExternal(String),
+    /// Reintenta analizar un documento fallido o desactualizado (`RF-BIB-08`).
+    Retry(String),
+    /// Guarda título y autor editados manualmente (`RF-CAT-02`).
+    UpdateMetadata {
+        id: String,
+        title: String,
+        author: Option<String>,
+    },
     /// Sustituye las etiquetas del documento por la lista dada.
     SetTags(String, Vec<String>),
     /// Alterna entre modo claro y modo oscuro de la interfaz.
@@ -2088,6 +2109,143 @@ fn render_details(
                     ) {
                         *action = Some(LibraryAction::Reveal(selected.id.clone()));
                     }
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &format!("{}  Abrir con otra app…", icons::ARROW_SQUARE_OUT),
+                        Theme::text_secondary(),
+                    ) {
+                        *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
+                    }
+                    if matches!(
+                        selected.status,
+                        DocumentStatus::Failed | DocumentStatus::Stale
+                    ) {
+                        if let Some(reason) = selected.failure.as_deref()
+                            && !reason.trim().is_empty()
+                        {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(reason).size(10.5).color(Theme::danger()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!("{}  Reintentar análisis", icons::ARROWS_CLOCKWISE),
+                            Theme::accent_text(),
+                        ) {
+                            *action = Some(LibraryAction::Retry(selected.id.clone()));
+                        }
+                    }
+                    let editing_this = view.editing_doc_id.as_deref() == Some(selected.id.as_str());
+                    if !editing_this
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!("{}  Editar título y autor", icons::PENCIL_SIMPLE),
+                            Theme::text_secondary(),
+                        )
+                    {
+                        view.editing_doc_id = Some(selected.id.clone());
+                        view.edit_title.clone_from(&selected.title);
+                        view.edit_author = selected.author.clone().unwrap_or_default();
+                    }
+                    if editing_this {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::same(10.0))
+                            .show(ui, |ui| {
+                                ui.set_width((content_width - 20.0).max(120.0));
+                                ui.label(
+                                    RichText::new("TÍTULO")
+                                        .size(9.0)
+                                        .strong()
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(2.0);
+                                let title_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut view.edit_title)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("AUTOR")
+                                        .size(9.0)
+                                        .strong()
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(2.0);
+                                let author_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut view.edit_author)
+                                        .hint_text("Opcional")
+                                        .desired_width(f32::INFINITY),
+                                );
+                                let trimmed_title = view.edit_title.trim().to_owned();
+                                let can_save = !trimmed_title.is_empty();
+                                let pressed_enter = (title_resp.lost_focus()
+                                    || author_resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+                                ui.add_space(8.0);
+                                let mut save_now = pressed_enter && can_save;
+                                let mut cancel_now = pressed_esc;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let save_btn = ui.add_enabled(
+                                        can_save,
+                                        egui::Button::new(
+                                            RichText::new("Guardar")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(Theme::accent_fill())
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(crate::theme::RADIUS_SM)),
+                                    );
+                                    if save_btn.clicked() {
+                                        save_now = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Cancelar")
+                                                    .size(11.5)
+                                                    .color(Theme::text_secondary()),
+                                            )
+                                            .fill(Theme::bg_card())
+                                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                            .rounding(Rounding::same(crate::theme::RADIUS_SM)),
+                                        )
+                                        .clicked()
+                                    {
+                                        cancel_now = true;
+                                    }
+                                });
+
+                                if save_now {
+                                    let trimmed_author = view.edit_author.trim();
+                                    let author = (!trimmed_author.is_empty())
+                                        .then(|| trimmed_author.to_owned());
+                                    *action = Some(LibraryAction::UpdateMetadata {
+                                        id: selected.id.clone(),
+                                        title: trimmed_title,
+                                        author,
+                                    });
+                                    view.editing_doc_id = None;
+                                } else if cancel_now {
+                                    view.editing_doc_id = None;
+                                }
+                            });
+                    }
                     let (favorite_label, favorite_color) = if selected.favorite {
                         (
                             format!("{}  Quitar de favoritos", icons::STAR),
@@ -2343,9 +2501,6 @@ fn handle_document_response(
             view.selection = vec![doc.id.clone()];
         }
     }
-    if response.secondary_clicked() && !view.selection.iter().any(|id| id == &doc.id) {
-        view.selection = vec![doc.id.clone()];
-    }
     if response.double_clicked() {
         *action = Some(LibraryAction::Open(doc.id.clone()));
     }
@@ -2408,6 +2563,41 @@ fn document_context_menu(
         true,
     ) {
         *action = Some(LibraryAction::Reveal(doc.id.clone()));
+        close = true;
+    }
+    if crate::theme::context_menu_item(
+        ui,
+        icons::ARROW_SQUARE_OUT,
+        "Abrir con otra app…",
+        None,
+        true,
+    ) {
+        *action = Some(LibraryAction::OpenExternal(doc.id.clone()));
+        close = true;
+    }
+    if crate::theme::context_menu_item(
+        ui,
+        icons::PENCIL_SIMPLE,
+        "Editar título y autor",
+        None,
+        true,
+    ) {
+        view.selection = vec![doc.id.clone()];
+        view.editing_doc_id = Some(doc.id.clone());
+        view.edit_title.clone_from(&doc.title);
+        view.edit_author = doc.author.clone().unwrap_or_default();
+        close = true;
+    }
+    if matches!(doc.status, DocumentStatus::Failed | DocumentStatus::Stale)
+        && crate::theme::context_menu_item(
+            ui,
+            icons::ARROWS_CLOCKWISE,
+            "Reintentar análisis",
+            None,
+            true,
+        )
+    {
+        *action = Some(LibraryAction::Retry(doc.id.clone()));
         close = true;
     }
     if close {
@@ -2922,6 +3112,7 @@ mod tests {
             tags: vec!["Impuestos".to_owned()],
             reading_page: None,
             scanned: false,
+            failure: None,
         }
     }
 
@@ -3274,6 +3465,46 @@ mod tests {
             texts.iter().any(|text| text == "Continuar en la página 3"),
             "faltó la página de continuación: {texts:?}"
         );
+    }
+
+    #[test]
+    fn failed_document_details_show_reason_and_retry() {
+        let mut view = LibraryView {
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        let mut document = sample_document();
+        document.status = DocumentStatus::Failed;
+        document.failure = Some("Archivo PDF dañado".to_owned());
+        let documents = [document];
+        let counts = LibraryCounts {
+            all: 1,
+            failed: 1,
+            ..LibraryCounts::default()
+        };
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 1000.0), |ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+                None,
+            );
+        });
+
+        for expected in [
+            "Archivo PDF dañado".to_owned(),
+            format!("{}  Abrir con otra app…", icons::ARROW_SQUARE_OUT),
+            format!("{}  Editar título y autor", icons::PENCIL_SIMPLE),
+            format!("{}  Reintentar análisis", icons::ARROWS_CLOCKWISE),
+        ] {
+            assert!(
+                texts.iter().any(|text| text == &expected),
+                "faltó «{expected}»: {texts:?}"
+            );
+        }
     }
 
     /// El enlace de continuar informa y además abre el documento.

@@ -52,6 +52,12 @@ pub struct DocumentRecord {
     /// `true` si el documento fue clasificado como escaneado («Sin texto», M2).
     #[serde(default)]
     pub scanned: bool,
+    /// `true` cuando el título fue fijado manualmente por el usuario (`RF-CAT-02`).
+    #[serde(default)]
+    pub manual_title: bool,
+    /// `true` cuando el autor fue fijado manualmente por el usuario (`RF-CAT-02`).
+    #[serde(default)]
+    pub manual_author: bool,
 }
 
 impl DocumentRecord {
@@ -93,6 +99,8 @@ impl DocumentRecord {
             tags: Vec::new(),
             text_chars: 0,
             scanned: false,
+            manual_title: false,
+            manual_author: false,
         }
     }
 }
@@ -348,6 +356,26 @@ impl CatalogStore {
             record.status = status;
             record.pages_done = pages_done;
             record.failure = failure;
+            record.updated_at = updated_at.to_owned();
+        })
+    }
+
+    /// Guarda título y autor editados manualmente (`RF-CAT-02`).
+    ///
+    /// Marca ambos campos como manuales para que futuras sondas o
+    /// reconciliaciones no los sobrescriban con metadatos del archivo.
+    pub fn set_metadata(
+        &self,
+        id: &str,
+        title: &str,
+        author: Option<String>,
+        updated_at: &str,
+    ) -> Result<bool, StoreError> {
+        self.update_document(id, |record| {
+            record.title = title.to_owned();
+            record.author = author;
+            record.manual_title = true;
+            record.manual_author = true;
             record.updated_at = updated_at.to_owned();
         })
     }
@@ -803,5 +831,32 @@ mod tests {
             .expect("query search");
         assert_eq!(by_author.len(), 1);
         assert_eq!(by_author[0].id, "doc-2");
+    }
+
+    #[test]
+    fn set_metadata_persists_manual_title_and_author() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let record = sample_record("doc-1", r"C:\docs\quijote.pdf");
+        store.upsert_document(&record).expect("upsert");
+
+        let updated = store
+            .set_metadata(
+                "doc-1",
+                "Don Quijote",
+                Some("Miguel de Cervantes".to_owned()),
+                "2026-12-25T01:20:00Z",
+            )
+            .expect("set metadata");
+        assert!(updated);
+
+        let loaded = store
+            .get_document("doc-1")
+            .expect("get")
+            .expect("record exists");
+        assert_eq!(loaded.title, "Don Quijote");
+        assert_eq!(loaded.author.as_deref(), Some("Miguel de Cervantes"));
+        assert!(loaded.manual_title);
+        assert!(loaded.manual_author);
     }
 }
