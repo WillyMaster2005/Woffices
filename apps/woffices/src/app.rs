@@ -30,8 +30,8 @@ use woffices_ui::reader::{
     OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
     PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
     TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput,
-    render_canvas, render_empty_state, render_find_bar, render_outline_panel, render_reader_hud,
-    render_tabs, render_toolbar,
+    render_canvas, render_find_bar, render_outline_panel, render_reader_hud, render_tabs,
+    render_toolbar,
 };
 use woffices_ui::{
     LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView, OnboardingAction,
@@ -5687,8 +5687,21 @@ impl WofficesApp {
                             ctx.request_repaint();
                         }
                     }
-                } else if render_empty_state(ui) {
-                    self.open_file_dialog();
+                } else if self.is_loading {
+                    // Evita mostrar la pantalla vacía mientras PDFium abre el archivo.
+                    let filename = self
+                        .current_path
+                        .as_deref()
+                        .and_then(|path| path.file_name())
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    render_reader_loading(ui, filename);
+                } else if let Some(error) = self.error_message.as_deref() {
+                    if render_reader_error(ui, error) {
+                        self.leave_screen();
+                    }
+                } else {
+                    self.leave_screen();
                 }
             });
 
@@ -6389,6 +6402,84 @@ impl eframe::App for WofficesApp {
             options.repaint_on_widget_change = !animating_scroll;
         });
     }
+}
+
+/// Estado de carga silencioso mientras PDFium abre el documento pedido.
+fn render_reader_loading(ui: &mut egui::Ui, filename: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.36).max(48.0));
+        if Theme::reduce_motion() {
+            ui.label(
+                egui::RichText::new(woffices_ui::icons::CLOCK)
+                    .size(24.0)
+                    .color(Theme::accent_text()),
+            );
+        } else {
+            ui.add(egui::Spinner::new().size(24.0).color(Theme::accent_text()));
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new("Abriendo documento…")
+                .size(13.5)
+                .color(Theme::text_secondary()),
+        );
+        if !filename.is_empty() {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(filename)
+                        .size(11.5)
+                        .color(Theme::text_muted()),
+                )
+                .truncate(),
+            );
+        }
+    });
+}
+
+/// Vista de error cuando PDFium no consigue abrir el archivo pedido.
+fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
+    let mut back = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.24).clamp(40.0, 120.0));
+        woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(32.0, 28.0)).show(
+            ui,
+            |ui| {
+                ui.set_max_width(440.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(woffices_ui::icons::WARNING)
+                            .size(26.0)
+                            .color(Theme::danger()),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        Theme::display("No se pudo abrir el documento", 20.0)
+                            .strong()
+                            .color(Theme::text_primary()),
+                    );
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(error)
+                                .size(12.0)
+                                .color(Theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(18.0);
+                    if woffices_ui::theme::panel_primary_button(
+                        ui,
+                        210.0,
+                        &format!("{}  Volver a la biblioteca", woffices_ui::icons::ARROW_LEFT),
+                    ) {
+                        back = true;
+                    }
+                });
+            },
+        );
+    });
+    back
 }
 
 #[cfg(test)]

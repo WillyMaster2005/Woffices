@@ -1,5 +1,4 @@
 pub mod canvas;
-pub mod empty;
 pub mod find;
 pub mod outline;
 pub mod scroll;
@@ -11,7 +10,6 @@ pub use canvas::{
     ObjectDrag, PAGE_GAP, PageBand, PageView, SPREAD_GAP, TextClick, TextClickKind, TextDrag,
     auto_scroll_speed, render_canvas,
 };
-pub use empty::render_empty_state;
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
