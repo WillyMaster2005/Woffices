@@ -25,6 +25,10 @@ pub enum TabAction {
     Select(usize),
     /// Cierra la pestaña de esa posición.
     Close(usize),
+    /// Cierra todas las pestañas excepto la de esa posición.
+    CloseOthers(usize),
+    /// Muestra en el Explorador el archivo de esa pestaña.
+    Reveal(usize),
     /// Abre el diálogo para elegir un archivo.
     OpenFile,
     /// Abre un reciente por su índice en la lista entregada.
@@ -78,7 +82,9 @@ pub fn render_tabs(
                                 Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
                             );
                         }
-                        if let Some(next) = tab_button(ui, index, tab, index == active) {
+                        if let Some(next) =
+                            tab_button(ui, index, tab, index == active, tabs.len() > 1)
+                        {
                             action = Some(next);
                         }
                     }
@@ -100,6 +106,7 @@ fn tab_button(
     index: usize,
     tab: &TabView<'_>,
     active: bool,
+    can_close_others: bool,
 ) -> Option<TabAction> {
     let mut action = None;
     let font = FontId::proportional(12.0);
@@ -209,6 +216,38 @@ fn tab_button(
         action = Some(TabAction::Select(index));
     }
 
+    response.context_menu(|ui| {
+        const TAB_MENU_WIDTH: f32 = 236.0;
+        ui.set_min_width(TAB_MENU_WIDTH);
+        ui.set_max_width(TAB_MENU_WIDTH);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if crate::theme::context_menu_item(ui, icons::X, "Cerrar", Some("Ctrl W"), true) {
+            action = Some(TabAction::Close(index));
+            ui.close_menu();
+        }
+        if crate::theme::context_menu_item(
+            ui,
+            icons::X_CIRCLE,
+            "Cerrar otras",
+            None,
+            can_close_others,
+        ) {
+            action = Some(TabAction::CloseOthers(index));
+            ui.close_menu();
+        }
+        crate::theme::hairline_divider_spaced(ui, 4.0);
+        if crate::theme::context_menu_item(
+            ui,
+            icons::FOLDER_OPEN,
+            "Mostrar en el Explorador",
+            None,
+            true,
+        ) {
+            action = Some(TabAction::Reveal(index));
+            ui.close_menu();
+        }
+    });
+
     response.on_hover_text(tab.path);
     if close.hovered() {
         close.on_hover_text("Cerrar pestaña (Ctrl W / clic central)");
@@ -217,61 +256,115 @@ fn tab_button(
     action
 }
 
-/// Botón `+` con menú de apertura rápida y recientes reales.
+/// Botón `+` con menú flotante alineado al borde derecho y recientes reales.
 fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAction> {
     let mut action = None;
+    let popup_id = ui.make_persistent_id("reader_open_tab_popup");
+    let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
 
-    let response = egui::menu::menu_custom_button(
-        ui,
-        egui::Button::new(
-            egui::RichText::new(icons::PLUS)
-                .size(13.0)
-                .color(Theme::text_secondary()),
-        )
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(RADIUS_CONTROL))
-        .min_size(egui::vec2(28.0, 28.0)),
-        |ui| {
-            ui.set_min_width(228.0);
-            if ui
-                .button(format!("{}  Abrir archivo…", icons::FOLDER_OPEN))
-                .clicked()
-            {
-                action = Some(TabAction::OpenFile);
-                ui.close_menu();
-            }
-            if ui
-                .button(format!("{}  Elegir de la biblioteca", icons::BOOK_OPEN))
-                .clicked()
-            {
-                action = Some(TabAction::GoLibrary);
-                ui.close_menu();
-            }
-
-            if !recents.is_empty() {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("RECIENTES")
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
-                for (index, item) in recents.iter().take(MAX_RECENT_MENU_ITEMS).enumerate() {
-                    let label = shorten(item.title, 34);
-                    let row = ui.button(label).on_hover_text(item.path);
-                    if row.clicked() {
-                        action = Some(TabAction::OpenRecent(index));
-                        ui.close_menu();
-                    }
-                }
-            }
-        },
+    let button = egui::Button::new(
+        egui::RichText::new(icons::PLUS)
+            .size(13.0)
+            .color(if is_open {
+                Theme::text_primary()
+            } else {
+                Theme::text_secondary()
+            }),
     )
-    .response;
-    response
+    .fill(if is_open {
+        Theme::bg_hover()
+    } else {
+        Color32::TRANSPARENT
+    })
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(RADIUS_CONTROL))
+    .min_size(egui::vec2(28.0, 28.0));
+
+    let response = ui
+        .add(button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Abrir otra pestaña");
+    if response.has_focus() {
+        paint_focus_ring(ui.painter(), response.rect, Rounding::same(RADIUS_CONTROL));
+    }
+    if response.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+    }
+
+    if is_open {
+        const MENU_WIDTH: f32 = 276.0;
+        let anchor = egui::pos2(response.rect.right(), response.rect.bottom() + 6.0);
+        let mut close_menu = false;
+        let area_resp = egui::Area::new(popup_id.with("area"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(anchor)
+            .constrain_to(ui.ctx().screen_rect())
+            .show(ui.ctx(), |ui| {
+                crate::theme::context_menu_frame().show(ui, |ui| {
+                    ui.set_min_width(MENU_WIDTH);
+                    ui.set_max_width(MENU_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if crate::theme::context_menu_item(
+                        ui,
+                        icons::FOLDER_OPEN,
+                        "Abrir archivo…",
+                        Some("Ctrl O"),
+                        true,
+                    ) {
+                        action = Some(TabAction::OpenFile);
+                        close_menu = true;
+                    }
+                    if crate::theme::context_menu_item(
+                        ui,
+                        icons::BOOK_OPEN,
+                        "Elegir de la biblioteca",
+                        None,
+                        true,
+                    ) {
+                        action = Some(TabAction::GoLibrary);
+                        close_menu = true;
+                    }
+
+                    if !recents.is_empty() {
+                        crate::theme::hairline_divider_spaced(ui, 4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new("RECIENTES")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                        });
+                        ui.add_space(2.0);
+                        for (index, item) in recents.iter().take(MAX_RECENT_MENU_ITEMS).enumerate()
+                        {
+                            let label = shorten(item.title, 28);
+                            if crate::theme::context_menu_item_tipped(
+                                ui,
+                                icons::FILE_PDF,
+                                &label,
+                                None,
+                                true,
+                                Some(item.path),
+                            ) {
+                                action = Some(TabAction::OpenRecent(index));
+                                close_menu = true;
+                            }
+                        }
+                    }
+                });
+            });
+
+        let esc_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let clicked_outside = ui.input(|input| input.pointer.any_pressed())
+            && !response.contains_pointer()
+            && !area_resp.response.contains_pointer();
+        if close_menu || esc_pressed || clicked_outside {
+            ui.memory_mut(|mem| mem.close_popup());
+        }
+    }
 
     action
 }

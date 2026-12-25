@@ -1337,6 +1337,29 @@ impl WofficesApp {
         self.force_close_tab(index);
     }
 
+    /// Cierra todas las pestañas abiertas salvo la indicada.
+    fn close_other_tabs(&mut self, keep_index: usize) {
+        if keep_index >= self.tabs.len() || self.tabs.len() <= 1 {
+            return;
+        }
+        if keep_index != self.tabs.active_index() {
+            self.switch_to_tab(keep_index);
+        }
+        while self.tabs.len() > 1 {
+            let active = self.tabs.active_index();
+            let victim = if active == 0 { 1 } else { 0 };
+            self.force_close_tab(victim);
+        }
+    }
+
+    /// Abre el Explorador de Windows seleccionando el archivo de la pestaña.
+    fn reveal_tab_at(&mut self, index: usize) {
+        let Some(path) = self.tabs.items().get(index).map(|tab| tab.path.clone()) else {
+            return;
+        };
+        self.library_error = crate::platform::reveal_in_explorer(&path).err();
+    }
+
     fn refresh_library(&mut self) {
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
             self.visible.clear();
@@ -5422,6 +5445,8 @@ impl WofficesApp {
             match tab_action {
                 Some(TabAction::Select(index)) => self.switch_to_tab(index),
                 Some(TabAction::Close(index)) => self.close_tab_at(index),
+                Some(TabAction::CloseOthers(index)) => self.close_other_tabs(index),
+                Some(TabAction::Reveal(index)) => self.reveal_tab_at(index),
                 Some(TabAction::OpenFile) => self.open_in_new_tab_dialog(),
                 Some(TabAction::OpenRecent(index)) => {
                     let mut recent_docs: Vec<&LibraryDocument> = self
@@ -5456,29 +5481,39 @@ impl WofficesApp {
         }
 
         if has_document && self.sidebar_open {
+            let card_frame =
+                woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(12.0, 12.0));
             egui::SidePanel::right("reader_outline")
                 .resizable(false)
-                .exact_width(236.0)
+                .show_separator_line(false)
+                .exact_width(264.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(Theme::bg_surface())
-                        .inner_margin(egui::Margin::symmetric(12.0, 10.0)),
+                        .fill(Theme::bg_reader())
+                        .inner_margin(egui::Margin {
+                            left: 8.0,
+                            right: 12.0,
+                            top: 12.0,
+                            bottom: 12.0,
+                        }),
                 )
                 .show(ctx, |ui| {
-                    woffices_ui::left_rule(ui, egui::vec2(12.0, 10.0));
-                    match render_outline_panel(
-                        ui,
-                        &mut self.outline_state,
-                        &self.outline,
-                        self.total_pages,
-                        self.current_page,
-                        &self.page_views,
-                        &self.outline_thumbnails,
-                    ) {
-                        Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
-                        Some(OutlineAction::Close) => self.sidebar_open = false,
-                        None => {}
-                    }
+                    card_frame.show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        match render_outline_panel(
+                            ui,
+                            &mut self.outline_state,
+                            &self.outline,
+                            self.total_pages,
+                            self.current_page,
+                            &self.page_views,
+                            &self.outline_thumbnails,
+                        ) {
+                            Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
+                            Some(OutlineAction::Close) => self.sidebar_open = false,
+                            None => {}
+                        }
+                    });
                 });
         }
         self.request_outline_thumbnails(ctx);
