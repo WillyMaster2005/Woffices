@@ -5,7 +5,9 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
-## [0.4.1] - 2026-12-24
+## [0.4.1] - 2026-12-24 (cancelada)
+
+> Versión cancelada antes de su publicación por una regresión crítica en la cabecera de la biblioteca (selector `Cuadrícula | Lista` estirado), corregida en `0.4.2`.
 
 ### Añadido
 - impedir segunda instancia y reenviar PDFs a la ventana activa (`bfd5e01`)
