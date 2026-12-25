@@ -7,6 +7,7 @@
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use woffices_core::{AccentPreset, ReaderTheme};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::library::{LibraryCounts, format_bytes};
 use crate::overlays::{SHORTCUT_GROUPS, keycap, reader_theme_name, shortcut_row};
@@ -43,15 +44,15 @@ impl SettingsSection {
         Self::About,
     ];
 
-    const fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Appearance => "Apariencia",
-            Self::Library => "Biblioteca",
-            Self::Reader => "Lector",
-            Self::Index => "Índice",
-            Self::Shortcuts => "Atajos",
-            Self::Files => "Archivos",
-            Self::About => "Acerca de",
+            Self::Appearance => tr("Apariencia", "Appearance"),
+            Self::Library => tr("Biblioteca", "Library"),
+            Self::Reader => tr("Lector", "Reader"),
+            Self::Index => tr("Índice", "Index"),
+            Self::Shortcuts => tr("Atajos", "Shortcuts"),
+            Self::Files => tr("Archivos", "Files"),
+            Self::About => tr("Acerca de", "About"),
         }
     }
 }
@@ -78,6 +79,18 @@ pub struct FileAssociationStatus {
     pub other_installation: bool,
     /// Woffices es la aplicación predeterminada para `.pdf`.
     pub is_default: bool,
+}
+
+/// Idioma de la interfaz editable en Ajustes (`RF-SIS-06`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LanguagePreference {
+    /// Sigue el idioma del sistema operativo.
+    System,
+    /// Español.
+    #[default]
+    Es,
+    /// Inglés.
+    En,
 }
 
 /// Preferencia de tema de la interfaz editable en Ajustes.
@@ -127,11 +140,11 @@ pub enum ZoomPreference {
 }
 
 impl ZoomPreference {
-    const fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::FitWidth => "Al ancho",
-            Self::FitPage => "A la página",
-            Self::ActualSize => "Tamaño real",
+            Self::FitWidth => tr("Al ancho", "Fit width"),
+            Self::FitPage => tr("A la página", "Fit page"),
+            Self::ActualSize => tr("Tamaño real", "Actual size"),
         }
     }
 }
@@ -144,6 +157,7 @@ impl ZoomPreference {
 pub struct SettingsModel {
     pub page_theme: ReaderTheme,
     pub ui_theme: UiThemePreference,
+    pub language: LanguagePreference,
     pub accent: AccentPreset,
     pub density: DensityPreference,
     pub start_view: StartViewPreference,
@@ -162,6 +176,7 @@ impl Default for SettingsModel {
         Self {
             page_theme: ReaderTheme::DarkSoft,
             ui_theme: UiThemePreference::System,
+            language: LanguagePreference::Es,
             accent: AccentPreset::Ink,
             density: DensityPreference::Comfortable,
             start_view: StartViewPreference::Recent,
@@ -245,20 +260,21 @@ pub fn render_settings(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("CONFIGURACIÓN")
+                        RichText::new(tr("CONFIGURACIÓN", "CONFIGURATION"))
                             .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
                     );
                     ui.label(
-                        Theme::display("Ajustes", 24.0)
+                        Theme::display(tr("Ajustes", "Settings"), 24.0)
                             .strong()
                             .color(Theme::text_primary()),
                     );
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "Todo se guarda en tu equipo. Los cambios se aplican al instante.",
-                        )
+                            "Everything stays on your device. Changes apply instantly.",
+                        ))
                         .size(11.0)
                         .color(Theme::text_secondary()),
                     );
@@ -267,9 +283,13 @@ pub fn render_settings(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Biblioteca", icons::ARROW_LEFT))
-                                    .size(11.5)
-                                    .color(Theme::text_primary()),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icons::ARROW_LEFT,
+                                    tr("Biblioteca", "Library")
+                                ))
+                                .size(11.5)
+                                .color(Theme::text_primary()),
                             )
                             .fill(Theme::bg_card())
                             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -337,7 +357,7 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
             card_frame.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.label(
-                    RichText::new("SECCIONES")
+                    RichText::new(tr("SECCIONES", "SECTIONS"))
                         .size(9.5)
                         .strong()
                         .color(Theme::text_muted()),
@@ -545,7 +565,8 @@ fn segmented<T: Copy + PartialEq>(
     }
 
     let mut x = rect.left() + pad;
-    for ((value, label), seg_w) in options.iter().zip(widths) {
+    let type_key = std::any::type_name::<T>();
+    for (idx, ((value, label), seg_w)) in options.iter().zip(widths).enumerate() {
         let seg_rect =
             Rect::from_min_size(egui::pos2(x, rect.top() + pad), Vec2::new(seg_w, inner_h));
         x += seg_w + gap;
@@ -553,7 +574,7 @@ fn segmented<T: Copy + PartialEq>(
         let click = ui
             .interact(
                 seg_rect,
-                ui.id().with(("settings_seg", *label)),
+                ui.id().with(("settings_seg", type_key, idx)),
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -752,23 +773,53 @@ fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
 fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     section_head(
         ui,
-        "Apariencia",
-        "Elige el acento de la interfaz; el color de la hoja es independiente del color de la aplicación.",
+        tr("Apariencia", "Appearance"),
+        tr(
+            "Elige el acento de la interfaz; el color de la hoja es independiente del color de la aplicación.",
+            "Choose the interface accent; paper color is independent from app theme.",
+        ),
     );
 
     card(ui, |ui| {
         setting_row(
             ui,
-            "Tema de la hoja",
-            "Color del papel del documento en el lector.",
+            tr("Idioma", "Language"),
+            tr(
+                "Cambia el idioma principal de la interfaz al instante. Sistema usa la configuración regional del equipo.",
+                "Switches primary interface language instantly. System follows your OS locale.",
+            ),
+            |ui| {
+                if let Some(lang) = segmented(
+                    ui,
+                    model.language,
+                    &[
+                        (LanguagePreference::System, tr("Sistema", "System")),
+                        (LanguagePreference::Es, "Español"),
+                        (LanguagePreference::En, "English"),
+                    ],
+                ) {
+                    model.language = lang;
+                }
+            },
+        );
+    });
+
+    card(ui, |ui| {
+        setting_row(
+            ui,
+            tr("Tema de la hoja", "Page theme"),
+            tr(
+                "Color del papel del documento en el lector.",
+                "Paper color used inside the reader.",
+            ),
             |ui| {
                 if let Some(theme) = segmented(
                     ui,
                     model.page_theme,
                     &[
-                        (ReaderTheme::Light, "Original"),
-                        (ReaderTheme::DarkSoft, "Suave"),
-                        (ReaderTheme::DarkInverted, "Invertido"),
+                        (ReaderTheme::Light, tr("Original", "Light")),
+                        (ReaderTheme::DarkSoft, tr("Suave", "Soft dark")),
+                        (ReaderTheme::DarkInverted, tr("Invertido", "Inverted")),
                         (ReaderTheme::Sepia, "Sepia"),
                     ],
                 ) {
@@ -777,10 +828,14 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
             },
         );
         ui.label(
-            RichText::new(format!(
-                "Se aplicará al lector: {}.",
-                reader_theme_name(model.page_theme)
-            ))
+            RichText::new(if crate::i18n::is_english() {
+                format!("Reader will use: {}.", reader_theme_name(model.page_theme))
+            } else {
+                format!(
+                    "Se aplicará al lector: {}.",
+                    reader_theme_name(model.page_theme)
+                )
+            })
             .size(10.0)
             .color(Theme::text_muted()),
         );
@@ -789,16 +844,19 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     card(ui, |ui| {
         setting_row(
             ui,
-            "Tema de la interfaz",
-            "Sigue la preferencia de Windows o fija el modo oscuro o claro. El botón de la barra superior alterna entre claro y oscuro.",
+            tr("Tema de la interfaz", "Interface theme"),
+            tr(
+                "Sigue la preferencia de Windows o fija el modo oscuro o claro. El botón de la barra superior alterna entre claro y oscuro.",
+                "Follow Windows preference or lock dark/light mode. The top bar button toggles dark and light.",
+            ),
             |ui| {
                 if let Some(theme) = segmented(
                     ui,
                     model.ui_theme,
                     &[
-                        (UiThemePreference::System, "Sistema"),
-                        (UiThemePreference::Dark, "Oscuro"),
-                        (UiThemePreference::Light, "Claro"),
+                        (UiThemePreference::System, tr("Sistema", "System")),
+                        (UiThemePreference::Dark, tr("Oscuro", "Dark")),
+                        (UiThemePreference::Light, tr("Claro", "Light")),
                     ],
                 ) {
                     model.ui_theme = theme;
@@ -810,18 +868,29 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     card(ui, |ui| {
         setting_row(
             ui,
-            "Color de acento",
-            "Un solo acento activo para foco, selección y acciones. Los tonos editoriales están calibrados en claro y oscuro.",
+            tr("Color de acento", "Accent color"),
+            tr(
+                "Un solo acento activo para foco, selección y acciones. Los tonos editoriales están calibrados en claro y oscuro.",
+                "A single active accent for focus, selection, and actions. Editorial tones are calibrated for light and dark.",
+            ),
             |ui| {
                 accent_picker(ui, &mut model.accent);
             },
         );
         ui.label(
-            RichText::new(format!(
-                "Acento activo: {} — {}",
-                crate::theme::accent_preset_label(model.accent),
-                crate::theme::accent_preset_description(model.accent),
-            ))
+            RichText::new(if crate::i18n::is_english() {
+                format!(
+                    "Active accent: {} — {}",
+                    crate::theme::accent_preset_label(model.accent),
+                    crate::theme::accent_preset_description(model.accent),
+                )
+            } else {
+                format!(
+                    "Acento activo: {} — {}",
+                    crate::theme::accent_preset_label(model.accent),
+                    crate::theme::accent_preset_description(model.accent),
+                )
+            })
             .size(10.0)
             .color(Theme::text_muted()),
         );
@@ -830,15 +899,18 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     card(ui, |ui| {
         setting_row(
             ui,
-            "Densidad",
-            "Compacta reduce el alto de filas y los huecos en la biblioteca sin achicar el texto.",
+            tr("Densidad", "Density"),
+            tr(
+                "Compacta reduce el alto de filas y los huecos en la biblioteca sin achicar el texto.",
+                "Compact tightens row height and gaps in the library without shrinking text.",
+            ),
             |ui| {
                 if let Some(density) = segmented(
                     ui,
                     model.density,
                     &[
-                        (DensityPreference::Comfortable, "Cómoda"),
-                        (DensityPreference::Compact, "Compacta"),
+                        (DensityPreference::Comfortable, tr("Cómoda", "Comfortable")),
+                        (DensityPreference::Compact, tr("Compacta", "Compact")),
                     ],
                 ) {
                     model.density = density;
@@ -850,8 +922,11 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     card(ui, |ui| {
         setting_row(
             ui,
-            "Reducir animaciones",
-            "Desactiva las transiciones suaves de la interfaz.",
+            tr("Reducir animaciones", "Reduce motion"),
+            tr(
+                "Desactiva las transiciones suaves de la interfaz.",
+                "Disables smooth UI transitions.",
+            ),
             |ui| {
                 toggle(ui, &mut model.reduce_motion);
             },
@@ -867,23 +942,29 @@ fn library(
 ) {
     section_head(
         ui,
-        "Biblioteca",
-        "Woffices guarda referencias a tus PDF, no copias. Si un archivo cambia de sitio, se marca como faltante hasta que la reconciliación lo encuentre.",
+        tr("Biblioteca", "Library"),
+        tr(
+            "Woffices guarda referencias a tus PDF, no copias. Si un archivo cambia de sitio, se marca como faltante hasta que la reconciliación lo encuentre.",
+            "Woffices stores references to your PDFs, not copies. Moved files are marked missing until reconciliation finds them.",
+        ),
     );
 
     card(ui, |ui| {
         setting_row(
             ui,
-            "Vista inicial",
-            "Filtro con el que se abre la biblioteca al iniciar. Si «Recientes» está vacío, se muestra «Todas».",
+            tr("Vista inicial", "Initial view"),
+            tr(
+                "Filtro con el que se abre la biblioteca al iniciar. Si «Recientes» está vacío, se muestra «Todas».",
+                "Filter shown when opening the library. Falls back to All if Recent is empty.",
+            ),
             |ui| {
                 if let Some(start_view) = segmented(
                     ui,
                     model.start_view,
                     &[
-                        (StartViewPreference::Recent, "Recientes"),
-                        (StartViewPreference::All, "Todas"),
-                        (StartViewPreference::Favorites, "Favoritos"),
+                        (StartViewPreference::Recent, tr("Recientes", "Recent")),
+                        (StartViewPreference::All, tr("Todas", "All")),
+                        (StartViewPreference::Favorites, tr("Favoritos", "Favorites")),
                     ],
                 ) {
                     model.start_view = start_view;
@@ -894,7 +975,7 @@ fn library(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new("CARPETAS VIGILADAS")
+            RichText::new(tr("CARPETAS VIGILADAS", "WATCHED FOLDERS"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
@@ -902,9 +983,12 @@ fn library(
         ui.add_space(6.0);
         if model.roots.is_empty() {
             ui.label(
-                RichText::new("Todavía no hay carpetas. Añade una para importar sus PDF.")
-                    .size(10.5)
-                    .color(Theme::text_secondary()),
+                RichText::new(tr(
+                    "Todavía no hay carpetas. Añade una para importar sus PDF.",
+                    "No folders yet. Add one to import its PDFs.",
+                ))
+                .size(10.5)
+                .color(Theme::text_secondary()),
             );
             ui.add_space(6.0);
         }
@@ -924,11 +1008,16 @@ fn library(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Quitar").size(10.0).color(Theme::danger()),
+                                RichText::new(tr("Quitar", "Remove"))
+                                    .size(10.0)
+                                    .color(Theme::danger()),
                             )
                             .frame(false),
                         )
-                        .on_hover_text("Dejar de vigilar esta carpeta; los PDF siguen en el disco")
+                        .on_hover_text(tr(
+                            "Dejar de vigilar esta carpeta; los PDF siguen en el disco",
+                            "Stop watching this folder; PDFs remain on disk",
+                        ))
                         .clicked()
                     {
                         remove = Some(index);
@@ -944,7 +1033,7 @@ fn library(
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let add = egui::Button::new(
-                RichText::new("+  Añadir carpeta")
+                RichText::new(tr("+  Añadir carpeta", "+  Add folder"))
                     .size(11.0)
                     .color(Theme::text_primary()),
             )
@@ -955,7 +1044,7 @@ fn library(
                 *action = Some(SettingsAction::AddRoot);
             }
             let reconcile = egui::Button::new(
-                RichText::new("Reconciliar ahora")
+                RichText::new(tr("Reconciliar ahora", "Reconcile now"))
                     .size(11.0)
                     .color(Theme::text_primary()),
             )
@@ -971,29 +1060,47 @@ fn library(
     card(ui, |ui| {
         setting_row(
             ui,
-            "Reconciliar al arrancar",
-            "Cruza las carpetas con el catálogo al abrir la aplicación.",
+            tr("Reconciliar al arrancar", "Reconcile on startup"),
+            tr(
+                "Cruza las carpetas con el catálogo al abrir la aplicación.",
+                "Checks watched folders against the catalog when opening the app.",
+            ),
             |ui| toggle(ui, &mut model.scan_on_startup),
         );
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Vigilar carpetas en tiempo real",
-            "Detecta PDFs nuevos, modificados o movidos automáticamente con retardo de 2 s (ignora rutas de red).",
+            tr(
+                "Vigilar carpetas en tiempo real",
+                "Watch folders in real time",
+            ),
+            tr(
+                "Detecta PDFs nuevos, modificados o movidos automáticamente con retardo de 2 s (ignora rutas de red).",
+                "Automatically detects new, modified, or moved PDFs with a 2 s debounce (ignores network paths).",
+            ),
             |ui| toggle(ui, &mut model.watch_folders),
         );
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Pausar ingesta en segundo plano",
-            "Detiene reconciliaciones, vigilancia, sondas de metadatos y extracción de texto. Se conserva entre sesiones.",
+            tr(
+                "Pausar ingesta en segundo plano",
+                "Pause background ingestion",
+            ),
+            tr(
+                "Detiene reconciliaciones, vigilancia, sondas de metadatos y extracción de texto. Se conserva entre sesiones.",
+                "Pauses reconciliation, folder watching, metadata probes, and text extraction. Persists across sessions.",
+            ),
             |ui| toggle(ui, &mut model.ingest_paused),
         );
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Cada cuántos minutos",
-            "0 desactiva el barrido periódico. Se aplica sin reiniciar.",
+            tr("Cada cuántos minutos", "Interval in minutes"),
+            tr(
+                "0 desactiva el barrido periódico. Se aplica sin reiniciar.",
+                "0 disables periodic scans. Applies without restarting.",
+            ),
             |ui| {
                 ui.scope(|ui| {
                     ui.spacing_mut().slider_width = 160.0;
@@ -1015,7 +1122,7 @@ fn library(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new("PATRONES EXCLUIDOS")
+            RichText::new(tr("PATRONES EXCLUIDOS", "EXCLUDED PATTERNS"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
@@ -1023,9 +1130,10 @@ fn library(
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                RichText::new(
+                RichText::new(tr(
                     "Rutas glob que se ignoran al escanear y vigilar carpetas (soporta **, * y ?).",
-                )
+                    "Glob paths ignored while scanning and watching folders (supports **, *, and ?).",
+                ))
                 .size(10.5)
                 .color(Theme::text_secondary()),
             )
@@ -1034,9 +1142,12 @@ fn library(
         ui.add_space(8.0);
         if model.exclude_patterns.is_empty() {
             ui.label(
-                RichText::new("Sin exclusiones configuradas.")
-                    .size(10.5)
-                    .color(Theme::text_muted()),
+                RichText::new(tr(
+                    "Sin exclusiones configuradas.",
+                    "No exclusions configured.",
+                ))
+                .size(10.5)
+                .color(Theme::text_muted()),
             );
         } else {
             let mut remove_idx = None;
@@ -1048,7 +1159,9 @@ fn library(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Quitar").size(10.0).color(Theme::danger()),
+                                    RichText::new(tr("Quitar", "Remove"))
+                                        .size(10.0)
+                                        .color(Theme::danger()),
                                 )
                                 .frame(false),
                             )
@@ -1081,14 +1194,14 @@ fn library(
             let input_w = (ui.available_width() - 96.0).max(120.0);
             let resp = ui.add(
                 egui::TextEdit::singleline(exclude_input)
-                    .hint_text("p. ej. **/borradores/**")
+                    .hint_text(tr("p. ej. **/borradores/**", "e.g. **/drafts/**"))
                     .desired_width(input_w),
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let add_clicked = ui
                 .add(
                     egui::Button::new(
-                        RichText::new("+  Añadir")
+                        RichText::new(tr("+  Añadir", "+  Add"))
                             .size(11.0)
                             .color(Theme::text_primary()),
                     )
@@ -1117,23 +1230,29 @@ fn library(
 fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
     section_head(
         ui,
-        "Lector",
-        "El lector muestra las páginas reales del PDF con render progresivo. El desplazamiento continuo y el zoom se controlan desde la barra del documento.",
+        tr("Lector", "Reader"),
+        tr(
+            "El lector muestra las páginas reales del PDF con render progresivo. El desplazamiento continuo y el zoom se controlan desde la barra del documento.",
+            "The reader renders actual PDF pages progressively. Continuous scrolling and zoom are controlled from the document bar.",
+        ),
     );
 
     card(ui, |ui| {
         setting_row(
             ui,
-            "Zoom inicial",
-            "Cómo se abre un documento por primera vez.",
+            tr("Zoom inicial", "Initial zoom"),
+            tr(
+                "Cómo se abre un documento por primera vez.",
+                "How a document opens the first time.",
+            ),
             |ui| {
                 if let Some(zoom) = segmented(
                     ui,
                     model.zoom,
                     &[
-                        (ZoomPreference::FitWidth, "Al ancho"),
-                        (ZoomPreference::FitPage, "A la página"),
-                        (ZoomPreference::ActualSize, "Tamaño real"),
+                        (ZoomPreference::FitWidth, tr("Al ancho", "Fit width")),
+                        (ZoomPreference::FitPage, tr("A la página", "Fit page")),
+                        (ZoomPreference::ActualSize, tr("Tamaño real", "Actual size")),
                     ],
                 ) {
                     model.zoom = zoom;
@@ -1141,9 +1260,13 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
             },
         );
         ui.label(
-            RichText::new(format!("Se abrirá: {}.", model.zoom.label()))
-                .size(10.0)
-                .color(Theme::text_muted()),
+            RichText::new(if crate::i18n::is_english() {
+                format!("Will open as: {}.", model.zoom.label())
+            } else {
+                format!("Se abrirá: {}.", model.zoom.label())
+            })
+            .size(10.0)
+            .color(Theme::text_muted()),
         );
     });
 
@@ -1167,39 +1290,58 @@ fn index(
 ) {
     section_head(
         ui,
-        "Índice",
-        "El catálogo local guarda las rutas, los metadatos y el estado de cada documento. Vive en tu disco y no sale del equipo.",
+        tr("Índice", "Index"),
+        tr(
+            "El catálogo local guarda las rutas, los metadatos y el estado de cada documento. Vive en tu disco y no sale del equipo.",
+            "The local catalog stores paths, metadata, and status for every document. It stays on your disk.",
+        ),
     );
 
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("{} documentos", counts.all))
-                        .size(15.0)
-                        .strong()
-                        .color(Theme::text_primary()),
+                    RichText::new(if crate::i18n::is_english() {
+                        format!("{} documents", counts.all)
+                    } else {
+                        format!("{} documentos", counts.all)
+                    })
+                    .size(15.0)
+                    .strong()
+                    .color(Theme::text_primary()),
                 );
                 ui.label(
-                    RichText::new(format!(
-                        "{} páginas · {} referenciados",
-                        counts.pages,
-                        format_bytes(counts.size)
-                    ))
+                    RichText::new(if crate::i18n::is_english() {
+                        format!(
+                            "{} pages · {} referenced",
+                            counts.pages,
+                            format_bytes(counts.size)
+                        )
+                    } else {
+                        format!(
+                            "{} páginas · {} referenciados",
+                            counts.pages,
+                            format_bytes(counts.size)
+                        )
+                    })
                     .size(10.5)
                     .color(Theme::text_secondary()),
                 );
                 if counts.broken() > 0 {
                     ui.label(
-                        RichText::new(format!("{} necesitan atención", counts.broken()))
-                            .size(10.5)
-                            .color(Theme::danger()),
+                        RichText::new(if crate::i18n::is_english() {
+                            format!("{} need attention", counts.broken())
+                        } else {
+                            format!("{} necesitan atención", counts.broken())
+                        })
+                        .size(10.5)
+                        .color(Theme::danger()),
                     );
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let reconcile = egui::Button::new(
-                    RichText::new("Reconciliar")
+                    RichText::new(tr("Reconciliar", "Reconcile"))
                         .size(11.0)
                         .color(Theme::text_primary()),
                 )
@@ -1215,7 +1357,7 @@ fn index(
         crate::theme::hairline_divider(ui);
         ui.horizontal(|ui| {
             let open = egui::Button::new(
-                RichText::new("Abrir carpeta de datos")
+                RichText::new(tr("Abrir carpeta de datos", "Open data folder"))
                     .size(11.0)
                     .color(Theme::text_primary()),
             )
@@ -1227,9 +1369,12 @@ fn index(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("El texto no sale del equipo")
-                        .size(10.0)
-                        .color(Theme::text_muted()),
+                    RichText::new(tr(
+                        "El texto no sale del equipo",
+                        "Text never leaves this device",
+                    ))
+                    .size(10.0)
+                    .color(Theme::text_muted()),
                 );
             });
         });
@@ -1237,18 +1382,26 @@ fn index(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new("BÚSQUEDA POR CONTENIDO")
+            RichText::new(tr("BÚSQUEDA POR CONTENIDO", "FULL-TEXT SEARCH"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
         );
         ui.add(
             egui::Label::new(
-                RichText::new(format!(
-                    "Índice Tantivy por página activo en disco junto con el almacén comprimido de \
-                     texto. Documentos detectados sin capa de texto (escaneados): {}.",
-                    counts.scanned
-                ))
+                RichText::new(if crate::i18n::is_english() {
+                    format!(
+                        "Per-page Tantivy index active on disk alongside the compressed text store. \
+                         Documents detected without a text layer (scanned): {}.",
+                        counts.scanned
+                    )
+                } else {
+                    format!(
+                        "Índice Tantivy por página activo en disco junto con el almacén comprimido de \
+                         texto. Documentos detectados sin capa de texto (escaneados): {}.",
+                        counts.scanned
+                    )
+                })
                 .size(10.5)
                 .color(Theme::text_secondary()),
             )
@@ -1259,7 +1412,7 @@ fn index(
     ui.add_space(12.0);
     card(ui, |ui| {
         ui.label(
-            RichText::new("ESTADÍSTICAS LOCALES DE LECTURA")
+            RichText::new(tr("ESTADÍSTICAS LOCALES DE LECTURA", "LOCAL READING STATS"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
@@ -1269,27 +1422,30 @@ fn index(
             ui.spacing_mut().item_spacing.x = 24.0;
             stat_metric(
                 ui,
-                "Páginas leídas",
+                tr("Páginas leídas", "Pages read"),
                 &counts.reading_pages_total.to_string(),
             );
             stat_metric(
                 ui,
-                "Tiempo aproximado",
+                tr("Tiempo aproximado", "Approx. time"),
                 &format_approx_duration(counts.reading_seconds_total),
             );
-            stat_metric(ui, "Sin leer", &counts.unread.to_string());
+            stat_metric(ui, tr("Sin leer", "Unread"), &counts.unread.to_string());
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if state.confirm_reset_stats {
                 ui.label(
-                    RichText::new("¿Reiniciar las estadísticas guardadas?")
-                        .size(11.5)
-                        .color(Theme::warning()),
+                    RichText::new(tr(
+                        "¿Reiniciar las estadísticas guardadas?",
+                        "Reset saved statistics?",
+                    ))
+                    .size(11.5)
+                    .color(Theme::warning()),
                 );
                 let confirm = egui::Button::new(
-                    RichText::new("Sí, reiniciar")
+                    RichText::new(tr("Sí, reiniciar", "Yes, reset"))
                         .size(11.5)
                         .strong()
                         .color(Color32::WHITE),
@@ -1312,7 +1468,7 @@ fn index(
                     *action = Some(SettingsAction::ResetStats);
                 }
                 let cancel = egui::Button::new(
-                    RichText::new("Cancelar")
+                    RichText::new(tr("Cancelar", "Cancel"))
                         .size(11.5)
                         .color(Theme::text_primary()),
                 )
@@ -1334,7 +1490,7 @@ fn index(
                 }
             } else {
                 let reset = egui::Button::new(
-                    RichText::new("Reiniciar estadísticas")
+                    RichText::new(tr("Reiniciar estadísticas", "Reset stats"))
                         .size(11.5)
                         .color(Theme::text_primary()),
                 )
@@ -1361,7 +1517,7 @@ fn index(
     ui.add_space(12.0);
     card(ui, |ui| {
         ui.label(
-            RichText::new("RESPALDO PORTABLE")
+            RichText::new(tr("RESPALDO PORTABLE", "PORTABLE BACKUP"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
@@ -1369,10 +1525,10 @@ fn index(
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "Exporta o importa metadatos manuales, etiquetas, favoritos, estado leído, \
-                     progreso y búsquedas guardadas en un JSON versionado. No copia ni modifica tus PDF.",
-                )
+                RichText::new(tr(
+                    "Exporta o importa metadatos manuales, etiquetas, favoritos, estado leído, progreso y búsquedas guardadas en un JSON versionado. No copia ni modifica tus PDF.",
+                    "Export or import manual metadata, tags, favorites, read state, progress, and saved searches as versioned JSON. Never copies or modifies your PDFs.",
+                ))
                 .size(10.5)
                 .color(Theme::text_secondary()),
             )
@@ -1382,7 +1538,7 @@ fn index(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             let export = egui::Button::new(
-                RichText::new("Exportar respaldo…")
+                RichText::new(tr("Exportar respaldo…", "Export backup…"))
                     .size(11.5)
                     .color(Theme::text_primary()),
             )
@@ -1397,7 +1553,7 @@ fn index(
                 *action = Some(SettingsAction::ExportBackup);
             }
             let import = egui::Button::new(
-                RichText::new("Importar respaldo…")
+                RichText::new(tr("Importar respaldo…", "Import backup…"))
                     .size(11.5)
                     .color(Theme::text_primary()),
             )
@@ -1466,8 +1622,11 @@ fn format_approx_duration(seconds: u64) -> String {
 fn shortcuts(ui: &mut egui::Ui) {
     section_head(
         ui,
-        "Atajos",
-        "Los atajos son los que la aplicación atiende hoy. La paleta de comandos permite descubrirlos sin memorizarlos.",
+        tr("Atajos", "Shortcuts"),
+        tr(
+            "Los atajos son los que la aplicación atiende hoy. La paleta de comandos permite descubrirlos sin memorizarlos.",
+            "These are the shortcuts currently handled by the app. The command palette helps you discover them.",
+        ),
     );
     card(ui, |ui| {
         for group in SHORTCUT_GROUPS {
@@ -1489,23 +1648,41 @@ fn shortcuts(ui: &mut egui::Ui) {
 fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Option<SettingsAction>) {
     section_head(
         ui,
-        "Archivos",
-        "Añade Woffices a «Abrir con» para los archivos .pdf sin cambiar la aplicación predeterminada de Windows.",
+        tr("Archivos", "Files"),
+        tr(
+            "Añade Woffices a «Abrir con» para los archivos .pdf sin cambiar la aplicación predeterminada de Windows.",
+            "Add Woffices to Open with for .pdf files without changing your Windows default app.",
+        ),
     );
 
     let status = state.association;
     let (badge_icon, badge_text, badge_color) = if status.is_default && status.registered {
-        (icons::CHECK, "Predeterminada", Theme::success())
+        (
+            icons::CHECK,
+            tr("Predeterminada", "Default"),
+            Theme::success(),
+        )
     } else if status.registered {
-        (icons::CHECK, "Disponible en «Abrir con»", Theme::success())
+        (
+            icons::CHECK,
+            tr("Disponible en «Abrir con»", "Available in Open with"),
+            Theme::success(),
+        )
     } else if status.other_installation {
         (
             icons::WARNING,
-            "Otra instalación registrada",
+            tr(
+                "Otra instalación registrada",
+                "Another installation registered",
+            ),
             Theme::warning(),
         )
     } else {
-        (icons::X_CIRCLE, "No registrada", Theme::text_muted())
+        (
+            icons::X_CIRCLE,
+            tr("No registrada", "Not registered"),
+            Theme::text_muted(),
+        )
     };
 
     card(ui, |ui| {
@@ -1519,9 +1696,10 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
+                        RichText::new(tr(
                             "Al registrarlo, clic derecho sobre un PDF > Abrir con > Documento PDF (Woffices Docs).",
-                        )
+                            "Once registered, right-click a PDF > Open with > Woffices Docs.",
+                        ))
                         .size(10.5)
                         .color(Theme::text_secondary()),
                     )
@@ -1531,7 +1709,7 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let button = if status.registered {
                     egui::Button::new(
-                        RichText::new("Quitar de «Abrir con»")
+                        RichText::new(tr("Quitar de «Abrir con»", "Remove from Open with"))
                             .size(11.0)
                             .color(Theme::text_primary()),
                     )
@@ -1540,9 +1718,9 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
                     .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
                 } else {
                     let label = if status.other_installation {
-                        "Apuntar a esta copia"
+                        tr("Apuntar a esta copia", "Point to this copy")
                     } else {
-                        "Añadir a «Abrir con»"
+                        tr("Añadir a «Abrir con»", "Add to Open with")
                     };
                     egui::Button::new(RichText::new(label).size(11.0).color(Color32::WHITE))
                         .fill(Theme::accent_fill())
@@ -1562,9 +1740,12 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
         crate::theme::hairline_divider(ui);
         ui.horizontal(|ui| {
             let open = egui::Button::new(
-                RichText::new("Elegir como predeterminada en Windows")
-                    .size(11.0)
-                    .color(Theme::text_primary()),
+                RichText::new(tr(
+                    "Elegir como predeterminada en Windows",
+                    "Set as default in Windows",
+                ))
+                .size(11.0)
+                .color(Theme::text_primary()),
             )
             .fill(Theme::bg_subtle())
             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -1574,9 +1755,12 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("Decisión de Windows, nunca forzada por la app")
-                        .size(10.0)
-                        .color(Theme::text_muted()),
+                    RichText::new(tr(
+                        "Decisión de Windows, nunca forzada por la app",
+                        "Controlled by Windows, never forced by the app",
+                    ))
+                    .size(10.0)
+                    .color(Theme::text_muted()),
                 );
             });
         });
@@ -1585,11 +1769,10 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
     card(ui, |ui| {
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "La asociación se guarda solo en tu perfil de Windows (HKCU), sin administrador \
-                     y sin tocar la elección de otro lector. Al abrir un PDF desde el Explorador, \
-                     Woffices abre ese archivo en su ruta original sin copiarlo.",
-                )
+                RichText::new(tr(
+                    "La asociación se guarda solo en tu perfil de Windows (HKCU), sin administrador y sin tocar la elección de otro lector. Al abrir un PDF desde el Explorador, Woffices abre ese archivo en su ruta original sin copiarlo.",
+                    "The association is saved only in your Windows profile (HKCU), without admin rights or overriding another reader. Opening a PDF from Explorer opens the original file in place.",
+                ))
                 .size(10.5)
                 .color(Theme::text_secondary()),
             )
@@ -1601,8 +1784,11 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
 fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
     section_head(
         ui,
-        "Acerca de Woffices Docs",
-        "Biblioteca documental local-first para Windows 10 y 11 de 64 bits.",
+        tr("Acerca de Woffices Docs", "About Woffices Docs"),
+        tr(
+            "Biblioteca documental local-first para Windows 10 y 11 de 64 bits.",
+            "Local-first document library for 64-bit Windows 10 and 11.",
+        ),
     );
 
     card(ui, |ui| {
@@ -1619,10 +1805,11 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                         .color(Theme::text_primary()),
                 );
                 ui.label(
-                    RichText::new(format!(
-                        "Versión {} · aplicación nativa",
-                        env!("CARGO_PKG_VERSION")
-                    ))
+                    RichText::new(if crate::i18n::is_english() {
+                        format!("Version {} · native app", env!("CARGO_PKG_VERSION"))
+                    } else {
+                        format!("Versión {} · aplicación nativa", env!("CARGO_PKG_VERSION"))
+                    })
                     .size(10.5)
                     .color(Theme::text_secondary()),
                 );
@@ -1631,8 +1818,11 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Modelo",
-            "Gratuito, sin cuenta y sin suscripción. Sin nube ni telemetría.",
+            tr("Modelo", "Model"),
+            tr(
+                "Gratuito, sin cuenta y sin suscripción. Sin nube ni telemetría.",
+                "Free, no account, no subscription. No cloud or telemetry.",
+            ),
             |ui| {
                 ui.label(
                     RichText::new("Local-first")
@@ -1645,8 +1835,11 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Plataforma",
-            "Windows 10 y 11, 64 bits. El MVP no distribuye otras arquitecturas.",
+            tr("Plataforma", "Platform"),
+            tr(
+                "Windows 10 y 11, 64 bits. El MVP no distribuye otras arquitecturas.",
+                "Windows 10 and 11, 64-bit. Other architectures are not included in the MVP.",
+            ),
             |ui| {
                 keycap(ui, "win-x64");
             },
@@ -1654,8 +1847,11 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
         crate::theme::hairline_divider(ui);
         setting_row(
             ui,
-            "Tecnología",
-            "Rust, egui y PDFium. Sin Electron ni servicios externos.",
+            tr("Tecnología", "Technology"),
+            tr(
+                "Rust, egui y PDFium. Sin Electron ni servicios externos.",
+                "Rust, egui, and PDFium. No Electron or external services.",
+            ),
             |ui| {
                 keycap(ui, "Rust");
             },
@@ -1665,7 +1861,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             let shortcuts = egui::Button::new(
-                RichText::new("Ver atajos")
+                RichText::new(tr("Ver atajos", "View shortcuts"))
                     .size(11.0)
                     .color(Theme::text_primary()),
             )
@@ -1679,10 +1875,10 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "Los PDF se referencian en su ruta original: no se copian ni se suben a \
-                     ningún servidor.",
-                )
+                RichText::new(tr(
+                    "Los PDF se referencian en su ruta original: no se copian ni se suben a ningún servidor.",
+                    "PDFs are referenced at their original path: they are never copied or uploaded.",
+                ))
                 .size(10.5)
                 .color(Theme::text_muted()),
             )
@@ -1856,6 +2052,49 @@ mod tests {
             find_rect("**/borradores/**").right() < find_rect("Quitar").left(),
             "el patrón se solapó con «Quitar»"
         );
+    }
+
+    #[test]
+    fn settings_render_in_english_when_locale_is_en() {
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let mut state = SettingsState::default();
+        let mut model = SettingsModel {
+            language: LanguagePreference::En,
+            ..SettingsModel::default()
+        };
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let size = Vec2::new(960.0, 900.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run(input(), |ctx| {
+            let _ = render_settings(ctx, &mut state, &mut model, &counts);
+        });
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Settings",
+            "Appearance",
+            "Language",
+            "Interface theme",
+            "Density",
+        ] {
+            assert!(
+                texts.contains(&expected),
+                "faltó «{expected}» en inglés: {texts:?}"
+            );
+        }
     }
 
     #[test]

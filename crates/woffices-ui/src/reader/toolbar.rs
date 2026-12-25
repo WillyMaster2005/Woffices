@@ -3,6 +3,7 @@
 use egui::{Align, Color32, Layout, Margin, Rect, RichText, Rounding, Shadow, Stroke, Vec2};
 use woffices_core::ReaderTheme;
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{
     RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, ghost_button, paint_focus_ring,
@@ -78,10 +79,10 @@ pub fn render_toolbar(
         let back_label = if narrow {
             icons::ARROW_LEFT.to_owned()
         } else {
-            format!("{}  Biblioteca", icons::ARROW_LEFT)
+            format!("{}  {}", icons::ARROW_LEFT, tr("Biblioteca", "Library"))
         };
         if ghost_button(ui, back_label, false)
-            .on_hover_text("Volver a la biblioteca (Esc)")
+            .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
             .clicked()
         {
             action = Some(ToolbarAction::Back);
@@ -105,7 +106,10 @@ pub fn render_toolbar(
             ui.spacing_mut().item_spacing.x = 6.0;
 
             if ghost_button(ui, icons::CORNERS_OUT, fullscreen)
-                .on_hover_text("Modo lectura inmersivo (F11)")
+                .on_hover_text(tr(
+                    "Modo lectura inmersivo (F11)",
+                    "Immersive reading mode (F11)",
+                ))
                 .clicked()
             {
                 action = Some(ToolbarAction::ToggleFullscreen);
@@ -114,10 +118,13 @@ pub fn render_toolbar(
             let idx_label = if narrow {
                 icons::LIST.to_owned()
             } else {
-                format!("{}  Índice", icons::LIST)
+                format!("{}  {}", icons::LIST, tr("Índice", "Index"))
             };
             if ghost_button(ui, idx_label, sidebar_open)
-                .on_hover_text("Mostrar u ocultar el índice (I)")
+                .on_hover_text(tr(
+                    "Mostrar u ocultar el índice (I)",
+                    "Show or hide outline (I)",
+                ))
                 .clicked()
             {
                 action = Some(ToolbarAction::ToggleSidebar);
@@ -128,14 +135,20 @@ pub fn render_toolbar(
             }
 
             if ghost_button(ui, icons::IMAGE, false)
-                .on_hover_text("Exportar página actual como PNG")
+                .on_hover_text(tr(
+                    "Exportar página actual como PNG",
+                    "Export current page as PNG",
+                ))
                 .clicked()
             {
                 action = Some(ToolbarAction::ExportPage);
             }
 
             if ghost_button(ui, icons::MAGNIFYING_GLASS, find_open)
-                .on_hover_text("Buscar en el documento (Ctrl F)")
+                .on_hover_text(tr(
+                    "Buscar en el documento (Ctrl F)",
+                    "Find in document (Ctrl F)",
+                ))
                 .clicked()
             {
                 action = Some(ToolbarAction::ToggleFind);
@@ -310,7 +323,7 @@ fn paper_theme_popover(
             ui.set_min_width(172.0);
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.label(
-                RichText::new("APARIENCIA DE HOJA")
+                RichText::new(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"))
                     .size(9.5)
                     .strong()
                     .color(Theme::text_muted()),
@@ -595,21 +608,24 @@ fn hud_pill_frame() -> egui::Frame {
         .inner_margin(Margin::symmetric(10.0, 4.0))
 }
 
-const fn short_theme_label(theme: ReaderTheme) -> &'static str {
+fn short_theme_label(theme: ReaderTheme) -> &'static str {
     match theme {
-        ReaderTheme::Light => "Claro",
+        ReaderTheme::Light => tr("Claro", "Light"),
         ReaderTheme::Sepia => "Sepia",
-        ReaderTheme::DarkSoft => "Oscuro",
-        ReaderTheme::DarkInverted => "Invertido",
+        ReaderTheme::DarkSoft => tr("Oscuro", "Dark"),
+        ReaderTheme::DarkInverted => tr("Invertido", "Inverted"),
     }
 }
 
 fn reader_themes() -> [(ReaderTheme, &'static str); 4] {
     [
-        (ReaderTheme::Light, "Papel claro"),
-        (ReaderTheme::Sepia, "Sepia cálido"),
-        (ReaderTheme::DarkSoft, "Hoja oscura"),
-        (ReaderTheme::DarkInverted, "Alto contraste"),
+        (ReaderTheme::Light, tr("Papel claro", "Light paper")),
+        (ReaderTheme::Sepia, tr("Sepia cálido", "Warm sepia")),
+        (ReaderTheme::DarkSoft, tr("Hoja oscura", "Dark paper")),
+        (
+            ReaderTheme::DarkInverted,
+            tr("Alto contraste", "High contrast"),
+        ),
     ]
 }
 

@@ -462,6 +462,29 @@ pub(crate) fn system_prefers_light_theme() -> bool {
     false
 }
 
+/// Indica si el idioma preferido de Windows empieza por `en` (`LocaleName`).
+#[cfg(target_os = "windows")]
+pub(crate) fn system_prefers_english() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(intl) = hkcu.open_subkey_with_flags(r"Control Panel\International", KEY_READ) else {
+        return false;
+    };
+    intl.get_value::<String, _>("LocaleName")
+        .is_ok_and(|name| name.to_ascii_lowercase().starts_with("en"))
+}
+
+/// Respaldo fuera de Windows: revisa `LC_ALL` y `LANG`.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn system_prefers_english() -> bool {
+    ["LC_ALL", "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok())
+        .is_some_and(|val| val.to_ascii_lowercase().starts_with("en"))
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;

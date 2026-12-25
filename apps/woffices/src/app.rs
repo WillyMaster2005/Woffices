@@ -23,7 +23,7 @@ use woffices_store::{
 };
 
 use crate::config::{
-    Accent, Config, Density, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
+    Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{DraftStore, EditSaveEvent, EditTextDraft, ReplaceMode, spawn_save_copy};
 use crate::paths::Paths;
@@ -39,11 +39,11 @@ use woffices_ui::reader::{
     render_toolbar,
 };
 use woffices_ui::{
-    DensityPreference, LibraryAction, LibraryCounts, LibraryDocument, LibraryMode, LibraryView,
-    OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep,
-    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction,
-    SearchResultItem, SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection,
-    SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference,
+    DensityPreference, LanguagePreference, LibraryAction, LibraryCounts, LibraryDocument,
+    LibraryMode, LibraryView, OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats,
+    OnboardingStep, PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID,
+    SearchAction, SearchResultItem, SearchScope, SearchView, SettingsAction, SettingsModel,
+    SettingsSection, SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference,
     record_search_history, render_library, render_onboarding, render_palette, render_search,
     render_settings, render_shortcuts_dialog,
 };
@@ -522,6 +522,7 @@ impl WofficesApp {
         let start_view = config.ui.start_view;
         woffices_ui::Theme::set_accent_preset(config.ui.accent.accent_preset());
         woffices_ui::Theme::set_compact_density(matches!(config.ui.density, Density::Compact));
+        woffices_ui::set_locale(resolve_locale(config.ui.language));
         woffices_ui::Theme::set_reduce_motion(config.ui.reduce_motion);
         let mut onboarding = OnboardingState::default();
         let mut screen = Screen::Library;
@@ -791,6 +792,7 @@ fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
         ui_theme: ui_theme_preference(config.ui.theme),
+        language: language_preference(config.ui.language),
         accent: config.ui.accent.accent_preset(),
         density: density_preference(config.ui.density),
         start_view: start_view_preference(config.ui.start_view),
@@ -827,6 +829,36 @@ const fn ui_theme_from_preference(preference: UiThemePreference) -> UiTheme {
         UiThemePreference::System => UiTheme::System,
         UiThemePreference::Dark => UiTheme::Dark,
         UiThemePreference::Light => UiTheme::Light,
+    }
+}
+
+const fn language_preference(language: Language) -> LanguagePreference {
+    match language {
+        Language::System => LanguagePreference::System,
+        Language::Es => LanguagePreference::Es,
+        Language::En => LanguagePreference::En,
+    }
+}
+
+const fn language_from_preference(preference: LanguagePreference) -> Language {
+    match preference {
+        LanguagePreference::System => Language::System,
+        LanguagePreference::Es => Language::Es,
+        LanguagePreference::En => Language::En,
+    }
+}
+
+fn resolve_locale(language: Language) -> woffices_ui::Locale {
+    match language {
+        Language::Es => woffices_ui::Locale::Es,
+        Language::En => woffices_ui::Locale::En,
+        Language::System => {
+            if crate::platform::system_prefers_english() {
+                woffices_ui::Locale::En
+            } else {
+                woffices_ui::Locale::Es
+            }
+        }
     }
 }
 
@@ -1731,6 +1763,7 @@ impl WofficesApp {
         let was_paused = self.config.ingest.paused;
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
+        self.config.ui.language = language_from_preference(self.settings_model.language);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
         self.config.ui.density = density_from_preference(self.settings_model.density);
         self.config.ui.start_view = start_view_from_preference(self.settings_model.start_view);
@@ -1778,6 +1811,7 @@ impl WofficesApp {
             self.clear_outline_thumbnails();
         }
         woffices_ui::Theme::set_light_mode(resolve_light_mode(self.config.ui.theme));
+        woffices_ui::set_locale(resolve_locale(self.config.ui.language));
         woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
         woffices_ui::Theme::set_compact_density(matches!(self.config.ui.density, Density::Compact));
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
@@ -4769,7 +4803,7 @@ impl WofficesApp {
                     if woffices_ui::context_menu_item(
                         ui,
                         woffices_ui::icons::CLIPBOARD,
-                        "Copiar",
+                        woffices_ui::tr("Copiar", "Copy"),
                         Some("Ctrl C"),
                         has_selection,
                     ) {
@@ -4779,7 +4813,7 @@ impl WofficesApp {
                     if woffices_ui::context_menu_item(
                         ui,
                         woffices_ui::icons::MAGNIFYING_GLASS,
-                        "Buscar en biblioteca",
+                        woffices_ui::tr("Buscar en biblioteca", "Search in library"),
                         None,
                         selection_query.is_some(),
                     ) && let Some(query) = selection_query
@@ -4793,7 +4827,7 @@ impl WofficesApp {
                     if woffices_ui::context_menu_item(
                         ui,
                         woffices_ui::icons::CHECK,
-                        "Seleccionar todo",
+                        woffices_ui::tr("Seleccionar todo", "Select all"),
                         Some("Ctrl A"),
                         self.total_pages > 0,
                     ) {
@@ -4885,7 +4919,7 @@ impl WofficesApp {
                         if woffices_ui::context_menu_item(
                             ui,
                             woffices_ui::icons::IMAGE,
-                            "Exportar página como PNG...",
+                            woffices_ui::tr("Exportar página como PNG...", "Export page as PNG..."),
                             None,
                             self.total_pages > 0,
                         ) {
@@ -4922,7 +4956,7 @@ impl WofficesApp {
                     if woffices_ui::context_menu_item(
                         ui,
                         woffices_ui::icons::ARROWS_HORIZONTAL,
-                        "Ajustar al ancho",
+                        woffices_ui::tr("Ajustar al ancho", "Fit width"),
                         None,
                         self.total_pages > 0,
                     ) {
@@ -6576,6 +6610,9 @@ impl WofficesApp {
             DensityPreference::Compact
         ));
         woffices_ui::Theme::set_reduce_motion(self.settings_model.reduce_motion);
+        woffices_ui::set_locale(resolve_locale(language_from_preference(
+            self.settings_model.language,
+        )));
         if let Some(action) = action {
             match action {
                 SettingsAction::Back => {

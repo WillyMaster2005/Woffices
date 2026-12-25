@@ -137,25 +137,35 @@ pub(crate) const fn accent_colors(preset: AccentPreset, light: bool) -> AccentCo
 
 /// Nombre visible del preset de acento.
 #[must_use]
-pub const fn accent_preset_label(preset: AccentPreset) -> &'static str {
+pub fn accent_preset_label(preset: AccentPreset) -> &'static str {
     match preset {
-        AccentPreset::Cobalt => "Cobalto",
-        AccentPreset::Ink => "Tinta",
-        AccentPreset::Sage => "Salvia",
-        AccentPreset::Amber => "Ámbar",
+        AccentPreset::Cobalt => crate::i18n::tr("Cobalto", "Cobalt"),
+        AccentPreset::Ink => crate::i18n::tr("Tinta", "Ink"),
+        AccentPreset::Sage => crate::i18n::tr("Salvia", "Sage"),
+        AccentPreset::Amber => crate::i18n::tr("Ámbar", "Amber"),
     }
 }
 
 /// Descripción corta del carácter visual del acento activo.
 #[must_use]
-pub const fn accent_preset_description(preset: AccentPreset) -> &'static str {
+pub fn accent_preset_description(preset: AccentPreset) -> &'static str {
     match preset {
-        AccentPreset::Ink => {
-            "Predeterminado. Monocromo editorial: cede el protagonismo a las portadas y armoniza con el icono."
-        }
-        AccentPreset::Cobalt => "Acento clásico equilibrado y bien separado de los estados.",
-        AccentPreset::Sage => "Verde bosque sereno, pensado para sesiones largas de lectura.",
-        AccentPreset::Amber => "Ocre cálido de encuadernación, afinado sobre oscuro y marfil.",
+        AccentPreset::Ink => crate::i18n::tr(
+            "Predeterminado. Monocromo editorial: cede el protagonismo a las portadas y armoniza con el icono.",
+            "Default. Editorial monochrome: lets PDF covers shine and matches the app icon.",
+        ),
+        AccentPreset::Cobalt => crate::i18n::tr(
+            "Acento clásico equilibrado y bien separado de los estados.",
+            "Balanced classic blue accent clearly distinct from status colors.",
+        ),
+        AccentPreset::Sage => crate::i18n::tr(
+            "Verde bosque sereno, pensado para sesiones largas de lectura.",
+            "Calm forest green tuned for long reading sessions.",
+        ),
+        AccentPreset::Amber => crate::i18n::tr(
+            "Ocre cálido de encuadernación, afinado sobre oscuro y marfil.",
+            "Warm bookbinding ochre calibrated for dark and ivory surfaces.",
+        ),
     }
 }
 
@@ -938,12 +948,12 @@ pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
 
 /// Etiqueta del tema de hoja. La presentación vive en la UI, no en el dominio.
 #[must_use]
-pub const fn reader_theme_label(theme: ReaderTheme) -> &'static str {
+pub fn reader_theme_label(theme: ReaderTheme) -> &'static str {
     match theme {
-        ReaderTheme::Light => "Claro (original)",
-        ReaderTheme::DarkSoft => "Oscuro suave",
-        ReaderTheme::DarkInverted => "Oscuro invertido",
-        ReaderTheme::Sepia => "Sepia cálido",
+        ReaderTheme::Light => crate::i18n::tr("Claro (original)", "Light (original)"),
+        ReaderTheme::DarkSoft => crate::i18n::tr("Oscuro suave", "Soft dark"),
+        ReaderTheme::DarkInverted => crate::i18n::tr("Oscuro invertido", "Inverted dark"),
+        ReaderTheme::Sepia => crate::i18n::tr("Sepia cálido", "Warm sepia"),
     }
 }
 

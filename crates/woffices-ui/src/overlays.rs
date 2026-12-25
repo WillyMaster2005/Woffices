@@ -9,6 +9,7 @@ use egui::{
 };
 use woffices_core::ReaderTheme;
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::library::LibraryDocument;
 use crate::theme::{RADIUS_PILL, RADIUS_SM, Theme};
@@ -109,17 +110,17 @@ impl Command {
         Self::Shortcuts,
     ];
 
-    const fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Import => "Importar carpeta…",
-            Self::Search => "Buscar en la biblioteca",
-            Self::Library => "Ir a la biblioteca",
-            Self::Recent => "Documentos recientes",
-            Self::Favorites => "Favoritos",
-            Self::Settings => "Ajustes",
-            Self::Onboarding => "Primeros pasos",
-            Self::Reconcile => "Reconciliar biblioteca",
-            Self::Shortcuts => "Ver atajos de teclado",
+            Self::Import => tr("Importar carpeta…", "Import folder…"),
+            Self::Search => tr("Buscar en la biblioteca", "Search library"),
+            Self::Library => tr("Ir a la biblioteca", "Go to library"),
+            Self::Recent => tr("Documentos recientes", "Recent documents"),
+            Self::Favorites => tr("Favoritos", "Favorites"),
+            Self::Settings => tr("Ajustes", "Settings"),
+            Self::Onboarding => tr("Primeros pasos", "Getting started"),
+            Self::Reconcile => tr("Reconciliar biblioteca", "Reconcile library"),
+            Self::Shortcuts => tr("Ver atajos de teclado", "View keyboard shortcuts"),
         }
     }
 
@@ -138,17 +139,23 @@ impl Command {
         }
     }
 
-    const fn subtitle(self) -> &'static str {
+    fn subtitle(self) -> &'static str {
         match self {
-            Self::Import => "Añadir PDF a la biblioteca",
-            Self::Search => "Título, autor o contenido indexado",
-            Self::Library => "Todos los documentos",
-            Self::Recent => "Últimos abiertos",
-            Self::Favorites => "Marcados con estrella",
-            Self::Settings => "Apariencia, biblioteca y lector",
-            Self::Onboarding => "Recorrido de configuración",
-            Self::Reconcile => "Comprobar archivos movidos",
-            Self::Shortcuts => "Todas las combinaciones",
+            Self::Import => tr("Añadir PDF a la biblioteca", "Add PDFs to the library"),
+            Self::Search => tr(
+                "Título, autor o contenido indexado",
+                "Title, author, or indexed content",
+            ),
+            Self::Library => tr("Todos los documentos", "All documents"),
+            Self::Recent => tr("Últimos abiertos", "Recently opened"),
+            Self::Favorites => tr("Marcados con estrella", "Starred items"),
+            Self::Settings => tr(
+                "Apariencia, biblioteca y lector",
+                "Appearance, library, and reader",
+            ),
+            Self::Onboarding => tr("Recorrido de configuración", "Setup walkthrough"),
+            Self::Reconcile => tr("Comprobar archivos movidos", "Check for moved files"),
+            Self::Shortcuts => tr("Todas las combinaciones", "All shortcuts"),
         }
     }
 
@@ -215,11 +222,19 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
         && let Some(page_idx) = parse_page_jump(query, context.total_pages)
     {
         items.push(Item {
-            group: "LECTOR",
+            group: tr("LECTOR", "READER"),
             action: PaletteAction::GotoPage(page_idx),
             icon: icons::BOOK_OPEN,
-            label: format!("Ir a la página {}", page_idx + 1),
-            subtitle: format!("Salto directo de 1 a {}", context.total_pages),
+            label: if crate::i18n::is_english() {
+                format!("Go to page {}", page_idx + 1)
+            } else {
+                format!("Ir a la página {}", page_idx + 1)
+            },
+            subtitle: if crate::i18n::is_english() {
+                format!("Jump directly from 1 to {}", context.total_pages)
+            } else {
+                format!("Salto directo de 1 a {}", context.total_pages)
+            },
             keys: "Enter",
         });
     }
@@ -229,16 +244,23 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             &mut items,
             &needle,
             Item {
-                group: "LECTOR",
+                group: tr("LECTOR", "READER"),
                 action: PaletteAction::ToggleFullscreen,
                 icon: icons::CORNERS_OUT,
                 label: if context.fullscreen {
-                    "Salir de modo lectura inmersivo"
+                    tr(
+                        "Salir de modo lectura inmersivo",
+                        "Exit immersive reading mode",
+                    )
                 } else {
-                    "Modo lectura inmersivo"
+                    tr("Modo lectura inmersivo", "Immersive reading mode")
                 }
                 .to_owned(),
-                subtitle: "Pantalla completa sin distracciones".to_owned(),
+                subtitle: tr(
+                    "Pantalla completa sin distracciones",
+                    "Distraction-free fullscreen",
+                )
+                .to_owned(),
                 keys: "F11",
             },
         );
@@ -246,11 +268,15 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             &mut items,
             &needle,
             Item {
-                group: "LECTOR",
+                group: tr("LECTOR", "READER"),
                 action: PaletteAction::CloseTab,
                 icon: icons::X,
-                label: "Cerrar pestaña actual".to_owned(),
-                subtitle: "Cierra el documento abierto en esta pestaña".to_owned(),
+                label: tr("Cerrar pestaña actual", "Close current tab").to_owned(),
+                subtitle: tr(
+                    "Cierra el documento abierto en esta pestaña",
+                    "Closes the document open in this tab",
+                )
+                .to_owned(),
                 keys: "Ctrl W",
             },
         );
@@ -259,47 +285,78 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 &mut items,
                 &needle,
                 Item {
-                    group: "LECTOR",
+                    group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportPage,
                     icon: icons::IMAGE,
-                    label: "Exportar página actual como PNG".to_owned(),
-                    subtitle: "Guarda la página visible con sus colores originales".to_owned(),
+                    label: tr(
+                        "Exportar página actual como PNG",
+                        "Export current page as PNG",
+                    )
+                    .to_owned(),
+                    subtitle: tr(
+                        "Guarda la página visible con sus colores originales",
+                        "Saves the visible page with original colors",
+                    )
+                    .to_owned(),
                     keys: "",
                 },
             );
             let (read_icon, read_label) = if context.doc_read {
-                (icons::BOOK_OPEN, "Marcar documento como no leído")
+                (
+                    icons::BOOK_OPEN,
+                    tr("Marcar documento como no leído", "Mark document as unread"),
+                )
             } else {
-                (icons::CHECK, "Marcar documento como leído")
+                (
+                    icons::CHECK,
+                    tr("Marcar documento como leído", "Mark document as read"),
+                )
             };
             push_if_matches(
                 &mut items,
                 &needle,
                 Item {
-                    group: "LECTOR",
+                    group: tr("LECTOR", "READER"),
                     action: PaletteAction::ToggleRead,
                     icon: read_icon,
                     label: read_label.to_owned(),
-                    subtitle: "Actualiza la vista Sin leer de la biblioteca".to_owned(),
+                    subtitle: tr(
+                        "Actualiza la vista Sin leer de la biblioteca",
+                        "Updates the library Unread view",
+                    )
+                    .to_owned(),
                     keys: "",
                 },
             );
         }
         for (theme, title) in [
-            (ReaderTheme::Light, "Papel claro"),
-            (ReaderTheme::Sepia, "Papel sepia cálido"),
-            (ReaderTheme::DarkSoft, "Papel oscuro suave"),
-            (ReaderTheme::DarkInverted, "Papel alto contraste"),
+            (ReaderTheme::Light, tr("Papel claro", "Light paper")),
+            (
+                ReaderTheme::Sepia,
+                tr("Papel sepia cálido", "Warm sepia paper"),
+            ),
+            (
+                ReaderTheme::DarkSoft,
+                tr("Papel oscuro suave", "Soft dark paper"),
+            ),
+            (
+                ReaderTheme::DarkInverted,
+                tr("Papel alto contraste", "High-contrast paper"),
+            ),
         ] {
             push_if_matches(
                 &mut items,
                 &needle,
                 Item {
-                    group: "APARIENCIA",
+                    group: tr("APARIENCIA", "APPEARANCE"),
                     action: PaletteAction::SetPageTheme(theme),
                     icon: icons::SWATCHES,
                     label: title.to_owned(),
-                    subtitle: "Cambia el tono de las hojas del lector".to_owned(),
+                    subtitle: tr(
+                        "Cambia el tono de las hojas del lector",
+                        "Changes reader page tone",
+                    )
+                    .to_owned(),
                     keys: "",
                 },
             );
@@ -307,15 +364,15 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
     }
 
     let theme_label = if Theme::is_light_mode() {
-        "Cambiar a tema oscuro"
+        tr("Cambiar a tema oscuro", "Switch to dark theme")
     } else {
-        "Cambiar a tema claro"
+        tr("Cambiar a tema claro", "Switch to light theme")
     };
     push_if_matches(
         &mut items,
         &needle,
         Item {
-            group: "APARIENCIA",
+            group: tr("APARIENCIA", "APPEARANCE"),
             action: PaletteAction::ToggleUiTheme,
             icon: if Theme::is_light_mode() {
                 icons::MOON
@@ -323,7 +380,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 icons::SUN
             },
             label: theme_label.to_owned(),
-            subtitle: "Alterna la apariencia general de la interfaz".to_owned(),
+            subtitle: tr(
+                "Alterna la apariencia general de la interfaz",
+                "Toggles overall interface appearance",
+            )
+            .to_owned(),
             keys: "",
         },
     );
@@ -333,7 +394,7 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             &mut items,
             &needle,
             Item {
-                group: "NAVEGACIÓN",
+                group: tr("NAVEGACIÓN", "NAVIGATION"),
                 action: command.action(),
                 icon: command.icon(),
                 label: command.label().to_owned(),
@@ -346,21 +407,33 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
     let (ingest_icon, ingest_label, ingest_sub) = if context.ingest_paused {
         (
             icons::PLAY,
-            "Reanudar ingesta en segundo plano",
-            "Reactiva vigilancia, reconciliaciones y extracción de texto",
+            tr(
+                "Reanudar ingesta en segundo plano",
+                "Resume background ingestion",
+            ),
+            tr(
+                "Reactiva vigilancia, reconciliaciones y extracción de texto",
+                "Re-enables watching, reconciliation, and text extraction",
+            ),
         )
     } else {
         (
             icons::PAUSE,
-            "Pausar ingesta en segundo plano",
-            "Detiene tareas automáticas hasta reanudarlas",
+            tr(
+                "Pausar ingesta en segundo plano",
+                "Pause background ingestion",
+            ),
+            tr(
+                "Detiene tareas automáticas hasta reanudarlas",
+                "Stops automatic background tasks until resumed",
+            ),
         )
     };
     push_if_matches(
         &mut items,
         &needle,
         Item {
-            group: "BIBLIOTECA",
+            group: tr("BIBLIOTECA", "LIBRARY"),
             action: PaletteAction::ToggleIngestPaused,
             icon: ingest_icon,
             label: ingest_label.to_owned(),
@@ -780,7 +853,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Entendido")
+                                    RichText::new(tr("Entendido", "Got it"))
                                         .size(12.0)
                                         .strong()
                                         .color(Color32::WHITE),
@@ -817,11 +890,11 @@ pub(crate) fn shortcut_row(ui: &mut egui::Ui, label: &str, keys: &str) {
 ///
 /// Se mantiene aquí para no depender del orden de `ReaderTheme` en la UI.
 #[must_use]
-pub const fn reader_theme_name(theme: ReaderTheme) -> &'static str {
+pub fn reader_theme_name(theme: ReaderTheme) -> &'static str {
     match theme {
-        ReaderTheme::Light => "Original",
-        ReaderTheme::DarkSoft => "Oscuro suave",
-        ReaderTheme::DarkInverted => "Oscuro invertido",
+        ReaderTheme::Light => tr("Original", "Light"),
+        ReaderTheme::DarkSoft => tr("Oscuro suave", "Soft dark"),
+        ReaderTheme::DarkInverted => tr("Oscuro invertido", "Inverted dark"),
         ReaderTheme::Sepia => "Sepia",
     }
 }
@@ -832,6 +905,7 @@ mod tests {
 
     #[test]
     fn palette_offers_export_page_only_in_reader_with_pages() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
         let reader_ctx = PaletteContext {
             in_reader: true,
             total_pages: 5,

@@ -8,6 +8,7 @@ use egui::{
 };
 use woffices_core::OutlineItem;
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::reader::canvas::PageView;
 use crate::theme::{
@@ -92,23 +93,27 @@ pub fn render_outline_panel(
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("ÍNDICE")
+                RichText::new(tr("ÍNDICE", "OUTLINE"))
                     .size(10.0)
                     .strong()
                     .color(Theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ghost_button(ui, icons::X, false)
-                    .on_hover_text("Cerrar índice (I)")
+                    .on_hover_text(tr("Cerrar índice (I)", "Close outline (I)"))
                     .clicked()
                 {
                     action = Some(OutlineAction::Close);
                 }
                 ui.label(
-                    RichText::new(format!("{total_pages} págs."))
-                        .size(10.5)
-                        .monospace()
-                        .color(Theme::text_muted()),
+                    RichText::new(if crate::i18n::is_english() {
+                        format!("{total_pages} pp.")
+                    } else {
+                        format!("{total_pages} págs.")
+                    })
+                    .size(10.5)
+                    .monospace()
+                    .color(Theme::text_muted()),
                 );
             });
         });
@@ -120,7 +125,7 @@ pub fn render_outline_panel(
         if total_pages == 0 {
             ui.add_space(12.0);
             ui.label(
-                RichText::new("Sin páginas")
+                RichText::new(tr("Sin páginas", "No pages"))
                     .size(12.0)
                     .color(Theme::text_muted()),
             );
@@ -163,14 +168,19 @@ fn segmented_outline_tabs(ui: &mut egui::Ui, state: &mut OutlineState, chapter_c
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let chapters_label = if chapter_count > 0 {
-                    format!("Capítulos ({chapter_count})")
+                    format!("{} ({chapter_count})", tr("Capítulos", "Chapters"))
                 } else {
-                    "Capítulos".to_owned()
+                    tr("Capítulos", "Chapters").to_owned()
                 };
                 if tab_pill(ui, &chapters_label, state.tab == OutlineTab::Chapters, half) {
                     state.tab = OutlineTab::Chapters;
                 }
-                if tab_pill(ui, "Páginas", state.tab == OutlineTab::Pages, half) {
+                if tab_pill(
+                    ui,
+                    tr("Páginas", "Pages"),
+                    state.tab == OutlineTab::Pages,
+                    half,
+                ) {
                     state.tab = OutlineTab::Pages;
                 }
             });
@@ -450,7 +460,11 @@ fn render_pages_list(
                     painter.text(
                         egui::pos2(thumb_rect.right() + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
-                        format!("Página {}", page + 1),
+                        if crate::i18n::is_english() {
+                            format!("Page {}", page + 1)
+                        } else {
+                            format!("Página {}", page + 1)
+                        },
                         FontId::proportional(12.0),
                         title_color,
                     );

@@ -4,6 +4,7 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod i18n;
 pub mod icons;
 pub mod library;
 pub mod logo;
@@ -15,6 +16,7 @@ pub mod search;
 pub mod settings;
 pub mod theme;
 
+pub use i18n::{Locale, current_locale, is_english, set_locale, tr};
 pub use library::{
     LIBRARY_SEARCH_INPUT_ID, LibraryAction, LibraryCounts, LibraryDocument, LibraryMode,
     LibraryView, render_library,
@@ -40,8 +42,9 @@ pub use search::{
     record_search_history, render_search,
 };
 pub use settings::{
-    DensityPreference, FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection,
-    SettingsState, StartViewPreference, UiThemePreference, ZoomPreference, render_settings,
+    DensityPreference, FileAssociationStatus, LanguagePreference, SettingsAction, SettingsModel,
+    SettingsSection, SettingsState, StartViewPreference, UiThemePreference, ZoomPreference,
+    render_settings,
 };
 pub use theme::{
     Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,

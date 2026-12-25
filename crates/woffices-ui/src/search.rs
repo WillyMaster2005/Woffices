@@ -4,6 +4,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, FontId, Layout, Margin, Rect, RichText, Rounding, Stroke, Vec2};
 use woffices_core::{SearchField, TextSnippet};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::library::{LibraryDocument, format_bytes, paint_cover_or_thumbnail};
 use crate::theme::{
@@ -42,12 +43,12 @@ impl SearchScope {
         }
     }
 
-    const fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::All => "Todo",
-            Self::Content => "Contenido",
-            Self::Title => "Título",
-            Self::Author => "Autor",
+            Self::All => tr("Todo", "All"),
+            Self::Content => tr("Contenido", "Content"),
+            Self::Title => tr("Título", "Title"),
+            Self::Author => tr("Autor", "Author"),
         }
     }
 }
@@ -186,7 +187,7 @@ fn render_top(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ghost_button(ui, format!("{}  Biblioteca", icons::ARROW_LEFT), false)
-                    .on_hover_text("Volver a la biblioteca (Esc)")
+                    .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
                     .clicked()
                 {
                     *action = Some(SearchAction::Back);
@@ -227,9 +228,10 @@ fn render_top(
                             egui::TextEdit::singleline(&mut view.query)
                                 .id(search_id)
                                 .frame(false)
-                                .hint_text(
+                                .hint_text(tr(
                                     "Buscar en contenido, título o autor… (p. ej. \"cláusula\" tag:Legal)",
-                                )
+                                    "Search content, title, or author… (e.g. \"clause\" tag:Legal)",
+                                ))
                                 .desired_width(input_w),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -245,7 +247,7 @@ fn render_top(
                                         )
                                         .frame(false),
                                     )
-                                    .on_hover_text("Limpiar consulta")
+                                    .on_hover_text(tr("Limpiar consulta", "Clear query"))
                                     .clicked()
                             {
                                 view.query.clear();
@@ -255,7 +257,11 @@ fn render_top(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("{found} de {total} docs"))
+                        RichText::new(if crate::i18n::is_english() {
+                            format!("{found} of {total} docs")
+                        } else {
+                            format!("{found} de {total} docs")
+                        })
                             .size(11.0)
                             .monospace()
                             .color(Theme::text_secondary()),
@@ -266,7 +272,7 @@ fn render_top(
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("ÁMBITO")
+                    RichText::new(tr("ÁMBITO", "SCOPE"))
                         .size(9.5)
                         .strong()
                         .color(Theme::text_muted()),
@@ -332,7 +338,10 @@ fn render_top(
                     );
                 } else {
                     ui.label(
-                        RichText::new("· Índice local · privado en este equipo")
+                        RichText::new(tr(
+                            "· Índice local · privado en este equipo",
+                            "· Local index · private on this device",
+                        ))
                             .size(10.5)
                             .color(Theme::text_muted()),
                     );
@@ -347,19 +356,29 @@ fn render_top(
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (label, fill, stroke, color, tip) = if is_saved {
                             (
-                                format!("{}  Guardada", icons::BOOKMARK_SIMPLE),
+                                format!("{}  {}", icons::BOOKMARK_SIMPLE, tr("Guardada", "Saved")),
                                 Theme::accent_subtle(),
                                 Stroke::new(1.0_f32, Theme::accent()),
                                 Theme::accent_text(),
-                                "Quitar de búsquedas guardadas",
+                                tr(
+                                    "Quitar de búsquedas guardadas",
+                                    "Remove from saved searches",
+                                ),
                             )
                         } else {
                             (
-                                format!("{}  Guardar búsqueda", icons::BOOKMARK_SIMPLE),
+                                format!(
+                                    "{}  {}",
+                                    icons::BOOKMARK_SIMPLE,
+                                    tr("Guardar búsqueda", "Save search")
+                                ),
                                 Theme::bg_card(),
                                 Stroke::new(1.0_f32, Theme::border_subtle()),
                                 Theme::text_secondary(),
-                                "Fijar en la barra lateral de la biblioteca",
+                                tr(
+                                    "Fijar en la barra lateral de la biblioteca",
+                                    "Pin to the library sidebar",
+                                ),
                             )
                         };
                         let btn = egui::Button::new(RichText::new(label).size(10.5).color(color))
@@ -521,7 +540,7 @@ fn render_preview(
                                             semantic_pill(
                                                 ui,
                                                 icons::WARNING,
-                                                "Sin texto",
+                                                tr("Sin texto", "No text"),
                                                 Theme::warning(),
                                             );
                                         }
@@ -736,7 +755,7 @@ fn render_results(
                             .show(ui, |ui| {
                                 ui.set_width((box_w - 28.0).max(160.0));
                                 ui.label(
-                                    RichText::new("GUARDADAS")
+                                    RichText::new(tr("GUARDADAS", "SAVED"))
                                         .size(9.5)
                                         .strong()
                                         .color(Theme::text_muted()),
@@ -763,7 +782,10 @@ fn render_results(
                                                 .frame(false),
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text("Quitar búsqueda guardada")
+                                            .on_hover_text(tr(
+                                                "Quitar búsqueda guardada",
+                                                "Remove saved search",
+                                            ))
                                             .clicked()
                                         {
                                             removed = Some(entry.clone());
@@ -791,7 +813,7 @@ fn render_results(
                                 ui.set_width((box_w - 28.0).max(160.0));
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("RECIENTES")
+                                        RichText::new(tr("RECIENTES", "RECENT"))
                                             .size(9.5)
                                             .strong()
                                             .color(Theme::text_muted()),
@@ -800,7 +822,7 @@ fn render_results(
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("Limpiar")
+                                                    RichText::new(tr("Limpiar", "Clear"))
                                                         .size(10.5)
                                                         .color(Theme::text_muted()),
                                                 )
@@ -1194,9 +1216,13 @@ fn result_row(
         );
         if doc.scanned {
             ui.label(
-                RichText::new(format!("{} Sin texto", icons::FILE_TEXT))
-                    .size(10.0)
-                    .color(Theme::warning()),
+                RichText::new(format!(
+                    "{} {}",
+                    icons::FILE_TEXT,
+                    tr("Sin texto", "No text")
+                ))
+                .size(10.0)
+                .color(Theme::warning()),
             );
         }
     });

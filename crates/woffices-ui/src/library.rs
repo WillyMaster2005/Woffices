@@ -6,6 +6,7 @@
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
 use woffices_core::{DocumentScope, DocumentStatus, SortKey};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::theme::Theme;
 
@@ -73,12 +74,12 @@ const SCOPES: [DocumentScope; 4] = [
 
 /// Etiqueta visible de un ámbito; la presentación vive en la UI.
 #[must_use]
-const fn scope_label(scope: DocumentScope) -> &'static str {
+fn scope_label(scope: DocumentScope) -> &'static str {
     match scope {
-        DocumentScope::All => "Todas",
-        DocumentScope::Recent => "Recientes",
-        DocumentScope::Favorites => "Favoritos",
-        DocumentScope::Unread => "Sin leer",
+        DocumentScope::All => tr("Todas", "All"),
+        DocumentScope::Recent => tr("Recientes", "Recent"),
+        DocumentScope::Favorites => tr("Favoritos", "Favorites"),
+        DocumentScope::Unread => tr("Sin leer", "Unread"),
     }
 }
 
@@ -245,14 +246,18 @@ pub fn render_library(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (theme_icon, theme_label) = if Theme::is_light_mode() {
-                    (icons::MOON, "Oscuro")
+                    (icons::MOON, tr("Oscuro", "Dark"))
                 } else {
-                    (icons::SUN, "Claro")
+                    (icons::SUN, tr("Claro", "Light"))
                 };
                 let import_label = if importing {
-                    "Importando…".to_owned()
+                    tr("Importando…", "Importing…").to_owned()
                 } else {
-                    format!("{}  Importar carpeta", icons::FOLDER_PLUS)
+                    format!(
+                        "{}  {}",
+                        icons::FOLDER_PLUS,
+                        tr("Importar carpeta", "Import folder")
+                    )
                 };
                 let continue_label = continue_reading.map(|title| {
                     let short = if title.chars().count() > 28 {
@@ -262,13 +267,17 @@ pub fn render_library(
                     } else {
                         title.to_owned()
                     };
-                    format!("{}  Seguir leyendo: {short}", icons::ARROW_LEFT)
+                    format!(
+                        "{}  {}: {short}",
+                        icons::ARROW_LEFT,
+                        tr("Seguir leyendo", "Continue reading")
+                    )
                 });
                 // Solo con el texto completo se sabe si los botones dejan sitio al
                 // buscador; si no lo dejan, se muestran como icono con tooltip.
                 let mut labels = vec![
                     format!("{theme_icon}  {theme_label}"),
-                    format!("{}  Ajustes", icons::GEAR),
+                    format!("{}  {}", icons::GEAR, tr("Ajustes", "Settings")),
                     import_label.clone(),
                 ];
                 if let Some(label) = &continue_label {
@@ -281,10 +290,14 @@ pub fn render_library(
                 } else if compact {
                     icons::FOLDER_PLUS.to_owned()
                 } else {
-                    format!("{}  Importar carpeta", icons::FOLDER_PLUS)
+                    format!(
+                        "{}  {}",
+                        icons::FOLDER_PLUS,
+                        tr("Importar carpeta", "Import folder")
+                    )
                 };
                 if topbar_primary_button(ui, &label, compact && !importing, !importing)
-                    .on_hover_text("Importar carpeta")
+                    .on_hover_text(tr("Importar carpeta", "Import folder"))
                     .clicked()
                 {
                     action = Some(LibraryAction::Import);
@@ -293,10 +306,13 @@ pub fn render_library(
                 let settings_text = if compact {
                     icons::GEAR.to_owned()
                 } else {
-                    format!("{}  Ajustes", icons::GEAR)
+                    format!("{}  {}", icons::GEAR, tr("Ajustes", "Settings"))
                 };
                 if topbar_ghost_button(ui, &settings_text, compact)
-                    .on_hover_text("Ajustes: apariencia, biblioteca y lector")
+                    .on_hover_text(tr(
+                        "Ajustes: apariencia, biblioteca y lector",
+                        "Settings: appearance, library, and reader",
+                    ))
                     .clicked()
                 {
                     action = Some(LibraryAction::OpenSettings);
@@ -374,7 +390,10 @@ pub fn render_library(
                                     egui::TextEdit::singleline(&mut view.search)
                                         .id(search_id)
                                         .frame(false)
-                                        .hint_text("Filtrar o buscar en contenido…")
+                                        .hint_text(tr(
+                                            "Filtrar o buscar en contenido…",
+                                            "Filter or search content…",
+                                        ))
                                         .desired_width(input_w),
                                 );
                                 let submitted = has_clear
@@ -782,7 +801,7 @@ fn render_sidebar(
 
                 ui.add_space(22.0);
                 ui.label(
-                    RichText::new("BIBLIOTECA")
+                    RichText::new(tr("BIBLIOTECA", "LIBRARY"))
                         .size(9.5)
                         .strong()
                         .color(Theme::text_muted()),
@@ -810,7 +829,7 @@ fn render_sidebar(
 
                 ui.add_space(22.0);
                 ui.label(
-                    RichText::new("ESTADO")
+                    RichText::new(tr("ESTADO", "STATUS"))
                         .size(9.5)
                         .strong()
                         .color(Theme::text_muted()),
@@ -820,13 +839,13 @@ fn render_sidebar(
                     (
                         DocumentStatus::Failed,
                         icons::X_CIRCLE,
-                        "Fallidos",
+                        tr("Fallidos", "Failed"),
                         counts.failed,
                     ),
                     (
                         DocumentStatus::Missing,
                         icons::WARNING,
-                        "Faltantes",
+                        tr("Faltantes", "Missing"),
                         counts.missing,
                     ),
                 ] {
@@ -849,7 +868,7 @@ fn render_sidebar(
                 if sidebar_row(
                     ui,
                     icons::FILE_TEXT,
-                    "Sin texto",
+                    tr("Sin texto", "No text"),
                     counts.scanned,
                     view.only_scanned,
                     scanned_color,
@@ -863,7 +882,7 @@ fn render_sidebar(
                 if !counts.tags.is_empty() {
                     ui.add_space(22.0);
                     ui.label(
-                        RichText::new("ETIQUETAS")
+                        RichText::new(tr("ETIQUETAS", "TAGS"))
                             .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
@@ -929,7 +948,7 @@ fn render_sidebar(
                 if !rail && !view.saved_searches.is_empty() {
                     ui.add_space(16.0);
                     ui.label(
-                        RichText::new("GUARDADAS")
+                        RichText::new(tr("GUARDADAS", "SAVED"))
                             .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
@@ -954,7 +973,7 @@ fn render_sidebar(
                                 egui::Sense::click(),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Quitar búsqueda guardada");
+                            .on_hover_text(tr("Quitar búsqueda guardada", "Remove saved search"));
                         if ui.is_rect_visible(rect) {
                             let painter = ui.painter();
                             let hovered = resp.hovered() || remove_resp.hovered();
@@ -1242,8 +1261,12 @@ fn render_status_bar(
                 ui.label(
                     RichText::new(format!(
                         "{} · {} · {}",
-                        count_label(counts.all as u64, "documento", "documentos"),
-                        count_label(counts.pages, "página", "páginas"),
+                        count_label(
+                            counts.all as u64,
+                            tr("documento", "document"),
+                            tr("documentos", "documents"),
+                        ),
+                        count_label(counts.pages, tr("página", "page"), tr("páginas", "pages"),),
                         format_bytes(counts.size)
                     ))
                     .size(11.0)
@@ -1252,17 +1275,25 @@ fn render_status_bar(
 
                 if visible != counts.all {
                     ui.label(
-                        RichText::new(format!("Mostrando {visible} de {}", counts.all))
-                            .size(11.0)
-                            .color(Theme::text_secondary()),
+                        RichText::new(if crate::i18n::is_english() {
+                            format!("Showing {visible} of {}", counts.all)
+                        } else {
+                            format!("Mostrando {visible} de {}", counts.all)
+                        })
+                        .size(11.0)
+                        .color(Theme::text_secondary()),
                     );
                 }
 
                 if counts.broken() > 0 {
                     ui.label(
-                        RichText::new(format!("{} necesitan atención", counts.broken()))
-                            .size(11.0)
-                            .color(Theme::danger()),
+                        RichText::new(if crate::i18n::is_english() {
+                            format!("{} need attention", counts.broken())
+                        } else {
+                            format!("{} necesitan atención", counts.broken())
+                        })
+                        .size(11.0)
+                        .color(Theme::danger()),
                     );
                 }
 
@@ -1274,8 +1305,9 @@ fn render_status_bar(
                         .add(
                             egui::Button::new(
                                 RichText::new(format!(
-                                    "{}  Ingesta en pausa · Reanudar",
-                                    icons::PAUSE
+                                    "{}  {}",
+                                    icons::PAUSE,
+                                    tr("Ingesta en pausa · Reanudar", "Ingestion paused · Resume")
                                 ))
                                 .size(10.5)
                                 .color(Theme::warning()),
@@ -1285,9 +1317,10 @@ fn render_status_bar(
                             .rounding(Rounding::same(crate::theme::RADIUS_PILL)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(
+                        .on_hover_text(tr(
                             "Reanudar vigilancia, reconciliaciones y extracción de texto",
-                        )
+                            "Resume watching, reconciliation, and text extraction",
+                        ))
                         .clicked()
                     {
                         *action = Some(LibraryAction::ToggleIngestPaused);
@@ -1296,16 +1329,23 @@ fn render_status_bar(
                     && ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Pausar ingesta", icons::PAUSE))
-                                    .size(10.5)
-                                    .color(Theme::text_secondary()),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icons::PAUSE,
+                                    tr("Pausar ingesta", "Pause ingestion")
+                                ))
+                                .size(10.5)
+                                .color(Theme::text_secondary()),
                             )
                             .fill(Theme::bg_subtle())
                             .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
                             .rounding(Rounding::same(crate::theme::RADIUS_PILL)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Pausar la ingesta automática en segundo plano")
+                        .on_hover_text(tr(
+                            "Pausar la ingesta automática en segundo plano",
+                            "Pause automatic background ingestion",
+                        ))
                         .clicked()
                 {
                     *action = Some(LibraryAction::ToggleIngestPaused);
@@ -1313,15 +1353,23 @@ fn render_status_bar(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if status_shortcut_hint(ui, "Atajos", "F1", "Ver atajos de teclado (F1)") {
+                    if status_shortcut_hint(
+                        ui,
+                        tr("Atajos", "Shortcuts"),
+                        "F1",
+                        tr("Ver atajos de teclado (F1)", "View keyboard shortcuts (F1)"),
+                    ) {
                         *action = Some(LibraryAction::ShowShortcuts);
                     }
                     ui.label(RichText::new("·").size(10.5).color(Theme::text_muted()));
                     if status_shortcut_hint(
                         ui,
-                        "Comandos",
+                        tr("Comandos", "Commands"),
                         "Ctrl K",
-                        "Abrir la paleta de comandos (Ctrl+K)",
+                        tr(
+                            "Abrir la paleta de comandos (Ctrl+K)",
+                            "Open command palette (Ctrl+K)",
+                        ),
                     ) {
                         *action = Some(LibraryAction::OpenPalette);
                     }
@@ -1397,16 +1445,19 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
     // Sin antetítulo cuando el título ya dice dónde estás: repetirlo añade una
     // línea que no informa. La etiqueta y el estado sí lo llevan.
     let (eyebrow, title) = if !view.search.trim().is_empty() {
-        (None, "Resultados".to_owned())
+        (None, tr("Resultados", "Results").to_owned())
     } else if let Some(tag) = view.tag.as_deref() {
-        (Some("ETIQUETA"), tag.to_owned())
+        (Some(tr("ETIQUETA", "TAG")), tag.to_owned())
     } else if view.only_scanned {
-        (Some("ESTADO"), "Sin texto".to_owned())
+        (
+            Some(tr("ESTADO", "STATUS")),
+            tr("Sin texto", "No text").to_owned(),
+        )
     } else if let Some(status) = view.status {
         (
-            Some("ESTADO"),
+            Some(tr("ESTADO", "STATUS")),
             match status {
-                DocumentStatus::Missing => "Archivos faltantes".to_owned(),
+                DocumentStatus::Missing => tr("Archivos faltantes", "Missing files").to_owned(),
                 other => status_label(other).to_owned(),
             },
         )
@@ -1414,7 +1465,7 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
         (
             None,
             match view.filter {
-                DocumentScope::All => "Biblioteca".to_owned(),
+                DocumentScope::All => tr("Biblioteca", "Library").to_owned(),
                 other => scope_label(other).to_owned(),
             },
         )
@@ -1422,8 +1473,12 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
     let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
     let subtitle = format!(
         "{} · {}",
-        count_label(documents.len() as u64, "documento", "documentos"),
-        count_label(pages, "página", "páginas")
+        count_label(
+            documents.len() as u64,
+            tr("documento", "document"),
+            tr("documentos", "documents"),
+        ),
+        count_label(pages, tr("página", "page"), tr("páginas", "pages"))
     );
     let stacked = ui.available_width() < 560.0;
 
@@ -1591,8 +1646,12 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
 /// rectángulo fijo para que nunca se estire ni se invierta dentro de `right_to_left`.
 fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
     let items = [
-        (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
-        (LibraryMode::List, icons::LIST, "Lista"),
+        (
+            LibraryMode::Grid,
+            icons::SQUARES_FOUR,
+            tr("Cuadrícula", "Grid"),
+        ),
+        (LibraryMode::List, icons::LIST, tr("Lista", "List")),
     ];
     let icon_font = egui::FontId::proportional(12.5);
     let label_font = egui::FontId::proportional(12.0);
@@ -1922,12 +1981,19 @@ fn document_card(
             .wrap(),
         );
 
-        let author = doc.author.as_deref().unwrap_or("Sin autor");
+        let author = doc
+            .author
+            .as_deref()
+            .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
         text_ui.add(
             egui::Label::new(
-                RichText::new(format!("{author} · {} pág.", doc.page_count))
-                    .size(10.5)
-                    .color(Theme::text_secondary()),
+                RichText::new(if crate::i18n::is_english() {
+                    format!("{author} · {} pp.", doc.page_count)
+                } else {
+                    format!("{author} · {} pág.", doc.page_count)
+                })
+                .size(10.5)
+                .color(Theme::text_secondary()),
             )
             .truncate(),
         );
@@ -1949,7 +2015,7 @@ fn document_card(
                         .color(Theme::warning()),
                 );
                 ui.label(
-                    RichText::new("Sin texto")
+                    RichText::new(tr("Sin texto", "No text"))
                         .size(10.5)
                         .color(Theme::warning()),
                 );
@@ -1962,7 +2028,11 @@ fn document_card(
                         .size(10.5)
                         .color(Theme::success()),
                 );
-                ui.label(RichText::new("Leído").size(10.5).color(Theme::success()));
+                ui.label(
+                    RichText::new(tr("Leído", "Read"))
+                        .size(10.5)
+                        .color(Theme::success()),
+                );
             });
         } else if let Some(page) = doc.reading_page {
             let shown = page.min(doc.page_count.max(1));
@@ -1972,10 +2042,14 @@ fn document_card(
                 hover_t.max(select_t),
             );
             text_ui.label(
-                RichText::new(format!("Pág. {shown}"))
-                    .size(10.0)
-                    .monospace()
-                    .color(page_color),
+                RichText::new(if crate::i18n::is_english() {
+                    format!("Page {shown}")
+                } else {
+                    format!("Pág. {shown}")
+                })
+                .size(10.0)
+                .monospace()
+                .color(page_color),
             );
         }
     }
@@ -2196,7 +2270,7 @@ fn render_details(
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("DETALLES")
+                    RichText::new(tr("DETALLES", "DETAILS"))
                         .size(10.0)
                         .strong()
                         .color(Theme::text_muted()),
@@ -2272,7 +2346,9 @@ fn render_details(
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(
-                                            selected.author.as_deref().unwrap_or("Sin autor"),
+                                            selected.author.as_deref().unwrap_or_else(|| {
+                                                tr("Sin autor", "Unknown author")
+                                            }),
                                         )
                                         .size(12.0)
                                         .color(Theme::text_secondary()),
@@ -2302,7 +2378,7 @@ fn render_details(
                                             crate::theme::semantic_pill(
                                                 ui,
                                                 icons::WARNING,
-                                                "Sin texto",
+                                                tr("Sin texto", "No text"),
                                                 Theme::warning(),
                                             );
                                         }
@@ -2310,7 +2386,7 @@ fn render_details(
                                             crate::theme::semantic_pill(
                                                 ui,
                                                 icons::CHECK,
-                                                "Leído",
+                                                tr("Leído", "Read"),
                                                 Theme::success(),
                                             );
                                         }
@@ -2342,14 +2418,21 @@ fn render_details(
                                 ui.set_max_width(progress_inner_w);
                                 ui.horizontal(|ui| {
                                     let link = egui::Link::new(
-                                        RichText::new(format!("Continuar en la página {page}"))
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Theme::accent_text()),
+                                        RichText::new(if crate::i18n::is_english() {
+                                            format!("Continue on page {page}")
+                                        } else {
+                                            format!("Continuar en la página {page}")
+                                        })
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Theme::accent_text()),
                                     );
                                     if ui
                                         .add(link)
-                                        .on_hover_text("Abrir el documento y seguir en esa página")
+                                        .on_hover_text(tr(
+                                            "Abrir el documento y seguir en esa página",
+                                            "Open the document and resume at this page",
+                                        ))
                                         .clicked()
                                     {
                                         *action = Some(LibraryAction::Open(selected.id.clone()));
@@ -2393,7 +2476,11 @@ fn render_details(
                     if crate::theme::panel_primary_button(
                         ui,
                         content_width,
-                        &format!("{}  Abrir documento", icons::FILE_PDF),
+                        &format!(
+                            "{}  {}",
+                            icons::FILE_PDF,
+                            tr("Abrir documento", "Open document")
+                        ),
                     ) {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
                     }
@@ -2401,7 +2488,11 @@ fn render_details(
                     if crate::theme::panel_secondary_button(
                         ui,
                         content_width,
-                        &format!("{}  Abrir en pestaña nueva", icons::PLUS),
+                        &format!(
+                            "{}  {}",
+                            icons::PLUS,
+                            tr("Abrir en pestaña nueva", "Open in new tab")
+                        ),
                     ) {
                         *action = Some(LibraryAction::OpenInNewTab(selected.id.clone()));
                     }
@@ -2416,10 +2507,13 @@ fn render_details(
                         ctx.request_repaint_after(std::time::Duration::from_millis(120));
                     }
                     let (copy_label, copy_color) = if copied_recently {
-                        (format!("{}  Ruta copiada", icons::CHECK), Theme::success())
+                        (
+                            format!("{}  {}", icons::CHECK, tr("Ruta copiada", "Path copied")),
+                            Theme::success(),
+                        )
                     } else {
                         (
-                            format!("{}  Copiar ruta", icons::CLIPBOARD),
+                            format!("{}  {}", icons::CLIPBOARD, tr("Copiar ruta", "Copy path")),
                             Theme::text_secondary(),
                         )
                     };
@@ -2430,7 +2524,11 @@ fn render_details(
                     if crate::theme::panel_action_row(
                         ui,
                         content_width,
-                        &format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+                        &format!(
+                            "{}  {}",
+                            icons::FOLDER_OPEN,
+                            tr("Mostrar en el Explorador", "Show in Explorer")
+                        ),
                         Theme::text_secondary(),
                     ) {
                         *action = Some(LibraryAction::Reveal(selected.id.clone()));
@@ -2438,7 +2536,11 @@ fn render_details(
                     if crate::theme::panel_action_row(
                         ui,
                         content_width,
-                        &format!("{}  Abrir con otra app…", icons::ARROW_SQUARE_OUT),
+                        &format!(
+                            "{}  {}",
+                            icons::ARROW_SQUARE_OUT,
+                            tr("Abrir con otra app…", "Open with another app…")
+                        ),
                         Theme::text_secondary(),
                     ) {
                         *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
@@ -2461,7 +2563,11 @@ fn render_details(
                         if crate::theme::panel_action_row(
                             ui,
                             content_width,
-                            &format!("{}  Reintentar análisis", icons::ARROWS_CLOCKWISE),
+                            &format!(
+                                "{}  {}",
+                                icons::ARROWS_CLOCKWISE,
+                                tr("Reintentar análisis", "Retry analysis")
+                            ),
                             Theme::accent_text(),
                         ) {
                             *action = Some(LibraryAction::Retry(selected.id.clone()));
@@ -2472,7 +2578,11 @@ fn render_details(
                         && crate::theme::panel_action_row(
                             ui,
                             content_width,
-                            &format!("{}  Editar título y autor", icons::PENCIL_SIMPLE),
+                            &format!(
+                                "{}  {}",
+                                icons::PENCIL_SIMPLE,
+                                tr("Editar título y autor", "Edit title and author")
+                            ),
                             Theme::text_secondary(),
                         )
                     {
@@ -2490,7 +2600,7 @@ fn render_details(
                             .show(ui, |ui| {
                                 ui.set_width((content_width - 20.0).max(120.0));
                                 ui.label(
-                                    RichText::new("TÍTULO")
+                                    RichText::new(tr("TÍTULO", "TITLE"))
                                         .size(9.0)
                                         .strong()
                                         .color(Theme::text_muted()),
@@ -2502,7 +2612,7 @@ fn render_details(
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("AUTOR")
+                                    RichText::new(tr("AUTOR", "AUTHOR"))
                                         .size(9.0)
                                         .strong()
                                         .color(Theme::text_muted()),
@@ -2510,7 +2620,7 @@ fn render_details(
                                 ui.add_space(2.0);
                                 let author_resp = ui.add(
                                     egui::TextEdit::singleline(&mut view.edit_author)
-                                        .hint_text("Opcional")
+                                        .hint_text(tr("Opcional", "Optional"))
                                         .desired_width(f32::INFINITY),
                                 );
                                 let trimmed_title = view.edit_title.trim().to_owned();
@@ -2528,7 +2638,7 @@ fn render_details(
                                     let save_btn = ui.add_enabled(
                                         can_save,
                                         egui::Button::new(
-                                            RichText::new("Guardar")
+                                            RichText::new(tr("Guardar", "Save"))
                                                 .size(11.5)
                                                 .strong()
                                                 .color(Color32::WHITE),
@@ -2543,7 +2653,7 @@ fn render_details(
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Cancelar")
+                                                RichText::new(tr("Cancelar", "Cancel"))
                                                     .size(11.5)
                                                     .color(Theme::text_secondary()),
                                             )
@@ -2574,12 +2684,20 @@ fn render_details(
                     }
                     let (favorite_label, favorite_color) = if selected.favorite {
                         (
-                            format!("{}  Quitar de favoritos", icons::STAR),
+                            format!(
+                                "{}  {}",
+                                icons::STAR,
+                                tr("Quitar de favoritos", "Remove from favorites")
+                            ),
                             Theme::warning(),
                         )
                     } else {
                         (
-                            format!("{}  Añadir a favoritos", icons::STAR),
+                            format!(
+                                "{}  {}",
+                                icons::STAR,
+                                tr("Añadir a favoritos", "Add to favorites")
+                            ),
                             Theme::text_secondary(),
                         )
                     };
@@ -2593,12 +2711,20 @@ fn render_details(
                     }
                     let (read_label, read_color) = if selected.read {
                         (
-                            format!("{}  Marcar como no leído", icons::BOOK_OPEN),
+                            format!(
+                                "{}  {}",
+                                icons::BOOK_OPEN,
+                                tr("Marcar como no leído", "Mark as unread")
+                            ),
                             Theme::text_secondary(),
                         )
                     } else {
                         (
-                            format!("{}  Marcar como leído", icons::CHECK),
+                            format!(
+                                "{}  {}",
+                                icons::CHECK,
+                                tr("Marcar como leído", "Mark as read")
+                            ),
                             Theme::success(),
                         )
                     };
@@ -2609,7 +2735,7 @@ fn render_details(
                     crate::theme::hairline_divider(ui);
 
                     ui.label(
-                        RichText::new("INFORMACIÓN")
+                        RichText::new(tr("INFORMACIÓN", "DETAILS"))
                             .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
@@ -2622,14 +2748,14 @@ fn render_details(
                         crate::theme::metric_cell(
                             ui,
                             col_width,
-                            "PÁGINAS",
+                            tr("PÁGINAS", "PAGES"),
                             &selected.page_count.to_string(),
                             true,
                         );
                         crate::theme::metric_cell(
                             ui,
                             col_width,
-                            "TAMAÑO",
+                            tr("TAMAÑO", "SIZE"),
                             &format_bytes(selected.size_bytes),
                             true,
                         );
@@ -2640,14 +2766,14 @@ fn render_details(
                         crate::theme::metric_cell(
                             ui,
                             col_width,
-                            "AÑADIDO",
+                            tr("AÑADIDO", "ADDED"),
                             &date_only(&selected.added_at),
                             false,
                         );
                         crate::theme::metric_cell(
                             ui,
                             col_width,
-                            "ÚLTIMO ACCESO",
+                            tr("ÚLTIMO ACCESO", "LAST OPENED"),
                             &opened_on(selected),
                             false,
                         );
@@ -2655,7 +2781,7 @@ fn render_details(
 
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("RUTA")
+                        RichText::new(tr("RUTA", "PATH"))
                             .size(9.0)
                             .strong()
                             .color(Theme::text_muted()),
@@ -2678,7 +2804,10 @@ fn render_details(
                                 )
                                 .wrap(),
                             )
-                            .on_hover_text("Ubicación local del archivo PDF");
+                            .on_hover_text(tr(
+                                "Ubicación local del archivo PDF",
+                                "Local path to the PDF file",
+                            ));
                         });
 
                     crate::theme::hairline_divider(ui);
@@ -2721,13 +2850,20 @@ fn render_bulk_details(
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} DOCUMENTOS", selected.len()))
-                        .size(10.0)
-                        .strong()
-                        .color(Theme::text_muted()),
+                    RichText::new(if crate::i18n::is_english() {
+                        format!("{} DOCUMENTS", selected.len())
+                    } else {
+                        format!("{} DOCUMENTOS", selected.len())
+                    })
+                    .size(10.0)
+                    .strong()
+                    .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::theme::close_icon_button(ui, "Quitar la selección") {
+                    if crate::theme::close_icon_button(
+                        ui,
+                        tr("Quitar la selección", "Clear selection"),
+                    ) {
                         close = true;
                     }
                 });
@@ -2737,10 +2873,17 @@ fn render_bulk_details(
             content_width = ui.available_width().max(180.0);
             ui.label(
                 Theme::display(
-                    format!(
-                        "{} seleccionados",
-                        count_label(selected.len() as u64, "documento", "documentos")
-                    ),
+                    if crate::i18n::is_english() {
+                        format!(
+                            "{} selected",
+                            count_label(selected.len() as u64, "document", "documents")
+                        )
+                    } else {
+                        format!(
+                            "{} seleccionados",
+                            count_label(selected.len() as u64, "documento", "documentos")
+                        )
+                    },
                     18.5,
                 )
                 .strong()
@@ -2754,11 +2897,17 @@ fn render_bulk_details(
                 crate::theme::metric_cell(
                     ui,
                     col_width,
-                    "PÁGINAS TOTALES",
+                    tr("PÁGINAS TOTALES", "TOTAL PAGES"),
                     &pages.to_string(),
                     true,
                 );
-                crate::theme::metric_cell(ui, col_width, "TAMAÑO TOTAL", &format_bytes(size), true);
+                crate::theme::metric_cell(
+                    ui,
+                    col_width,
+                    tr("TAMAÑO TOTAL", "TOTAL SIZE"),
+                    &format_bytes(size),
+                    true,
+                );
             });
 
             crate::theme::hairline_divider(ui);
@@ -2795,7 +2944,11 @@ fn render_bulk_details(
             if crate::theme::panel_primary_button(
                 ui,
                 content_width,
-                &format!("{}  Abrir el primero", icons::FILE_PDF),
+                &format!(
+                    "{}  {}",
+                    icons::FILE_PDF,
+                    tr("Abrir el primero", "Open first")
+                ),
             ) {
                 *action = Some(LibraryAction::Open(first.id.clone()));
                 close = true;
@@ -2804,7 +2957,11 @@ fn render_bulk_details(
             if crate::theme::panel_action_row(
                 ui,
                 content_width,
-                &format!("{}  Quitar selección", icons::X),
+                &format!(
+                    "{}  {}",
+                    icons::X,
+                    tr("Quitar selección", "Clear selection")
+                ),
                 Theme::text_secondary(),
             ) {
                 close = true;
@@ -2869,45 +3026,72 @@ fn document_context_menu(
     crate::theme::hairline_divider_spaced(ui, 4.0);
 
     let mut close = false;
-    if crate::theme::context_menu_item(ui, icons::FILE_PDF, "Abrir", Some("Intro"), true) {
+    if crate::theme::context_menu_item(
+        ui,
+        icons::FILE_PDF,
+        tr("Abrir", "Open"),
+        Some("Intro"),
+        true,
+    ) {
         *action = Some(LibraryAction::Open(doc.id.clone()));
         close = true;
     }
-    if crate::theme::context_menu_item(ui, icons::PLUS, "Abrir en pestaña nueva", None, true) {
+    if crate::theme::context_menu_item(
+        ui,
+        icons::PLUS,
+        tr("Abrir en pestaña nueva", "Open in new tab"),
+        None,
+        true,
+    ) {
         *action = Some(LibraryAction::OpenInNewTab(doc.id.clone()));
         close = true;
     }
-    if crate::theme::context_menu_item(ui, icons::INFO, "Ver detalles", Some("Espacio"), true) {
+    if crate::theme::context_menu_item(
+        ui,
+        icons::INFO,
+        tr("Ver detalles", "View details"),
+        Some("Espacio"),
+        true,
+    ) {
         view.selection = vec![doc.id.clone()];
         close = true;
     }
     crate::theme::hairline_divider_spaced(ui, 4.0);
     let fav_label = if doc.favorite {
-        "Quitar de favoritos"
+        tr("Quitar de favoritos", "Remove from favorites")
     } else {
-        "Añadir a favoritos"
+        tr("Añadir a favoritos", "Add to favorites")
     };
     if crate::theme::context_menu_item(ui, icons::STAR, fav_label, None, true) {
         *action = Some(LibraryAction::ToggleFavorite(doc.id.clone()));
         close = true;
     }
     let (read_icon, read_label) = if doc.read {
-        (icons::BOOK_OPEN, "Marcar como no leído")
+        (
+            icons::BOOK_OPEN,
+            tr("Marcar como no leído", "Mark as unread"),
+        )
     } else {
-        (icons::CHECK, "Marcar como leído")
+        (icons::CHECK, tr("Marcar como leído", "Mark as read"))
     };
     if crate::theme::context_menu_item(ui, read_icon, read_label, None, true) {
         *action = Some(LibraryAction::ToggleRead(doc.id.clone()));
         close = true;
     }
-    if crate::theme::context_menu_item(ui, icons::CLIPBOARD, "Copiar ruta", None, true) {
+    if crate::theme::context_menu_item(
+        ui,
+        icons::CLIPBOARD,
+        tr("Copiar ruta", "Copy path"),
+        None,
+        true,
+    ) {
         ui.ctx().copy_text(doc.path.clone());
         close = true;
     }
     if crate::theme::context_menu_item(
         ui,
         icons::FOLDER_OPEN,
-        "Mostrar en el Explorador",
+        tr("Mostrar en el Explorador", "Show in Explorer"),
         None,
         true,
     ) {
@@ -2917,7 +3101,7 @@ fn document_context_menu(
     if crate::theme::context_menu_item(
         ui,
         icons::ARROW_SQUARE_OUT,
-        "Abrir con otra app…",
+        tr("Abrir con otra app…", "Open with another app…"),
         None,
         true,
     ) {
@@ -2927,7 +3111,7 @@ fn document_context_menu(
     if crate::theme::context_menu_item(
         ui,
         icons::PENCIL_SIMPLE,
-        "Editar título y autor",
+        tr("Editar título y autor", "Edit title and author"),
         None,
         true,
     ) {
@@ -2941,7 +3125,7 @@ fn document_context_menu(
         && crate::theme::context_menu_item(
             ui,
             icons::ARROWS_CLOCKWISE,
-            "Reintentar análisis",
+            tr("Reintentar análisis", "Retry analysis"),
             None,
             true,
         )
@@ -2995,7 +3179,7 @@ fn tags_field(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("ETIQUETAS")
+            RichText::new(tr("ETIQUETAS", "TAGS"))
                 .size(9.5)
                 .strong()
                 .color(Theme::text_muted()),
@@ -3016,7 +3200,7 @@ fn tags_field(
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         if document.tags.is_empty() {
             ui.label(
-                RichText::new("Sin etiquetas")
+                RichText::new(tr("Sin etiquetas", "No tags"))
                     .size(11.0)
                     .color(Theme::text_muted()),
             );
@@ -3034,7 +3218,7 @@ fn tags_field(
             if ui
                 .add(chip)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Quitar la etiqueta")
+                .on_hover_text(tr("Quitar la etiqueta", "Remove tag"))
                 .clicked()
             {
                 remove = Some(tag.clone());
@@ -3064,7 +3248,7 @@ fn tags_field(
             ui.add(
                 egui::TextEdit::singleline(&mut view.tag_input)
                     .id(egui::Id::new(TAG_INPUT_ID))
-                    .hint_text("Añadir etiqueta…")
+                    .hint_text(tr("Añadir etiqueta…", "Add tag…"))
                     .margin(egui::Margin::symmetric(10.0, 7.0))
                     .desired_width(content_width),
             )
@@ -3256,13 +3440,17 @@ fn list_row(
             ui.label(RichText::new(label).size(10.5).color(color));
         } else if doc.scanned {
             ui.label(
-                RichText::new(format!("{} Sin texto", icons::FILE_TEXT))
-                    .size(10.5)
-                    .color(Theme::warning()),
+                RichText::new(format!(
+                    "{} {}",
+                    icons::FILE_TEXT,
+                    tr("Sin texto", "No text")
+                ))
+                .size(10.5)
+                .color(Theme::warning()),
             );
         } else if doc.read {
             ui.label(
-                RichText::new(format!("{} Leído", icons::CHECK))
+                RichText::new(format!("{} {}", icons::CHECK, tr("Leído", "Read")))
                     .size(10.5)
                     .color(Theme::success()),
             );
@@ -3343,9 +3531,12 @@ fn render_empty_library(
         }
         ui.label(
             RichText::new(if library_is_empty {
-                "Tu biblioteca está en calma"
+                tr("Tu biblioteca está en calma", "Your library is quiet")
             } else {
-                "No hay documentos en este filtro"
+                tr(
+                    "No hay documentos en este filtro",
+                    "No documents match this filter",
+                )
             })
             .size(19.0)
             .strong()
@@ -3354,18 +3545,28 @@ fn render_empty_library(
         ui.add_space(6.0);
         ui.label(
             RichText::new(if library_is_empty {
-                "Añade una carpeta con PDFs. Woffices los referencia en su sitio, sin copiarlos."
+                tr(
+                    "Añade una carpeta con PDFs. Woffices los referencia en su sitio, sin copiarlos.",
+                    "Add a folder with PDFs. Woffices references them in place without copying.",
+                )
             } else {
-                "Prueba con otro filtro o limpia la búsqueda."
+                tr(
+                    "Prueba con otro filtro o limpia la búsqueda.",
+                    "Try a different filter or clear the search.",
+                )
             })
             .size(12.0)
             .color(Theme::text_secondary()),
         );
         ui.add_space(18.0);
         let label = if importing {
-            "Importando…".to_owned()
+            tr("Importando…", "Importing…").to_owned()
         } else {
-            format!("{}  Importar carpeta", icons::FOLDER_PLUS)
+            format!(
+                "{}  {}",
+                icons::FOLDER_PLUS,
+                tr("Importar carpeta", "Import folder")
+            )
         };
         let import = egui::Button::new(
             RichText::new(label)
@@ -3385,13 +3586,13 @@ fn render_empty_library(
 ///
 /// Vive en la UI, igual que [`status_label`], porque es texto de interfaz.
 #[must_use]
-pub const fn sort_label(sort: SortKey) -> &'static str {
+pub fn sort_label(sort: SortKey) -> &'static str {
     match sort {
-        SortKey::RecentActivity => "Más recientes",
-        SortKey::Title => "Título (A-Z)",
-        SortKey::PageCount => "Más páginas",
-        SortKey::Size => "Tamaño",
-        SortKey::AddedAt => "Fecha de alta",
+        SortKey::RecentActivity => tr("Más recientes", "Most recent"),
+        SortKey::Title => tr("Título (A-Z)", "Title (A-Z)"),
+        SortKey::PageCount => tr("Más páginas", "Most pages"),
+        SortKey::Size => tr("Tamaño", "Size"),
+        SortKey::AddedAt => tr("Fecha de alta", "Date added"),
     }
 }
 
@@ -3400,13 +3601,13 @@ pub const fn sort_label(sort: SortKey) -> &'static str {
 /// La comparten la biblioteca y la CLI: un mismo estado no debe llamarse de dos
 /// formas según por dónde se mire.
 #[must_use]
-pub const fn status_label(status: DocumentStatus) -> &'static str {
+pub fn status_label(status: DocumentStatus) -> &'static str {
     match status {
-        DocumentStatus::Pending => "Pendiente",
-        DocumentStatus::Extracting => "Indexando",
-        DocumentStatus::Ready => "Listo",
-        DocumentStatus::Failed => "No se pudo leer",
-        DocumentStatus::Missing => "Archivo faltante",
+        DocumentStatus::Pending => tr("Pendiente", "Pending"),
+        DocumentStatus::Extracting => tr("Indexando", "Indexing"),
+        DocumentStatus::Ready => tr("Listo", "Ready"),
+        DocumentStatus::Failed => tr("No se pudo leer", "Failed to read"),
+        DocumentStatus::Missing => tr("Archivo faltante", "Missing file"),
         DocumentStatus::Stale => "Desactualizado",
     }
 }
@@ -4195,6 +4396,57 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("Ingesta en pausa")),
             "faltó pastilla Ingesta en pausa: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn status_bar_and_sidebar_render_in_english() {
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let mut view = LibraryView {
+            ingest_paused: true,
+            ..LibraryView::default()
+        };
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_sidebar(ctx, &mut view, &counts, &mut action);
+            render_status_bar(ctx, &view, &counts, 0, false, &mut action);
+        });
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "LIBRARY",
+            "STATUS",
+            "All",
+            "Unread",
+            "Commands",
+            "Shortcuts",
+        ] {
+            assert!(
+                texts.contains(&expected),
+                "faltó «{expected}» en inglés: {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("Ingestion paused")),
+            "faltó Ingestion paused en inglés: {texts:?}"
         );
     }
 }

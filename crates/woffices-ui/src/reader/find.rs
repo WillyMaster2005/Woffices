@@ -5,6 +5,7 @@
 
 use egui::{Align, Color32, Margin, Rect, RichText, Rounding, Stroke, Vec2};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{RADIUS_CONTROL, Theme, floating_panel_frame, ghost_button, paint_focus_ring};
 
@@ -92,7 +93,7 @@ pub fn render_find_bar(
                             let input = egui::TextEdit::singleline(&mut state.query)
                                 .id(egui::Id::new(FIND_INPUT_ID))
                                 .frame(false)
-                                .hint_text("Buscar en el documento…")
+                                .hint_text(tr("Buscar en el documento…", "Find in document…"))
                                 .desired_width(185.0);
                             ui.add(input)
                         });
@@ -129,7 +130,7 @@ pub fn render_find_bar(
                         ui.spacing_mut().item_spacing.x = 3.0;
 
                         if ghost_button(ui, icons::X, false)
-                            .on_hover_text("Cerrar la búsqueda (Esc)")
+                            .on_hover_text(tr("Cerrar la búsqueda (Esc)", "Close search (Esc)"))
                             .clicked()
                         {
                             action = Some(FindAction::Close);

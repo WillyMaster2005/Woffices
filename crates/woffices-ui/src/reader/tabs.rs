@@ -6,6 +6,7 @@
 
 use egui::{Align2, Color32, FontId, Rounding, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{RADIUS_CONTROL, RADIUS_SM, RADIUS_XS, Theme, paint_focus_ring};
 
@@ -221,14 +222,20 @@ fn tab_button(
         ui.set_min_width(TAB_MENU_WIDTH);
         ui.set_max_width(TAB_MENU_WIDTH);
         ui.spacing_mut().item_spacing.y = 2.0;
-        if crate::theme::context_menu_item(ui, icons::X, "Cerrar", Some("Ctrl W"), true) {
+        if crate::theme::context_menu_item(
+            ui,
+            icons::X,
+            tr("Cerrar", "Close"),
+            Some("Ctrl W"),
+            true,
+        ) {
             action = Some(TabAction::Close(index));
             ui.close_menu();
         }
         if crate::theme::context_menu_item(
             ui,
             icons::X_CIRCLE,
-            "Cerrar otras",
+            tr("Cerrar otras", "Close others"),
             None,
             can_close_others,
         ) {
@@ -239,7 +246,7 @@ fn tab_button(
         if crate::theme::context_menu_item(
             ui,
             icons::FOLDER_OPEN,
-            "Mostrar en el Explorador",
+            tr("Mostrar en el Explorador", "Show in Explorer"),
             None,
             true,
         ) {
@@ -250,7 +257,10 @@ fn tab_button(
 
     response.on_hover_text(tab.path);
     if close.hovered() {
-        close.on_hover_text("Cerrar pestaña (Ctrl W / clic central)");
+        close.on_hover_text(tr(
+            "Cerrar pestaña (Ctrl W / clic central)",
+            "Close tab (Ctrl W / middle-click)",
+        ));
     }
 
     action
