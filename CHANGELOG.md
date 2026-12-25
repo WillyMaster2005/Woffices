@@ -5,6 +5,15 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.6.0] - 2026-12-25
+
+### Añadido
+- añadir respaldo portable JSON con confirmación visual (`0a1d233`)
+- añadir estado leído y no leído persistente (`cf1bd61`)
+
+### Corregido
+- aplicar filtros estructurados en consultas sin texto y mixtas (`2a3ce61`)
+
 ## [0.5.0] - 2026-12-25
 
 ### Añadido
