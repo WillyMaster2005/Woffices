@@ -9,6 +9,7 @@ mod editor;
 mod fonts;
 mod paths;
 mod platform;
+mod single_instance;
 mod stats;
 mod tabs;
 
@@ -57,6 +58,15 @@ fn main() -> ExitCode {
 /// Abre la interfaz con la configuración y las rutas del perfil.
 fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
     let paths = Paths::resolve()?;
+    let instance_guard = match single_instance::acquire(&paths.data_dir, open.as_deref()) {
+        Ok(single_instance::AcquireOutcome::Primary(guard)) => guard,
+        Ok(single_instance::AcquireOutcome::Forwarded) => return Ok(()),
+        Err(error) => {
+            return Err(cli::CliError::Gui(format!(
+                "no se pudo comprobar la instancia única: {error}"
+            )));
+        }
+    };
     let loaded = config::load(&paths.config_file);
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -89,6 +99,10 @@ fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
             Theme::install_fonts(&creation_context.egui_ctx, definitions);
 
             let mut app = WofficesApp::new(&paths, loaded);
+            let instance_rx = instance_guard
+                .spawn_watcher(creation_context.egui_ctx.clone())
+                .ok();
+            app.attach_instance(instance_guard, instance_rx);
             if let Some(path) = open {
                 app.open_file(path);
             }

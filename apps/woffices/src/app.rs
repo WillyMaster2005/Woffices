@@ -442,6 +442,9 @@ pub struct WofficesApp {
     find_requested: Option<String>,
     /// Coincidencias del documento abierto, en orden de página.
     find_hits: Vec<TextHit>,
+    /// Guardia de instancia única y cola de comandos de procesos secundarios.
+    instance_guard: Option<crate::single_instance::InstanceGuard>,
+    instance_commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
 }
 
 impl WofficesApp {
@@ -632,6 +635,8 @@ impl WofficesApp {
             find: FindState::default(),
             find_requested: None,
             find_hits: Vec::new(),
+            instance_guard: None,
+            instance_commands: None,
         };
         app.refresh_library();
         app.restore_tabs();
@@ -1047,6 +1052,34 @@ impl WofficesApp {
 
     fn mark_interacted(&mut self) {
         self.last_interaction = Instant::now();
+    }
+
+    /// Asocia el guardia de instancia única para que viva junto a la ventana.
+    pub fn attach_instance(
+        &mut self,
+        guard: crate::single_instance::InstanceGuard,
+        commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
+    ) {
+        self.instance_guard = Some(guard);
+        self.instance_commands = commands;
+    }
+
+    fn drain_instance_commands(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.instance_commands else {
+            return;
+        };
+        let mut pending = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            pending.push(command);
+        }
+        for command in pending {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if let crate::single_instance::InstanceCommand::Open(path) = command {
+                self.open_in_new_tab(path);
+            }
+        }
     }
 
     /// Abre un documento en la pestaña activa; si no hay pestañas, crea una.
@@ -6388,6 +6421,7 @@ impl eframe::App for WofficesApp {
             self.persist_tabs();
         }
 
+        self.drain_instance_commands(ctx);
         self.drain_responses(ctx);
         self.upload_pending_bands(ctx);
         self.drain_import_events();
