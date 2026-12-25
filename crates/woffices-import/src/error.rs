@@ -29,4 +29,7 @@ pub enum ImportError {
 
     #[error("«{0}» no es una carpeta válida")]
     NotADirectory(PathBuf),
+
+    #[error("no se pudo iniciar la vigilancia de carpetas: {0}")]
+    Watch(String),
 }

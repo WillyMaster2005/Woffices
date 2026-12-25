@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 woffices-core.workspace = true
 blake3.workspace = true
+notify.workspace = true
 thiserror.workspace = true
 
 [lints]

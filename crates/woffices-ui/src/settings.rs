@@ -149,6 +149,7 @@ pub struct SettingsModel {
     pub start_view: StartViewPreference,
     pub zoom: ZoomPreference,
     pub scan_on_startup: bool,
+    pub watch_folders: bool,
     pub rescan_minutes: u32,
     pub roots: Vec<String>,
     pub reduce_motion: bool,
@@ -164,6 +165,7 @@ impl Default for SettingsModel {
             start_view: StartViewPreference::Recent,
             zoom: ZoomPreference::FitWidth,
             scan_on_startup: true,
+            watch_folders: true,
             rescan_minutes: 360,
             roots: Vec::new(),
             reduce_motion: false,
@@ -953,6 +955,13 @@ fn library(ui: &mut egui::Ui, model: &mut SettingsModel, action: &mut Option<Set
             "Reconciliar al arrancar",
             "Cruza las carpetas con el catálogo al abrir la aplicación.",
             |ui| toggle(ui, &mut model.scan_on_startup),
+        );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            "Vigilar carpetas en tiempo real",
+            "Detecta PDFs nuevos, modificados o movidos automáticamente con retardo de 2 s (ignora rutas de red).",
+            |ui| toggle(ui, &mut model.watch_folders),
         );
         crate::theme::hairline_divider(ui);
         setting_row(

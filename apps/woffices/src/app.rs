@@ -12,8 +12,8 @@ use woffices_core::{
     RenderQuality, TextHit, TextPoint, TextSelection,
 };
 use woffices_import::{
-    ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
-    document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
+    DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
+    ScanOptions, canonical_path, document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
 use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 use woffices_search::{SearchIndex, parse_query};
@@ -447,6 +447,11 @@ pub struct WofficesApp {
     /// Guardia de instancia única y cola de comandos de procesos secundarios.
     instance_guard: Option<crate::single_instance::InstanceGuard>,
     instance_commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
+    /// Vigilante de carpetas en tiempo real y señal debounced de cambios.
+    watcher: Option<FolderWatcher>,
+    watch_rx: Option<Receiver<()>>,
+    watch_pending: bool,
+    watch_synced: Option<(Vec<PathBuf>, bool, bool)>,
     /// Último estado de foco de la ventana para refrescar el tema del sistema.
     was_focused: bool,
 }
@@ -644,6 +649,10 @@ impl WofficesApp {
             find_hits: Vec::new(),
             instance_guard: None,
             instance_commands: None,
+            watcher: None,
+            watch_rx: None,
+            watch_pending: false,
+            watch_synced: None,
             was_focused: true,
         };
         app.refresh_library();
@@ -774,6 +783,7 @@ fn settings_from_config(config: &Config) -> SettingsModel {
             ZoomMode::Numeric => ZoomPreference::ActualSize,
         },
         scan_on_startup: config.library.scan_on_startup,
+        watch_folders: config.ingest.watch,
         rescan_minutes: config.library.rescan_interval_minutes,
         roots: config
             .library
@@ -1637,6 +1647,7 @@ impl WofficesApp {
         self.config.ui.start_view = start_view_from_preference(self.settings_model.start_view);
         self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
+        self.config.ingest.watch = self.settings_model.watch_folders;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
         self.config.ui.reduce_motion = self.settings_model.reduce_motion;
         self.config.library.roots = roots;
@@ -2131,6 +2142,69 @@ impl WofficesApp {
             return;
         };
         if self.last_reconcile.elapsed() >= interval {
+            self.start_reconcile();
+        }
+    }
+
+    /// Mantiene el vigilante de carpetas sincronizado con raíces y ajustes.
+    fn sync_watcher(&mut self, ctx: &egui::Context) {
+        if self.shutting_down {
+            self.watcher = None;
+            self.watch_rx = None;
+            return;
+        }
+        let desired = (
+            self.library_roots.clone(),
+            self.config.ingest.watch,
+            self.config.library.ignore_network_paths,
+        );
+        if self.watch_synced.as_ref() == Some(&desired) {
+            return;
+        }
+        self.watcher = None;
+        self.watch_rx = None;
+        self.watch_pending = false;
+        self.watch_synced = Some(desired.clone());
+
+        if !desired.1 || desired.0.is_empty() {
+            return;
+        }
+        let repaint_ctx = ctx.clone();
+        match FolderWatcher::start(&desired.0, desired.2, DEFAULT_WATCH_DEBOUNCE, move || {
+            repaint_ctx.request_repaint();
+        }) {
+            Ok((watcher, rx)) => {
+                self.watcher = Some(watcher);
+                self.watch_rx = Some(rx);
+            }
+            Err(error) => {
+                self.import_status = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Atiende señales debounced del vigilante sin lanzar dos tareas a la vez.
+    fn drain_watch_events(&mut self) {
+        let Some(rx) = self.watch_rx.as_ref() else {
+            return;
+        };
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(()) => self.watch_pending = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            self.watch_rx = None;
+            self.watcher = None;
+        }
+        if self.watch_pending && self.worker == Worker::Idle && !self.shutting_down {
+            self.watch_pending = false;
             self.start_reconcile();
         }
     }
@@ -6517,6 +6591,8 @@ impl eframe::App for WofficesApp {
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             self.shutting_down = true;
+            self.watcher = None;
+            self.watch_rx = None;
             self.flush_settings();
             self.save_reading_state();
             self.remember_position();
@@ -6538,6 +6614,8 @@ impl eframe::App for WofficesApp {
         self.upload_pending_bands(ctx);
         self.drain_import_events();
         self.drain_edit_save_events();
+        self.sync_watcher(ctx);
+        self.drain_watch_events();
         self.tick_reconcile();
         self.handle_global_shortcuts(ctx);
         self.handle_dropped_files(ctx);
