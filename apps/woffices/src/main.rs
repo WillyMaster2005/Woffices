@@ -91,6 +91,7 @@ fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
             // El tema se instala una sola vez; no se reasigna en cada frame.
             // «Sistema» se trata como oscuro hasta que la app siga al SO.
             Theme::set_light_mode(matches!(loaded.config.ui.theme, config::UiTheme::Light));
+            Theme::set_accent_preset(loaded.config.ui.accent.accent_preset());
             Theme::apply(&creation_context.egui_ctx);
             // Georgia, Segoe UI y Consolas del sistema, si están. La fuente
             // de iconos se añade siempre: las vistas la usan para todo icono.

@@ -1539,7 +1539,12 @@ fn document_card(
                     track.min,
                     egui::pos2(track.left() + track.width() * progress, track.max.y),
                 );
-                painter.rect_filled(fill_rect, track_rounding, Theme::accent());
+                let bar_color = crate::theme::lerp_color(
+                    crate::theme::lerp_color(Theme::text_secondary(), Theme::accent(), 0.35),
+                    Theme::accent(),
+                    hover_t.max(select_t),
+                );
+                painter.rect_filled(fill_rect, track_rounding, bar_color);
             }
         }
 
@@ -1603,11 +1608,16 @@ fn document_card(
             });
         } else if let Some(page) = doc.reading_page {
             let shown = page.min(doc.page_count.max(1));
+            let page_color = crate::theme::lerp_color(
+                Theme::text_muted(),
+                Theme::accent_text(),
+                hover_t.max(select_t),
+            );
             text_ui.label(
                 RichText::new(format!("Pág. {shown}"))
                     .size(10.0)
                     .monospace()
-                    .color(Theme::accent_text()),
+                    .color(page_color),
             );
         }
     }

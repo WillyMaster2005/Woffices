@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use egui::{Color32, FontDefinitions, FontFamily, RichText};
-use woffices_core::ReaderTheme;
+use woffices_core::{AccentPreset, ReaderTheme};
 
 /// Familia serif editorial que registra el anfitrión (Georgia en Windows).
 pub const SERIF_FAMILY: &str = "serif";
@@ -12,6 +12,151 @@ pub const SERIF_FAMILY: &str = "serif";
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static ACCENT_PRESET: AtomicU8 = AtomicU8::new(preset_code(AccentPreset::Ink));
+
+/// Colores derivados de un preset de acento en claro u oscuro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AccentColors {
+    pub accent: Color32,
+    pub accent_fill: Color32,
+    pub accent_fill_hover: Color32,
+    pub accent_text: Color32,
+    pub accent_subtle: Color32,
+    pub focus: Color32,
+}
+
+const fn premultiply_alpha(color: Color32, alpha: u8) -> Color32 {
+    let a = alpha as u16;
+    let r = ((color.r() as u16 * a + 127) / 255) as u8;
+    let g = ((color.g() as u16 * a + 127) / 255) as u8;
+    let b = ((color.b() as u16 * a + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(r, g, b, alpha)
+}
+
+const fn preset_code(preset: AccentPreset) -> u8 {
+    match preset {
+        AccentPreset::Cobalt => 0,
+        AccentPreset::Ink => 1,
+        AccentPreset::Sage => 2,
+        AccentPreset::Amber => 3,
+    }
+}
+
+const fn preset_from_code(code: u8) -> AccentPreset {
+    match code {
+        0 => AccentPreset::Cobalt,
+        2 => AccentPreset::Sage,
+        3 => AccentPreset::Amber,
+        _ => AccentPreset::Ink,
+    }
+}
+
+/// Paleta de acento verificada para contraste AA/AAA en ambos temas.
+pub(crate) const fn accent_colors(preset: AccentPreset, light: bool) -> AccentColors {
+    if light {
+        let (accent, accent_fill, accent_fill_hover, accent_text, focus) = match preset {
+            AccentPreset::Cobalt => (
+                Color32::from_rgb(0x25, 0x63, 0xeb),
+                Color32::from_rgb(0x25, 0x63, 0xeb),
+                Color32::from_rgb(0x1d, 0x4e, 0xd8),
+                Color32::from_rgb(0x1d, 0x4e, 0xd8),
+                Color32::from_rgb(0x1d, 0x4e, 0xd8),
+            ),
+            AccentPreset::Ink => (
+                Color32::from_rgb(0x2b, 0x30, 0x3a),
+                Color32::from_rgb(0x23, 0x27, 0x30),
+                Color32::from_rgb(0x18, 0x1b, 0x22),
+                Color32::from_rgb(0x1a, 0x1c, 0x20),
+                Color32::from_rgb(0x1a, 0x1c, 0x20),
+            ),
+            AccentPreset::Sage => (
+                Color32::from_rgb(0x24, 0x68, 0x50),
+                Color32::from_rgb(0x24, 0x68, 0x50),
+                Color32::from_rgb(0x1d, 0x55, 0x41),
+                Color32::from_rgb(0x1b, 0x50, 0x3d),
+                Color32::from_rgb(0x1b, 0x50, 0x3d),
+            ),
+            AccentPreset::Amber => (
+                Color32::from_rgb(0x9a, 0x5a, 0x13),
+                Color32::from_rgb(0x9a, 0x5a, 0x13),
+                Color32::from_rgb(0x7d, 0x47, 0x0d),
+                Color32::from_rgb(0x7a, 0x44, 0x0b),
+                Color32::from_rgb(0x7a, 0x44, 0x0b),
+            ),
+        };
+        AccentColors {
+            accent,
+            accent_fill,
+            accent_fill_hover,
+            accent_text,
+            accent_subtle: premultiply_alpha(accent, 30),
+            focus,
+        }
+    } else {
+        let (accent, accent_fill, accent_fill_hover, accent_text, focus) = match preset {
+            AccentPreset::Cobalt => (
+                Color32::from_rgb(0x3b, 0x82, 0xf6),
+                Color32::from_rgb(0x25, 0x63, 0xeb),
+                Color32::from_rgb(0x1d, 0x4e, 0xd8),
+                Color32::from_rgb(0x6e, 0xaa, 0xfc),
+                Color32::from_rgb(0x93, 0xc5, 0xfd),
+            ),
+            AccentPreset::Ink => (
+                Color32::from_rgb(0x9a, 0xa4, 0xb5),
+                Color32::from_rgb(0x47, 0x50, 0x61),
+                Color32::from_rgb(0x56, 0x61, 0x75),
+                Color32::from_rgb(0xdf, 0xe3, 0xec),
+                Color32::from_rgb(0xe5, 0xe8, 0xef),
+            ),
+            AccentPreset::Sage => (
+                Color32::from_rgb(0x3f, 0x9e, 0x7a),
+                Color32::from_rgb(0x24, 0x68, 0x50),
+                Color32::from_rgb(0x1d, 0x55, 0x41),
+                Color32::from_rgb(0x76, 0xcf, 0xa9),
+                Color32::from_rgb(0x9f, 0xe0, 0xc4),
+            ),
+            AccentPreset::Amber => (
+                Color32::from_rgb(0xd4, 0x8a, 0x2a),
+                Color32::from_rgb(0x9a, 0x5a, 0x13),
+                Color32::from_rgb(0x7d, 0x47, 0x0d),
+                Color32::from_rgb(0xf0, 0xb8, 0x6e),
+                Color32::from_rgb(0xf6, 0xcf, 0x99),
+            ),
+        };
+        AccentColors {
+            accent,
+            accent_fill,
+            accent_fill_hover,
+            accent_text,
+            accent_subtle: premultiply_alpha(accent, 44),
+            focus,
+        }
+    }
+}
+
+/// Nombre visible del preset de acento.
+#[must_use]
+pub const fn accent_preset_label(preset: AccentPreset) -> &'static str {
+    match preset {
+        AccentPreset::Cobalt => "Cobalto",
+        AccentPreset::Ink => "Tinta",
+        AccentPreset::Sage => "Salvia",
+        AccentPreset::Amber => "Ámbar",
+    }
+}
+
+/// Descripción corta del carácter visual del acento activo.
+#[must_use]
+pub const fn accent_preset_description(preset: AccentPreset) -> &'static str {
+    match preset {
+        AccentPreset::Ink => {
+            "Predeterminado. Monocromo editorial: cede el protagonismo a las portadas y armoniza con el icono."
+        }
+        AccentPreset::Cobalt => "Acento clásico equilibrado y bien separado de los estados.",
+        AccentPreset::Sage => "Verde bosque sereno, pensado para sesiones largas de lectura.",
+        AccentPreset::Amber => "Ocre cálido de encuadernación, afinado sobre oscuro y marfil.",
+    }
+}
 
 /// Radios de la interfaz. Escala contemporánea armónica (4 / 8 / 10 / 14 / 18 / 999).
 pub const RADIUS_XS: f32 = 4.0;
@@ -97,6 +242,20 @@ impl Theme {
     #[must_use]
     pub fn is_light_mode() -> bool {
         LIGHT_MODE.load(Ordering::Relaxed)
+    }
+
+    pub fn set_accent_preset(preset: AccentPreset) {
+        ACCENT_PRESET.store(preset_code(preset), Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn accent_preset() -> AccentPreset {
+        preset_from_code(ACCENT_PRESET.load(Ordering::Relaxed))
+    }
+
+    #[must_use]
+    fn active_accent() -> AccentColors {
+        accent_colors(Self::accent_preset(), Self::is_light_mode())
     }
 
     pub fn set_reduce_motion(reduce: bool) {
@@ -193,32 +352,32 @@ impl Theme {
 
     #[must_use]
     pub fn accent() -> Color32 {
-        Self::tokens().accent
+        Self::active_accent().accent
     }
 
     #[must_use]
     pub fn accent_fill() -> Color32 {
-        Self::tokens().accent_fill
+        Self::active_accent().accent_fill
     }
 
     #[must_use]
     pub fn accent_fill_hover() -> Color32 {
-        Self::tokens().accent_fill_hover
+        Self::active_accent().accent_fill_hover
     }
 
     #[must_use]
     pub fn accent_text() -> Color32 {
-        Self::tokens().accent_text
+        Self::active_accent().accent_text
     }
 
     #[must_use]
     pub fn accent_subtle() -> Color32 {
-        Self::tokens().accent_subtle
+        Self::active_accent().accent_subtle
     }
 
     #[must_use]
     pub fn focus() -> Color32 {
-        Self::tokens().focus
+        Self::active_accent().focus
     }
 
     #[must_use]
@@ -279,20 +438,20 @@ impl Theme {
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
-        // Pulsado / selección: relleno de acción, no el azul de foco.
-        visuals.widgets.active.bg_fill = Self::ACCENT_FILL;
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
+        // Pulsado / selección: relleno de acción, no el acento de foco.
+        visuals.widgets.active.bg_fill = Self::accent_fill();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::accent());
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.open.bg_fill = Self::BG_HOVER;
         visuals.widgets.open.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
-        visuals.selection.bg_fill = Self::ACCENT_SUBTLE;
-        visuals.selection.stroke = egui::Stroke::new(1.0_f32, Self::ACCENT);
+        visuals.selection.bg_fill = Self::accent_subtle();
+        visuals.selection.stroke = egui::Stroke::new(1.0_f32, Self::accent());
         // Sombra con desplazamiento y desenfoque: da altura a menús y paletas.
         // Color de los enlaces, por ejemplo «Continuar en la página n».
-        visuals.hyperlink_color = Self::ACCENT_TEXT;
+        visuals.hyperlink_color = Self::accent_text();
         visuals.popup_shadow = egui::Shadow {
             offset: egui::vec2(0.0, 8.0),
             blur: 24.0,
@@ -385,7 +544,7 @@ impl Theme {
         visuals.widgets.inactive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.widgets.hovered.bg_fill = Self::bg_hover();
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::accent());
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::border_card());
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
@@ -1222,5 +1381,104 @@ mod tests {
         // El estudio lo marca explícitamente: blanco sobre #3b82f6 no cumple AA.
         let ratio = contrast_ratio(Color32::WHITE, Theme::ACCENT);
         assert!(ratio < 4.5, "blanco/acento dio {ratio:.2}:1");
+    }
+
+    #[test]
+    fn all_accent_presets_meet_wcag_aa_or_aaa() {
+        for preset in AccentPreset::ALL {
+            let name = accent_preset_label(preset);
+            let dark = accent_colors(preset, false);
+            assert_contrast(
+                dark.accent,
+                Theme::BG_CANVAS,
+                4.5,
+                &format!("{name} oscuro: acento/canvas"),
+            );
+            assert_contrast(
+                dark.accent_text,
+                Theme::BG_CANVAS,
+                4.5,
+                &format!("{name} oscuro: texto/canvas"),
+            );
+            assert_contrast(
+                dark.accent_text,
+                Theme::BG_SUBTLE,
+                4.5,
+                &format!("{name} oscuro: texto/sutil"),
+            );
+            let dark_on_surface = blend_premultiplied_over(dark.accent_subtle, Theme::BG_SURFACE);
+            assert_contrast(
+                dark.accent_text,
+                dark_on_surface,
+                4.5,
+                &format!("{name} oscuro: texto/acento sutil (superficie)"),
+            );
+            let dark_on_card = blend_premultiplied_over(dark.accent_subtle, Theme::BG_CARD);
+            assert_contrast(
+                dark.accent_text,
+                dark_on_card,
+                4.5,
+                &format!("{name} oscuro: texto/acento sutil (tarjeta)"),
+            );
+            assert_contrast(
+                dark.focus,
+                Theme::BG_CANVAS,
+                7.0,
+                &format!("{name} oscuro: foco/canvas"),
+            );
+            assert_contrast(
+                Color32::WHITE,
+                dark.accent_fill,
+                4.5,
+                &format!("{name} oscuro: blanco/fill"),
+            );
+            assert_contrast(
+                Color32::WHITE,
+                dark.accent_fill_hover,
+                4.5,
+                &format!("{name} oscuro: blanco/hover"),
+            );
+
+            let light = accent_colors(preset, true);
+            assert_contrast(
+                light.accent_text,
+                LIGHT_TOKENS.bg_card,
+                4.5,
+                &format!("{name} claro: texto/tarjeta"),
+            );
+            assert_contrast(
+                light.accent_text,
+                LIGHT_TOKENS.bg_subtle,
+                4.5,
+                &format!("{name} claro: texto/sutil"),
+            );
+            let light_on_surface =
+                blend_premultiplied_over(light.accent_subtle, LIGHT_TOKENS.bg_surface);
+            assert_contrast(
+                light.accent_text,
+                light_on_surface,
+                4.5,
+                &format!("{name} claro: texto/acento sutil (superficie)"),
+            );
+            let light_on_card = blend_premultiplied_over(light.accent_subtle, LIGHT_TOKENS.bg_card);
+            assert_contrast(
+                light.accent_text,
+                light_on_card,
+                4.5,
+                &format!("{name} claro: texto/acento sutil (tarjeta)"),
+            );
+            assert_contrast(
+                Color32::WHITE,
+                light.accent_fill,
+                4.5,
+                &format!("{name} claro: blanco/fill"),
+            );
+            assert_contrast(
+                Color32::WHITE,
+                light.accent_fill_hover,
+                4.5,
+                &format!("{name} claro: blanco/hover"),
+            );
+        }
     }
 }

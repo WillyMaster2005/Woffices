@@ -1,8 +1,8 @@
 # Estudio de apariencia — Woffices Docs
 
-**Versión:** 0.2
-**Fecha:** 2026-12-06
-**Estado:** propuesta visual validada en el prototipo
+**Versión:** 0.3
+**Fecha:** 2026-12-25
+**Estado:** sincronizado con `crates/woffices-ui/src/theme.rs` y `DESIGN.md`
 **Referencias:** [Prototipo navegable](prototipo/index.html) · [Vistas](vistas.md) · [UI/UX](../04-ui-ux.md)
 
 ## 1. Intención
@@ -11,7 +11,7 @@ Woffices Docs no es un gestor de archivos con apariencia de panel de control. Es
 
 La dirección visual se resume en una frase:
 
-> **Papel cálido sobre obsidiana, un solo acento cobalto y jerarquía construida con tipografía y espacio.**
+> **Papel cálido sobre obsidiana, un solo acento activo (`Tinta` por defecto) y jerarquía construida con tipografía y espacio.**
 
 Todo lo demás —tarjetas, sombras, iconos— existe para que esa frase se sostenga en pantalla.
 
@@ -21,7 +21,7 @@ Todo lo demás —tarjetas, sombras, iconos— existe para que esa frase se sost
 | :--- | :--- |
 | **El documento manda** | Portadas grandes, cromo mínimo, lector a pantalla completa. |
 | **Calma, no frialdad** | Neutros con una pizca de azul; papel cálido en lugar de blanco clínico. |
-| **Un solo acento** | El cobalto marca foco, selección y acción; nunca compite con las portadas. |
+| **Un solo acento** | Un único acento configurable (`Tinta` por defecto) marca foco, selección y acción; nunca compite con las portadas. |
 | **Jerarquía tipográfica** | Títulos en serif editorial; cuerpo en sans del sistema; rutas en mono. |
 | **Superficies honestas** | Bordes de 1 px, sombras suaves, sin cristal, sin degradados decorativos. |
 | **Estado legible sin color** | Cada estado tiene texto e icono además de tono. |
@@ -46,25 +46,29 @@ La metáfora da temperatura; no debe convertirse en skeuomorfismo.
 
 ### 4.1 Tema oscuro (predeterminado)
 
+Paleta obsidiana cercana al negro, sincronizada con `crates/woffices-ui/src/theme.rs` y `DESIGN.md`:
+
 | Token | Valor | Uso |
 | :--- | :--- | :--- |
-| `--bg-canvas` | `#0b0d12` | Fondo de la aplicación |
-| `--bg-surface` | `#14171e` | Barras y paneles |
-| `--bg-card` | `#1b1f28` | Tarjetas y superficies elevadas |
-| `--bg-subtle` | `#232834` | Inputs, chips, esqueletos |
-| `--bg-hover` | `#2d3443` | Hover de controles |
-| `--bg-active` | `#323a4c` | Estado pulsado |
-| `--border-subtle` | `#2e3442` | Separadores |
-| `--border-card` | `#3a4254` | Bordes de tarjeta |
-| `--border-strong` | `#505e78` | Bordes enfocados o énfasis |
-| `--text-primary` | `#f4f5f7` | Títulos y texto principal |
-| `--text-secondary` | `#b8bec8` | Autor, metadatos |
-| `--text-muted` | `#9098a6` | Ayudas y etiquetas |
+| `--bg-reader` | `#06070a` | Mesa de lectura profunda |
+| `--bg-canvas` | `#08090c` | Fondo de la aplicación |
+| `--bg-surface` | `#0d0f13` | Barras y paneles flotantes |
+| `--bg-card` | `#13161c` | Tarjetas y superficies elevadas |
+| `--bg-subtle` | `#1a1e26` | Inputs, chips, esqueletos |
+| `--bg-hover` | `#222732` | Hover de controles |
+| `--bg-active` | `#282e3b` | Estado pulsado |
+| `--border-subtle` | `#222630` | Separadores |
+| `--border-card` | `#2e3442` | Bordes de tarjeta y hover neutro |
+| `--border-strong` | `#404a5e` | Bordes enfocados o énfasis |
+| `--text-primary` | `#f2f4f7` | Títulos y texto principal |
+| `--text-secondary` | `#b6bcc6` | Autor, metadatos |
+| `--text-muted` | `#8a92a0` | Ayudas y etiquetas |
 | `--accent` | `#3b82f6` | Foco, selección, enlaces |
 | `--accent-fill` | `#2563eb` | Relleno de acción primaria |
 | `--accent-fill-hover` | `#1d4ed8` | Hover de acción primaria |
 | `--accent-text` | `#6eaafc` | Texto de acento sobre fondo oscuro |
 | `--focus` | `#93c5fd` | Anillo de foco |
+| `--badge-bg` | `#161a22` | Fondo de insignias |
 | `--success` | `#34d399` | Indexado, completado |
 | `--warning` | `#fbbf24` | Extrayendo, sin texto |
 | `--danger` | `#f87171` | Error, archivo faltante |
@@ -74,6 +78,7 @@ La metáfora da temperatura; no debe convertirse en skeuomorfismo.
 
 | Token | Valor | Uso |
 | :--- | :--- | :--- |
+| `--bg-reader` | `#ebe7df` | Mesa de lectura cálida |
 | `--bg-canvas` | `#f6f5f2` | Fondo cálido, nunca blanco puro |
 | `--bg-surface` | `#fffffe` | Barras y paneles |
 | `--bg-card` | `#fcfbf9` | Tarjetas |
@@ -81,18 +86,21 @@ La metáfora da temperatura; no debe convertirse en skeuomorfismo.
 | `--bg-hover` | `#e6e4de` | Hover |
 | `--bg-active` | `#dddad2` | Pulsado |
 | `--border-subtle` | `#dddad3` | Separadores |
-| `--border-card` | `#cecac1` | Bordes |
+| `--border-card` | `#cecac1` | Bordes y hover neutro |
 | `--border-strong` | `#b0aba0` | Énfasis |
 | `--text-primary` | `#1a1c20` | Títulos |
 | `--text-secondary` | `#4a4d55` | Metadatos |
-| `--text-muted` | `#6a6e77` | Ayudas |
+| `--text-muted` | `#5e626b` | Ayudas (ajustado para AA sobre `#eeede9`) |
 | `--accent` | `#2563eb` | Acento y acción primaria |
 | `--accent-fill` | `#2563eb` | Relleno de acción primaria |
 | `--accent-fill-hover` | `#1d4ed8` | Hover |
+| `--accent-text` | `#1d4ed8` | Texto de acento sobre claro |
 | `--focus` | `#1d4ed8` | Anillo de foco |
+| `--badge-bg` | `#eeede9` | Fondo de insignias |
 | `--success` | `#047857` | Indexado |
 | `--warning` | `#92400e` | Aviso |
 | `--danger` | `#b91c1c` | Error |
+| `--danger-fill` | `#b91c1c` | Botón destructivo |
 
 El tema claro se elige con fondo marfil y texto casi negro; no es una inversión mecánica del oscuro. Las sombras cambian de negro a marrón translúcido para no ensuciar el papel.
 
@@ -104,6 +112,22 @@ El sistema separa **acento de interfaz** y **relleno de acción**:
 - `--accent-fill` (`#2563eb`) es el fondo de los botones primarios con texto blanco. Blanco sobre `#3b82f6` da 3,68:1 y **no cumple AA**; blanco sobre `#2563eb` da 5,17:1.
 
 Esta distinción es deliberada y debe conservarse en egui: un mismo azul no puede servir para todo.
+
+**Dosificación y paridad entre temas:**
+
+- El acento saturado se reserva para **foco, selección activa y acción primaria**. El estado *hover* en ambos temas usa el borde neutro `--border-card`, sin destellar el acento en controles pasivos.
+- En la retícula de biblioteca, el indicador `Pág. n` descansa en `--text-muted` y la barra de progreso de la portada se mezcla con `--text-secondary`; ambos recuperan el acento completo al pasar el cursor o seleccionar el documento.
+- **Acento predeterminado (`Tinta`):** elegido porque cede todo el protagonismo a las portadas de los PDFs y armoniza con el logotipo rojo/negro/blanco (`assets/logo-woffices.png`, `#ff3131` / `#141414` / `#ffffff`) sin añadir un azul opuesto en la misma cabecera.
+- **Presets configurables en Ajustes (`[ui].accent`):** se mantiene la regla de un solo acento activo a la vez, derivando `accent_subtle` por alfa premultiplicado desde el color activo.
+
+| Preset | Oscuro (`accent` / `fill` / `hover` / `text` / `focus`) | Claro (`accent` / `fill` / `hover` / `text` / `focus`) | Carácter |
+| :--- | :--- | :--- | :--- |
+| **`Tinta`** *(predeterminado)* | `#9aa4b5` / `#475061` / `#566175` / `#dfe3ec` / `#e5e8ef` | `#2b303a` / `#232730` / `#181b22` / `#1a1c20` / `#1a1c20` | Monocromo editorial |
+| **`Cobalto`** | `#3b82f6` / `#2563eb` / `#1d4ed8` / `#6eaafc` / `#93c5fd` | `#2563eb` / `#2563eb` / `#1d4ed8` / `#1d4ed8` / `#1d4ed8` | Clásico equilibrado |
+| **`Salvia`** | `#3f9e7a` / `#246850` / `#1d5541` / `#76cfa9` / `#9fe0c4` | `#246850` / `#246850` / `#1d5541` / `#1b503d` / `#1b503d` | Verde bosque sereno |
+| **`Ámbar`** | `#d48a2a` / `#9a5a13` / `#7d470d` / `#f0b86e` / `#f6cf99` | `#9a5a13` / `#9a5a13` / `#7d470d` / `#7a440b` / `#7a440b` | Ocre de encuadernación |
+
+Todos los presets pasan AA/AAA en ambos temas mediante `all_accent_presets_meet_wcag_aa_or_aaa`.
 
 ### 4.4 Papel del lector
 
@@ -137,17 +161,22 @@ El tinte se asigna de forma estable por documento (hash del identificador) o por
 
 | Par | Ratio | Cumple |
 | :--- | ---: | :--- |
-| Texto principal / lienzo oscuro | 17,53:1 | AAA |
-| Texto secundario / tarjeta | 8,44:1 | AAA |
-| Texto muted / superficie | 5,74:1 | AA |
-| Acento / lienzo | 5,24:1 | AA |
-| Blanco / relleno de acento | 5,17:1 | AA |
-| Tinta / papel del lector | 13,22:1 | AAA |
-| Foco / lienzo | 10,70:1 | AAA |
-| Tintes de portada / tinta | 6,77–9,11:1 | AA |
+| Texto principal / lienzo oscuro (`#f2f4f7` / `#08090c`) | 18,07:1 | AAA |
+| Texto secundario / tarjeta oscura (`#b6bcc6` / `#13161c`) | 9,49:1 | AAA |
+| Texto muted / superficie oscura (`#8a92a0` / `#0d0f13`) | 6,12:1 | AA |
+| Texto muted / sutil oscuro (`#8a92a0` / `#1a1e26`) | 5,33:1 | AA |
+| Acento / lienzo oscuro (`#3b82f6` / `#08090c`) | 5,41:1 | AA |
+| Texto de acento / lienzo oscuro (`#6eaafc` / `#08090c`) | 8,36:1 | AAA |
+| Foco / lienzo oscuro (`#93c5fd` / `#08090c`) | 11,04:1 | AAA |
+| Blanco / relleno de acento (`#ffffff` / `#2563eb`) | 5,17:1 | AA |
+| Texto principal / lienzo claro (`#1a1c20` / `#f6f5f2`) | 15,65:1 | AAA |
+| Texto secundario / tarjeta clara (`#4a4d55` / `#fcfbf9`) | 8,18:1 | AAA |
+| Texto muted / superficie clara (`#5e626b` / `#fffffe`) | 6,11:1 | AA |
+| Texto muted / sutil claro (`#5e626b` / `#eeede9`) | 5,22:1 | AA |
+| Texto de acento / tarjeta clara (`#1d4ed8` / `#fcfbf9`) | 6,48:1 | AA |
 | Blanco / acento `#3b82f6` | 3,68:1 | **No usar** |
 
-La tabla se replica en el *Kit de interfaz* del prototipo para que cualquier cambio de token se revise contra ella.
+La tabla se valida automáticamente mediante pruebas unitarias en `crates/woffices-ui/src/theme.rs` (`critical_pairs_meet_wcag_aa_or_aaa`, `light_pairs_meet_wcag_aa_or_aaa` y `white_is_never_used_on_the_ui_accent`).
 
 ## 5. Tipografía
 
@@ -173,7 +202,7 @@ Las versalitas se construyen con mayúsculas, `letter-spacing` y tamaño reducid
 ## 6. Espacio, radios y elevación
 
 - Escala base 4: `4, 6, 8, 12, 16, 20, 24, 32, 48`.
-- Radios: `4` detalles, `8` controles, `10` tarjetas, `12` paneles, `999` píldoras.
+- Radios: `4` detalles (`RADIUS_XS`), `8` pequeños (`RADIUS_SM`), `10` controles (`RADIUS_CONTROL`), `14` tarjetas (`RADIUS_CARD`), `18` paneles (`RADIUS_PANEL`), `999` píldoras (`RADIUS_PILL`).
 - Bordes: 1 px; el énfasis se logra con contraste, no con grosor.
 - Densidad cómoda por defecto; la compacta reduce altura de fila y separación, no el tamaño del texto.
 
@@ -304,5 +333,5 @@ Los nombres de token se conservan (`bg_canvas`, `text_muted`, `accent_fill`) par
 - [x] Portadas diferenciadas por tipo documental, con fallback explícito.
 - [x] Movimiento reducido y foco visible implementados en el prototipo.
 - [x] Responsive comprobado a 1440, 1280, 1024, 760, 600 y 480 px.
-- [ ] Revisión visual del usuario sobre el prototipo.
-- [ ] Traslado de tokens a `src/theme.rs` durante M1.
+- [x] Revisión visual del usuario sobre el prototipo.
+- [x] Traslado y sincronización de tokens en `crates/woffices-ui/src/theme.rs`.

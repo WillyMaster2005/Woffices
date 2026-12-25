@@ -27,4 +27,4 @@ pub use text::{
     DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, TextSnippet,
     build_snippet, is_scanned_document, normalize_page_text,
 };
-pub use theme::{ReaderTheme, RenderQuality};
+pub use theme::{AccentPreset, ReaderTheme, RenderQuality};

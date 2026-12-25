@@ -4,8 +4,8 @@
 //! `config.toml` en cuanto cambia; por eso la vista no tiene botón «Guardar» ni
 //! inventa estados de índice que el motor todavía no produce.
 
-use egui::{Align, Color32, Layout, RichText, Rounding, Sense, Stroke, Vec2};
-use woffices_core::ReaderTheme;
+use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use woffices_core::{AccentPreset, ReaderTheme};
 
 use crate::icons;
 use crate::library::{LibraryCounts, format_bytes};
@@ -109,6 +109,7 @@ impl ZoomPreference {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SettingsModel {
     pub page_theme: ReaderTheme,
+    pub accent: AccentPreset,
     pub zoom: ZoomPreference,
     pub scan_on_startup: bool,
     pub rescan_minutes: u32,
@@ -120,6 +121,7 @@ impl Default for SettingsModel {
     fn default() -> Self {
         Self {
             page_theme: ReaderTheme::DarkSoft,
+            accent: AccentPreset::Ink,
             zoom: ZoomPreference::FitWidth,
             scan_on_startup: true,
             rescan_minutes: 360,
@@ -528,11 +530,123 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
     response.on_hover_text(if on { "Activado" } else { "Desactivado" });
 }
 
+fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
+    let presets = AccentPreset::ALL;
+    let label_font = egui::FontId::proportional(11.5);
+    let check_font = egui::FontId::proportional(8.5);
+    let height = 30.0_f32;
+    let swatch_d = 14.0_f32;
+    let pad_x = 9.0_f32;
+    let inner_gap = 6.0_f32;
+    let gap = 6.0_f32;
+    let is_light = Theme::is_light_mode();
+
+    let metrics = presets.map(|preset| {
+        let label = crate::theme::accent_preset_label(preset);
+        let label_w = ui
+            .fonts(|f| f.layout_no_wrap(label.to_owned(), label_font.clone(), Color32::WHITE))
+            .size()
+            .x;
+        let chip_w = pad_x + swatch_d + inner_gap + label_w + pad_x;
+        (preset, label, chip_w)
+    });
+
+    let total_w = metrics.iter().map(|(_, _, w)| *w).sum::<f32>()
+        + gap * (metrics.len().saturating_sub(1) as f32);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
+
+    let mut x = row_rect.left();
+    for (preset, label, chip_w) in metrics {
+        let rect = Rect::from_min_size(egui::pos2(x, row_rect.top()), Vec2::new(chip_w, height));
+        x += chip_w + gap;
+
+        let active = *current == preset;
+        let response = ui
+            .interact(
+                rect,
+                ui.id().with(("accent_preset_chip", label)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::theme::accent_preset_description(preset));
+
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            let rounding = Rounding::same(crate::theme::RADIUS_PILL);
+            let colors = crate::theme::accent_colors(preset, is_light);
+            let fill = if active {
+                colors.accent_subtle
+            } else if response.hovered() {
+                Theme::bg_hover()
+            } else {
+                Theme::bg_subtle()
+            };
+            let border = if active {
+                colors.accent
+            } else if response.hovered() {
+                Theme::border_card()
+            } else {
+                Theme::border_subtle()
+            };
+            painter.rect(rect, rounding, fill, Stroke::new(1.0_f32, border));
+            if response.has_focus() {
+                crate::theme::paint_focus_ring(painter, rect, rounding);
+            }
+
+            let swatch_center = egui::pos2(rect.left() + pad_x + swatch_d * 0.5, rect.center().y);
+            let swatch_fill = if is_light {
+                colors.accent_fill
+            } else {
+                colors.accent
+            };
+            painter.circle_filled(swatch_center, swatch_d * 0.5, swatch_fill);
+            painter.circle_stroke(
+                swatch_center,
+                swatch_d * 0.5,
+                Stroke::new(0.75_f32, Color32::from_black_alpha(40)),
+            );
+            if active {
+                let check_color = if !is_light && preset == AccentPreset::Ink {
+                    Theme::bg_canvas()
+                } else {
+                    Color32::WHITE
+                };
+                painter.text(
+                    swatch_center,
+                    egui::Align2::CENTER_CENTER,
+                    icons::CHECK,
+                    check_font.clone(),
+                    check_color,
+                );
+            }
+
+            let text_color = if active {
+                Theme::text_primary()
+            } else if response.hovered() {
+                Theme::text_secondary()
+            } else {
+                Theme::text_muted()
+            };
+            painter.text(
+                egui::pos2(rect.left() + pad_x + swatch_d + inner_gap, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                label_font.clone(),
+                text_color,
+            );
+        }
+
+        if response.clicked() {
+            *current = preset;
+        }
+    }
+}
+
 fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     section_head(
         ui,
         "Apariencia",
-        "Una sola paleta, un solo acento. El color de la hoja es independiente del color de la interfaz.",
+        "Elige el acento de la interfaz; el color de la hoja es independiente del color de la aplicación.",
     );
 
     card(ui, |ui| {
@@ -586,6 +700,26 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
                 .rounding(Rounding::same(crate::theme::RADIUS_SM));
                 ui.add_enabled(false, label);
             },
+        );
+    });
+
+    card(ui, |ui| {
+        setting_row(
+            ui,
+            "Color de acento",
+            "Un solo acento activo para foco, selección y acciones. Los tonos editoriales están calibrados en claro y oscuro.",
+            |ui| {
+                accent_picker(ui, &mut model.accent);
+            },
+        );
+        ui.label(
+            RichText::new(format!(
+                "Acento activo: {} — {}",
+                crate::theme::accent_preset_label(model.accent),
+                crate::theme::accent_preset_description(model.accent),
+            ))
+            .size(10.0)
+            .color(Theme::text_muted()),
         );
     });
 
@@ -1211,4 +1345,52 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
             .wrap(),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_settings_show_all_accent_presets() {
+        let mut state = SettingsState::default();
+        let mut model = SettingsModel::default();
+        let counts = LibraryCounts::default();
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let size = Vec2::new(1200.0, 800.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut draw = |ctx: &egui::Context| {
+            let _ = render_settings(ctx, &mut state, &mut model, &counts);
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+
+        let mut prev_right = 0.0_f32;
+        for preset in AccentPreset::ALL {
+            let label = crate::theme::accent_preset_label(preset);
+            let rect = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("faltó el preset «{label}»"));
+            assert!(
+                rect.left() > prev_right,
+                "el preset «{label}» se solapó o invirtió: {rect:?} vs {prev_right}"
+            );
+            assert!(
+                rect.right() <= size.x,
+                "el preset «{label}» se salió de la ventana: {rect:?}"
+            );
+            prev_right = rect.right();
+        }
+    }
 }

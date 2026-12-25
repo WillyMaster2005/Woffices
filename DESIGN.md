@@ -24,7 +24,16 @@ Se evitan el negro absoluto (`#000000`) y los grises lavados para ofrecer profun
 | `ACCENT` | `#3b82f6` | 59, 130, 246 | Foco, selección y enlaces (sin texto blanco) |
 | `ACCENT_FILL` | `#2563eb` | 37, 99, 235 | Relleno de acción primaria |
 | `ACCENT_FILL_HOVER` | `#1d4ed8` | 29, 78, 216 | Hover de acción primaria |
-| `ACCENT_TEXT` | `#6eaafc` | 110, 170, 252 | Texto de acento sobre fondo oscuro |
+| `ACCENT_TEXT` | `#6eaafc` | 110, 170, 252 | Texto de acento sobre fondo oscuro (`Cobalto`) |
+
+### Presets de acento (`AccentPreset`)
+
+Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent_subtle` calculado por alfa premultiplicado y contraste validado en ambos temas:
+
+- **`Tinta`** *(predeterminado)*: monocromo editorial (`#9aa4b5` / `#475061` en oscuro; `#2b303a` / `#232730` en claro). Armoniza con el icono rojo/negro/blanco de Woffices y cede protagonismo a las portadas.
+- **`Cobalto`**: azul equilibrado (`#3b82f6` / `#2563eb` en oscuro; `#2563eb` en claro).
+- **`Salvia`**: verde bosque sereno (`#3f9e7a` / `#246850` en oscuro; `#246850` en claro).
+- **`Ámbar`**: ocre de encuadernación (`#d48a2a` / `#9a5a13` en oscuro; `#9a5a13` en claro).
 
 > Nota: `Visuals::override_text_color` se deja en `None` para no anular los colores explícitos de `RichText` ni el `fg_stroke` de los widgets no interactivos.
 

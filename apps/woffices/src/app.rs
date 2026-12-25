@@ -19,7 +19,7 @@ use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker
 use woffices_search::{SearchIndex, parse_query};
 use woffices_store::{CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore};
 
-use crate::config::{Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
+use crate::config::{Accent, Config, LoadedConfig, PageTheme, UiTheme, ZoomMode};
 use crate::editor::{DraftStore, EditSaveEvent, EditTextDraft, ReplaceMode, spawn_save_copy};
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
@@ -503,6 +503,7 @@ impl WofficesApp {
         let page_theme = config.ui.page_theme.reader_theme();
 
         let settings_model = settings_from_config(&config);
+        woffices_ui::Theme::set_accent_preset(config.ui.accent.accent_preset());
         woffices_ui::Theme::set_reduce_motion(config.ui.reduce_motion);
         let mut onboarding = OnboardingState::default();
         let mut screen = Screen::Library;
@@ -749,6 +750,7 @@ fn open_catalog(path: &Path) -> (Option<Arc<CatalogStore>>, Option<String>) {
 fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
+        accent: config.ui.accent.accent_preset(),
         zoom: match config.reader.default_zoom {
             ZoomMode::FitWidth => ZoomPreference::FitWidth,
             ZoomMode::FitPage => ZoomPreference::FitPage,
@@ -1558,6 +1560,7 @@ impl WofficesApp {
         let roots_changed = roots != self.config.library.roots;
 
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
+        self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
         self.config.reader.default_zoom = zoom_mode(self.settings_model.zoom);
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
@@ -1591,6 +1594,7 @@ impl WofficesApp {
             self.page_theme = next_theme;
             self.clear_outline_thumbnails();
         }
+        woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
@@ -5890,7 +5894,12 @@ impl WofficesApp {
             &mut self.settings_model,
             &self.counts,
         );
-        // Aplica la preferencia al instante para que el usuario vea el efecto.
+        // Aplica las preferencias al instante para que el usuario vea el efecto.
+        let next_accent = self.settings_model.accent;
+        if next_accent != woffices_ui::Theme::accent_preset() {
+            woffices_ui::Theme::set_accent_preset(next_accent);
+            woffices_ui::Theme::apply(ctx);
+        }
         woffices_ui::Theme::set_reduce_motion(self.settings_model.reduce_motion);
         if let Some(action) = action {
             match action {

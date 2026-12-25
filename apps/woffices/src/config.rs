@@ -31,6 +31,45 @@ pub enum UiTheme {
     Light,
 }
 
+/// Preferencia de color de acento de la interfaz.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    /// Tinta monocroma editorial (predeterminado).
+    #[default]
+    Ink,
+    /// Cobalto equilibrado.
+    Cobalt,
+    /// Verde bosque/salvia profundo.
+    Sage,
+    /// Ámbar/ocre de encuadernación.
+    Amber,
+}
+
+impl Accent {
+    /// Preset de dominio equivalente.
+    #[must_use]
+    pub const fn accent_preset(self) -> woffices_core::AccentPreset {
+        match self {
+            Self::Cobalt => woffices_core::AccentPreset::Cobalt,
+            Self::Ink => woffices_core::AccentPreset::Ink,
+            Self::Sage => woffices_core::AccentPreset::Sage,
+            Self::Amber => woffices_core::AccentPreset::Amber,
+        }
+    }
+
+    /// Preferencia equivalente a un preset de dominio.
+    #[must_use]
+    pub const fn from_preset(preset: woffices_core::AccentPreset) -> Self {
+        match preset {
+            woffices_core::AccentPreset::Cobalt => Self::Cobalt,
+            woffices_core::AccentPreset::Ink => Self::Ink,
+            woffices_core::AccentPreset::Sage => Self::Sage,
+            woffices_core::AccentPreset::Amber => Self::Amber,
+        }
+    }
+}
+
 /// Densidad de la interfaz.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -186,6 +225,8 @@ pub struct Ui {
     pub language: Language,
     /// Tema de la hoja del lector.
     pub page_theme: PageTheme,
+    /// Color de acento de la interfaz.
+    pub accent: Accent,
     /// Vista inicial.
     pub start_view: StartView,
     /// Reduce animaciones de la interfaz.
@@ -545,11 +586,12 @@ const LIBRARY_KEYS: [&str; 6] = [
     "rescan_interval_minutes",
     "ignore_network_paths",
 ];
-const UI_KEYS: [&str; 6] = [
+const UI_KEYS: [&str; 7] = [
     "theme",
     "density",
     "language",
     "page_theme",
+    "accent",
     "start_view",
     "reduce_motion",
 ];
@@ -681,6 +723,7 @@ theme = "system"
 density = "comfortable"
 language = "es"
 page_theme = "dark-soft"
+accent = "ink"
 start_view = "recent"
 reduce_motion = false
 
@@ -850,6 +893,7 @@ root = ["C:/docs"]
             .roots
             .push(std::path::PathBuf::from(r"C:\Users\ana\Documents"));
         config.ui.page_theme = PageTheme::Sepia;
+        config.ui.accent = Accent::Sage;
         config.library.scan_on_startup = false;
 
         save(file.path(), &config).expect("Should save config");
@@ -858,6 +902,7 @@ root = ["C:/docs"]
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(loaded.config.library.roots, config.library.roots);
         assert_eq!(loaded.config.ui.page_theme, PageTheme::Sepia);
+        assert_eq!(loaded.config.ui.accent, Accent::Sage);
         assert!(!loaded.config.library.scan_on_startup);
     }
 }
