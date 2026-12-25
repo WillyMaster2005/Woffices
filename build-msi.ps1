@@ -19,7 +19,7 @@ if ($BuildRelease -or -not (Test-Path $exe)) {
 
 $cargoToml = Get-Content (Join-Path $project "Cargo.toml") -Raw
 $match = [regex]::Match($cargoToml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
-$version = if ($match.Success) { $match.Groups[1].Value } else { "0.3.0" }
+$version = if ($match.Success) { $match.Groups[1].Value } else { "0.4.0" }
 
 $wix = Get-Command "wix" -ErrorAction SilentlyContinue
 if (-not $wix) {
