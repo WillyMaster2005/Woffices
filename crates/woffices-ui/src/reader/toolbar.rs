@@ -47,6 +47,8 @@ pub enum ToolbarAction {
     ToggleTwoPage,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Activa o desactiva la barra flotante de edición sobre la hoja.
+    ToggleEditMode,
 }
 
 /// Metadatos editoriales del documento activo en la cabecera del lector.
@@ -69,6 +71,7 @@ pub fn render_toolbar(
     sidebar_open: bool,
     find_open: bool,
     fullscreen: bool,
+    edit_mode: bool,
 ) -> Option<ToolbarAction> {
     let mut action = None;
 
@@ -142,6 +145,21 @@ pub fn render_toolbar(
                 .clicked()
             {
                 action = Some(ToolbarAction::ExportPage);
+            }
+
+            let edit_label = if narrow {
+                icons::PENCIL_SIMPLE.to_owned()
+            } else {
+                format!("{}  {}", icons::PENCIL_SIMPLE, tr("Editar", "Edit"))
+            };
+            if ghost_button(ui, edit_label, edit_mode)
+                .on_hover_text(tr(
+                    "Mostrar u ocultar herramientas de edición",
+                    "Show or hide editing tools",
+                ))
+                .clicked()
+            {
+                action = Some(ToolbarAction::ToggleEditMode);
             }
 
             if ghost_button(ui, icons::MAGNIFYING_GLASS, find_open)
@@ -663,6 +681,7 @@ mod tests {
                     13,
                     ReaderTheme::Light,
                     true,
+                    false,
                     false,
                     false,
                 );

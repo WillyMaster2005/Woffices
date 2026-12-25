@@ -7,6 +7,16 @@ use std::sync::mpsc::Sender;
 use woffices_core::{EditDraft, EditOperation, PdfColor, PdfRect};
 use woffices_pdf_edit::EditReport;
 
+/// Herramienta activa dentro de la barra de edición del lector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EditorTool {
+    /// Selección normal de texto o imagen.
+    #[default]
+    Select,
+    /// Un clic sobre cualquier página abre el cuadro para añadir texto.
+    AddText,
+}
+
 /// Qué hacer con el texto original cuando se reemplaza una selección.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ReplaceMode {

@@ -519,7 +519,7 @@ fn render_page_sheet(
                     object_marquee,
                     page_theme,
                 );
-                paint_edit_overlays(ui, rect, page, zoom, edit_overlays);
+                paint_edit_overlays(ui, rect, page, zoom, edit_overlays, page_theme);
             } else {
                 let text_rect = egui::Rect::from_center_size(
                     rect.center(),
@@ -528,9 +528,13 @@ fn render_page_sheet(
                 ui.put(
                     text_rect,
                     egui::Label::new(
-                        egui::RichText::new(format!("Preparando la página {}…", page + 1))
-                            .size(11.0)
-                            .color(Theme::text_muted()),
+                        egui::RichText::new(if crate::i18n::is_english() {
+                            format!("Preparing page {}…", page + 1)
+                        } else {
+                            format!("Preparando la página {}…", page + 1)
+                        })
+                        .size(11.0)
+                        .color(Theme::text_muted()),
                     )
                     .selectable(false),
                 );
@@ -712,12 +716,20 @@ fn paint_edit_overlays(
     page: usize,
     zoom: f32,
     overlays: &[EditOperation],
+    page_theme: ReaderTheme,
 ) {
     if overlays.is_empty() {
         return;
     }
     let painter = ui.painter();
     let origin = page_rect.min;
+    let (paper_bg, _) = paper_swatch(page_theme);
+    let luminance = u16::from(paper_bg.r()) + u16::from(paper_bg.g()) + u16::from(paper_bg.b());
+    let paper_ink = if luminance > 384 {
+        Color32::from_rgb(24, 24, 28)
+    } else {
+        Color32::from_rgb(240, 242, 246)
+    };
     for op in overlays {
         match op {
             EditOperation::CoverRect {
@@ -748,7 +760,7 @@ fn paint_edit_overlays(
                     painter.text(
                         r.min + egui::vec2(4.0, 2.0),
                         egui::Align2::LEFT_TOP,
-                        "REDACCIÓN",
+                        crate::i18n::tr("REDACCIÓN", "REDACTION"),
                         egui::FontId::proportional(9.0),
                         Theme::danger_fill(),
                     );
@@ -760,17 +772,23 @@ fn paint_edit_overlays(
                 replacement,
                 ..
             } if *p == page => {
+                // Cubierta opaca con el tono de la hoja para evitar el doble texto fantasma.
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
+                let cover = r.expand(1.0);
                 let accent = Theme::accent();
-                painter.rect_filled(r, Rounding::ZERO, accent.gamma_multiply(0.18));
-                painter.rect_stroke(r, Rounding::ZERO, Stroke::new(1.5_f32, accent));
-                let pos = egui::pos2(r.left() + 2.0, r.top());
+                painter.rect_filled(cover, Rounding::ZERO, paper_bg);
+                painter.rect_stroke(
+                    cover,
+                    Rounding::ZERO,
+                    Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
+                );
+                let font_size = (r.height() * 0.86).clamp(6.0, 96.0);
                 painter.text(
-                    pos,
-                    egui::Align2::LEFT_TOP,
+                    egui::pos2(r.left() + 1.5, r.center().y),
+                    egui::Align2::LEFT_CENTER,
                     replacement,
-                    egui::FontId::proportional((r.height() * 0.85).max(8.0)),
-                    Theme::text_primary(),
+                    egui::FontId::proportional(font_size),
+                    paper_ink,
                 );
             }
             EditOperation::AddText {
@@ -889,5 +907,38 @@ mod tests {
             on_dark_from_light.r() > 140,
             "debe ser pizarra clara sobre hoja oscura"
         );
+    }
+
+    #[test]
+    fn replace_text_overlay_paints_opaque_paper_cover() {
+        let ops = [super::EditOperation::ReplaceText {
+            page: 0,
+            rect: super::PdfRect::new(10.0, 20.0, 80.0, 14.0),
+            original: "Viejo".to_owned(),
+            replacement: "Nuevo".to_owned(),
+        }];
+        let ctx = egui::Context::default();
+        super::Theme::apply(&ctx);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page_rect =
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                super::paint_edit_overlays(ui, page_rect, 0, 1.0, &ops, super::ReaderTheme::Light);
+            });
+        });
+
+        let has_opaque_fill = output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => rect.fill.a() == 255 && rect.rect.width() >= 80.0,
+            _ => false,
+        });
+        assert!(
+            has_opaque_fill,
+            "ReplaceText debe cubrir el texto original de forma opaca"
+        );
+        let has_text = output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => text.galley.job.text == "Nuevo",
+            _ => false,
+        });
+        assert!(has_text, "faltó el texto de reemplazo");
     }
 }
