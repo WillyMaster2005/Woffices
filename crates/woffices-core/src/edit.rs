@@ -140,6 +140,7 @@ pub struct EditableTextBlock {
     pub font_size: f32,
     pub line_height: f32,
     pub first_line_indent: f32,
+    pub align: PdfTextAlign,
     pub family: PdfFontFamily,
     pub bold: bool,
     pub italic: bool,
@@ -684,7 +685,7 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         let starts_new_line = current.as_ref().is_some_and(|line| {
             let ref_h = line.height.max(ch_h);
             let vertical_break = (ch_y0 - line.y0).abs() > ref_h * 0.65;
-            let column_gap = ch_x0 - line.x1 > ref_h * 2.5 && !ch.ch.is_whitespace();
+            let column_gap = ch_x0 - line.x1 > ref_h * 1.8 && !ch.ch.is_whitespace();
             let backtrack = ch_x1 < line.x0 - ref_h * 1.5;
             vertical_break || column_gap || backtrack
         });
@@ -738,6 +739,78 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
 
     if lines.is_empty() {
         return Vec::new();
+    }
+
+    // Etapa 2: ordenar por fila visual (y_center, x0) y coser fragmentos de la
+    // misma línea física (p. ej. corridas separadas por '\n', orden de flujo PDF
+    // desordenado o espaciado justificado).
+    lines.sort_by(|a, b| {
+        let ay = (a.y0 + a.y1) * 0.5;
+        let by = (b.y0 + b.y1) * 0.5;
+        ay.total_cmp(&by).then_with(|| a.x0.total_cmp(&b.x0))
+    });
+    let mut rows: Vec<Vec<RawLine>> = Vec::new();
+    for line in lines {
+        let line_yc = (line.y0 + line.y1) * 0.5;
+        let same_row = rows.last().is_some_and(|row| {
+            let row_yc = row
+                .iter()
+                .map(|item| (item.y0 + item.y1) * 0.5)
+                .sum::<f32>()
+                / row.len() as f32;
+            let row_h = row.iter().map(|item| item.height).fold(4.0_f32, f32::max);
+            let ref_h = row_h.max(line.height);
+            (line_yc - row_yc).abs() <= ref_h * 0.45
+        });
+        if same_row && let Some(row) = rows.last_mut() {
+            row.push(line);
+        } else {
+            rows.push(vec![line]);
+        }
+    }
+
+    let mut visual_lines: Vec<RawLine> = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut iter = row.into_iter();
+        let Some(mut acc) = iter.next() else {
+            continue;
+        };
+        for next in iter {
+            let max_h = acc.height.max(next.height).max(4.0);
+            let min_h = acc.height.min(next.height).max(4.0);
+            let size_similar = max_h / min_h <= 1.35;
+            let gap = next.x0 - acc.x1;
+            // Mantiene separadas columnas de tabla (p. ej. hueco > 1.8 * h).
+            let same_line_gap = gap >= -max_h * 0.5 && gap <= max_h * 1.8;
+            if size_similar && same_line_gap {
+                let left_trimmed = next.text.trim_start();
+                let acc_trimmed = acc.text.trim_end();
+                let needs_space = gap > max_h * 0.16
+                    && !acc_trimmed.is_empty()
+                    && !left_trimmed.is_empty()
+                    && !acc.text.ends_with(' ')
+                    && !next.text.starts_with(' ');
+                if needs_space {
+                    acc.text.push(' ');
+                }
+                acc.text.push_str(&next.text);
+                acc.x0 = acc.x0.min(next.x0);
+                acc.x1 = acc.x1.max(next.x1);
+                acc.y0 = acc.y0.min(next.y0);
+                acc.y1 = acc.y1.max(next.y1);
+                acc.height = acc.height.max(next.height);
+                acc.styles.extend(next.styles);
+            } else {
+                if !acc.text.trim().is_empty() {
+                    visual_lines.push(acc);
+                }
+                acc = next;
+            }
+        }
+        if !acc.text.trim().is_empty() {
+            visual_lines.push(acc);
+        }
     }
 
     let mut blocks: Vec<EditableTextBlock> = Vec::new();
@@ -839,11 +912,33 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         };
         let left_gap = group[0].x0 - x0;
         let right_gap = x1 - group[0].x1;
+        let align = if group.len() >= 2 {
+            let min_x0 = group.iter().map(|l| l.x0).fold(f32::INFINITY, f32::min);
+            let max_x0 = group.iter().map(|l| l.x0).fold(f32::NEG_INFINITY, f32::max);
+            if max_x0 - min_x0 > font_size * 0.6 {
+                let block_cx = (x0 + x1) * 0.5;
+                let all_centered = group
+                    .iter()
+                    .all(|l| ((l.x0 + l.x1) * 0.5 - block_cx).abs() <= font_size * 0.6);
+                let all_right = group.iter().all(|l| (x1 - l.x1).abs() <= font_size * 0.45);
+                if all_centered {
+                    PdfTextAlign::Center
+                } else if all_right {
+                    PdfTextAlign::Right
+                } else {
+                    PdfTextAlign::Left
+                }
+            } else {
+                PdfTextAlign::Left
+            }
+        } else {
+            PdfTextAlign::Left
+        };
         // En títulos centrados de varias líneas la primera línea más corta queda
         // desplazada simétricamente respecto a ambos bordes: no es una sangría.
         let is_centered_lead =
             group.len() >= 2 && left_gap > 4.0 && (left_gap - right_gap).abs() <= font_size * 0.5;
-        let first_line_indent = if is_centered_lead {
+        let first_line_indent = if align != PdfTextAlign::Left || is_centered_lead {
             0.0
         } else {
             finite_clamp(left_gap, 0.0, 0.0, 48.0)
@@ -857,6 +952,7 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
             font_size,
             line_height,
             first_line_indent,
+            align,
             family,
             bold,
             italic,
@@ -865,17 +961,56 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         group.clear();
     };
 
-    for line in lines {
+    // Etapa 3: agrupar líneas visuales consecutivas en párrafos usando los
+    // márgenes y el interlineado establecido por el grupo.
+    for line in visual_lines {
         let should_merge = group.last().is_some_and(|prev| {
             let max_h = prev.height.max(line.height).max(4.0);
             let min_h = prev.height.min(line.height).max(4.0);
             let size_similar = max_h / min_h <= 1.35;
             let gap = line.y0 - prev.y1;
-            let close_vertically = gap >= -max_h * 0.35 && gap <= max_h * 0.95;
+            let close_vertically = gap >= -max_h * 0.35 && gap <= max_h * 1.15;
+            let group_x0 = group.iter().map(|l| l.x0).fold(f32::INFINITY, f32::min);
+            let group_x1 = group.iter().map(|l| l.x1).fold(f32::NEG_INFINITY, f32::max);
+            let group_cx = (group_x0 + group_x1) * 0.5;
             let horiz_overlap =
-                line.x0 <= prev.x1 + max_h * 2.0 && prev.x0 <= line.x1 + max_h * 2.0;
-            let left_aligned = (line.x0 - prev.x0).abs() <= max_h * 3.2;
-            size_similar && close_vertically && horiz_overlap && left_aligned
+                line.x0 <= group_x1 + max_h * 2.0 && group_x0 <= line.x1 + max_h * 2.0;
+            let left_aligned = (line.x0 - group_x0).abs() <= max_h * 3.5;
+            let group_center_aligned = group
+                .iter()
+                .all(|l| (((l.x0 + l.x1) * 0.5) - group_cx).abs() <= max_h * 0.8);
+            let center_aligned = group_center_aligned
+                && (((line.x0 + line.x1) * 0.5) - group_cx).abs() <= max_h * 0.8;
+            let group_right_aligned = group.iter().all(|l| (group_x1 - l.x1).abs() <= max_h * 0.8);
+            let right_aligned = group_right_aligned && (line.x1 - group_x1).abs() <= max_h * 0.8;
+
+            // Si el párrafo ya estableció un interlineado y este salto es
+            // claramente mayor, empieza un párrafo nuevo.
+            let extra_para_gap = if group.len() >= 2 {
+                let mut gaps: Vec<f32> = group
+                    .windows(2)
+                    .map(|w| (w[1].y0 - w[0].y1).max(0.0))
+                    .collect();
+                gaps.sort_by(f32::total_cmp);
+                let typical_gap = gaps[gaps.len() / 2];
+                gap > typical_gap + max_h * 0.45 && gap > max_h * 0.45
+            } else {
+                false
+            };
+            // En tipografía editorial clásica, una nueva sangría tras una línea
+            // alineada al margen izquierdo indica otro párrafo aunque no haya hueco extra.
+            let new_indented_para = group.len() >= 2
+                && !center_aligned
+                && !right_aligned
+                && (prev.x0 - group_x0).abs() <= max_h * 0.4
+                && line.x0 - group_x0 > max_h * 0.6;
+
+            size_similar
+                && close_vertically
+                && horiz_overlap
+                && !extra_para_gap
+                && !new_indented_para
+                && (left_aligned || center_aligned || right_aligned)
         });
         if !should_merge {
             flush_group(&mut group, &mut blocks);
@@ -887,30 +1022,122 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
     blocks
 }
 
-/// Ancho estimado de una cadena en puntos PDF para fuentes estándar (`Helvetica`/`Times`/`Courier`).
+/// Ancho estimado de una cadena en puntos PDF según métricas AFM Base-14
+/// (`Helvetica`/`Times`/`Courier`), para que `wrap_text_lines` coincida con
+/// el ancho real de `Arial`/`Helvetica` en pantalla y al escribir el PDF.
 #[must_use]
 pub fn estimate_text_width(text: &str, font_size: f32, family: PdfFontFamily, bold: bool) -> f32 {
     if !font_size.is_finite() || font_size <= 0.0 {
         return 0.0;
     }
-    let bold_factor = if bold { 1.04 } else { 1.0 };
-    let total_em: f32 = text
-        .chars()
-        .map(|ch| {
-            if matches!(family, PdfFontFamily::Courier) {
-                return 0.60;
-            }
-            let base = match ch {
-                'i' | 'l' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => 0.24,
-                'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' | ' ' => 0.28,
-                'm' | 'w' | 'M' | 'W' => 0.80,
-                'A'..='Z' => 0.62,
-                _ if matches!(family, PdfFontFamily::Times) => 0.46,
-                _ => 0.50,
-            };
-            base * bold_factor
-        })
-        .sum();
+    let bold_factor = if bold {
+        match family {
+            PdfFontFamily::Helvetica => 1.07,
+            PdfFontFamily::Times => 1.05,
+            PdfFontFamily::Courier => 1.0,
+        }
+    } else {
+        1.0
+    };
+    let total_em: f32 =
+        text.chars()
+            .map(|ch| {
+                let base = match family {
+                    PdfFontFamily::Courier => 0.600,
+                    PdfFontFamily::Times => match ch {
+                        '\'' => 0.180,
+                        '!' | '.' | ',' | ':' | ';' | ' ' | '\u{00a0}' => 0.250,
+                        'i' | 'l' | 'j' | 't' | 'í' | 'ì' | 'î' | 'ï' => 0.278,
+                        'f' | 'r' | '(' | ')' | '[' | ']' | '-' | 'I' | 'Í' | 'Ì' | 'Î' | 'Ï' => {
+                            0.333
+                        }
+                        's' => 0.389,
+                        'a' | 'c' | 'e' | 'z' | 'á' | 'à' | 'â' | 'ä' | 'é' | 'è' | 'ê' | 'ë'
+                        | 'ç' => 0.444,
+                        'b'
+                        | 'd'
+                        | 'g'
+                        | 'h'
+                        | 'k'
+                        | 'n'
+                        | 'o'
+                        | 'p'
+                        | 'q'
+                        | 'u'
+                        | 'v'
+                        | 'x'
+                        | 'y'
+                        | '0'..='9'
+                        | 'ó'
+                        | 'ò'
+                        | 'ô'
+                        | 'ö'
+                        | 'ú'
+                        | 'ù'
+                        | 'û'
+                        | 'ü'
+                        | 'ñ'
+                        | 'J' => 0.500,
+                        'F' | 'S' => 0.556,
+                        'E' | 'L' | 'P' | 'T' | 'Z' => 0.611,
+                        'A' | 'B' | 'C' | 'D' | 'G' | 'H' | 'K' | 'N' | 'O' | 'Q' | 'R' | 'U'
+                        | 'V' | 'X' | 'Y' | 'w' | 'Á' | 'É' | 'Ó' | 'Ú' | 'Ü' | 'Ñ' => 0.722,
+                        'm' => 0.778,
+                        'M' => 0.889,
+                        'W' => 0.944,
+                        _ => 0.500,
+                    },
+                    PdfFontFamily::Helvetica => match ch {
+                        '\'' => 0.191,
+                        'i' | 'l' | 'j' | 'í' | 'ì' | 'î' | 'ï' => 0.222,
+                        '|' => 0.260,
+                        '!' | '.' | ',' | ':' | ';' | 'I' | 'f' | 't' | ' ' | '\u{00a0}' | 'Í'
+                        | 'Ì' | 'Î' | 'Ï' => 0.278,
+                        'r' | '(' | ')' | '[' | ']' | '-' | '–' | '"' => 0.333,
+                        'c' | 'k' | 's' | 'v' | 'x' | 'y' | 'z' | 'J' | 'ç' => 0.500,
+                        'L' => 0.556,
+                        'a'
+                        | 'b'
+                        | 'd'
+                        | 'e'
+                        | 'g'
+                        | 'h'
+                        | 'n'
+                        | 'o'
+                        | 'p'
+                        | 'q'
+                        | 'u'
+                        | '0'..='9'
+                        | 'á'
+                        | 'à'
+                        | 'â'
+                        | 'ä'
+                        | 'é'
+                        | 'è'
+                        | 'ê'
+                        | 'ë'
+                        | 'ó'
+                        | 'ò'
+                        | 'ô'
+                        | 'ö'
+                        | 'ú'
+                        | 'ù'
+                        | 'û'
+                        | 'ü'
+                        | 'ñ' => 0.556,
+                        'F' | 'T' | 'Z' => 0.611,
+                        'A' | 'B' | 'E' | 'K' | 'P' | 'S' | 'V' | 'X' | 'Y' | 'Á' | 'É' | 'Ó'
+                        | 'Ú' | 'Ü' => 0.667,
+                        'C' | 'D' | 'H' | 'N' | 'R' | 'U' | 'w' | 'Ñ' => 0.722,
+                        'G' | 'O' | 'Q' => 0.778,
+                        'm' | 'M' => 0.833,
+                        'W' => 0.944,
+                        _ => 0.556,
+                    },
+                };
+                base * bold_factor
+            })
+            .sum();
     total_em * font_size
 }
 
@@ -1261,5 +1488,197 @@ mod tests {
             estimate_text_width("hola", f32::INFINITY, PdfFontFamily::Helvetica, false),
             0.0
         );
+    }
+
+    #[test]
+    fn estimate_text_width_matches_helvetica_afm_metrics() {
+        // Ancho AFM exacto de "escritor" en Helvetica 11pt:
+        // e(556)+s(500)+c(500)+r(333)+i(222)+t(278)+o(556)+r(333) = 3278 / 1000 * 11 = 36.058 pt.
+        let w = estimate_text_width("escritor", 11.0, PdfFontFamily::Helvetica, false);
+        assert!((w - 36.058).abs() < 0.05, "w: {w}");
+        // Con fuente en negrita debe ser estrictamente mayor.
+        let w_bold = estimate_text_width("escritor", 11.0, PdfFontFamily::Helvetica, true);
+        assert!(w_bold > w, "w_bold: {w_bold}, w: {w}");
+    }
+
+    #[test]
+    fn group_page_text_blocks_detects_center_and_right_alignment() {
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 8.0,
+                    height: 14.0,
+                    style: crate::TextStyle {
+                        font_size: 14.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 8.0;
+            }
+        };
+
+        let mut center_chars = Vec::new();
+        push_line(&mut center_chars, 140.0, 40.0, "TITULO");
+        push_line(&mut center_chars, 108.0, 58.0, "SUBTITULO LARGO");
+        let center_blocks = group_page_text_blocks(
+            0,
+            &crate::PageText {
+                chars: center_chars,
+            },
+        );
+        assert_eq!(center_blocks.len(), 1);
+        assert_eq!(center_blocks[0].align, PdfTextAlign::Center);
+        assert_eq!(center_blocks[0].first_line_indent, 0.0);
+
+        let mut right_chars = Vec::new();
+        push_line(&mut right_chars, 220.0, 120.0, "UNO");
+        push_line(&mut right_chars, 164.0, 138.0, "DERECHA123");
+        let right_blocks = group_page_text_blocks(0, &crate::PageText { chars: right_chars });
+        assert_eq!(right_blocks.len(), 1);
+        assert_eq!(right_blocks[0].align, PdfTextAlign::Right);
+    }
+
+    #[test]
+    fn group_page_text_blocks_keeps_adjacent_table_columns_separate() {
+        let mut chars = Vec::new();
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 6.0,
+                    height: 11.0,
+                    style: crate::TextStyle {
+                        font_size: 11.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 6.0;
+            }
+        };
+        push_line(&mut chars, 40.0, 80.0, "Columna1");
+        push_line(&mut chars, 120.0, 80.0, "Columna2");
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(
+            blocks.len(),
+            2,
+            "debe separar columnas de tabla: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn group_page_text_blocks_stitches_same_line_fragments_and_out_of_order_runs() {
+        let mut chars = Vec::new();
+        let push_run = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 6.0,
+                    height: 12.0,
+                    style: crate::TextStyle {
+                        font_size: 12.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 6.0;
+            }
+            chars.push(crate::TextChar {
+                ch: '\n',
+                x,
+                y,
+                width: 0.0,
+                height: 12.0,
+                style: crate::TextStyle::default(),
+            });
+        };
+
+        // Corridas desordenadas de la misma línea física separadas por '\n'.
+        push_run(&mut chars, 50.0, 50.0, "El Ingenioso");
+        push_run(&mut chars, 266.0, 50.0, "la Mancha, escrita por el");
+        push_run(&mut chars, 128.0, 50.5, "Hidalgo Don Quijote de");
+        // Segunda línea con interlineado amplio (gap = 10 pt ≈ 0.83 * h).
+        push_run(&mut chars, 50.0, 72.0, "celebre escritor");
+        push_run(&mut chars, 152.0, 72.0, "espanol Miguel de Cervantes");
+
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 1, "blocks: {blocks:?}");
+        assert_eq!(
+            blocks[0].text,
+            "El Ingenioso Hidalgo Don Quijote de la Mancha, escrita por el celebre escritor espanol Miguel de Cervantes"
+        );
+    }
+
+    #[test]
+    fn group_page_text_blocks_handles_airy_spacing_and_splits_on_wider_para_gap() {
+        let mut chars = Vec::new();
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 6.0,
+                    height: 11.0,
+                    style: crate::TextStyle {
+                        font_size: 11.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 6.0;
+            }
+        };
+        // Párrafo 1 con interlineado 2× uniforme (gap = 11 pt = 1.0 * h).
+        push_line(&mut chars, 50.0, 40.0, "Primera linea del parrafo.");
+        push_line(&mut chars, 50.0, 62.0, "Segunda linea del parrafo.");
+        push_line(&mut chars, 50.0, 84.0, "Tercera linea del parrafo.");
+        // Párrafo 2 tras un hueco mayor (gap = 22 pt = 2.0 * h).
+        push_line(&mut chars, 50.0, 117.0, "Inicio del segundo parrafo.");
+
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
+        assert!(blocks[0].text.contains("Primera linea"));
+        assert!(blocks[0].text.contains("Tercera linea"));
+        assert!(blocks[1].text.starts_with("Inicio del segundo"));
+    }
+
+    #[test]
+    fn group_page_text_blocks_splits_on_indented_new_paragraph_without_extra_gap() {
+        let mut chars = Vec::new();
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 6.0,
+                    height: 11.0,
+                    style: crate::TextStyle {
+                        font_size: 11.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 6.0;
+            }
+        };
+        push_line(&mut chars, 72.0, 50.0, "Primer parrafo con sangria.");
+        push_line(&mut chars, 50.0, 65.0, "Continuacion al margen.");
+        push_line(&mut chars, 72.0, 80.0, "Segundo parrafo con sangria.");
+        push_line(&mut chars, 50.0, 95.0, "Continuacion del segundo.");
+
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
+        assert!(blocks[0].text.contains("Primer parrafo"));
+        assert!(blocks[1].text.contains("Segundo parrafo"));
     }
 }

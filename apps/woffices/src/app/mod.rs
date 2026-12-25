@@ -29,9 +29,10 @@ use crate::config::{
     Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{
-    ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag,
-    PendingOverwrite, PendingPageOpDialog, PreviewEvent, PreviewIssueKind, PreviewStatus,
-    PreviewWorker, ReplaceMode, StickyNoteDraft, TextBoxDefaults, align_galley_rows, edit_op_page,
+    ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, HIGHLIGHT_PRESETS,
+    OverlayDrag, PageColorSample, PendingOverwrite, PendingPageOpDialog, PreviewEvent,
+    PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, StickyNoteDraft, TextBoxDefaults,
+    align_galley_rows, duplicate_edit_operation, edit_op_page, edit_operation_summary,
     spawn_page_operation, spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
     textbox_only_height_changed, transform_edit_operation_with_handle,
 };
@@ -301,6 +302,8 @@ pub struct WofficesApp {
     show_minimap: bool,
     two_page: bool,
     page_views: HashMap<usize, PageView>,
+    /// Muestras reducidas RGB por página para detectar fondos oscuros/coloreados al editar.
+    page_color_samples: HashMap<usize, PageColorSample>,
     /// Capa de texto por página, para seleccionar y copiar.
     page_texts: HashMap<usize, PageText>,
     /// Objetos visibles por pagina (imagenes, trazados, XObjects).
@@ -329,6 +332,10 @@ pub struct WofficesApp {
     saving_edit_copy: bool,
     /// Confirmación pendiente al cerrar una pestaña con cambios sin guardar.
     pending_close_tab: Option<usize>,
+    /// Confirmación pendiente al cerrar la ventana con cambios o guardados activos.
+    pending_close_app: bool,
+    /// Permite cerrar la ventana tras confirmar el descarte.
+    allow_close_app: bool,
     /// Respaldo ofrecido cuando no se puede eliminar definitivamente un área.
     pending_redaction_fallback: Option<RedactionFallback>,
     /// Diálogo de texto nuevo, si está abierto.
@@ -360,6 +367,8 @@ pub struct WofficesApp {
     hovered_block: Option<(usize, PdfRect)>,
     /// Estilo por defecto de la cinta de edición.
     text_box_defaults: TextBoxDefaults,
+    /// Color activo para nuevas anotaciones de resaltado (`/Annot /Highlight`).
+    highlight_color: PdfColor,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
     edit_image_textures: HashMap<u64, egui::TextureHandle>,
     /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
@@ -609,6 +618,7 @@ impl WofficesApp {
             show_minimap: false,
             two_page: false,
             page_views: HashMap::new(),
+            page_color_samples: HashMap::new(),
             page_texts: HashMap::new(),
             page_objects: HashMap::new(),
             page_objects_pending: HashSet::new(),
@@ -624,6 +634,8 @@ impl WofficesApp {
             edit_save_receiver,
             saving_edit_copy: false,
             pending_close_tab: None,
+            pending_close_app: false,
+            allow_close_app: false,
             pending_redaction_fallback: None,
             edit_text: None,
             sticky_note_draft: None,
@@ -640,6 +652,7 @@ impl WofficesApp {
             cached_text_blocks: HashMap::new(),
             hovered_block: None,
             text_box_defaults: TextBoxDefaults::default(),
+            highlight_color: HIGHLIGHT_PRESETS[0].0,
             edit_image_textures: HashMap::new(),
             preview_worker,
             preview_receiver,
@@ -1571,6 +1584,7 @@ impl WofficesApp {
         self.bump_generation();
         self.open_generation += 1;
         self.page_views.clear();
+        self.page_color_samples.clear();
         self.page_texts.clear();
         self.page_objects.clear();
         self.page_objects_pending.clear();
@@ -1764,6 +1778,7 @@ impl WofficesApp {
             self.current_document_id = None;
             self.total_pages = 0;
             self.page_views.clear();
+            self.page_color_samples.clear();
             self.clear_outline_thumbnails();
             self.page_texts.clear();
             self.page_objects.clear();
@@ -3598,6 +3613,13 @@ impl WofficesApp {
 
                     // La subida se reparte en franjas para no parar el hilo de
                     // interfaz mientras el usuario desliza.
+                    if let Some(sample) = PageColorSample::from_rgba(
+                        data.image.width,
+                        data.image.height,
+                        &data.image.rgba,
+                    ) {
+                        self.page_color_samples.insert(page, sample);
+                    }
                     let pixels = data.image.width * data.image.height;
                     let bands = pixels.div_ceil(BAND_PIXELS).clamp(1, MAX_BANDS);
                     self.upload_queue.push_back(PendingUpload {
@@ -3784,6 +3806,18 @@ impl WofficesApp {
                         }
                         self.preview_page_ready.insert(page);
                         self.preview_status = PreviewStatus::Synced;
+                        ctx.request_repaint();
+                    } else {
+                        self.preview_page_ready.remove(&page);
+                        self.preview_status = PreviewStatus::Warning {
+                            page,
+                            detail: woffices_ui::tr(
+                                "La vista previa superó el tamaño máximo de textura.",
+                                "Preview exceeded the maximum texture size.",
+                            )
+                            .to_owned(),
+                            kind: PreviewIssueKind::Failed,
+                        };
                         ctx.request_repaint();
                     }
                 }
@@ -4095,7 +4129,7 @@ impl WofficesApp {
     }
 
     fn handle_text_drag(&mut self, drag: TextDrag) {
-        if self.edit_mode {
+        if self.edit_mode && self.edit_tool != EditorTool::Highlight {
             return;
         }
         let Some(index) = self
@@ -4123,7 +4157,7 @@ impl WofficesApp {
 
     /// Selecciona la palabra o el renglón de un doble o triple clic.
     fn handle_text_click(&mut self, click: TextClick) {
-        if self.edit_mode {
+        if self.edit_mode && self.edit_tool != EditorTool::Highlight {
             return;
         }
         let Some(text) = self.page_texts.get(&click.page) else {
@@ -4388,18 +4422,45 @@ impl WofficesApp {
         }
         let count = images.len();
         for object in &images {
+            // Pequeño margen (1 pt) para compensar redondeos entre PDFium y lopdf.
+            let b = object.bounds;
+            let padded = PdfRect::new(
+                (b.x - 1.0).max(0.0),
+                (b.y - 1.0).max(0.0),
+                b.width + 2.0,
+                b.height + 2.0,
+            );
             self.edit_draft.push(EditOperation::RedactRect {
                 page: selection.page,
-                rect: object.bounds,
+                rect: padded,
             });
         }
         self.object_selection = None;
         let label = if count == 1 {
-            "Eliminación de imagen preparada. Guarda una copia para aplicar.".to_owned()
+            woffices_ui::tr(
+                "Imagen eliminada (vista previa en tiempo real; guarda para persistir).",
+                "Image removed (live preview; save to persist).",
+            )
+            .to_owned()
+        } else if woffices_ui::is_english() {
+            format!("{count} images removed (live preview; save to persist).")
         } else {
-            format!("{count} imágenes marcadas para eliminar. Guarda una copia para aplicar.")
+            format!(
+                "{count} imágenes eliminadas (vista previa en tiempo real; guarda para persistir)."
+            )
         };
         self.show_toast(&label);
+    }
+
+    /// Muestrea el color de fondo real alrededor de `rect` (p. ej. banners oscuros).
+    pub(super) fn sample_page_bg_color(&self, page: usize, rect: PdfRect) -> PdfColor {
+        let Some(sample) = self.page_color_samples.get(&page) else {
+            return PdfColor::white();
+        };
+        let Some(size) = self.page_sizes.get(page) else {
+            return PdfColor::white();
+        };
+        sample.sample_border_color(rect, size.x, size.y)
     }
 
     /// Busca si hay una imagen visible bajo `screen` y devuelve su rectángulo en pantalla.
@@ -4480,6 +4541,13 @@ impl WofficesApp {
 
     fn undo_edit(&mut self) {
         if self.edit_draft.undo() {
+            if self
+                .selected_edit_id
+                .is_some_and(|id| self.edit_draft.find(id).is_none())
+            {
+                self.selected_edit_id = None;
+                self.overlay_drag = None;
+            }
             self.show_toast(woffices_ui::tr(
                 "Último cambio deshecho.",
                 "Last change undone.",
@@ -4489,6 +4557,13 @@ impl WofficesApp {
 
     fn redo_edit(&mut self) {
         if self.edit_draft.redo() {
+            if self
+                .selected_edit_id
+                .is_some_and(|id| self.edit_draft.find(id).is_none())
+            {
+                self.selected_edit_id = None;
+                self.overlay_drag = None;
+            }
             self.show_toast(woffices_ui::tr("Cambio rehecho.", "Change redone."));
         }
     }
@@ -5765,6 +5840,7 @@ impl WofficesApp {
             MIN_CACHED_PAGES,
         ) {
             self.page_views.remove(&page);
+            self.page_color_samples.remove(&page);
         }
 
         // Si las visibles ya llenan el presupuesto, las vecinas no se piden:
@@ -6418,6 +6494,12 @@ impl WofficesApp {
                     card_frame.show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.outline_state.enable_page_actions = self.total_pages > 0;
+                        self.outline_state.edited_pages.clear();
+                        for op in self.edit_draft.operations() {
+                            if let Some(page) = edit_op_page(op) {
+                                self.outline_state.edited_pages.insert(page);
+                            }
+                        }
                         match render_outline_panel(
                             ui,
                             &mut self.outline_state,
@@ -6619,6 +6701,7 @@ impl WofficesApp {
                         || self.pending_overwrite_confirm
                         || self.pending_page_op_dialog.is_some()
                         || self.pending_close_tab.is_some()
+                        || self.pending_close_app
                         || self.pending_redaction_fallback.is_some()
                         || self.palette.open
                         || self.show_shortcuts;
@@ -6626,6 +6709,15 @@ impl WofficesApp {
                         ctx.layer_id_at(pos)
                             .is_some_and(|layer| layer.order != egui::Order::Background)
                     };
+                    if self.edit_mode
+                        && self.edit_tool == EditorTool::Highlight
+                        && !overlays_open
+                        && self.selection.is_some()
+                        && (output.text_click.is_some()
+                            || ctx.input(|i| i.pointer.primary_released()))
+                    {
+                        self.highlight_selection();
+                    }
 
                     // Hover visual sutil sobre imágenes, recortado al lienzo y
                     // por debajo de la UI flotante (menú contextual, HUD, etc.).
@@ -7376,7 +7468,7 @@ impl WofficesApp {
         {
             self.handle_palette_action(ctx, action);
         }
-        render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+        self.render_shortcuts_dialog_and_overlays(ctx);
 
         let hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());
         if hovering_files {
@@ -7547,6 +7639,7 @@ impl eframe::App for WofficesApp {
             || self.context_menu.is_some()
             || self.edit_text.is_some()
             || self.pending_close_tab.is_some()
+            || self.pending_close_app
             || self.pending_redaction_fallback.is_some()
         {
             self.pending_wheel_events.clear();
@@ -7618,13 +7711,23 @@ impl eframe::App for WofficesApp {
             ));
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            self.shutting_down = true;
-            self.watcher = None;
-            self.watch_rx = None;
-            self.flush_settings();
-            self.save_reading_state();
-            self.remember_position();
-            self.persist_tabs();
+            self.commit_active_text_box();
+            let has_unsaved = self.saving_edit_copy
+                || self.edit_draft.is_dirty()
+                || self.edit_drafts.dirty_count() > 0;
+            if has_unsaved && !self.allow_close_app {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_close_app = true;
+                ctx.request_repaint();
+            } else {
+                self.shutting_down = true;
+                self.watcher = None;
+                self.watch_rx = None;
+                self.flush_settings();
+                self.save_reading_state();
+                self.remember_position();
+                self.persist_tabs();
+            }
         }
         // Solo relee `AppsUseLightTheme` al recuperar el foco cuando la app sigue al SO.
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));

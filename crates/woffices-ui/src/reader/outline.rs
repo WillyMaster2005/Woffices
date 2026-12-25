@@ -1,6 +1,6 @@
 //! Panel lateral derecho de índice del lector: capítulos reales del PDF y vista de páginas.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{
     Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, TextureHandle,
@@ -35,6 +35,8 @@ pub struct OutlineState {
     pub visible_pages: (usize, usize),
     /// Muestra botones de rotar, mover, insertar y borrar en la pestaña `Páginas`.
     pub enable_page_actions: bool,
+    /// Páginas (base 0) con cambios de edición sin guardar.
+    pub edited_pages: HashSet<usize>,
 }
 
 /// Acción devuelta por el panel lateral de índice.
@@ -61,6 +63,7 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
         initialized_for_doc: true,
         visible_pages: (0, 0),
         enable_page_actions: false,
+        edited_pages: HashSet::new(),
     };
     let empty_views = HashMap::new();
     let empty_thumbnails = HashMap::new();
@@ -387,10 +390,19 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
 
             for page in row_range {
                 let is_current = page == current_page;
+                let is_edited = state.edited_pages.contains(&page);
                 let width = ui.available_width();
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), Sense::click());
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let response = if is_edited {
+                    response.on_hover_text(tr(
+                        "Página con cambios sin guardar",
+                        "Page has unsaved changes",
+                    ))
+                } else {
+                    response
+                };
 
                 if ui.is_rect_visible(rect) {
                     let painter = ui.painter();
@@ -486,42 +498,64 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                         Theme::text_secondary()
                     };
                     let show_actions = enable_page_actions && (hovered || is_current);
-                    painter.text(
-                        egui::pos2(
-                            thumb_rect.right() + 10.0,
-                            if show_actions {
-                                rect.top() + 16.0
-                            } else {
-                                rect.center().y
-                            },
-                        ),
-                        Align2::LEFT_CENTER,
-                        if crate::i18n::is_english() {
-                            format!("Page {}", page + 1)
-                        } else {
-                            format!("Página {}", page + 1)
-                        },
-                        FontId::proportional(12.0),
+                    let top_y = if show_actions {
+                        rect.top() + 16.0
+                    } else {
+                        rect.center().y
+                    };
+                    let page_label = if crate::i18n::is_english() {
+                        format!("Page {}", page + 1)
+                    } else {
+                        format!("Página {}", page + 1)
+                    };
+                    let label_galley =
+                        painter.layout_no_wrap(page_label, FontId::proportional(12.0), title_color);
+                    let label_x = thumb_rect.right() + 10.0;
+                    let label_right = label_x + label_galley.size().x;
+                    painter.galley(
+                        egui::pos2(label_x, top_y - label_galley.size().y * 0.5),
+                        label_galley,
                         title_color,
                     );
-                    painter.text(
-                        egui::pos2(
-                            rect.right() - 10.0,
-                            if show_actions {
-                                rect.top() + 16.0
-                            } else {
-                                rect.center().y
-                            },
-                        ),
-                        Align2::RIGHT_CENTER,
-                        format!("{:02}", page + 1),
-                        FontId::monospace(10.5),
-                        if is_current {
-                            Theme::accent_text()
-                        } else {
-                            Theme::text_muted()
-                        },
+
+                    let badge_str = format!("{:02}", page + 1);
+                    let badge_color = if is_current {
+                        Theme::accent_text()
+                    } else {
+                        Theme::text_muted()
+                    };
+                    let badge_galley =
+                        painter.layout_no_wrap(badge_str, FontId::monospace(10.5), badge_color);
+                    let badge_w = badge_galley.size().x;
+                    let badge_right = rect.right() - 10.0;
+                    painter.galley(
+                        egui::pos2(badge_right - badge_w, top_y - badge_galley.size().y * 0.5),
+                        badge_galley,
+                        badge_color,
                     );
+
+                    if is_edited {
+                        let dot_center = egui::pos2(badge_right - badge_w - 9.0, top_y);
+                        painter.circle(
+                            dot_center,
+                            3.2,
+                            Theme::accent(),
+                            Stroke::new(1.0_f32, Theme::bg_card()),
+                        );
+                        let mod_galley = painter.layout_no_wrap(
+                            tr("mod.", "mod.").to_owned(),
+                            FontId::proportional(9.5),
+                            Theme::accent_text(),
+                        );
+                        let mod_left = dot_center.x - 6.0 - mod_galley.size().x;
+                        if mod_left > label_right + 8.0 {
+                            painter.galley(
+                                egui::pos2(mod_left, top_y - mod_galley.size().y * 0.5),
+                                mod_galley,
+                                Theme::accent_text(),
+                            );
+                        }
+                    }
                 }
 
                 let mut icon_clicked = false;

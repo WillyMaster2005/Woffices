@@ -1137,14 +1137,20 @@ fn paint_edit_overlays(
                     continue;
                 }
                 if !synced_preview && clip.intersects(r) {
+                    // Oculta de inmediato el objeto/texto con el tono del papel
+                    // para reflejar el borrado en tiempo real antes de que PDFium re-renderice.
+                    painter.rect_filled(r.expand(0.5), Rounding::ZERO, paper_bg);
                     let danger = Theme::danger();
-                    painter.rect_filled(r, Rounding::ZERO, danger.gamma_multiply(0.35));
-                    // Forma distintiva: doble trazo, además del color y del texto.
-                    painter.rect_stroke(r, Rounding::ZERO, Stroke::new(2.0_f32, danger));
+                    // Forma distintiva: doble trazo fino, además del color y del texto.
+                    painter.rect_stroke(
+                        r,
+                        Rounding::ZERO,
+                        Stroke::new(1.25_f32, danger.gamma_multiply(0.75)),
+                    );
                     painter.rect_stroke(
                         r.shrink(2.0),
                         Rounding::ZERO,
-                        Stroke::new(1.0_f32, Theme::danger_fill()),
+                        Stroke::new(1.0_f32, Theme::danger_fill().gamma_multiply(0.55)),
                     );
                     if r.width() > 52.0 && r.height() > 14.0 {
                         painter.text(
@@ -1258,73 +1264,64 @@ fn paint_edit_overlays(
                 if !is_sane_screen_rect(r) {
                     continue;
                 }
-                if !synced_preview && clip.intersects(r.expand(4.0)) {
+                if is_active_typing {
+                    // Siempre tapa el texto previo (tanto del PDF original como de
+                    // una vista previa ya sincronizada) detrás del TextEdit activo.
+                    if let Some(orig) = tb.original_rect {
+                        let cover = pdf_rect_to_screen(origin, orig, zoom).expand(2.0);
+                        if is_sane_screen_rect(cover) && clip.intersects(cover) {
+                            painter.rect_filled(cover, Rounding::ZERO, pdf_color(tb.bg_color));
+                        }
+                    }
+                    if clip.intersects(r.expand(4.0)) {
+                        painter.rect_filled(r.expand(2.0), Rounding::ZERO, pdf_color(tb.bg_color));
+                    }
+                } else if !synced_preview && clip.intersects(r.expand(4.0)) {
                     if let Some(orig) = tb.original_rect {
                         let cover = pdf_rect_to_screen(origin, orig, zoom).expand(1.5);
                         if is_sane_screen_rect(cover) && clip.intersects(cover) {
                             painter.rect_filled(cover, Rounding::ZERO, pdf_color(tb.bg_color));
                         }
                     }
-                    if is_active_typing {
-                        painter.rect_filled(r.expand(1.0), Rounding::ZERO, pdf_color(tb.bg_color));
-                    } else {
+                    {
                         let safe_font = finite_clamp(tb.font_size, 11.0, 6.0, 72.0);
-                        let px_size = finite_clamp(safe_font * zoom, 11.0, 6.0, 160.0);
-                        let step = px_size * finite_clamp(tb.line_height, 1.3, 1.0, 2.5);
+                        let px_size = finite_clamp(safe_font * zoom, 11.0, 7.0, 160.0);
+                        let safe_lh = finite_clamp(tb.line_height, 1.3, 1.05, 2.5);
+                        let step = px_size * safe_lh;
+                        let box_w = r.width().clamp(24.0, 4096.0);
                         let font_id =
                             Theme::pdf_editor_font(tb.family, tb.bold, tb.italic, px_size);
+                        let synthetic_italic =
+                            tb.italic && !Theme::has_pdf_editor_font(tb.family, tb.bold, true);
                         let synthetic_bold =
                             tb.bold && !Theme::has_pdf_editor_font(tb.family, true, tb.italic);
                         let fg = pdf_color(tb.color);
-                        let lines = woffices_core::wrap_text_lines(
+                        let leading_space = if tb.align == woffices_core::PdfTextAlign::Left {
+                            finite_clamp(tb.first_line_indent, 0.0, 0.0, 48.0) * zoom
+                        } else {
+                            0.0
+                        };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = box_w;
+                        job.halign = egui::Align::LEFT;
+                        job.append(
                             &tb.text,
-                            tb.rect.width,
-                            safe_font,
-                            tb.family,
-                            tb.bold,
-                            tb.first_line_indent,
+                            leading_space,
+                            egui::TextFormat {
+                                font_id,
+                                color: fg,
+                                italics: synthetic_italic,
+                                line_height: Some(step),
+                                ..Default::default()
+                            },
                         );
-                        for (line_idx, line) in lines.iter().enumerate() {
-                            if line.is_empty() {
-                                continue;
-                            }
-                            let line_w = woffices_core::estimate_text_width(
-                                line, safe_font, tb.family, tb.bold,
-                            );
-                            let x_pdf = match tb.align {
-                                woffices_core::PdfTextAlign::Left => {
-                                    tb.rect.x
-                                        + if line_idx == 0 {
-                                            finite_clamp(tb.first_line_indent, 0.0, 0.0, 48.0)
-                                        } else {
-                                            0.0
-                                        }
-                                }
-                                woffices_core::PdfTextAlign::Center => {
-                                    tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
-                                }
-                                woffices_core::PdfTextAlign::Right => {
-                                    tb.rect.x + (tb.rect.width - line_w).max(0.0)
-                                }
-                            };
-                            let pos = origin
-                                + egui::vec2(
-                                    x_pdf * zoom,
-                                    tb.rect.y * zoom + line_idx as f32 * step,
-                                );
-                            if !pos.is_finite() {
-                                continue;
-                            }
-                            painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
-                            if synthetic_bold {
-                                painter.text(
-                                    pos + egui::vec2(0.45, 0.0),
-                                    egui::Align2::LEFT_TOP,
-                                    line,
-                                    font_id.clone(),
-                                    fg,
-                                );
-                            }
+                        let mut galley = painter.layout_job(job);
+                        align_galley_rows(&mut galley, box_w, tb.align);
+                        if synthetic_bold {
+                            painter.galley(r.min, std::sync::Arc::clone(&galley), fg);
+                            painter.galley(r.min + egui::vec2(0.45, 0.0), galley, fg);
+                        } else {
+                            painter.galley(r.min, galley, fg);
                         }
                     }
                 }
@@ -1431,14 +1428,49 @@ fn paint_edit_overlays(
                         ink,
                     );
                     if !contents.is_empty() && is_selected {
-                        let preview: String = contents.chars().take(48).collect();
-                        painter.text(
-                            egui::pos2(r.right() + 4.0, r.top()),
-                            egui::Align2::LEFT_TOP,
-                            preview,
-                            egui::FontId::proportional(10.5),
-                            Theme::text_primary(),
-                        );
+                        let normalized: String =
+                            contents.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !normalized.is_empty() {
+                            let mut chars = normalized.chars();
+                            let head: String = chars.by_ref().take(48).collect();
+                            let preview = if chars.next().is_some() {
+                                format!("{head}…")
+                            } else {
+                                head
+                            };
+                            let fill_lum =
+                                u16::from(fill.r()) + u16::from(fill.g()) + u16::from(fill.b());
+                            let text_ink = if fill_lum > 384 {
+                                ink
+                            } else {
+                                Color32::from_rgb(248, 250, 252)
+                            };
+                            let galley = painter.layout_no_wrap(
+                                preview,
+                                egui::FontId::proportional(10.5),
+                                text_ink,
+                            );
+                            let pad = egui::vec2(6.0, 3.0);
+                            let box_rect = egui::Rect::from_min_size(
+                                egui::pos2(r.right() + 5.0, r.top()),
+                                galley.size() + pad * 2.0,
+                            );
+                            if is_sane_screen_rect(box_rect) && clip.intersects(box_rect) {
+                                let tint = Color32::from_rgba_unmultiplied(
+                                    fill.r().saturating_add(24),
+                                    fill.g().saturating_add(24),
+                                    fill.b().saturating_add(24),
+                                    245,
+                                );
+                                painter.rect(
+                                    box_rect,
+                                    Rounding::same(4.0),
+                                    tint,
+                                    Stroke::new(1.0_f32, border),
+                                );
+                                painter.galley(box_rect.min + pad, galley, text_ink);
+                            }
+                        }
                     }
                 }
                 drawn_rect = Some(r);
@@ -1461,6 +1493,55 @@ fn paint_edit_overlays(
                 Stroke::new(1.0_f32, Color32::WHITE),
             );
         }
+    }
+}
+
+/// Alinea cada fila de un [`egui::Galley`] dentro de `[0, box_w]`.
+///
+/// Evita el comportamiento de `LayoutJob::halign` en `epaint`, que posiciona
+/// `Center` en `[-w/2, +w/2]` y `RIGHT` en `[-w, 0]`, recortando el texto por
+/// el borde izquierdo dentro de `egui::TextEdit`.
+pub fn align_galley_rows(
+    galley: &mut std::sync::Arc<egui::Galley>,
+    box_w: f32,
+    align: woffices_core::PdfTextAlign,
+) {
+    if align == woffices_core::PdfTextAlign::Left || !box_w.is_finite() || box_w <= 0.0 {
+        return;
+    }
+    let g = std::sync::Arc::make_mut(galley);
+    let mut union_rect = egui::Rect::NOTHING;
+    let mut union_mesh = egui::Rect::NOTHING;
+    for row in &mut g.rows {
+        let row_w = row.rect.width().max(0.0);
+        let dx = match align {
+            woffices_core::PdfTextAlign::Left => 0.0,
+            woffices_core::PdfTextAlign::Center => ((box_w - row_w) * 0.5).max(0.0),
+            woffices_core::PdfTextAlign::Right => (box_w - row_w).max(0.0),
+        };
+        if dx.abs() > 0.01 {
+            let delta = egui::vec2(dx, 0.0);
+            row.rect = row.rect.translate(delta);
+            for glyph in &mut row.glyphs {
+                glyph.pos += delta;
+            }
+            row.visuals.mesh.translate(delta);
+            if row.visuals.mesh_bounds.is_positive() {
+                row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(delta);
+            }
+        }
+        union_rect = union_rect.union(row.rect);
+        if row.visuals.mesh_bounds.is_positive() {
+            union_mesh = union_mesh.union(row.visuals.mesh_bounds);
+        }
+    }
+    if union_rect.is_positive() {
+        union_rect.min.x = 0.0;
+        union_rect.max.x = union_rect.max.x.max(box_w);
+        g.rect = union_rect;
+    }
+    if union_mesh.is_positive() {
+        g.mesh_bounds = union_mesh;
     }
 }
 
@@ -1631,6 +1712,103 @@ mod tests {
         assert!(
             segs <= super::MAX_DASHES_PER_EDGE * 4,
             "demasiados segmentos: {segs}"
+        );
+    }
+
+    #[test]
+    fn active_textbox_covers_synced_preview_and_redact_hides_opaquely() {
+        let tb = woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: Some(super::PdfRect::new(10.0, 20.0, 120.0, 24.0)),
+            bg_color: super::PdfColor::white(),
+            rect: super::PdfRect::new(10.0, 20.0, 140.0, 24.0),
+            text: "Hola".to_owned(),
+            font_size: 14.0,
+            line_height: 1.25,
+            first_line_indent: 0.0,
+            align: woffices_core::PdfTextAlign::Left,
+            color: super::PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            preserve_original_font: true,
+        };
+        let ops = [
+            super::EditOperation::TextBox(tb),
+            super::EditOperation::RedactRect {
+                page: 0,
+                rect: super::PdfRect::new(20.0, 80.0, 90.0, 90.0),
+            },
+        ];
+        let ctx = egui::Context::default();
+        super::Theme::apply(&ctx);
+
+        // Con `synced_preview = true`, el TextBox activo igual debe pintar fondo opaco.
+        let synced_out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page_rect =
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                super::paint_edit_overlays(
+                    ui,
+                    page_rect,
+                    0,
+                    1.0,
+                    &ops,
+                    &[1, 2],
+                    Some(1),
+                    Some(1),
+                    false,
+                    &super::HashMap::new(),
+                    None,
+                    &super::HashMap::new(),
+                    true,
+                    super::ReaderTheme::Light,
+                );
+            });
+        });
+        assert!(
+            synced_out
+                .shapes
+                .iter()
+                .any(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.fill.a() == 255 && rect.rect.width() >= 140.0,
+                    _ => false,
+                }),
+            "TextBox activo debe cubrir la vista previa sincronizada detrás del TextEdit"
+        );
+
+        // Con `synced_preview = false`, RedactRect debe ocultar de inmediato con fondo opaco.
+        let pending_out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page_rect =
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                super::paint_edit_overlays(
+                    ui,
+                    page_rect,
+                    0,
+                    1.0,
+                    &ops,
+                    &[1, 2],
+                    None,
+                    None,
+                    false,
+                    &super::HashMap::new(),
+                    None,
+                    &super::HashMap::new(),
+                    false,
+                    super::ReaderTheme::Light,
+                );
+            });
+        });
+        assert!(
+            pending_out
+                .shapes
+                .iter()
+                .any(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.fill.a() == 255 && rect.rect.height() >= 90.0,
+                    _ => false,
+                }),
+            "RedactRect debe ocultar de forma opaca el objeto mientras sincroniza"
         );
     }
 }

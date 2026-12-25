@@ -20,6 +20,8 @@ pub enum EditorTool {
     Select,
     /// Un clic sobre cualquier página abre el cuadro para añadir texto.
     AddText,
+    /// Permite arrastrar o hacer doble clic sobre texto del PDF para resaltarlo.
+    Highlight,
     /// Un clic sobre cualquier página coloca una nota adhesiva estándar PDF (`/Annot /Text`).
     StickyNote,
 }
@@ -247,6 +249,159 @@ impl DraftStore {
     pub fn is_dirty(&self, path: &PathBuf) -> bool {
         self.by_path.get(path).is_some_and(EditDraft::is_dirty)
     }
+
+    /// Cantidad de documentos con cambios sin guardar en memoria.
+    #[must_use]
+    pub fn dirty_count(&self) -> usize {
+        self.by_path.values().filter(|d| d.is_dirty()).count()
+    }
+
+    /// Rutas y cantidad de cambios de todos los documentos con borrador pendiente.
+    #[must_use]
+    pub fn dirty_docs(&self) -> Vec<(PathBuf, usize)> {
+        let mut docs: Vec<(PathBuf, usize)> = self
+            .by_path
+            .iter()
+            .filter(|(_, draft)| draft.is_dirty())
+            .map(|(path, draft)| (path.clone(), draft.operations().len()))
+            .collect();
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        docs
+    }
+}
+
+/// Desplazamiento en puntos PDF aplicado al duplicar una anotación u overlay con `Ctrl+D`.
+const DUPLICATE_OFFSET_PT: f32 = 12.0;
+
+/// Colores predefinidos para resaltados PDF (`/Annot /Highlight`): ámbar, verde, azul y rosa.
+pub const HIGHLIGHT_PRESETS: [(PdfColor, &str, &str); 4] = [
+    (PdfColor::rgba(1.0, 0.88, 0.28, 1.0), "Ámbar", "Amber"),
+    (PdfColor::rgba(0.48, 0.88, 0.62, 1.0), "Verde", "Green"),
+    (PdfColor::rgba(0.45, 0.78, 1.0, 1.0), "Azul", "Blue"),
+    (PdfColor::rgba(0.98, 0.56, 0.72, 1.0), "Rosa", "Rose"),
+];
+
+/// Duplica una operación de edición desplazándola `(+12, +12)` pt.
+///
+/// En [`EditOperation::TextBox`] limpia `original_rect` para crear un cuadro
+/// nuevo sin intentar eliminar otra vez el párrafo original del PDF. Devuelve
+/// `None` para operaciones vinculadas a texto o áreas fijas (`RedactRect`,
+/// `ReplaceText`, `Highlight`).
+#[must_use]
+pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
+    match op {
+        EditOperation::TextBox(tb) => {
+            let mut copy = tb.clone();
+            copy.original_rect = None;
+            copy.rect.x += DUPLICATE_OFFSET_PT;
+            copy.rect.y += DUPLICATE_OFFSET_PT;
+            Some(EditOperation::TextBox(copy))
+        }
+        EditOperation::AddText {
+            page,
+            x,
+            y,
+            text,
+            font_size,
+            color,
+            family,
+            bold,
+            italic,
+        } => Some(EditOperation::AddText {
+            page: *page,
+            x: x + DUPLICATE_OFFSET_PT,
+            y: y + DUPLICATE_OFFSET_PT,
+            text: text.clone(),
+            font_size: *font_size,
+            color: *color,
+            family: *family,
+            bold: *bold,
+            italic: *italic,
+        }),
+        EditOperation::InsertImage {
+            page,
+            rect,
+            pixels,
+            pixel_width,
+            pixel_height,
+        } => Some(EditOperation::InsertImage {
+            page: *page,
+            rect: PdfRect::new(
+                rect.x + DUPLICATE_OFFSET_PT,
+                rect.y + DUPLICATE_OFFSET_PT,
+                rect.width,
+                rect.height,
+            ),
+            pixels: pixels.clone(),
+            pixel_width: *pixel_width,
+            pixel_height: *pixel_height,
+        }),
+        EditOperation::StickyNote {
+            page,
+            rect,
+            contents,
+            color,
+        } => Some(EditOperation::StickyNote {
+            page: *page,
+            rect: PdfRect::new(
+                rect.x + DUPLICATE_OFFSET_PT,
+                rect.y + DUPLICATE_OFFSET_PT,
+                rect.width,
+                rect.height,
+            ),
+            contents: contents.clone(),
+            color: *color,
+        }),
+        EditOperation::CoverRect { page, rect, color } => Some(EditOperation::CoverRect {
+            page: *page,
+            rect: PdfRect::new(
+                rect.x + DUPLICATE_OFFSET_PT,
+                rect.y + DUPLICATE_OFFSET_PT,
+                rect.width,
+                rect.height,
+            ),
+            color: *color,
+        }),
+        EditOperation::RedactRect { .. }
+        | EditOperation::ReplaceText { .. }
+        | EditOperation::Highlight { .. }
+        | _ => None,
+    }
+}
+
+/// Etiqueta corta localizada para mostrar una operación en la lista `Cambios (N)`.
+#[must_use]
+pub fn edit_operation_summary(op: &EditOperation) -> String {
+    match op {
+        EditOperation::TextBox(tb) => with_snippet(woffices_ui::tr("Texto", "Text"), &tb.text),
+        EditOperation::AddText { text, .. } => with_snippet(woffices_ui::tr("Texto", "Text"), text),
+        EditOperation::ReplaceText { replacement, .. } => {
+            with_snippet(woffices_ui::tr("Reemplazo", "Replace"), replacement)
+        }
+        EditOperation::CoverRect { .. } => woffices_ui::tr("Tapado", "Cover").to_owned(),
+        EditOperation::RedactRect { .. } => woffices_ui::tr("Redacción", "Redaction").to_owned(),
+        EditOperation::InsertImage { .. } => woffices_ui::tr("Imagen", "Image").to_owned(),
+        EditOperation::Highlight { .. } => woffices_ui::tr("Resaltado", "Highlight").to_owned(),
+        EditOperation::StickyNote { contents, .. } => {
+            with_snippet(woffices_ui::tr("Nota", "Note"), contents)
+        }
+        _ => woffices_ui::tr("Cambio", "Change").to_owned(),
+    }
+}
+
+fn with_snippet(kind: &str, text: &str) -> String {
+    const MAX_CHARS: usize = 22;
+    let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return kind.to_owned();
+    }
+    let mut chars = normalized.chars();
+    let head: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{kind}: «{head}…»")
+    } else {
+        format!("{kind}: «{head}»")
+    }
 }
 
 /// Página (base 0) afectada por una operación de edición.
@@ -435,6 +590,108 @@ fn transform_textbox_rect(rect: PdfRect, delta: egui::Vec2, handle: Option<BoxHa
     PdfRect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
+/// Muestra reducida RGB de una página renderizada para detectar el color real de fondo
+/// (papel o banners oscuros/coloreados) alrededor de un bloque editable.
+#[derive(Clone, Debug)]
+pub struct PageColorSample {
+    width: usize,
+    height: usize,
+    rgb: Vec<u8>,
+}
+
+impl PageColorSample {
+    /// Reduce una imagen RGBA8 a como máximo `96×128` píxeles RGB (~36 KB).
+    #[must_use]
+    pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+            return None;
+        }
+        let target_w = width.min(96);
+        let target_h = height.min(128);
+        let mut rgb = Vec::with_capacity(target_w * target_h * 3);
+        for ty in 0..target_h {
+            let sy = (ty * height) / target_h;
+            for tx in 0..target_w {
+                let sx = (tx * width) / target_w;
+                let idx = (sy * width + sx) * 4;
+                rgb.push(rgba[idx]);
+                rgb.push(rgba[idx + 1]);
+                rgb.push(rgba[idx + 2]);
+            }
+        }
+        Some(Self {
+            width: target_w,
+            height: target_h,
+            rgb,
+        })
+    }
+
+    /// Muestrea el perímetro exterior (`1.5 pt`) de `rect` y devuelve la mediana RGB.
+    #[must_use]
+    pub fn sample_border_color(
+        &self,
+        rect: PdfRect,
+        page_width: f32,
+        page_height: f32,
+    ) -> PdfColor {
+        if self.width == 0
+            || self.height == 0
+            || !page_width.is_finite()
+            || !page_height.is_finite()
+            || page_width <= 0.0
+            || page_height <= 0.0
+        {
+            return PdfColor::white();
+        }
+        let pad = 1.5_f32;
+        let x0 = (rect.x - pad).clamp(0.0, page_width);
+        let y0 = (rect.y - pad).clamp(0.0, page_height);
+        let x1 = (rect.x + rect.width + pad).clamp(0.0, page_width);
+        let y1 = (rect.y + rect.height + pad).clamp(0.0, page_height);
+        let xm = (x0 + x1) * 0.5;
+        let ym = (y0 + y1) * 0.5;
+
+        let pts = [
+            (x0, y0),
+            (xm, y0),
+            (x1, y0),
+            (x1, ym),
+            (x1, y1),
+            (xm, y1),
+            (x0, y1),
+            (x0, ym),
+            ((x0 + xm) * 0.5, y0),
+            ((xm + x1) * 0.5, y0),
+            ((x0 + xm) * 0.5, y1),
+            ((xm + x1) * 0.5, y1),
+        ];
+
+        let mut rs = Vec::with_capacity(pts.len());
+        let mut gs = Vec::with_capacity(pts.len());
+        let mut bs = Vec::with_capacity(pts.len());
+        for (px, py) in pts {
+            let sx = ((px / page_width) * (self.width.saturating_sub(1) as f32)).round() as usize;
+            let sy = ((py / page_height) * (self.height.saturating_sub(1) as f32)).round() as usize;
+            let sx = sx.min(self.width - 1);
+            let sy = sy.min(self.height - 1);
+            let idx = (sy * self.width + sx) * 3;
+            rs.push(self.rgb[idx]);
+            gs.push(self.rgb[idx + 1]);
+            bs.push(self.rgb[idx + 2]);
+        }
+        rs.sort_unstable();
+        gs.sort_unstable();
+        bs.sort_unstable();
+        let mid = rs.len() / 2;
+        PdfColor::rgba(
+            f32::from(rs[mid]) / 255.0,
+            f32::from(gs[mid]) / 255.0,
+            f32::from(bs[mid]) / 255.0,
+            1.0,
+        )
+    }
+}
+
 /// Construye un [`EditOperation::TextBox`] listo para editar desde un bloque detectado.
 ///
 /// Añade una ligera holgura horizontal (limitada al borde de la página) para que
@@ -444,6 +701,7 @@ fn transform_textbox_rect(rect: PdfRect, delta: egui::Vec2, handle: Option<BoxHa
 pub fn textbox_from_detected_block(
     block: &woffices_core::EditableTextBlock,
     max_page_width: Option<f32>,
+    bg_color: PdfColor,
 ) -> EditOperation {
     let extra_w = (block.rect.width * 0.10).clamp(12.0, 48.0);
     let width = match max_page_width {
@@ -456,13 +714,13 @@ pub fn textbox_from_detected_block(
     EditOperation::TextBox(TextBoxEdit {
         page: block.page,
         original_rect: Some(block.rect),
-        bg_color: PdfColor::white(),
+        bg_color,
         rect,
         text: block.text.clone(),
         font_size: block.font_size.clamp(6.0, 72.0),
         line_height: block.line_height.clamp(1.05, 2.2),
         first_line_indent: block.first_line_indent.clamp(0.0, 48.0),
-        align: PdfTextAlign::Left,
+        align: block.align,
         color: block.color,
         family: block.family,
         bold: block.bold,
@@ -495,50 +753,7 @@ pub fn textbox_only_height_changed(initial: &EditOperation, current: &EditOperat
         && a.preserve_original_font == b.preserve_original_font
 }
 
-/// Alinea cada fila de un [`egui::Galley`] dentro de `[0, box_w]`.
-///
-/// Evita el comportamiento de `LayoutJob::halign` en `epaint`, que posiciona
-/// `Center` en `[-w/2, +w/2]` y `RIGHT` en `[-w, 0]`, recortando el texto por
-/// el borde izquierdo dentro de `egui::TextEdit`.
-pub fn align_galley_rows(galley: &mut Arc<egui::Galley>, box_w: f32, align: PdfTextAlign) {
-    if align == PdfTextAlign::Left || !box_w.is_finite() || box_w <= 0.0 {
-        return;
-    }
-    let g = Arc::make_mut(galley);
-    let mut union_rect = egui::Rect::NOTHING;
-    let mut union_mesh = egui::Rect::NOTHING;
-    for row in &mut g.rows {
-        let row_w = row.rect.width().max(0.0);
-        let dx = match align {
-            PdfTextAlign::Left => 0.0,
-            PdfTextAlign::Center => ((box_w - row_w) * 0.5).max(0.0),
-            PdfTextAlign::Right => (box_w - row_w).max(0.0),
-        };
-        if dx.abs() > 0.01 {
-            let delta = egui::vec2(dx, 0.0);
-            row.rect = row.rect.translate(delta);
-            for glyph in &mut row.glyphs {
-                glyph.pos += delta;
-            }
-            row.visuals.mesh.translate(delta);
-            if row.visuals.mesh_bounds.is_positive() {
-                row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(delta);
-            }
-        }
-        union_rect = union_rect.union(row.rect);
-        if row.visuals.mesh_bounds.is_positive() {
-            union_mesh = union_mesh.union(row.visuals.mesh_bounds);
-        }
-    }
-    if union_rect.is_positive() {
-        union_rect.min.x = 0.0;
-        union_rect.max.x = union_rect.max.x.max(box_w);
-        g.rect = union_rect;
-    }
-    if union_mesh.is_positive() {
-        g.mesh_bounds = union_mesh;
-    }
-}
+pub use woffices_ui::reader::align_galley_rows;
 
 fn transform_rect(
     rect: PdfRect,
@@ -894,6 +1109,36 @@ mod tests {
     }
 
     #[test]
+    fn draft_store_reports_dirty_docs_and_counts() {
+        let mut store = DraftStore::default();
+        let a = PathBuf::from("a.pdf");
+        let b = PathBuf::from("b.pdf");
+        let c = PathBuf::from("c.pdf");
+
+        let mut draft_a = EditDraft::new();
+        draft_a.push(EditOperation::CoverRect {
+            page: 0,
+            rect: PdfRect::new(0.0, 0.0, 10.0, 10.0),
+            color: PdfColor::white(),
+        });
+        let mut draft_b = EditDraft::new();
+        draft_b.push(EditOperation::RedactRect {
+            page: 0,
+            rect: PdfRect::new(1.0, 1.0, 8.0, 8.0),
+        });
+        draft_b.push(EditOperation::RedactRect {
+            page: 0,
+            rect: PdfRect::new(2.0, 2.0, 8.0, 8.0),
+        });
+        store.store(&a, draft_a);
+        store.store(&b, draft_b);
+        store.store(&c, EditDraft::new());
+
+        assert_eq!(store.dirty_count(), 2);
+        assert_eq!(store.dirty_docs(), vec![(a, 1), (b, 2)]);
+    }
+
+    #[test]
     fn edit_text_draft_replaces_with_cover_or_redact_and_add_text() {
         let rect = PdfRect::new(10.0, 20.0, 80.0, 12.0);
         let mut draft = EditTextDraft {
@@ -1007,12 +1252,13 @@ mod tests {
             font_size: 20.0,
             line_height: 1.25,
             first_line_indent: 0.0,
+            align: PdfTextAlign::Left,
             family: PdfFontFamily::Helvetica,
             bold: true,
             italic: false,
             color: PdfColor::black(),
         };
-        let op = textbox_from_detected_block(&block, Some(260.0));
+        let op = textbox_from_detected_block(&block, Some(260.0), PdfColor::white());
         let EditOperation::TextBox(mut tb) = op.clone() else {
             panic!("esperaba TextBox");
         };
@@ -1139,6 +1385,102 @@ mod tests {
         assert!(rendered.image.width > 0 && rendered.image.height > 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_color_sample_detects_dark_banner_background() {
+        let w = 120;
+        let h = 160;
+        let mut rgba = vec![255_u8; w * h * 4];
+        // Banner azul marino (#0e1b33) en la banda superior y=10..50.
+        for y in 10..50 {
+            for x in 10..110 {
+                let idx = (y * w + x) * 4;
+                rgba[idx] = 0x0e;
+                rgba[idx + 1] = 0x1b;
+                rgba[idx + 2] = 0x33;
+                rgba[idx + 3] = 255;
+            }
+        }
+        let sample = PageColorSample::from_rgba(w, h, &rgba).expect("sample");
+        let bg = sample.sample_border_color(PdfRect::new(20.0, 20.0, 80.0, 20.0), 120.0, 160.0);
+        assert!(bg.r < 0.12 && bg.g < 0.16 && bg.b < 0.28, "bg: {bg:?}");
+    }
+
+    #[test]
+    fn duplicate_edit_operation_clears_textbox_original_rect_and_offsets() {
+        let tb = EditOperation::TextBox(TextBoxEdit {
+            page: 1,
+            original_rect: Some(PdfRect::new(10.0, 20.0, 100.0, 20.0)),
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(10.0, 20.0, 110.0, 24.0),
+            text: "Hola".to_owned(),
+            font_size: 12.0,
+            line_height: 1.2,
+            first_line_indent: 0.0,
+            align: PdfTextAlign::Left,
+            color: PdfColor::black(),
+            family: PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            preserve_original_font: false,
+        });
+        let dup = duplicate_edit_operation(&tb).expect("textbox duplicable");
+        assert!(matches!(
+            dup,
+            EditOperation::TextBox(t)
+                if t.original_rect.is_none()
+                    && (t.rect.x - 22.0).abs() < 0.01
+                    && (t.rect.y - 32.0).abs() < 0.01
+        ));
+
+        let add_text = EditOperation::AddText {
+            page: 0,
+            x: 5.0,
+            y: 10.0,
+            text: "Extra".to_owned(),
+            font_size: 11.0,
+            color: PdfColor::black(),
+            family: PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+        };
+        assert!(matches!(
+            duplicate_edit_operation(&add_text),
+            Some(EditOperation::AddText { x, y, .. })
+                if (x - 17.0).abs() < 0.01 && (y - 22.0).abs() < 0.01
+        ));
+
+        let redact = EditOperation::RedactRect {
+            page: 0,
+            rect: PdfRect::new(0.0, 0.0, 20.0, 10.0),
+        };
+        assert!(duplicate_edit_operation(&redact).is_none());
+        let highlight = EditOperation::Highlight {
+            page: 0,
+            rects: vec![PdfRect::new(0.0, 0.0, 20.0, 10.0)],
+            color: HIGHLIGHT_PRESETS[0].0,
+        };
+        assert!(duplicate_edit_operation(&highlight).is_none());
+    }
+
+    #[test]
+    fn edit_operation_summary_formats_and_truncates_utf8() {
+        let note = EditOperation::StickyNote {
+            page: 0,
+            rect: PdfRect::new(10.0, 10.0, 22.0, 22.0),
+            contents: "Revisión\n  de árbol y documentación rápida".to_owned(),
+            color: HIGHLIGHT_PRESETS[0].0,
+        };
+        let summary = edit_operation_summary(&note);
+        assert!(summary.contains("Revisión de árbol y do…"), "{summary}");
+
+        let cover = EditOperation::CoverRect {
+            page: 0,
+            rect: PdfRect::new(0.0, 0.0, 10.0, 10.0),
+            color: PdfColor::white(),
+        };
+        assert!(!edit_operation_summary(&cover).is_empty());
     }
 
     fn minimal_two_page_pdf() -> Vec<u8> {

@@ -264,6 +264,10 @@ struct CachedDocument {
     file_len: u64,
     modified: Option<std::time::SystemTime>,
     doc: Document,
+    /// Mapa `page_number (base 1) -> ObjectId` precomputado al cargar el archivo.
+    pages: BTreeMap<u32, ObjectId>,
+    /// Mini-PDF base de 1 página cacheado para evitar re-extraer la misma página en cada cambio.
+    base_page: Option<(usize, Document)>,
 }
 
 impl PreviewDocCache {
@@ -308,21 +312,32 @@ impl PreviewDocCache {
                 path: source.to_path_buf(),
                 detail,
             })?;
+            let pages = doc.get_pages();
             self.cached = Some(CachedDocument {
                 source: source.to_path_buf(),
                 file_len,
                 modified,
                 doc,
+                pages,
+                base_page: None,
             });
         }
 
         let cached = self
             .cached
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| PdfEditError::InvalidOperation {
                 detail: "la caché de vista previa no está inicializada".to_owned(),
             })?;
-        let mut working = extract_single_page_doc(&cached.doc, page)?;
+        let mut working = match &cached.base_page {
+            Some((cached_page, base)) if *cached_page == page => base.clone(),
+            _ => {
+                let extracted =
+                    extract_single_page_doc_with_pages(&cached.doc, &cached.pages, page)?;
+                cached.base_page = Some((page, extracted.clone()));
+                extracted
+            }
+        };
         let remapped_ops: Vec<EditOperation> = page_ops
             .iter()
             .map(|op| remap_operation_page(op, 0))
@@ -414,14 +429,25 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
 
 /// Extrae únicamente `page_index` (base 0) y sus objetos alcanzables a un mini-PDF de 1 página.
 ///
-/// Evita clonar documentos de cientos o miles de páginas en cada cambio durante la vista previa.
+/// Evita clonar documentos de cientos o miles de páginas en cada cambio durante la vista previa
+/// y corta referencias de navegación (`/Annots`, `/Parent`, `/P`, `/Outlines`, etc.) para que
+/// un enlace interno no arrastre el árbol `/Pages` completo.
+#[cfg(test)]
 fn extract_single_page_doc(
     source_doc: &Document,
     page_index: usize,
 ) -> Result<Document, PdfEditError> {
+    let pages = source_doc.get_pages();
+    extract_single_page_doc_with_pages(source_doc, &pages, page_index)
+}
+
+fn extract_single_page_doc_with_pages(
+    source_doc: &Document,
+    pages: &BTreeMap<u32, ObjectId>,
+    page_index: usize,
+) -> Result<Document, PdfEditError> {
     let page_number = u32::try_from(page_index.saturating_add(1))
         .map_err(|_| PdfEditError::MissingPage { page: page_index })?;
-    let pages = source_doc.get_pages();
     let page_id = pages
         .get(&page_number)
         .copied()
@@ -456,6 +482,9 @@ fn extract_single_page_doc(
     let _ = page_dict.remove(b"Parent");
     let _ = page_dict.remove(b"StructParents");
     let _ = page_dict.remove(b"B");
+    // Un enlace `/Link` en `/Annots` suele apuntar a otra página cuyo `/Parent`
+    // arrastra el árbol `/Pages` completo (cientos o miles de páginas).
+    let _ = page_dict.remove(b"Annots");
 
     let mut mini = Document::with_version(source_doc.version.clone());
     let mut stack = Vec::new();
@@ -510,17 +539,43 @@ fn collect_object_refs(obj: &Object, stack: &mut Vec<ObjectId>) {
             }
         }
         Object::Dictionary(dict) => {
-            for (_, val) in dict.iter() {
+            for (key, val) in dict.iter() {
+                if is_navigation_key(key) {
+                    continue;
+                }
                 collect_object_refs(val, stack);
             }
         }
         Object::Stream(stream) => {
-            for (_, val) in stream.dict.iter() {
+            for (key, val) in stream.dict.iter() {
+                if is_navigation_key(key) {
+                    continue;
+                }
                 collect_object_refs(val, stack);
             }
         }
         _ => {}
     }
+}
+
+fn is_navigation_key(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"Parent"
+            | b"P"
+            | b"Prev"
+            | b"Next"
+            | b"First"
+            | b"Last"
+            | b"StructTreeRoot"
+            | b"Outlines"
+            | b"Names"
+            | b"Metadata"
+            | b"AA"
+            | b"Dests"
+            | b"Threads"
+            | b"OpenAction"
+    )
 }
 
 /// Aplica `operations` sobre `source` y devuelve el PDF resultante en memoria
@@ -2993,5 +3048,109 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_single_page_doc_ignores_cross_page_annot_links() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page1_id = doc.new_object_id();
+        let page2_id = doc.new_object_id();
+        let page3_id = doc.new_object_id();
+        let page3_heavy_stream = doc.add_object(lopdf::Stream::new(
+            Dictionary::new(),
+            b"PESADO-PAGINA-3".to_vec(),
+        ));
+        let link_annot = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Annot".to_vec())),
+            ("Subtype", Object::Name(b"Link".to_vec())),
+            ("P", Object::Reference(page1_id)),
+            (
+                "Dest",
+                Object::Array(vec![
+                    Object::Reference(page2_id),
+                    Object::Name(b"Fit".to_vec()),
+                ]),
+            ),
+        ]));
+        let c1 = doc.add_object(lopdf::Stream::new(
+            Dictionary::new(),
+            b"BT (Uno) Tj ET".to_vec(),
+        ));
+        doc.objects.insert(
+            page1_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Page".to_vec())),
+                ("Parent", Object::Reference(pages_id)),
+                (
+                    "MediaBox",
+                    Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+                ),
+                ("Contents", Object::Reference(c1)),
+                ("Annots", Object::Array(vec![Object::Reference(link_annot)])),
+            ])),
+        );
+        doc.objects.insert(
+            page2_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Page".to_vec())),
+                ("Parent", Object::Reference(pages_id)),
+                (
+                    "MediaBox",
+                    Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+                ),
+            ])),
+        );
+        doc.objects.insert(
+            page3_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Page".to_vec())),
+                ("Parent", Object::Reference(pages_id)),
+                (
+                    "MediaBox",
+                    Object::Array(vec![0.into(), 0.into(), 300.into(), 200.into()]),
+                ),
+                ("Contents", Object::Reference(page3_heavy_stream)),
+            ])),
+        );
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                ("Type", Object::Name(b"Pages".to_vec())),
+                (
+                    "Kids",
+                    Object::Array(vec![
+                        Object::Reference(page1_id),
+                        Object::Reference(page2_id),
+                        Object::Reference(page3_id),
+                    ]),
+                ),
+                ("Count", Object::Integer(3)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mini = extract_single_page_doc(&doc, 0).expect("extract page 0");
+        assert_eq!(mini.get_pages().len(), 1);
+        assert!(
+            !mini.objects.contains_key(&page2_id),
+            "no debe arrastrar page2"
+        );
+        assert!(
+            !mini.objects.contains_key(&page3_id),
+            "no debe arrastrar page3"
+        );
+        assert!(
+            !mini.objects.contains_key(&page3_heavy_stream),
+            "no debe arrastrar streams de page3"
+        );
+        assert!(
+            !mini.objects.contains_key(&link_annot),
+            "debe omitir /Annots en vista previa"
+        );
     }
 }

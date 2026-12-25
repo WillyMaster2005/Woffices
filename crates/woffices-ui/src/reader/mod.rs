@@ -8,7 +8,7 @@ pub mod toolbar;
 pub use canvas::{
     AUTO_SCROLL_BAND, AUTO_SCROLL_MAX_SPEED, BoxHandle, CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN,
     CanvasOutput, ObjectDrag, PAGE_GAP, PageBand, PageView, SPREAD_GAP, TextClick, TextClickKind,
-    TextDrag, auto_scroll_speed, box_handle_at, edit_operation_screen_rect,
+    TextDrag, align_galley_rows, auto_scroll_speed, box_handle_at, edit_operation_screen_rect,
     edit_resize_handle_rect, edit_textbox_handles, render_canvas,
 };
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};

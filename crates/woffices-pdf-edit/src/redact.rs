@@ -38,13 +38,22 @@ impl UserRect {
     }
 
     /// Indica si `other` queda completamente dentro de `self`.
+    #[cfg(test)]
     pub(crate) fn contains(self, other: Self) -> bool {
-        self.x0 <= other.x0 && self.y0 <= other.y0 && self.x1 >= other.x1 && self.y1 >= other.y1
+        self.contains_with_tolerance(other, 0.0)
     }
 
-    /// Indica si el punto `(x, y)` cae dentro del rectángulo (con pequeño margen de 0.5 pt).
-    fn contains_point(self, x: f32, y: f32) -> bool {
-        x >= self.x0 - 0.5 && x <= self.x1 + 0.5 && y >= self.y0 - 0.5 && y <= self.y1 + 0.5
+    /// Indica si `self` contiene a `other` con un margen de redondeo flotante entre visores.
+    pub(crate) fn contains_with_tolerance(self, other: Self, tol: f32) -> bool {
+        self.x0 - tol <= other.x0
+            && self.y0 - tol <= other.y0
+            && self.x1 + tol >= other.x1
+            && self.y1 + tol >= other.y1
+    }
+
+    /// Indica si `(x, y)` cae dentro del rectángulo con márgenes independientes `(mx, my)`.
+    fn contains_point_with_margin(self, x: f32, y: f32, mx: f32, my: f32) -> bool {
+        x >= self.x0 - mx && x <= self.x1 + mx && y >= self.y0 - my && y <= self.y1 + my
     }
 
     fn union(self, other: Self) -> Self {
@@ -173,7 +182,7 @@ impl FontInfo {
             .is_ok_and(|bf| bf.get(6) == Some(&b'+'));
 
         if subtype == b"Type3" {
-            let (widths, y_flipped) = parse_type3_widths_and_flip(dict);
+            let (widths, y_flipped) = parse_type3_widths_and_flip(doc, dict);
             return Self {
                 kind: FontKind::Type3 { widths, y_flipped },
                 encoding,
@@ -203,7 +212,7 @@ impl FontInfo {
             };
         }
 
-        if let Ok(widths) = dict.get(b"Widths").and_then(Object::as_array) {
+        if let Some(widths) = array_at(doc, dict, b"Widths") {
             let first = dict.get(b"FirstChar").and_then(Object::as_i64).unwrap_or(0);
             let mut table = vec![0.5_f32; 256];
             for (index, value) in widths.iter().enumerate() {
@@ -227,11 +236,28 @@ impl FontInfo {
             .iter()
             .position(|byte| *byte == b'+')
             .map_or(base_font, |pos| &base_font[pos + 1..]);
-        if name == b"Helvetica" {
+        if name.starts_with(b"Helvetica") || name.starts_with(b"Arial") {
             return Self {
                 kind: FontKind::Simple {
                     widths: helvetica_widths(),
                 },
+                encoding,
+                is_subset,
+            };
+        }
+        if name.starts_with(b"Courier") {
+            return Self {
+                kind: FontKind::Simple {
+                    widths: vec![0.6_f32; 256],
+                },
+                encoding,
+                is_subset,
+            };
+        }
+        if name.starts_with(b"Times") {
+            let scaled = helvetica_widths().into_iter().map(|w| w * 0.90).collect();
+            return Self {
+                kind: FontKind::Simple { widths: scaled },
                 encoding,
                 is_subset,
             };
@@ -319,8 +345,8 @@ impl FontInfo {
     }
 }
 
-fn parse_type3_widths_and_flip(dict: &Dictionary) -> (Option<Vec<f32>>, bool) {
-    let matrix = dict.get(b"FontMatrix").and_then(Object::as_array).ok();
+fn parse_type3_widths_and_flip(doc: &Document, dict: &Dictionary) -> (Option<Vec<f32>>, bool) {
+    let matrix = array_at(doc, dict, b"FontMatrix");
     let sx = matrix
         .and_then(|m| m.first())
         .and_then(|v| v.as_float().ok())
@@ -329,7 +355,7 @@ fn parse_type3_widths_and_flip(dict: &Dictionary) -> (Option<Vec<f32>>, bool) {
         .and_then(|m| m.get(3))
         .and_then(|v| v.as_float().ok())
         .is_some_and(|d| d < 0.0);
-    let Ok(widths) = dict.get(b"Widths").and_then(Object::as_array) else {
+    let Some(widths) = array_at(doc, dict, b"Widths") else {
         return (None, y_flipped);
     };
     let first = dict.get(b"FirstChar").and_then(Object::as_i64).unwrap_or(0);
@@ -446,6 +472,7 @@ struct TextState {
     leading: f32,
     rise: f32,
     matrix: Matrix,
+    line_matrix: Matrix,
 }
 
 impl Default for TextState {
@@ -459,6 +486,7 @@ impl Default for TextState {
             leading: 0.0,
             rise: 0.0,
             matrix: Matrix::IDENTITY,
+            line_matrix: Matrix::IDENTITY,
         }
     }
 }
@@ -501,6 +529,8 @@ pub(crate) struct RemovedTextMeta {
 /// (p. ej. Chrome/Skia) además de `Form XObjects`.
 ///
 /// Devuelve un vector paralelo a `rects` con `(removed, meta)` para cada área.
+type TextBoxFontCandidates = Vec<Vec<(Option<Vec<u8>>, usize, RemovedTextMeta)>>;
+
 pub(crate) fn remove_text_for_textbox(
     doc: &mut Document,
     page_id: ObjectId,
@@ -508,12 +538,12 @@ pub(crate) fn remove_text_for_textbox(
     rects: &[UserRect],
     target: &Path,
 ) -> Result<Vec<Option<RemovedTextMeta>>, PdfEditError> {
-    let mut removed_meta: Vec<Option<RemovedTextMeta>> = vec![None; rects.len()];
+    let mut candidates: TextBoxFontCandidates = vec![Vec::new(); rects.len()];
     if rects.is_empty() {
-        return Ok(removed_meta);
+        return Ok(vec![None; rects.len()]);
     }
     let Ok(raw) = doc.get_page_content(page_id) else {
-        return Ok(removed_meta);
+        return Ok(vec![None; rects.len()]);
     };
     let mut visited = vec![page_id];
     let owners = vec![page_id];
@@ -524,7 +554,7 @@ pub(crate) fn remove_text_for_textbox(
         Matrix::IDENTITY,
         page,
         rects,
-        &mut removed_meta,
+        &mut candidates,
         target,
         0,
         &mut visited,
@@ -533,6 +563,15 @@ pub(crate) fn remove_text_for_textbox(
         let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
         replace_page_contents(doc, page_id, content_id, target)?;
     }
+    let removed_meta: Vec<Option<RemovedTextMeta>> = candidates
+        .into_iter()
+        .map(|entries| {
+            entries
+                .into_iter()
+                .max_by_key(|(name, count, _)| (name.is_some(), *count))
+                .map(|(_, _, meta)| meta)
+        })
+        .collect();
     if removed_meta.iter().any(Option::is_some) {
         doc.prune_objects();
     }
@@ -547,7 +586,7 @@ fn strip_text_from_stream(
     initial_ctm: Matrix,
     page: usize,
     rects: &[UserRect],
-    removed_meta: &mut [Option<RemovedTextMeta>],
+    candidates: &mut TextBoxFontCandidates,
     target: &Path,
     depth: usize,
     visited: &mut Vec<ObjectId>,
@@ -583,7 +622,9 @@ fn strip_text_from_stream(
                 output.push(operation);
             }
             "BT" => {
-                text = TextState::default();
+                // Según PDF 1.7 §9.3.1, BT solo reinicia Tm y Tlm; conserva fuente y espaciado.
+                text.matrix = Matrix::IDENTITY;
+                text.line_matrix = Matrix::IDENTITY;
                 output.push(operation);
             }
             "Tf" => {
@@ -614,24 +655,28 @@ fn strip_text_from_stream(
             "Td" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
-                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(tx, ty));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "TD" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
                 text.leading = -ty;
-                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(tx, ty));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "Tm" => {
                 if let Some(matrix) = matrix_operands(&operation.operands, 6) {
                     text.matrix = matrix;
+                    text.line_matrix = matrix;
                 }
                 output.push(operation);
             }
             "T*" => {
-                text.matrix = text.matrix.mul(Matrix::translate(0.0, -text.leading));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(0.0, -text.leading));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "Tc" => {
@@ -655,7 +700,24 @@ fn strip_text_from_stream(
                 output.push(operation);
             }
             "Tj" | "TJ" | "'" | "\"" => {
-                let Ok(tokens) = text_tokens(&operation.operands, page) else {
+                let token_operands = match operation.operator.as_str() {
+                    "'" => {
+                        text.line_matrix =
+                            text.line_matrix.mul(Matrix::translate(0.0, -text.leading));
+                        text.matrix = text.line_matrix;
+                        operation.operands.as_slice()
+                    }
+                    "\"" => {
+                        text.word_spacing = operand_or(&operation.operands, 0, text.word_spacing);
+                        text.char_spacing = operand_or(&operation.operands, 1, text.char_spacing);
+                        text.line_matrix =
+                            text.line_matrix.mul(Matrix::translate(0.0, -text.leading));
+                        text.matrix = text.line_matrix;
+                        operation.operands.get(2..).unwrap_or(&[])
+                    }
+                    _ => operation.operands.as_slice(),
+                };
+                let Ok(tokens) = text_tokens(token_operands, page) else {
                     output.push(operation);
                     continue;
                 };
@@ -664,7 +726,7 @@ fn strip_text_from_stream(
                     .as_deref()
                     .and_then(|name| fonts.get(name))
                     .unwrap_or(&unknown_font);
-                match strip_glyphs_by_center(
+                let (kept_op, op_changed, total_em) = strip_glyphs_by_center(
                     &operation,
                     &tokens,
                     &text,
@@ -672,15 +734,16 @@ fn strip_text_from_stream(
                     font,
                     rects,
                     depth == 0,
-                    removed_meta,
-                ) {
-                    (Some(kept_op), op_changed) => {
-                        changed |= op_changed;
-                        output.push(kept_op);
-                    }
-                    (None, op_changed) => {
-                        changed |= op_changed;
-                    }
+                    candidates,
+                );
+                // Avanza `text.matrix` según PDF 1.7 §9.4.4 para el siguiente Tj/TJ en la misma línea.
+                let advance_x = total_em * text.size.abs() * text.h_scale;
+                if advance_x.is_finite() {
+                    text.matrix = text.matrix.mul(Matrix::translate(advance_x, 0.0));
+                }
+                changed |= op_changed;
+                if let Some(kept_op) = kept_op {
+                    output.push(kept_op);
                 }
             }
             "Do" => {
@@ -725,7 +788,7 @@ fn strip_text_from_stream(
                             form_ctm,
                             page,
                             rects,
-                            removed_meta,
+                            candidates,
                             target,
                             depth + 1,
                             visited,
@@ -763,8 +826,8 @@ fn strip_glyphs_by_center(
     font: &FontInfo,
     rects: &[UserRect],
     on_page_level: bool,
-    removed_meta: &mut [Option<RemovedTextMeta>],
-) -> (Option<Operation>, bool) {
+    candidates: &mut TextBoxFontCandidates,
+) -> (Option<Operation>, bool, f32) {
     let size = text.size.abs();
     let scale = Matrix::new(size * text.h_scale, 0.0, 0.0, size, 0.0, text.rise);
     let render = ctm.mul(text.matrix.mul(scale));
@@ -797,20 +860,35 @@ fn strip_glyphs_by_center(
                     let cy = (bounds.y0 + bounds.y1) * 0.5;
                     let mut hit_any = false;
                     for (idx, rect) in rects.iter().enumerate() {
-                        if rect.contains_point(cx, cy) {
-                            let meta = removed_meta[idx].get_or_insert_with(|| RemovedTextMeta {
-                                font_name: on_page_level.then(|| text.font.clone()).flatten(),
-                                font_y_flipped: font.is_y_flipped(),
-                                encoding: font.encoding.clone(),
-                                widths: font.simple_widths(),
-                                is_type0_or_subset: font.is_type0()
-                                    || font.is_subset
-                                    || font.is_type3(),
-                                original_chars: std::collections::HashSet::new(),
-                            });
+                        if rect.contains_point_with_margin(cx, cy, 2.5, 1.5) {
+                            let font_key = on_page_level.then(|| text.font.clone()).flatten();
+                            let bucket = &mut candidates[idx];
+                            let entry = if let Some(pos) =
+                                bucket.iter().position(|(k, _, _)| k == &font_key)
+                            {
+                                &mut bucket[pos]
+                            } else {
+                                bucket.push((
+                                    font_key.clone(),
+                                    0,
+                                    RemovedTextMeta {
+                                        font_name: font_key,
+                                        font_y_flipped: font.is_y_flipped(),
+                                        encoding: font.encoding.clone(),
+                                        widths: font.simple_widths(),
+                                        is_type0_or_subset: font.is_type0()
+                                            || font.is_subset
+                                            || font.is_type3(),
+                                        original_chars: std::collections::HashSet::new(),
+                                    },
+                                ));
+                                let last = bucket.len() - 1;
+                                &mut bucket[last]
+                            };
+                            entry.1 = entry.1.saturating_add(1);
                             for ch in font.encoding.decode_bytes(code).0.chars() {
                                 if !ch.is_whitespace() {
-                                    meta.original_chars.insert(ch);
+                                    entry.2.original_chars.insert(ch);
                                 }
                             }
                             hit_any = true;
@@ -844,10 +922,10 @@ fn strip_glyphs_by_center(
         output.push(Token::Text(run));
     }
     if removed == 0 {
-        return (Some(original.clone()), false);
+        return (Some(original.clone()), false, pen);
     }
     if kept == 0 {
-        return (None, true);
+        return (None, true, pen);
     }
 
     let operands = output
@@ -860,6 +938,7 @@ fn strip_glyphs_by_center(
     (
         Some(Operation::new("TJ", vec![Object::Array(operands)])),
         true,
+        pen,
     )
 }
 
@@ -953,7 +1032,9 @@ fn redact_stream(
                 output.push(operation);
             }
             "BT" => {
-                text = TextState::default();
+                // Según PDF 1.7 §9.3.1, BT solo reinicia Tm y Tlm; conserva fuente y espaciado.
+                text.matrix = Matrix::IDENTITY;
+                text.line_matrix = Matrix::IDENTITY;
                 output.push(operation);
             }
             "Tf" => {
@@ -990,24 +1071,28 @@ fn redact_stream(
             "Td" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
-                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(tx, ty));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "TD" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
                 text.leading = -ty;
-                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(tx, ty));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "Tm" => {
                 if let Some(matrix) = matrix_operands(&operation.operands, 6) {
                     text.matrix = matrix;
+                    text.line_matrix = matrix;
                 }
                 output.push(operation);
             }
             "T*" => {
-                text.matrix = text.matrix.mul(Matrix::translate(0.0, -text.leading));
+                text.line_matrix = text.line_matrix.mul(Matrix::translate(0.0, -text.leading));
+                text.matrix = text.line_matrix;
                 output.push(operation);
             }
             "Tc" => {
@@ -1064,7 +1149,10 @@ fn redact_stream(
                     XObjectInfo::Image { id } => {
                         let drawn = ctm.bounds(0.0, 0.0, 1.0, 1.0);
                         if rects.iter().any(|rect| rect.intersects(drawn)) {
-                            if rects.iter().any(|rect| rect.contains(drawn)) {
+                            if rects
+                                .iter()
+                                .any(|rect| rect.contains_with_tolerance(drawn, 0.75))
+                            {
                                 images_to_blank.push(*id);
                                 stats.images_removed += 1;
                             } else {
@@ -2124,6 +2212,14 @@ fn matrix_operands(operands: &[Object], expected: usize) -> Option<Matrix> {
     ))
 }
 
+fn array_at<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a [Object]> {
+    match dict.get(key).ok()? {
+        Object::Array(items) => Some(items.as_slice()),
+        Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok().map(Vec::as_slice),
+        _ => None,
+    }
+}
+
 fn dict_at<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
     match object {
         Object::Dictionary(dict) => Some(dict),
@@ -2494,5 +2590,86 @@ mod tests {
         assert!(matches!(&tokens[0], Token::Text(b) if b == b"Hola"));
         assert!(matches!(&tokens[1], Token::Skip(v) if (*v + 20.0).abs() < 0.001));
         assert!(matches!(&tokens[2], Token::Text(b) if b == b" Woffices!"));
+    }
+
+    #[test]
+    fn remove_text_for_textbox_handles_sequential_tj_indirect_widths_and_dominant_font() {
+        let mut doc = Document::with_version("1.5");
+        let widths_ref = doc.add_object(Object::Array(
+            helvetica_widths()[32..127]
+                .iter()
+                .map(|w| Object::Real((*w * 1000.0).round()))
+                .collect(),
+        ));
+        let bold_font = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"Arial-BoldMT".to_vec())),
+            ("FirstChar", Object::Integer(32)),
+            ("LastChar", Object::Integer(126)),
+            ("Widths", Object::Reference(widths_ref)),
+        ]));
+        let reg_font = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type1".to_vec())),
+            ("BaseFont", Object::Name(b"ArialMT".to_vec())),
+            ("FirstChar", Object::Integer(32)),
+            ("LastChar", Object::Integer(126)),
+            ("Widths", Object::Reference(widths_ref)),
+        ]));
+        let resources = Dictionary::from_iter([(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter([
+                ("FB", Object::Reference(bold_font)),
+                ("FR", Object::Reference(reg_font)),
+            ])),
+        )]);
+        // Línea mixta: "Label: " (FB, 7 glifos) + "Cuerpo largo de texto real" (FR, 26 glifos)
+        // emitidos como dos Tj consecutivos sin Td intermedio.
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /FB 10 Tf 40 100 Td (Label: ) Tj /FR 10 Tf (Cuerpo largo de texto real) Tj ET"
+                .to_vec(),
+        ));
+        let page_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 400.into(), 200.into()]),
+            ),
+            ("Resources", Object::Dictionary(resources)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        let pages_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+            ("Count", Object::Integer(1)),
+        ]));
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let line_rect = UserRect {
+            x0: 40.0,
+            y0: 96.0,
+            x1: 215.0,
+            y1: 112.0,
+        };
+        let meta = remove_text_for_textbox(&mut doc, page_id, 0, &[line_rect], Path::new("t.pdf"))
+            .expect("remove text");
+        let picked = meta[0].as_ref().expect("meta");
+        assert_eq!(
+            picked.font_name.as_deref(),
+            Some(b"FR".as_slice()),
+            "debe preferir la fuente mayoritaria del párrafo (FR) sobre la etiqueta inicial (FB)"
+        );
+        let raw = doc.get_page_content(page_id).expect("content");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(
+            !text.contains("texto real"),
+            "no deben quedar glifos residuales: {text}"
+        );
     }
 }
