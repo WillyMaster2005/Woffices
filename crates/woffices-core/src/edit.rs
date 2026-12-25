@@ -204,6 +204,7 @@ pub struct EditDraft {
     ids: Vec<u64>,
     operations: Vec<EditOperation>,
     next_id: u64,
+    revision: u64,
     undo_stack: Vec<DraftAction>,
     redo_stack: Vec<DraftAction>,
 }
@@ -214,6 +215,7 @@ impl Default for EditDraft {
             ids: Vec::new(),
             operations: Vec::new(),
             next_id: 1,
+            revision: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -227,6 +229,12 @@ impl EditDraft {
         Self::default()
     }
 
+    /// Contador monótono que avanza con cada cambio sobre el borrador.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Agrega una operación y descarta la pila de rehacer.
     pub fn push(&mut self, op: EditOperation) {
         let _ = self.push_with_id(op);
@@ -236,6 +244,7 @@ impl EditDraft {
     pub fn push_with_id(&mut self, op: EditOperation) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
+        self.revision = self.revision.wrapping_add(1);
         self.ids.push(id);
         self.operations.push(op.clone());
         self.undo_stack.push(DraftAction::Add { id, op });
@@ -263,6 +272,7 @@ impl EditDraft {
         };
         if let Some(slot) = self.operations.get_mut(index) {
             *slot = next;
+            self.revision = self.revision.wrapping_add(1);
             true
         } else {
             false
@@ -287,6 +297,7 @@ impl EditDraft {
             after,
         });
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Reemplaza una operación por su ID y registra el paso en la pila de deshacer.
@@ -308,6 +319,7 @@ impl EditDraft {
             after: next,
         });
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -324,6 +336,7 @@ impl EditDraft {
             op,
         });
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -362,6 +375,7 @@ impl EditDraft {
             }
         }
         self.redo_stack.push(action);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -399,6 +413,7 @@ impl EditDraft {
             }
         }
         self.undo_stack.push(action);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -432,6 +447,7 @@ impl EditDraft {
         self.operations.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Convierte todas las operaciones [`EditOperation::RedactRect`] en
@@ -461,6 +477,7 @@ impl EditDraft {
             self.undo_stack
                 .push(DraftAction::ReplaceAll { before, after });
             self.redo_stack.clear();
+            self.revision = self.revision.wrapping_add(1);
         }
         converted
     }
@@ -523,6 +540,7 @@ impl EditDraft {
             self.undo_stack
                 .push(DraftAction::ReplaceAll { before, after });
             self.redo_stack.clear();
+            self.revision = self.revision.wrapping_add(1);
         }
         converted
     }

@@ -144,6 +144,7 @@ pub fn render_canvas(
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
+    preview_textures: &HashMap<usize, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
     current_page: usize,
@@ -246,6 +247,7 @@ pub fn render_canvas(
                             edit_ids,
                             selected_edit_id,
                             edit_image_textures,
+                            preview_textures,
                             object_selections,
                             object_marquee,
                             page_theme,
@@ -271,6 +273,7 @@ pub fn render_canvas(
                                 edit_ids,
                                 selected_edit_id,
                                 edit_image_textures,
+                                preview_textures,
                                 object_selections,
                                 object_marquee,
                                 page_theme,
@@ -392,6 +395,7 @@ fn render_page_sheet(
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
+    preview_textures: &HashMap<usize, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
     page_theme: ReaderTheme,
@@ -480,7 +484,42 @@ fn render_page_sheet(
                 });
             }
 
-            if let Some(view) = views.get(&page) {
+            if let Some(&preview_tex_id) = preview_textures.get(&page) {
+                ui.painter().image(
+                    preview_tex_id,
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                if let Some(selected) = selection
+                    && let Some(text) = texts.get(&page)
+                    && let Some((from, to)) = selected.range_in(page, text.chars.len())
+                {
+                    paint_selection(ui, rect, text, from, to, zoom, page_theme);
+                }
+                paint_find_hits(ui, page, zoom, find_hits, find_active, page_theme);
+                paint_object_selections(
+                    ui,
+                    rect,
+                    page,
+                    zoom,
+                    object_selections,
+                    object_marquee,
+                    page_theme,
+                );
+                paint_edit_overlays(
+                    ui,
+                    rect,
+                    page,
+                    zoom,
+                    edit_overlays,
+                    edit_ids,
+                    selected_edit_id,
+                    edit_image_textures,
+                    true,
+                    page_theme,
+                );
+            } else if let Some(view) = views.get(&page) {
                 let scale_y = if view.display_size.y > 1.0 {
                     size.y / view.display_size.y
                 } else {
@@ -540,6 +579,7 @@ fn render_page_sheet(
                     edit_ids,
                     selected_edit_id,
                     edit_image_textures,
+                    false,
                     page_theme,
                 );
             } else {
@@ -791,6 +831,7 @@ fn paint_edit_overlays(
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
+    synced_preview: bool,
     page_theme: ReaderTheme,
 ) {
     if overlays.is_empty() {
@@ -817,33 +858,37 @@ fn paint_edit_overlays(
                 color,
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
-                painter.rect_stroke(
-                    r,
-                    Rounding::ZERO,
-                    Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
-                );
+                if !synced_preview {
+                    painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
+                    painter.rect_stroke(
+                        r,
+                        Rounding::ZERO,
+                        Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
+                    );
+                }
                 drawn_rect = Some(r);
             }
             EditOperation::RedactRect { page: p, rect } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                let danger = Theme::danger();
-                painter.rect_filled(r, Rounding::ZERO, danger.gamma_multiply(0.35));
-                // Forma distintiva: doble trazo, además del color y del texto.
-                painter.rect_stroke(r, Rounding::ZERO, Stroke::new(2.0_f32, danger));
-                painter.rect_stroke(
-                    r.shrink(2.0),
-                    Rounding::ZERO,
-                    Stroke::new(1.0_f32, Theme::danger_fill()),
-                );
-                if r.width() > 52.0 && r.height() > 14.0 {
-                    painter.text(
-                        r.min + egui::vec2(4.0, 2.0),
-                        egui::Align2::LEFT_TOP,
-                        crate::i18n::tr("REDACCIÓN", "REDACTION"),
-                        egui::FontId::proportional(9.0),
-                        Theme::danger_fill(),
+                if !synced_preview {
+                    let danger = Theme::danger();
+                    painter.rect_filled(r, Rounding::ZERO, danger.gamma_multiply(0.35));
+                    // Forma distintiva: doble trazo, además del color y del texto.
+                    painter.rect_stroke(r, Rounding::ZERO, Stroke::new(2.0_f32, danger));
+                    painter.rect_stroke(
+                        r.shrink(2.0),
+                        Rounding::ZERO,
+                        Stroke::new(1.0_f32, Theme::danger_fill()),
                     );
+                    if r.width() > 52.0 && r.height() > 14.0 {
+                        painter.text(
+                            r.min + egui::vec2(4.0, 2.0),
+                            egui::Align2::LEFT_TOP,
+                            crate::i18n::tr("REDACCIÓN", "REDACTION"),
+                            egui::FontId::proportional(9.0),
+                            Theme::danger_fill(),
+                        );
+                    }
                 }
                 drawn_rect = Some(r);
             }
@@ -853,24 +898,26 @@ fn paint_edit_overlays(
                 replacement,
                 ..
             } if *p == page => {
-                // Cubierta opaca con el tono de la hoja para evitar el doble texto fantasma.
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
                 let cover = r.expand(1.0);
-                let accent = Theme::accent();
-                painter.rect_filled(cover, Rounding::ZERO, paper_bg);
-                painter.rect_stroke(
-                    cover,
-                    Rounding::ZERO,
-                    Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
-                );
-                let font_size = (r.height() * 0.86).clamp(6.0, 96.0);
-                painter.text(
-                    egui::pos2(r.left() + 1.5, r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    replacement,
-                    egui::FontId::proportional(font_size),
-                    paper_ink,
-                );
+                if !synced_preview {
+                    // Cubierta opaca con el tono de la hoja para evitar el doble texto fantasma.
+                    let accent = Theme::accent();
+                    painter.rect_filled(cover, Rounding::ZERO, paper_bg);
+                    painter.rect_stroke(
+                        cover,
+                        Rounding::ZERO,
+                        Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
+                    );
+                    let font_size = (r.height() * 0.86).clamp(6.0, 96.0);
+                    painter.text(
+                        egui::pos2(r.left() + 1.5, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        replacement,
+                        egui::FontId::proportional(font_size),
+                        paper_ink,
+                    );
+                }
                 drawn_rect = Some(cover);
             }
             EditOperation::AddText {
@@ -884,29 +931,31 @@ fn paint_edit_overlays(
                 bold,
                 italic,
             } if *p == page => {
-                let px_size = (*font_size * zoom).max(6.0);
-                let line_step = px_size * 1.2;
-                let font_id = if matches!(family, woffices_core::PdfFontFamily::Courier) {
-                    egui::FontId::monospace(px_size)
-                } else {
-                    egui::FontId::proportional(px_size)
-                };
-                let fg = pdf_color(*color);
-                for (line_idx, line) in text.split('\n').enumerate() {
-                    let pos = origin
-                        + egui::vec2(
-                            *x * zoom,
-                            (*y - *font_size) * zoom + line_idx as f32 * line_step,
-                        );
-                    painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
-                    if *bold {
-                        painter.text(
-                            pos + egui::vec2(0.45, 0.0),
-                            egui::Align2::LEFT_TOP,
-                            line,
-                            font_id.clone(),
-                            fg,
-                        );
+                if !synced_preview {
+                    let px_size = (*font_size * zoom).max(6.0);
+                    let line_step = px_size * 1.2;
+                    let font_id = if matches!(family, woffices_core::PdfFontFamily::Courier) {
+                        egui::FontId::monospace(px_size)
+                    } else {
+                        egui::FontId::proportional(px_size)
+                    };
+                    let fg = pdf_color(*color);
+                    for (line_idx, line) in text.split('\n').enumerate() {
+                        let pos = origin
+                            + egui::vec2(
+                                *x * zoom,
+                                (*y - *font_size) * zoom + line_idx as f32 * line_step,
+                            );
+                        painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
+                        if *bold {
+                            painter.text(
+                                pos + egui::vec2(0.45, 0.0),
+                                egui::Align2::LEFT_TOP,
+                                line,
+                                font_id.clone(),
+                                fg,
+                            );
+                        }
                     }
                 }
                 drawn_rect = edit_operation_screen_rect(origin, op, zoom);
@@ -930,25 +979,27 @@ fn paint_edit_overlays(
             }
             EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                if let Some(id) = op_id
-                    && let Some(&tex_id) = edit_image_textures.get(&id)
-                {
-                    painter.image(tex_id, r, uv, Color32::WHITE);
-                } else {
-                    painter.rect_filled(
+                if !synced_preview {
+                    if let Some(id) = op_id
+                        && let Some(&tex_id) = edit_image_textures.get(&id)
+                    {
+                        painter.image(tex_id, r, uv, Color32::WHITE);
+                    } else {
+                        painter.rect_filled(
+                            r,
+                            Rounding::same(crate::theme::RADIUS_XS),
+                            Theme::accent().gamma_multiply(0.12),
+                        );
+                    }
+                    painter.rect_stroke(
                         r,
                         Rounding::same(crate::theme::RADIUS_XS),
-                        Theme::accent().gamma_multiply(0.12),
+                        Stroke::new(
+                            1.0_f32,
+                            Theme::accent().gamma_multiply(if is_selected { 0.95 } else { 0.45 }),
+                        ),
                     );
                 }
-                painter.rect_stroke(
-                    r,
-                    Rounding::same(crate::theme::RADIUS_XS),
-                    Stroke::new(
-                        1.0_f32,
-                        Theme::accent().gamma_multiply(if is_selected { 0.95 } else { 0.45 }),
-                    ),
-                );
                 drawn_rect = Some(r);
             }
             _ => {}
@@ -1082,6 +1133,7 @@ mod tests {
                     &[1],
                     Some(1),
                     &super::HashMap::new(),
+                    false,
                     super::ReaderTheme::Light,
                 );
             });

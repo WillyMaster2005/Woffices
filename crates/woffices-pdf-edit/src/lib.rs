@@ -207,6 +207,117 @@ pub fn apply_edits(
         detail,
     })?;
 
+    let redactions_applied = apply_operations_to_doc(&mut doc, operations, target)?;
+    save_atomically(&mut doc, target)?;
+
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: operations.len(),
+        redactions_applied,
+    })
+}
+
+/// Caché en memoria del `lopdf::Document` original para generar vistas previas
+/// rápidas sin re-parsear el archivo en cada cambio del usuario.
+#[derive(Default)]
+pub struct PreviewDocCache {
+    cached: Option<CachedDocument>,
+}
+
+struct CachedDocument {
+    source: PathBuf,
+    file_len: u64,
+    modified: Option<std::time::SystemTime>,
+    doc: Document,
+}
+
+impl PreviewDocCache {
+    /// Crea una caché vacía.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Libera el documento en caché (p. ej. al cerrar el documento activo).
+    pub fn clear(&mut self) {
+        self.cached = None;
+    }
+
+    /// Aplica únicamente las operaciones de `page` sobre un clon en memoria del
+    /// PDF origen y devuelve los bytes resultantes para previsualización PDFium.
+    pub fn render_page_to_bytes(
+        &mut self,
+        source: &Path,
+        page: usize,
+        operations: &[EditOperation],
+    ) -> Result<Vec<u8>, PdfEditError> {
+        let page_ops: Vec<EditOperation> = operations
+            .iter()
+            .filter(|op| operation_page(op) == page)
+            .cloned()
+            .collect();
+        if page_ops.is_empty() {
+            return Err(PdfEditError::InvalidOperation {
+                detail: "no hay operaciones para previsualizar en esta página".to_owned(),
+            });
+        }
+
+        let meta = std::fs::metadata(source).ok();
+        let file_len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        let cache_hit = self.cached.as_ref().is_some_and(|entry| {
+            entry.source == source && entry.file_len == file_len && entry.modified == modified
+        });
+        if !cache_hit {
+            let doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+                path: source.to_path_buf(),
+                detail,
+            })?;
+            self.cached = Some(CachedDocument {
+                source: source.to_path_buf(),
+                file_len,
+                modified,
+                doc,
+            });
+        }
+
+        let mut working = self
+            .cached
+            .as_ref()
+            .ok_or_else(|| PdfEditError::InvalidOperation {
+                detail: "la caché de vista previa no está inicializada".to_owned(),
+            })?
+            .doc
+            .clone();
+        apply_operations_to_doc(&mut working, &page_ops, source)?;
+        encode_document_bytes(&mut working, source)
+    }
+}
+
+/// Aplica `operations` sobre `source` y devuelve el PDF resultante en memoria
+/// sin modificar el disco.
+pub fn apply_edits_to_bytes(
+    source: &Path,
+    operations: &[EditOperation],
+) -> Result<Vec<u8>, PdfEditError> {
+    if operations.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no hay operaciones para aplicar".to_owned(),
+        });
+    }
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    apply_operations_to_doc(&mut doc, operations, source)?;
+    encode_document_bytes(&mut doc, source)
+}
+
+fn apply_operations_to_doc(
+    doc: &mut Document,
+    operations: &[EditOperation],
+    target_label: &Path,
+) -> Result<usize, PdfEditError> {
     let mut ops_by_page: BTreeMap<usize, Vec<&EditOperation>> = BTreeMap::new();
     for op in operations {
         ops_by_page.entry(operation_page(op)).or_default().push(op);
@@ -224,19 +335,23 @@ pub fn apply_edits(
             .get(&page_number)
             .copied()
             .ok_or(PdfEditError::MissingPage { page: *page_index })?;
-        let page_box = PageBox::from_doc(&doc, page_id)
+        let page_box = PageBox::from_doc(doc, page_id)
             .ok_or(PdfEditError::MissingPageSize { page: *page_index })?;
 
-        apply_page_ops(&mut doc, page_id, *page_index, page_box, page_ops, target)?;
+        apply_page_ops(doc, page_id, *page_index, page_box, page_ops, target_label)?;
     }
 
-    save_atomically(&mut doc, target)?;
+    Ok(redactions_applied)
+}
 
-    Ok(EditReport {
-        output: target.to_path_buf(),
-        operations_applied: operations.len(),
-        redactions_applied,
-    })
+fn encode_document_bytes(doc: &mut Document, target_label: &Path) -> Result<Vec<u8>, PdfEditError> {
+    strip_stale_trailer_keys(&mut doc.trailer);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|detail| PdfEditError::Save {
+        path: target_label.to_path_buf(),
+        detail: lopdf::Error::IO(detail),
+    })?;
+    Ok(out)
 }
 
 fn operation_page(op: &EditOperation) -> usize {
@@ -1754,6 +1869,45 @@ mod tests {
 
         let _ = std::fs::remove_file(&out2);
         let _ = std::fs::remove_file(&out1);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn preview_doc_cache_renders_bytes_in_memory_without_touching_source() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices_preview_cache_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        make_test_pdf(&source);
+        let orig_bytes = std::fs::read(&source).expect("orig");
+
+        let mut cache = PreviewDocCache::new();
+        let ops = vec![EditOperation::AddText {
+            page: 0,
+            x: 30.0,
+            y: 40.0,
+            text: "Vista previa".to_owned(),
+            font_size: 12.0,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+        }];
+        let first = cache
+            .render_page_to_bytes(&source, 0, &ops)
+            .expect("primera vista previa");
+        assert!(first.starts_with(b"%PDF"));
+        assert!(
+            String::from_utf8_lossy(&first).contains("Vista previa"),
+            "debe contener texto de vista previa"
+        );
+        let second = cache
+            .render_page_to_bytes(&source, 0, &ops)
+            .expect("segunda vista previa desde caché");
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read(&source).expect("orig intacto"), orig_bytes);
+
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_dir(&dir);
     }

@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 
 use eframe::egui;
 use woffices_core::{EditDraft, EditOperation, PdfColor, PdfFontFamily, PdfRect};
-use woffices_pdf_edit::EditReport;
+use woffices_pdf_edit::{EditReport, PreviewDocCache};
 
 /// Herramienta activa dentro de la barra de edición del lector.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -315,6 +316,191 @@ pub fn spawn_save_copy(
             let _ = sender.send(event);
         })
         .map(|_handle| ())
+}
+
+/// Tipo de advertencia reportada por la vista previa en vivo del motor PDF.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreviewIssueKind {
+    UnsupportedRedaction,
+    UnsupportedTextEdit,
+    Failed,
+}
+
+/// Estado visible de sincronización entre el borrador y PDFium en memoria.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PreviewStatus {
+    #[default]
+    Idle,
+    Updating,
+    Synced,
+    Warning {
+        page: usize,
+        detail: String,
+        kind: PreviewIssueKind,
+    },
+}
+
+/// Resultado del hilo `woffices-pdf-preview`.
+pub enum PreviewEvent {
+    Ready {
+        generation: u64,
+        revision: u64,
+        page: usize,
+        pdf_bytes: Vec<u8>,
+    },
+    UnsupportedRedaction {
+        generation: u64,
+        revision: u64,
+        page: usize,
+        detail: String,
+    },
+    UnsupportedTextEdit {
+        generation: u64,
+        revision: u64,
+        page: usize,
+        detail: String,
+    },
+    Failed {
+        generation: u64,
+        revision: u64,
+        page: usize,
+        detail: String,
+    },
+}
+
+enum PreviewJob {
+    Render {
+        source: PathBuf,
+        page: usize,
+        operations: Vec<EditOperation>,
+        generation: u64,
+        revision: u64,
+    },
+    Clear,
+    Shutdown,
+}
+
+/// Hilo dedicado con caché de `lopdf::Document` y cola *latest-wins* para
+/// generar bytes de vista previa en memoria sin saturar la CPU al teclear.
+pub struct PreviewWorker {
+    slot: Arc<(Mutex<Option<PreviewJob>>, Condvar)>,
+}
+
+impl PreviewWorker {
+    /// Arranca el hilo de vista previa que publica eventos en `sender`.
+    pub fn spawn(sender: Sender<PreviewEvent>) -> Result<Self, std::io::Error> {
+        let slot: Arc<(Mutex<Option<PreviewJob>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let worker_slot = Arc::clone(&slot);
+
+        std::thread::Builder::new()
+            .name("woffices-pdf-preview".to_owned())
+            .spawn(move || {
+                let mut cache = PreviewDocCache::new();
+                loop {
+                    let job = {
+                        let Ok(mut guard) = worker_slot.0.lock() else {
+                            break;
+                        };
+                        while guard.is_none() {
+                            guard = match worker_slot.1.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        guard.take()
+                    };
+
+                    match job {
+                        Some(PreviewJob::Shutdown) | None => break,
+                        Some(PreviewJob::Clear) => cache.clear(),
+                        Some(PreviewJob::Render {
+                            source,
+                            page,
+                            operations,
+                            generation,
+                            revision,
+                        }) => {
+                            let event = match cache.render_page_to_bytes(&source, page, &operations)
+                            {
+                                Ok(pdf_bytes) => PreviewEvent::Ready {
+                                    generation,
+                                    revision,
+                                    page,
+                                    pdf_bytes,
+                                },
+                                Err(woffices_pdf_edit::PdfEditError::UnsupportedRedaction {
+                                    page,
+                                    detail,
+                                }) => PreviewEvent::UnsupportedRedaction {
+                                    generation,
+                                    revision,
+                                    page,
+                                    detail,
+                                },
+                                Err(woffices_pdf_edit::PdfEditError::UnsupportedTextEdit {
+                                    page,
+                                    detail,
+                                }) => PreviewEvent::UnsupportedTextEdit {
+                                    generation,
+                                    revision,
+                                    page,
+                                    detail,
+                                },
+                                Err(error) => PreviewEvent::Failed {
+                                    generation,
+                                    revision,
+                                    page,
+                                    detail: error.to_string(),
+                                },
+                            };
+                            let _ = sender.send(event);
+                        }
+                    }
+                }
+            })?;
+
+        Ok(Self { slot })
+    }
+
+    /// Programa un nuevo trabajo de vista previa, sobrescribiendo cualquier otro
+    /// pendiente que aún no haya empezado.
+    pub fn schedule(
+        &self,
+        source: PathBuf,
+        page: usize,
+        operations: Vec<EditOperation>,
+        generation: u64,
+        revision: u64,
+    ) {
+        if let Ok(mut guard) = self.slot.0.lock() {
+            *guard = Some(PreviewJob::Render {
+                source,
+                page,
+                operations,
+                generation,
+                revision,
+            });
+            self.slot.1.notify_one();
+        }
+    }
+
+    /// Libera el documento cacheado en el worker (al cambiar de pestaña o descartar).
+    pub fn clear_cache(&self) {
+        if let Ok(mut guard) = self.slot.0.lock() {
+            *guard = Some(PreviewJob::Clear);
+            self.slot.1.notify_one();
+        }
+    }
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.0.lock() {
+            *guard = Some(PreviewJob::Shutdown);
+            self.slot.1.notify_one();
+        }
+    }
 }
 
 #[cfg(test)]

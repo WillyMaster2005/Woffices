@@ -33,6 +33,8 @@ const MAX_PIXELS_SHARP: f32 = 16_000_000.0;
 /// Tope de coincidencias por búsqueda: evita listas enormes con una palabra
 /// común en un PDF largo. La barra muestra el recorte como tope.
 const MAX_TEXT_HITS: usize = 500;
+/// Tamaño máximo de un PDF temporal en memoria para vista previa de edición (128 MiB).
+const MAX_PREVIEW_PDF_BYTES: usize = 128 * 1024 * 1024;
 
 const EMBEDDED_PDFIUM_DLL: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pdfium.dll"));
@@ -102,6 +104,17 @@ pub enum RenderRequest {
     ExtractText {
         document_id: String,
         path: PathBuf,
+    },
+    /// Renderiza una página desde bytes PDF en memoria (vista previa de edición en vivo).
+    RenderPreviewPage {
+        pdf_bytes: Vec<u8>,
+        page: usize,
+        zoom: f32,
+        pixels_per_point: f32,
+        theme: ReaderTheme,
+        quality: RenderQuality,
+        generation: u64,
+        revision: u64,
     },
     /// Busca un texto en el documento abierto en el lector.
     Find {
@@ -203,6 +216,20 @@ pub enum RenderResponse {
         generation: u64,
         page: usize,
         rect: PdfRect,
+        message: String,
+    },
+    /// Página renderizada desde memoria para vista previa de edición en vivo.
+    PreviewRendered {
+        generation: u64,
+        revision: u64,
+        page: usize,
+        data: RenderedPage,
+    },
+    /// Error al renderizar una vista previa de edición en memoria.
+    PreviewFailed {
+        generation: u64,
+        revision: u64,
+        page: usize,
         message: String,
     },
     /// Resultado de una búsqueda dentro del documento.
@@ -426,46 +453,43 @@ impl PdfEngine {
                 detail: error.to_string(),
             })?;
 
-        let base_width = page.width().value.max(1.0);
-        let base_height = page.height().value.max(1.0);
-        let clamped_zoom = zoom.clamp(0.25, 4.0);
-        let ppp = pixels_per_point.clamp(0.5, 4.0);
+        render_pdf_page(&page, page_index, zoom, pixels_per_point, theme, quality)
+    }
 
-        // Render en píxeles físicos (zoom * HiDPI) para que el texto se vea
-        // nítido en pantalla. El tamaño lógico se mantiene en puntos*zoom.
-        let (quality_scale, pixel_budget) = match quality {
-            RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
-            RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
-        };
-        let effective_zoom = clamped_zoom * ppp;
-        let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
-        let scale = (quality_scale * effective_zoom)
-            .min(MAX_TEXTURE_DIM / base_width)
-            .min(budget_scale);
-        let target_width = (base_width * scale).round().max(1.0) as i32;
-        let render_config = PdfRenderConfig::new()
-            .set_target_width(target_width)
-            .use_lcd_text_rendering(true);
-        let bitmap = page
-            .render_with_config(&render_config)
-            .map_err(|error| PdfError::Render {
+    /// Renderiza una página de un PDF en memoria sin reemplazar el documento abierto.
+    pub fn render_page_from_bytes(
+        &self,
+        pdf_bytes: Vec<u8>,
+        page_index: usize,
+        zoom: f32,
+        pixels_per_point: f32,
+        theme: ReaderTheme,
+        quality: RenderQuality,
+    ) -> Result<RenderedPage, PdfError> {
+        if pdf_bytes.len() > MAX_PREVIEW_PDF_BYTES {
+            return Err(PdfError::Open(
+                "el PDF de vista previa excede el tamaño máximo permitido (128 MiB)".to_owned(),
+            ));
+        }
+        let doc = self
+            .pdfium
+            .load_pdf_from_byte_vec(pdf_bytes, None)
+            .map_err(|error| PdfError::Open(error.to_string()))?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+        let page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
                 page: page_index + 1,
                 detail: error.to_string(),
             })?;
-
-        let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
-
-        apply_page_theme(&mut rgba, theme);
-
-        Ok(RenderedPage {
-            image: RasterImage {
-                width,
-                height,
-                rgba,
-            },
-            display_width: base_width * clamped_zoom,
-            display_height: base_height * clamped_zoom,
-        })
+        render_pdf_page(&page, page_index, zoom, pixels_per_point, theme, quality)
     }
     /// Busca `query` en el texto del documento abierto.
     ///
@@ -817,6 +841,54 @@ impl PdfEngine {
 
         Ok(ExtractedDocument::new(metadata, extracted_pages))
     }
+}
+
+/// Renderiza una página ya abierta con el ajuste de calidad/HiDPI y el tema.
+fn render_pdf_page(
+    page: &PdfPage<'_>,
+    page_index: usize,
+    zoom: f32,
+    pixels_per_point: f32,
+    theme: ReaderTheme,
+    quality: RenderQuality,
+) -> Result<RenderedPage, PdfError> {
+    let base_width = page.width().value.max(1.0);
+    let base_height = page.height().value.max(1.0);
+    let clamped_zoom = zoom.clamp(0.25, 4.0);
+    let ppp = pixels_per_point.clamp(0.5, 4.0);
+
+    let (quality_scale, pixel_budget) = match quality {
+        RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
+        RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
+    };
+    let effective_zoom = clamped_zoom * ppp;
+    let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
+    let scale = (quality_scale * effective_zoom)
+        .min(MAX_TEXTURE_DIM / base_width)
+        .min(budget_scale);
+    let target_width = (base_width * scale).round().max(1.0) as i32;
+    let render_config = PdfRenderConfig::new()
+        .set_target_width(target_width)
+        .use_lcd_text_rendering(true);
+    let bitmap = page
+        .render_with_config(&render_config)
+        .map_err(|error| PdfError::Render {
+            page: page_index + 1,
+            detail: error.to_string(),
+        })?;
+
+    let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
+    apply_page_theme(&mut rgba, theme);
+
+    Ok(RenderedPage {
+        image: RasterImage {
+            width,
+            height,
+            rgba,
+        },
+        display_width: base_width * clamped_zoom,
+        display_height: base_height * clamped_zoom,
+    })
 }
 
 /// Renderiza una página como miniatura con el tema de lectura aplicado.
@@ -1277,6 +1349,50 @@ pub fn spawn_render_worker(
                             Err(error) => RenderResponse::Error {
                                 generation: request_generation,
                                 message: error.to_string(),
+                            },
+                        };
+                        let _ = responses.send(response);
+                    }
+                    RenderRequest::RenderPreviewPage {
+                        pdf_bytes,
+                        page,
+                        zoom,
+                        pixels_per_point,
+                        theme,
+                        quality,
+                        generation: request_generation,
+                        revision,
+                    } => {
+                        if request_generation != current_generation.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let response = match &engine {
+                            Some(engine) => match engine.render_page_from_bytes(
+                                pdf_bytes,
+                                page,
+                                zoom,
+                                pixels_per_point,
+                                theme,
+                                quality,
+                            ) {
+                                Ok(data) => RenderResponse::PreviewRendered {
+                                    generation: request_generation,
+                                    revision,
+                                    page,
+                                    data,
+                                },
+                                Err(error) => RenderResponse::PreviewFailed {
+                                    generation: request_generation,
+                                    revision,
+                                    page,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::PreviewFailed {
+                                generation: request_generation,
+                                revision,
+                                page,
+                                message: "el motor PDFium no está disponible".to_owned(),
                             },
                         };
                         let _ = responses.send(response);

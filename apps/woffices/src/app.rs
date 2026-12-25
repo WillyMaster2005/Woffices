@@ -26,8 +26,9 @@ use crate::config::{
     Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{
-    DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag, ReplaceMode, edit_op_page,
-    spawn_save_copy, transform_edit_operation,
+    DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag, PreviewEvent,
+    PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, edit_op_page, spawn_save_copy,
+    transform_edit_operation,
 };
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
@@ -337,6 +338,17 @@ pub struct WofficesApp {
     overlay_drag: Option<OverlayDrag>,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
     edit_image_textures: HashMap<u64, egui::TextureHandle>,
+    /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
+    preview_worker: Option<PreviewWorker>,
+    preview_receiver: Receiver<PreviewEvent>,
+    preview_status: PreviewStatus,
+    preview_revision: u64,
+    preview_last_draft_rev: u64,
+    preview_last_theme: ReaderTheme,
+    preview_last_zoom: f32,
+    preview_last_ppp: f32,
+    preview_debounce_at: Option<Instant>,
+    preview_page_textures: HashMap<usize, egui::TextureHandle>,
     /// Rectángulos de pantalla de las hojas visibles.
     edit_page_rects: Vec<(usize, egui::Rect)>,
     /// Copia pedida que espera el texto de alguna hoja.
@@ -517,6 +529,8 @@ impl WofficesApp {
             .unwrap_or_default();
         let (import_sender, import_receiver) = channel();
         let (edit_save_sender, edit_save_receiver) = channel();
+        let (preview_sender, preview_receiver) = channel();
+        let preview_worker = PreviewWorker::spawn(preview_sender).ok();
 
         let LoadedConfig { config, warnings } = loaded;
         let library = &config.library;
@@ -592,6 +606,16 @@ impl WofficesApp {
             selected_edit_id: None,
             overlay_drag: None,
             edit_image_textures: HashMap::new(),
+            preview_worker,
+            preview_receiver,
+            preview_status: PreviewStatus::Idle,
+            preview_revision: 0,
+            preview_last_draft_rev: 0,
+            preview_last_theme: config.ui.page_theme.reader_theme(),
+            preview_last_zoom: 1.0,
+            preview_last_ppp: 1.0,
+            preview_debounce_at: None,
+            preview_page_textures: HashMap::new(),
             edit_page_rects: Vec::new(),
             pending_copy: None,
             text_queue: VecDeque::new(),
@@ -1528,6 +1552,7 @@ impl WofficesApp {
         self.selected_edit_id = None;
         self.overlay_drag = None;
         self.edit_image_textures.clear();
+        self.reset_edit_preview_state();
         self.edit_page_rects.clear();
         self.pending_copy = None;
         self.pending_region_export = None;
@@ -1712,6 +1737,7 @@ impl WofficesApp {
             self.selected_edit_id = None;
             self.overlay_drag = None;
             self.edit_image_textures.clear();
+            self.reset_edit_preview_state();
             self.edit_page_rects.clear();
             self.refresh_library();
             self.persist_tabs();
@@ -3685,6 +3711,40 @@ impl WofficesApp {
                     });
                     ctx.request_repaint();
                 }
+                RenderResponse::PreviewRendered {
+                    generation,
+                    revision,
+                    page,
+                    data,
+                } if generation == self.open_generation && revision == self.preview_revision => {
+                    let size = [data.image.width, data.image.height];
+                    if size[0] > 0 && size[1] > 0 && data.image.rgba.len() == size[0] * size[1] * 4
+                    {
+                        let image =
+                            egui::ColorImage::from_rgba_unmultiplied(size, &data.image.rgba);
+                        let handle = ctx.load_texture(
+                            format!("edit_preview_p{page}_r{revision}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.preview_page_textures.insert(page, handle);
+                        self.preview_status = PreviewStatus::Synced;
+                        ctx.request_repaint();
+                    }
+                }
+                RenderResponse::PreviewFailed {
+                    generation,
+                    revision,
+                    page,
+                    message,
+                } if generation == self.open_generation && revision == self.preview_revision => {
+                    self.preview_page_textures.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail: message,
+                        kind: PreviewIssueKind::Failed,
+                    };
+                }
                 RenderResponse::Found {
                     generation,
                     query,
@@ -4343,6 +4403,7 @@ impl WofficesApp {
                         self.selected_edit_id = None;
                         self.overlay_drag = None;
                         self.edit_image_textures.clear();
+                        self.reset_edit_preview_state();
                     }
                     self.edit_drafts.remove(&source);
                     let redaction_note = if report.redactions_applied > 0 {
@@ -4440,6 +4501,7 @@ impl WofficesApp {
         let mut do_redo = false;
         let mut do_save = false;
         let mut do_insert_image = false;
+        let mut do_convert_visual: Option<PreviewIssueKind> = None;
         let mut delete_selected = None;
         let count = self.edit_draft.operations().len();
 
@@ -4580,6 +4642,71 @@ impl WofficesApp {
                             {
                                 do_redo = true;
                             }
+                            if count > 0 {
+                                match &self.preview_status {
+                                    PreviewStatus::Updating => {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} {}",
+                                                woffices_ui::icons::ARROWS_CLOCKWISE,
+                                                woffices_ui::tr(
+                                                    "Actualizando vista previa…",
+                                                    "Updating preview…",
+                                                )
+                                            ))
+                                            .size(11.0)
+                                            .color(Theme::text_secondary()),
+                                        );
+                                    }
+                                    PreviewStatus::Synced => {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} {}",
+                                                woffices_ui::icons::CHECK,
+                                                woffices_ui::tr("Sincronizado", "Synced")
+                                            ))
+                                            .size(11.0)
+                                            .color(Theme::success()),
+                                        );
+                                    }
+                                    PreviewStatus::Warning { page, detail, kind } => {
+                                        let label = format!(
+                                            "{} {}",
+                                            woffices_ui::icons::WARNING,
+                                            woffices_ui::tr(
+                                                "Modo visual recomendado",
+                                                "Visual mode recommended",
+                                            )
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(label)
+                                                .size(11.0)
+                                                .color(Theme::warning()),
+                                        )
+                                        .on_hover_text(
+                                            format!(
+                                                "{} {}: {detail}",
+                                                woffices_ui::tr("Página", "Page"),
+                                                page + 1
+                                            ),
+                                        );
+                                        if matches!(
+                                            kind,
+                                            PreviewIssueKind::UnsupportedTextEdit
+                                                | PreviewIssueKind::UnsupportedRedaction
+                                        ) && woffices_ui::ghost_button(
+                                            ui,
+                                            woffices_ui::tr("Usar modo visual", "Use visual mode"),
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            do_convert_visual = Some(*kind);
+                                        }
+                                    }
+                                    PreviewStatus::Idle => {}
+                                }
+                            }
                             if count > 0
                                 && !self.saving_edit_copy
                                 && ui
@@ -4636,6 +4763,24 @@ impl WofficesApp {
         if do_redo {
             self.redo_edit();
         }
+        if let Some(kind) = do_convert_visual {
+            let converted = match kind {
+                PreviewIssueKind::UnsupportedTextEdit => self
+                    .edit_draft
+                    .replace_native_text_with_overlays(PdfColor::white()),
+                PreviewIssueKind::UnsupportedRedaction => self
+                    .edit_draft
+                    .replace_redactions_with_covers(PdfColor::white()),
+                PreviewIssueKind::Failed => 0,
+            };
+            if converted > 0 {
+                self.selected_edit_id = None;
+                self.show_toast(woffices_ui::tr(
+                    "Convertido a modo visual (tapado + texto).",
+                    "Converted to visual mode (cover + text).",
+                ));
+            }
+        }
         if do_save {
             self.save_edit_copy();
         }
@@ -4645,6 +4790,176 @@ impl WofficesApp {
             self.selected_edit_id = None;
             self.overlay_drag = None;
         }
+    }
+
+    /// Limpia la textura en vivo y la caché del worker de vista previa.
+    fn reset_edit_preview_state(&mut self) {
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        self.preview_last_draft_rev = self.edit_draft.revision();
+        self.preview_last_theme = self.page_theme;
+        self.preview_last_zoom = self.zoom;
+        self.preview_last_ppp = self.pixels_per_point;
+        self.preview_debounce_at = None;
+        self.preview_page_textures.clear();
+        self.preview_status = PreviewStatus::Idle;
+        if let Some(worker) = self.preview_worker.as_ref() {
+            worker.clear_cache();
+        }
+    }
+
+    /// Reenvía a PDFium los bytes generados por `woffices-pdf-preview` o muestra avisos.
+    fn drain_preview_events(&mut self) {
+        while let Ok(event) = self.preview_receiver.try_recv() {
+            match event {
+                PreviewEvent::Ready {
+                    generation,
+                    revision,
+                    page,
+                    pdf_bytes,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    let _ = self.requests.send(RenderRequest::RenderPreviewPage {
+                        pdf_bytes,
+                        page,
+                        zoom: self.zoom,
+                        pixels_per_point: self.pixels_per_point,
+                        theme: self.page_theme,
+                        quality: RenderQuality::Sharp,
+                        generation,
+                        revision,
+                    });
+                }
+                PreviewEvent::UnsupportedRedaction {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_textures.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::UnsupportedRedaction,
+                    };
+                }
+                PreviewEvent::UnsupportedTextEdit {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_textures.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::UnsupportedTextEdit,
+                    };
+                }
+                PreviewEvent::Failed {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_textures.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::Failed,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Programa la regeneración real con PDFium tras 300 ms sin cambios (debounce).
+    fn pump_preview_sync(&mut self, ctx: &egui::Context) {
+        const DEBOUNCE: Duration = Duration::from_millis(300);
+
+        let draft_rev = self.edit_draft.revision();
+        let zoom_changed = (self.zoom - self.preview_last_zoom).abs() > 0.01;
+        let ppp_changed = (self.pixels_per_point - self.preview_last_ppp).abs() > 0.01;
+        let theme_changed = self.page_theme != self.preview_last_theme;
+        if draft_rev != self.preview_last_draft_rev || zoom_changed || ppp_changed || theme_changed
+        {
+            self.preview_last_draft_rev = draft_rev;
+            self.preview_last_zoom = self.zoom;
+            self.preview_last_ppp = self.pixels_per_point;
+            self.preview_last_theme = self.page_theme;
+            self.preview_page_textures.clear();
+            self.preview_revision = self.preview_revision.wrapping_add(1);
+            if self.edit_draft.is_dirty() {
+                self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+                self.preview_status = PreviewStatus::Updating;
+            } else {
+                self.preview_debounce_at = None;
+                self.preview_status = PreviewStatus::Idle;
+                return;
+            }
+        }
+
+        if !self.edit_draft.is_dirty() {
+            return;
+        }
+        if self.overlay_drag.is_some() {
+            self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+            return;
+        }
+
+        let Some(due) = self.preview_debounce_at else {
+            return;
+        };
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+
+        self.preview_debounce_at = None;
+        let Some(source) = self.current_path.clone() else {
+            return;
+        };
+        let Some(worker) = self.preview_worker.as_ref() else {
+            return;
+        };
+
+        let target_page = self
+            .selected_edit_id
+            .and_then(|id| self.edit_draft.find(id))
+            .and_then(|(_, op)| edit_op_page(op))
+            .or_else(|| {
+                self.edit_draft
+                    .operations()
+                    .iter()
+                    .any(|op| edit_op_page(op) == Some(self.current_page))
+                    .then_some(self.current_page)
+            })
+            .or_else(|| self.edit_draft.operations().first().and_then(edit_op_page));
+
+        let Some(page) = target_page else {
+            self.preview_status = PreviewStatus::Idle;
+            return;
+        };
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        self.preview_status = PreviewStatus::Updating;
+        worker.schedule(
+            source,
+            page,
+            self.edit_draft.operations().to_vec(),
+            self.open_generation,
+            self.preview_revision,
+        );
     }
 
     /// Mantiene subidas a GPU las texturas de los overlays `InsertImage` activos.
@@ -5060,6 +5375,7 @@ impl WofficesApp {
             self.selected_edit_id = None;
             self.overlay_drag = None;
             self.edit_image_textures.clear();
+            self.reset_edit_preview_state();
             if let Some(path) = self.current_path.as_ref() {
                 self.edit_drafts.remove(path);
             }
@@ -7094,6 +7410,8 @@ impl WofficesApp {
 
         self.handle_shortcuts(ctx);
         self.sync_find(ctx);
+        self.drain_preview_events();
+        self.pump_preview_sync(ctx);
 
         let has_document = self.total_pages > 0;
         self.tick_reading_stats(ctx, has_document);
@@ -7344,6 +7662,11 @@ impl WofficesApp {
                         .iter()
                         .map(|(&id, handle)| (id, handle.id()))
                         .collect();
+                    let preview_tex_ids: HashMap<usize, egui::TextureId> = self
+                        .preview_page_textures
+                        .iter()
+                        .map(|(&page, handle)| (page, handle.id()))
+                        .collect();
                     let output: CanvasOutput = render_canvas(
                         ui,
                         &self.row_layout,
@@ -7356,6 +7679,7 @@ impl WofficesApp {
                         self.edit_draft.ids(),
                         self.selected_edit_id,
                         &edit_img_ids,
+                        &preview_tex_ids,
                         &object_selections,
                         self.object_marquee,
                         self.current_page,
