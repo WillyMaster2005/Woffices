@@ -36,7 +36,8 @@ pub use reader::{
     render_tabs, render_toolbar,
 };
 pub use search::{
-    SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView, render_search,
+    MAX_SEARCH_HISTORY, SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView,
+    record_search_history, render_search,
 };
 pub use settings::{
     DensityPreference, FileAssociationStatus, SettingsAction, SettingsModel, SettingsSection,

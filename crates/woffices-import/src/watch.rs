@@ -37,6 +37,7 @@ impl FolderWatcher {
     pub fn start(
         roots: &[PathBuf],
         ignore_network_paths: bool,
+        exclude: Vec<String>,
         debounce: Duration,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<(Self, Receiver<()>), ImportError> {
@@ -67,7 +68,14 @@ impl FolderWatcher {
         std::thread::Builder::new()
             .name("woffices-watch-debounce".to_owned())
             .spawn(move || {
-                debounce_loop(raw_rx, signal_tx, debounce, ignore_network_paths, on_change);
+                debounce_loop(
+                    raw_rx,
+                    signal_tx,
+                    debounce,
+                    ignore_network_paths,
+                    &exclude,
+                    on_change,
+                );
             })
             .map_err(|error| ImportError::Watch(error.to_string()))?;
 
@@ -105,7 +113,7 @@ pub fn is_network_path(path: &Path) -> bool {
 /// borrar un subárbol entero), y descarta lecturas puras (`Access`) o temporales
 /// con extensión ajena.
 #[must_use]
-pub fn is_relevant_event(event: &Event, ignore_network_paths: bool) -> bool {
+pub fn is_relevant_event(event: &Event, ignore_network_paths: bool, exclude: &[String]) -> bool {
     if matches!(event.kind, EventKind::Access(_) | EventKind::Other) {
         return false;
     }
@@ -113,7 +121,11 @@ pub fn is_relevant_event(event: &Event, ignore_network_paths: bool) -> bool {
         if ignore_network_paths && is_network_path(path) {
             return false;
         }
-        is_pdf(path) || path.is_dir() || path.extension().is_none()
+        let is_dir = path.is_dir();
+        if crate::exclude::is_excluded(path, is_dir, exclude) {
+            return false;
+        }
+        is_pdf(path) || is_dir || path.extension().is_none()
     })
 }
 
@@ -122,6 +134,7 @@ fn debounce_loop(
     signal_tx: mpsc::Sender<()>,
     debounce: Duration,
     ignore_network_paths: bool,
+    exclude: &[String],
     on_change: impl Fn(),
 ) {
     let mut pending = false;
@@ -152,7 +165,7 @@ fn debounce_loop(
         let Ok(event) = incoming else {
             continue;
         };
-        if is_relevant_event(&event, ignore_network_paths) {
+        if is_relevant_event(&event, ignore_network_paths, exclude) {
             pending = true;
             deadline = Instant::now() + debounce;
         }
@@ -179,31 +192,37 @@ mod tests {
 
     #[test]
     fn relevant_event_accepts_pdf_and_directory_mutations() {
+        let exclude = vec!["**/.git/**".to_owned()];
+
         let pdf_create = Event::new(EventKind::Create(CreateKind::File))
             .add_path(PathBuf::from(r"C:\docs\informe.pdf"));
-        assert!(is_relevant_event(&pdf_create, true));
+        assert!(is_relevant_event(&pdf_create, true, &exclude));
+
+        let git_pdf = Event::new(EventKind::Create(CreateKind::File))
+            .add_path(PathBuf::from(r"C:\docs\.git\interno.pdf"));
+        assert!(!is_relevant_event(&git_pdf, true, &exclude));
 
         let pdf_rename = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
             .add_path(PathBuf::from(r"C:\docs\informe.pdf.crdownload"))
             .add_path(PathBuf::from(r"C:\docs\informe.PDF"));
-        assert!(is_relevant_event(&pdf_rename, true));
+        assert!(is_relevant_event(&pdf_rename, true, &exclude));
 
         let dir_remove = Event::new(EventKind::Remove(RemoveKind::Folder))
             .add_path(PathBuf::from(r"C:\docs\archivados"));
-        assert!(is_relevant_event(&dir_remove, true));
+        assert!(is_relevant_event(&dir_remove, true, &exclude));
 
         let txt_write = Event::new(EventKind::Create(CreateKind::File))
             .add_path(PathBuf::from(r"C:\docs\notas.txt"));
-        assert!(!is_relevant_event(&txt_write, true));
+        assert!(!is_relevant_event(&txt_write, true, &exclude));
 
         let pdf_access = Event::new(EventKind::Access(AccessKind::Read))
             .add_path(PathBuf::from(r"C:\docs\informe.pdf"));
-        assert!(!is_relevant_event(&pdf_access, true));
+        assert!(!is_relevant_event(&pdf_access, true, &exclude));
 
         let unc_pdf = Event::new(EventKind::Create(CreateKind::File))
             .add_path(PathBuf::from(r"\\nas\docs\informe.pdf"));
-        assert!(!is_relevant_event(&unc_pdf, true));
-        assert!(is_relevant_event(&unc_pdf, false));
+        assert!(!is_relevant_event(&unc_pdf, true, &exclude));
+        assert!(is_relevant_event(&unc_pdf, false, &exclude));
     }
 
     #[test]
@@ -214,9 +233,16 @@ mod tests {
         let wakes_bg = Arc::clone(&wakes);
 
         let handle = std::thread::spawn(move || {
-            debounce_loop(raw_rx, sig_tx, Duration::from_millis(60), true, move || {
-                wakes_bg.fetch_add(1, Ordering::Relaxed);
-            });
+            debounce_loop(
+                raw_rx,
+                sig_tx,
+                Duration::from_millis(60),
+                true,
+                &[],
+                move || {
+                    wakes_bg.fetch_add(1, Ordering::Relaxed);
+                },
+            );
         });
 
         for idx in 0..5 {

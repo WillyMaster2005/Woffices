@@ -74,6 +74,8 @@ pub struct SearchView {
     pub active: usize,
     /// Error de sintaxis en la consulta (ayuda contextual, nunca fatal).
     pub query_error: Option<String>,
+    /// Historial de consultas recientes (`RF-BUS-07`, más reciente primero).
+    pub history: Vec<String>,
 }
 
 impl Default for SearchView {
@@ -83,8 +85,23 @@ impl Default for SearchView {
             scope: SearchScope::All,
             active: 0,
             query_error: None,
+            history: Vec::new(),
         }
     }
+}
+
+/// Máximo de consultas guardadas en el historial (`RF-BUS-07`).
+pub const MAX_SEARCH_HISTORY: usize = 20;
+
+/// Registra una consulta en el historial (sin vacíos, sin duplicados y con tope de 20).
+pub fn record_search_history(history: &mut Vec<String>, query: &str) {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    history.retain(|item| !item.eq_ignore_ascii_case(trimmed));
+    history.insert(0, trimmed.to_owned());
+    history.truncate(MAX_SEARCH_HISTORY);
 }
 
 /// Acción que la vista delega al anfitrión.
@@ -98,6 +115,8 @@ pub enum SearchAction {
     ToggleFavorite(String),
     /// Abre el Explorador con el archivo seleccionado.
     Reveal(String),
+    /// Limpia el historial de búsquedas recientes.
+    ClearHistory,
     /// Vuelve a la biblioteca.
     Back,
 }
@@ -654,6 +673,66 @@ fn render_results(
                             }
                         }
                     });
+                    if !view.history.is_empty() {
+                        ui.add_space(24.0);
+                        let box_w = 420.0_f32.min(ui.available_width().max(200.0));
+                        let mut picked = None;
+                        let mut clear = false;
+                        egui::Frame::none()
+                            .fill(Theme::bg_surface())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+                            .rounding(Rounding::same(RADIUS_CARD))
+                            .inner_margin(Margin::symmetric(14.0, 12.0))
+                            .show(ui, |ui| {
+                                ui.set_width((box_w - 28.0).max(160.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("RECIENTES")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(Theme::text_muted()),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Limpiar")
+                                                        .size(10.5)
+                                                        .color(Theme::text_muted()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            clear = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                let row_w = ui.available_width();
+                                egui::ScrollArea::vertical()
+                                    .max_height(260.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for entry in &view.history {
+                                            if panel_action_row(
+                                                ui,
+                                                row_w,
+                                                &format!("{}  {entry}", icons::CLOCK),
+                                                Theme::text_secondary(),
+                                            ) {
+                                                picked = Some(entry.clone());
+                                            }
+                                        }
+                                    });
+                            });
+                        if let Some(query) = picked {
+                            view.query = query;
+                        } else if clear {
+                            *action = Some(SearchAction::ClearHistory);
+                        }
+                    }
                 });
                 return;
             }
@@ -1046,4 +1125,33 @@ fn snippet_layout_job(snippet: &TextSnippet, font_size: f32) -> LayoutJob {
         job.append(&snippet.after, 0.0, normal);
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_history_deduplicates_moves_to_front_and_caps_at_twenty() {
+        let mut history = Vec::new();
+        record_search_history(&mut history, "  ");
+        assert!(history.is_empty());
+
+        for idx in 0..25 {
+            record_search_history(&mut history, &format!("consulta-{idx}"));
+        }
+        assert_eq!(history.len(), MAX_SEARCH_HISTORY);
+        assert_eq!(history[0], "consulta-24");
+
+        record_search_history(&mut history, "CONSULTA-10");
+        assert_eq!(history.len(), MAX_SEARCH_HISTORY);
+        assert_eq!(history[0], "CONSULTA-10");
+        assert_eq!(
+            history
+                .iter()
+                .filter(|q| q.eq_ignore_ascii_case("consulta-10"))
+                .count(),
+            1
+        );
+    }
 }

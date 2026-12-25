@@ -21,11 +21,12 @@ const HASH_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 64;
 
 /// Opciones de recorrido.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ScanOptions {
     pub recursive: bool,
     pub follow_symlinks: bool,
     pub max_file_bytes: u64,
+    pub exclude: Vec<String>,
 }
 
 impl Default for ScanOptions {
@@ -34,6 +35,7 @@ impl Default for ScanOptions {
             recursive: true,
             follow_symlinks: false,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            exclude: Vec::new(),
         }
     }
 }
@@ -136,6 +138,9 @@ fn collect_pdfs(
         }
 
         if path.is_dir() {
+            if crate::exclude::is_excluded(&path, true, &options.exclude) {
+                continue;
+            }
             if options.recursive {
                 // Un subdirectorio ilegible se omite sin abortar el recorrido.
                 let _ = collect_pdfs(&path, options, depth + 1, visited, candidates);
@@ -143,7 +148,10 @@ fn collect_pdfs(
             continue;
         }
 
-        if !path.is_file() || !is_pdf(&path) {
+        if !path.is_file()
+            || !is_pdf(&path)
+            || crate::exclude::is_excluded(&path, false, &options.exclude)
+        {
             continue;
         }
 

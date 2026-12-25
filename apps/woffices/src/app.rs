@@ -40,8 +40,9 @@ use woffices_ui::{
     OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep,
     PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction,
     SearchResultItem, SearchScope, SearchView, SettingsAction, SettingsModel, SettingsSection,
-    SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference, render_library,
-    render_onboarding, render_palette, render_search, render_settings, render_shortcuts_dialog,
+    SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference,
+    record_search_history, render_library, render_onboarding, render_palette, render_search,
+    render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
@@ -451,7 +452,7 @@ pub struct WofficesApp {
     watcher: Option<FolderWatcher>,
     watch_rx: Option<Receiver<()>>,
     watch_pending: bool,
-    watch_synced: Option<(Vec<PathBuf>, bool, bool)>,
+    watch_synced: Option<(Vec<PathBuf>, bool, bool, Vec<String>)>,
     /// Último estado de foco de la ventana para refrescar el tema del sistema.
     was_focused: bool,
 }
@@ -504,6 +505,7 @@ impl WofficesApp {
         let library_roots = library.roots.clone();
         let scan_options = ScanOptions {
             follow_symlinks: library.follow_symlinks,
+            exclude: library.exclude.clone(),
             ..ScanOptions::default()
         };
         let rescan_interval = (library.rescan_interval_minutes > 0)
@@ -628,7 +630,10 @@ impl WofficesApp {
             config_file: paths.config_file.clone(),
             data_dir: paths.data_dir.clone(),
             all_documents: Vec::new(),
-            search_view: SearchView::default(),
+            search_view: SearchView {
+                history: load_search_history(&paths.data_dir),
+                ..SearchView::default()
+            },
             search_results: Vec::new(),
             extracting_text: HashSet::new(),
             indexed_docs,
@@ -933,6 +938,30 @@ fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
         .filter(|state| state.page > 0)
         .map(|state| (state.document_id, state.page + 1))
         .collect()
+}
+
+fn search_history_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("search-history.txt")
+}
+
+fn load_search_history(data_dir: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(search_history_path(data_dir)) else {
+        return Vec::new();
+    };
+    let mut history = Vec::new();
+    for line in raw.lines().rev() {
+        record_search_history(&mut history, line);
+    }
+    history
+}
+
+fn save_search_history(data_dir: &Path, history: &[String]) {
+    let path = search_history_path(data_dir);
+    let tmp = path.with_extension("txt.tmp");
+    let content = history.join("\n");
+    if std::fs::create_dir_all(data_dir).is_ok() && std::fs::write(&tmp, content).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 fn to_library_document(record: &DocumentRecord, reading_page: Option<u32>) -> LibraryDocument {
@@ -1687,6 +1716,7 @@ impl WofficesApp {
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
             follow_symlinks: self.config.library.follow_symlinks,
+            exclude: self.config.library.exclude.clone(),
             ..ScanOptions::default()
         };
         self.rescan_interval = (self.config.library.rescan_interval_minutes > 0).then(|| {
@@ -2158,7 +2188,7 @@ impl WofficesApp {
         };
 
         let roots = self.library_roots.clone();
-        let options = self.scan_options;
+        let options = self.scan_options.clone();
         let sender = self.import_sender.clone();
         let spawned = std::thread::Builder::new()
             .name("woffices-reconcile".to_owned())
@@ -2201,6 +2231,7 @@ impl WofficesApp {
             self.library_roots.clone(),
             self.config.ingest.watch,
             self.config.library.ignore_network_paths,
+            self.config.library.exclude.clone(),
         );
         if self.watch_synced.as_ref() == Some(&desired) {
             return;
@@ -2214,9 +2245,15 @@ impl WofficesApp {
             return;
         }
         let repaint_ctx = ctx.clone();
-        match FolderWatcher::start(&desired.0, desired.2, DEFAULT_WATCH_DEBOUNCE, move || {
-            repaint_ctx.request_repaint();
-        }) {
+        match FolderWatcher::start(
+            &desired.0,
+            desired.2,
+            desired.3,
+            DEFAULT_WATCH_DEBOUNCE,
+            move || {
+                repaint_ctx.request_repaint();
+            },
+        ) {
             Ok((watcher, rx)) => {
                 self.watcher = Some(watcher);
                 self.watch_rx = Some(rx);
@@ -6079,18 +6116,35 @@ impl WofficesApp {
                 return;
             }
             match action {
-                SearchAction::Open(id) => self.open_document_by_id(&id),
+                SearchAction::Open(id) => {
+                    self.remember_search_query();
+                    self.open_document_by_id(&id);
+                }
                 SearchAction::OpenAtPage(id, page) => {
+                    self.remember_search_query();
                     self.open_document_by_id(&id);
                     self.goto_page(page as usize);
                 }
                 SearchAction::ToggleFavorite(id) => self.toggle_favorite(&id),
                 SearchAction::Reveal(id) => self.reveal_document(&id),
+                SearchAction::ClearHistory => {
+                    self.search_view.history.clear();
+                    save_search_history(&self.data_dir, &self.search_view.history);
+                }
                 SearchAction::Back => self.screen = Screen::Library,
             }
         }
 
         self.render_library_notice(ctx);
+    }
+
+    fn remember_search_query(&mut self) {
+        let query = self.search_view.query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        record_search_history(&mut self.search_view.history, &query);
+        save_search_history(&self.data_dir, &self.search_view.history);
     }
 
     fn update_settings(&mut self, ctx: &egui::Context) {
