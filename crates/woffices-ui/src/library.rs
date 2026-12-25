@@ -1271,7 +1271,8 @@ fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
         .show(ui, |ui| {
             ui.set_min_height(inner_h);
             ui.set_max_height(inner_h);
-            ui.horizontal_centered(|ui| {
+            // Fija izquierda→derecha porque la cabecera aloja este control en `right_to_left`.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (target, icon, label) in [
                     (LibraryMode::Grid, icons::SQUARES_FOUR, "Cuadrícula"),
