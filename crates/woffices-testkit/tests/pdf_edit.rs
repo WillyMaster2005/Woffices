@@ -2,11 +2,14 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use woffices_core::{EditOperation, PdfRect};
-use woffices_pdf_edit::apply_edits;
+use woffices_core::{EditOperation, PdfColor, PdfRect};
+use woffices_pdf_edit::{
+    PageOperation, apply_edits, apply_edits_overwrite_with_backup, apply_page_operations,
+    apply_page_operations_overwrite,
+};
 use woffices_testkit::{
-    TempDir, differences_encoding_pdf, multi_operator_pdf, shared_form_xobject_pdf, tj_kerning_pdf,
-    tounicode_subset_pdf,
+    TempDir, differences_encoding_pdf, multi_operator_pdf, nested_pages_tree_pdf, rotated_page_pdf,
+    shared_form_xobject_pdf, tj_kerning_pdf, tounicode_subset_pdf,
 };
 
 #[test]
@@ -170,4 +173,163 @@ fn replace_text_in_shared_form_xobject_clones_for_target_page_only() {
         text.contains("(Cabecera) Tj"),
         "página 1 debe conservar Cabecera intacta"
     );
+}
+
+#[test]
+fn highlight_and_sticky_note_write_valid_pdf_annots_with_utf16() {
+    let tmp = TempDir::new("woffices-pdf-edit-annot").expect("temp dir");
+    let source = tmp.path().join("src.pdf");
+    let out = tmp.path().join("annot_out.pdf");
+    std::fs::write(&source, tj_kerning_pdf()).expect("write source");
+
+    let report = apply_edits(
+        &source,
+        &out,
+        &[
+            EditOperation::Highlight {
+                page: 0,
+                rects: vec![PdfRect::new(40.0, 30.0, 120.0, 16.0)],
+                color: PdfColor::rgba(1.0, 0.88, 0.28, 1.0),
+            },
+            EditOperation::StickyNote {
+                page: 0,
+                rect: PdfRect::new(180.0, 30.0, 22.0, 22.0),
+                contents: "Revisión español: ñ á é".to_owned(),
+                color: PdfColor::rgba(0.45, 0.78, 1.0, 1.0),
+            },
+        ],
+    )
+    .expect("apply annotations");
+
+    assert_eq!(report.operations_applied, 2);
+    let raw = std::fs::read(&out).expect("read out");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.contains("/Subtype/Highlight"),
+        "falta Highlight: {text}"
+    );
+    assert!(text.contains("/QuadPoints"), "falta QuadPoints: {text}");
+    assert!(text.contains("/Subtype/Text"), "falta StickyNote: {text}");
+    assert!(text.contains("/Annots"), "falta /Annots en página: {text}");
+    assert!(
+        text.to_ascii_uppercase().contains("FEFF"),
+        "la nota debe codificarse en UTF-16BE con BOM: {text}"
+    );
+}
+
+#[test]
+fn rotate_delete_reorder_and_insert_blank_pages_flatten_nested_tree() {
+    let tmp = TempDir::new("woffices-pdf-edit-pages").expect("temp dir");
+    let source = tmp.path().join("nested.pdf");
+    let out = tmp.path().join("pages_out.pdf");
+    std::fs::write(&source, nested_pages_tree_pdf()).expect("write source");
+
+    let report = apply_page_operations(
+        &source,
+        &out,
+        &[
+            PageOperation::Rotate {
+                page: 0,
+                delta_degrees: 90,
+            },
+            PageOperation::Reorder {
+                order: vec![2, 0, 1],
+            },
+            PageOperation::InsertBlank {
+                after_page: Some(1),
+                width: 300.0,
+                height: 200.0,
+            },
+            PageOperation::Delete { page: 3 },
+        ],
+    )
+    .expect("apply page operations");
+
+    assert_eq!(report.operations_applied, 4);
+    let raw = std::fs::read(&out).expect("read out");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.contains("/Count 3"),
+        "debe resultar en 3 páginas: {text}"
+    );
+    assert!(
+        text.contains("/Rotate 90"),
+        "debe conservar /Rotate 90: {text}"
+    );
+    assert!(
+        text.matches("/MediaBox[0 0 300 200]").count() >= 3,
+        "debe propagar /MediaBox a cada página hoja tras aplanar el árbol: {text}"
+    );
+}
+
+#[test]
+fn overwrite_with_backup_creates_unique_bak_and_preserves_original_bytes() {
+    let tmp = TempDir::new("woffices-pdf-edit-bak").expect("temp dir");
+    let source = tmp.path().join("doc.pdf");
+    let orig_bytes = tj_kerning_pdf();
+    std::fs::write(&source, &orig_bytes).expect("write source");
+
+    let (report, bak1) = apply_edits_overwrite_with_backup(
+        &source,
+        &[EditOperation::Highlight {
+            page: 0,
+            rects: vec![PdfRect::new(10.0, 10.0, 60.0, 14.0)],
+            color: PdfColor::rgba(1.0, 0.9, 0.3, 1.0),
+        }],
+    )
+    .expect("first overwrite");
+    assert_eq!(report.output, source);
+    assert!(bak1.ends_with("doc.pdf.bak"), "bak1: {}", bak1.display());
+    assert_eq!(std::fs::read(&bak1).expect("read bak1"), orig_bytes);
+
+    let (_, bak2) = apply_page_operations_overwrite(
+        &source,
+        &[PageOperation::Rotate {
+            page: 0,
+            delta_degrees: 90,
+        }],
+    )
+    .expect("second overwrite");
+    assert!(
+        bak2.ends_with("doc.pdf.bak.1"),
+        "no debe pisar respaldo previo: {}",
+        bak2.display()
+    );
+    assert_ne!(std::fs::read(&source).expect("read updated"), orig_bytes);
+}
+
+#[test]
+fn annotations_work_on_rotated_pages_90_180_270() {
+    let tmp = TempDir::new("woffices-pdf-edit-rot").expect("temp dir");
+    for rot in [90, 180, 270] {
+        let source = tmp.path().join(format!("rot_{rot}.pdf"));
+        let out = tmp.path().join(format!("rot_{rot}_out.pdf"));
+        std::fs::write(&source, rotated_page_pdf(rot)).expect("write rotated source");
+
+        let report = apply_edits(
+            &source,
+            &out,
+            &[
+                EditOperation::Highlight {
+                    page: 0,
+                    rects: vec![PdfRect::new(20.0, 20.0, 80.0, 14.0)],
+                    color: PdfColor::rgba(1.0, 0.88, 0.28, 1.0),
+                },
+                EditOperation::StickyNote {
+                    page: 0,
+                    rect: PdfRect::new(110.0, 20.0, 22.0, 22.0),
+                    contents: format!("Nota {rot}°"),
+                    color: PdfColor::rgba(1.0, 0.88, 0.32, 1.0),
+                },
+            ],
+        )
+        .expect("annotate rotated page");
+        assert_eq!(report.operations_applied, 2);
+
+        let raw = std::fs::read(&out).expect("read out");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("/Subtype/Highlight"));
+        assert!(text.contains("/Subtype/Text"));
+        assert!(text.contains(&format!("/Rotate {rot}")));
+    }
 }

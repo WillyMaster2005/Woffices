@@ -42,6 +42,14 @@ pub enum OutlineAction {
     SelectPage(usize),
     /// Cierra el panel de índice.
     Close,
+    /// Rota una página en múltiplos de 90°.
+    RotatePage { page: usize, delta_degrees: i16 },
+    /// Mueve una página a otra posición.
+    MovePage { from: usize, to: usize },
+    /// Inserta una página en blanco inmediatamente después de `page`.
+    InsertBlankAfter(usize),
+    /// Elimina la página indicada (si queda más de una).
+    DeletePage(usize),
 }
 
 /// Dibuja el panel de índice simple (compatibilidad directa).
@@ -76,6 +84,30 @@ pub fn render_outline_panel(
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
     page_thumbnails: &HashMap<usize, TextureHandle>,
+) -> Option<OutlineAction> {
+    render_outline_panel_with_actions(
+        ui,
+        state,
+        outline,
+        total_pages,
+        current_page,
+        page_views,
+        page_thumbnails,
+        false,
+    )
+}
+
+/// Dibuja el panel derecho de índice habilitando opcionalmente acciones de página en miniaturas.
+#[allow(clippy::too_many_arguments)]
+pub fn render_outline_panel_with_actions(
+    ui: &mut egui::Ui,
+    state: &mut OutlineState,
+    outline: &[OutlineItem],
+    total_pages: usize,
+    current_page: usize,
+    page_views: &HashMap<usize, PageView>,
+    page_thumbnails: &HashMap<usize, TextureHandle>,
+    enable_page_actions: bool,
 ) -> Option<OutlineAction> {
     if !state.initialized_for_doc {
         state.tab = if outline.is_empty() {
@@ -148,6 +180,7 @@ pub fn render_outline_panel(
                     current_page,
                     page_views,
                     page_thumbnails,
+                    enable_page_actions,
                 )
                 .or(action);
             }
@@ -343,6 +376,7 @@ fn render_chapters_list(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_pages_list(
     ui: &mut egui::Ui,
     state: &mut OutlineState,
@@ -350,6 +384,7 @@ fn render_pages_list(
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
     page_thumbnails: &HashMap<usize, TextureHandle>,
+    enable_page_actions: bool,
 ) -> Option<OutlineAction> {
     let mut action = None;
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
@@ -460,8 +495,16 @@ fn render_pages_list(
                     } else {
                         Theme::text_secondary()
                     };
+                    let show_actions = enable_page_actions && (hovered || is_current);
                     painter.text(
-                        egui::pos2(thumb_rect.right() + 10.0, rect.center().y),
+                        egui::pos2(
+                            thumb_rect.right() + 10.0,
+                            if show_actions {
+                                rect.top() + 16.0
+                            } else {
+                                rect.center().y
+                            },
+                        ),
                         Align2::LEFT_CENTER,
                         if crate::i18n::is_english() {
                             format!("Page {}", page + 1)
@@ -472,7 +515,14 @@ fn render_pages_list(
                         title_color,
                     );
                     painter.text(
-                        egui::pos2(rect.right() - 10.0, rect.center().y),
+                        egui::pos2(
+                            rect.right() - 10.0,
+                            if show_actions {
+                                rect.top() + 16.0
+                            } else {
+                                rect.center().y
+                            },
+                        ),
                         Align2::RIGHT_CENTER,
                         format!("{:02}", page + 1),
                         FontId::monospace(10.5),
@@ -484,7 +534,104 @@ fn render_pages_list(
                     );
                 }
 
-                if response.clicked() {
+                let mut icon_clicked = false;
+                if enable_page_actions
+                    && (response.hovered() || is_current || ui.rect_contains_pointer(rect))
+                {
+                    let row_right = rect.right() - 6.0;
+                    let btn_y = rect.bottom() - 22.0;
+                    let buttons: [(bool, &str, &str, OutlineAction); 5] = [
+                        (
+                            total_pages > 1,
+                            icons::TRASH,
+                            tr("Eliminar página", "Delete page"),
+                            OutlineAction::DeletePage(page),
+                        ),
+                        (
+                            true,
+                            icons::FILE_PLUS,
+                            tr(
+                                "Insertar página en blanco después",
+                                "Insert blank page after",
+                            ),
+                            OutlineAction::InsertBlankAfter(page),
+                        ),
+                        (
+                            page + 1 < total_pages,
+                            icons::ARROW_DOWN,
+                            tr("Mover página abajo", "Move page down"),
+                            OutlineAction::MovePage {
+                                from: page,
+                                to: page.saturating_add(1),
+                            },
+                        ),
+                        (
+                            page > 0,
+                            icons::ARROW_UP,
+                            tr("Mover página arriba", "Move page up"),
+                            OutlineAction::MovePage {
+                                from: page,
+                                to: page.saturating_sub(1),
+                            },
+                        ),
+                        (
+                            true,
+                            icons::ARROW_CLOCKWISE,
+                            tr("Rotar página 90°", "Rotate page 90°"),
+                            OutlineAction::RotatePage {
+                                page,
+                                delta_degrees: 90,
+                            },
+                        ),
+                    ];
+                    for (idx, (enabled, icon, tooltip, act)) in buttons.into_iter().enumerate() {
+                        let bx = row_right - (idx as f32 + 1.0) * 22.0;
+                        let btn_rect =
+                            Rect::from_min_size(egui::pos2(bx, btn_y), Vec2::new(20.0, 18.0));
+                        let btn_resp = ui.interact(
+                            btn_rect,
+                            egui::Id::new(("outline_page_action", page, idx)),
+                            if enabled {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        let color = if !enabled {
+                            Theme::text_muted().gamma_multiply(0.4)
+                        } else if btn_resp.hovered() {
+                            if matches!(act, OutlineAction::DeletePage(_)) {
+                                Theme::danger()
+                            } else {
+                                Theme::text_primary()
+                            }
+                        } else {
+                            Theme::text_secondary()
+                        };
+                        if ui.is_rect_visible(btn_rect) {
+                            if enabled && btn_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    btn_rect,
+                                    Rounding::same(RADIUS_XS),
+                                    Theme::bg_hover(),
+                                );
+                            }
+                            ui.painter().text(
+                                btn_rect.center(),
+                                Align2::CENTER_CENTER,
+                                icon,
+                                FontId::proportional(12.0),
+                                color,
+                            );
+                        }
+                        if enabled && btn_resp.on_hover_text(tooltip).clicked() {
+                            action = Some(act);
+                            icon_clicked = true;
+                        }
+                    }
+                }
+
+                if !icon_clicked && response.clicked() {
                     action = Some(OutlineAction::SelectPage(page));
                 }
             }

@@ -62,6 +62,19 @@ pub struct TextHit {
     pub height: f32,
 }
 
+/// Estilo tipográfico extraído de la fuente del PDF para conservar tamaño, peso y color al editar.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct TextStyle {
+    /// Tamaño real escalado en puntos PDF (`0.0` si no está disponible).
+    pub font_size: f32,
+    pub is_serif: bool,
+    pub is_monospace: bool,
+    pub is_bold: bool,
+    pub is_italic: bool,
+    /// Color RGB (0..=255) del relleno del glifo.
+    pub color: [u8; 3],
+}
+
 /// Carácter de una página con su caja en puntos PDF.
 ///
 /// El origen está arriba a la izquierda, igual que la imagen rasterizada y que
@@ -74,6 +87,7 @@ pub struct TextChar {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub style: TextStyle,
 }
 
 /// Bloque de texto (línea) detectado sobre una página para edición directa.
@@ -472,6 +486,7 @@ mod tests {
             y,
             width,
             height,
+            style: super::TextStyle::default(),
         }
     }
 

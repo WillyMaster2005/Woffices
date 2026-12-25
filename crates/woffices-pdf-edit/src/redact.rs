@@ -42,6 +42,11 @@ impl UserRect {
         self.x0 <= other.x0 && self.y0 <= other.y0 && self.x1 >= other.x1 && self.y1 >= other.y1
     }
 
+    /// Indica si el punto `(x, y)` cae dentro del rectángulo (con pequeño margen de 0.5 pt).
+    fn contains_point(self, x: f32, y: f32) -> bool {
+        x >= self.x0 - 0.5 && x <= self.x1 + 0.5 && y >= self.y0 - 0.5 && y <= self.y1 + 0.5
+    }
+
     fn union(self, other: Self) -> Self {
         Self {
             x0: self.x0.min(other.x0),
@@ -132,8 +137,12 @@ enum FontKind {
     },
     /// Fuente simple sin métricas exactas: se elimina el operador completo en redacción.
     Approximate,
-    /// Tipografía con procedimientos de glifo: no se puede garantizar edición ni redacción.
-    Type3,
+    /// Tipografía con procedimientos de glifo: en redacción estricta se rechaza;
+    /// en eliminación para `TextBox` se usan sus `/Widths` y `/FontMatrix` reales.
+    Type3 {
+        widths: Option<Vec<f32>>,
+        y_flipped: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -158,8 +167,9 @@ impl FontInfo {
         let encoding = FontEncoding::from_font_dict(doc, dict);
 
         if subtype == b"Type3" {
+            let (widths, y_flipped) = parse_type3_widths_and_flip(dict);
             return Self {
-                kind: FontKind::Type3,
+                kind: FontKind::Type3 { widths, y_flipped },
                 encoding,
             };
         }
@@ -223,7 +233,17 @@ impl FontInfo {
     }
 
     fn is_type3(&self) -> bool {
-        matches!(self.kind, FontKind::Type3)
+        matches!(self.kind, FontKind::Type3 { .. })
+    }
+
+    fn is_y_flipped(&self) -> bool {
+        matches!(
+            self.kind,
+            FontKind::Type3 {
+                y_flipped: true,
+                ..
+            }
+        )
     }
 
     fn is_type0(&self) -> bool {
@@ -268,9 +288,39 @@ impl FontInfo {
                     .fold(0_u32, |acc, &b| (acc << 8) | u32::from(b));
                 cid_widths.get(&cid).copied().unwrap_or(*default_width)
             }
-            FontKind::Approximate | FontKind::Type3 => 0.6,
+            FontKind::Type3 {
+                widths: Some(w), ..
+            } => code_bytes
+                .first()
+                .and_then(|&b| w.get(usize::from(b)).copied())
+                .unwrap_or(0.6),
+            FontKind::Approximate | FontKind::Type3 { widths: None, .. } => 0.6,
         }
     }
+}
+
+fn parse_type3_widths_and_flip(dict: &Dictionary) -> (Option<Vec<f32>>, bool) {
+    let matrix = dict.get(b"FontMatrix").and_then(Object::as_array).ok();
+    let sx = matrix
+        .and_then(|m| m.first())
+        .and_then(|v| v.as_float().ok())
+        .map_or(0.001_f32, f32::abs);
+    let y_flipped = matrix
+        .and_then(|m| m.get(3))
+        .and_then(|v| v.as_float().ok())
+        .is_some_and(|d| d < 0.0);
+    let Ok(widths) = dict.get(b"Widths").and_then(Object::as_array) else {
+        return (None, y_flipped);
+    };
+    let first = dict.get(b"FirstChar").and_then(Object::as_i64).unwrap_or(0);
+    let mut table = vec![0.5_f32; 256];
+    for (index, value) in widths.iter().enumerate() {
+        let code = first.saturating_add(index as i64);
+        if (0..256).contains(&code) {
+            table[code as usize] = (value.as_float().unwrap_or(500.0) * sx).max(0.0);
+        }
+    }
+    (Some(table), y_flipped)
 }
 
 fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32, f32>) {
@@ -414,6 +464,374 @@ pub(crate) struct RedactionStats {
     pub(crate) annotations_removed: usize,
 }
 
+/// Metadatos de la fuente original eliminada bajo un `TextBox` para reutilizarla
+/// cuando el texto nuevo cabe dentro de su codificación/subconjunto.
+#[derive(Clone, Debug)]
+pub(crate) struct RemovedTextMeta {
+    pub(crate) font_name: Option<Vec<u8>>,
+    pub(crate) font_y_flipped: bool,
+    pub(crate) encoding: FontEncoding,
+}
+
+/// Elimina realmente del contenido PDF los glifos cuyo centro cae dentro de cada
+/// rectángulo de `rects`, soportando `Type1`, `TrueType`, `Type0/CID` y `Type3`
+/// (p. ej. Chrome/Skia) además de `Form XObjects`.
+///
+/// Devuelve un vector paralelo a `rects` con `(removed, meta)` para cada área.
+pub(crate) fn remove_text_for_textbox(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page: usize,
+    rects: &[UserRect],
+    target: &Path,
+) -> Result<Vec<Option<RemovedTextMeta>>, PdfEditError> {
+    let mut removed_meta: Vec<Option<RemovedTextMeta>> = vec![None; rects.len()];
+    if rects.is_empty() {
+        return Ok(removed_meta);
+    }
+    let Ok(raw) = doc.get_page_content(page_id) else {
+        return Ok(removed_meta);
+    };
+    let mut visited = vec![page_id];
+    let owners = vec![page_id];
+    let (encoded, changed) = strip_text_from_stream(
+        doc,
+        &owners,
+        &raw,
+        Matrix::IDENTITY,
+        page,
+        rects,
+        &mut removed_meta,
+        target,
+        0,
+        &mut visited,
+    )?;
+    if changed {
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
+        replace_page_contents(doc, page_id, content_id, target)?;
+    }
+    if removed_meta.iter().any(Option::is_some) {
+        doc.prune_objects();
+    }
+    Ok(removed_meta)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn strip_text_from_stream(
+    doc: &mut Document,
+    owners: &[ObjectId],
+    raw: &[u8],
+    initial_ctm: Matrix,
+    page: usize,
+    rects: &[UserRect],
+    removed_meta: &mut [Option<RemovedTextMeta>],
+    target: &Path,
+    depth: usize,
+    visited: &mut Vec<ObjectId>,
+) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let Ok(mut content) = Content::decode(raw) else {
+        return Ok((raw.to_vec(), false));
+    };
+    let unknown_font = FontInfo::unknown();
+    let mut output = Vec::with_capacity(content.operations.len());
+    let mut fonts: HashMap<Vec<u8>, FontInfo> = HashMap::new();
+    let mut xobjects: HashMap<Vec<u8>, XObjectInfo> = HashMap::new();
+    let mut graphics_stack: Vec<Matrix> = Vec::new();
+    let mut ctm = initial_ctm;
+    let mut text = TextState::default();
+    let mut changed = false;
+
+    for mut operation in std::mem::take(&mut content.operations) {
+        match operation.operator.as_str() {
+            "q" => {
+                graphics_stack.push(ctm);
+                output.push(operation);
+            }
+            "Q" => {
+                if let Some(previous) = graphics_stack.pop() {
+                    ctm = previous;
+                }
+                output.push(operation);
+            }
+            "cm" => {
+                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
+                    ctm = ctm.mul(matrix);
+                }
+                output.push(operation);
+            }
+            "BT" => {
+                text = TextState::default();
+                output.push(operation);
+            }
+            "Tf" => {
+                if let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                {
+                    let key = name.to_vec();
+                    if !fonts.contains_key(&key) {
+                        let info = resolve_resource_stack(doc, owners, b"Font", name)
+                            .map_or_else(FontInfo::unknown, |(dict, _)| {
+                                FontInfo::from_dict(doc, &dict)
+                            });
+                        fonts.insert(key.clone(), info);
+                    }
+                    text.font = Some(key);
+                }
+                if let Some(size) = operation
+                    .operands
+                    .get(1)
+                    .and_then(|object| object.as_float().ok())
+                {
+                    text.size = size;
+                }
+                output.push(operation);
+            }
+            "Td" => {
+                let tx = operand_or(&operation.operands, 0, 0.0);
+                let ty = operand_or(&operation.operands, 1, 0.0);
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                output.push(operation);
+            }
+            "TD" => {
+                let tx = operand_or(&operation.operands, 0, 0.0);
+                let ty = operand_or(&operation.operands, 1, 0.0);
+                text.leading = -ty;
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
+                output.push(operation);
+            }
+            "Tm" => {
+                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
+                    text.matrix = matrix;
+                }
+                output.push(operation);
+            }
+            "T*" => {
+                text.matrix = text.matrix.mul(Matrix::translate(0.0, -text.leading));
+                output.push(operation);
+            }
+            "Tc" => {
+                text.char_spacing = operand_or(&operation.operands, 0, text.char_spacing);
+                output.push(operation);
+            }
+            "Tw" => {
+                text.word_spacing = operand_or(&operation.operands, 0, text.word_spacing);
+                output.push(operation);
+            }
+            "Tz" => {
+                text.h_scale = operand_or(&operation.operands, 0, text.h_scale * 100.0) / 100.0;
+                output.push(operation);
+            }
+            "TL" => {
+                text.leading = operand_or(&operation.operands, 0, text.leading);
+                output.push(operation);
+            }
+            "Ts" => {
+                text.rise = operand_or(&operation.operands, 0, text.rise);
+                output.push(operation);
+            }
+            "Tj" | "TJ" | "'" | "\"" => {
+                let Ok(tokens) = text_tokens(&operation.operands, page) else {
+                    output.push(operation);
+                    continue;
+                };
+                let font = text
+                    .font
+                    .as_deref()
+                    .and_then(|name| fonts.get(name))
+                    .unwrap_or(&unknown_font);
+                match strip_glyphs_by_center(
+                    &operation,
+                    &tokens,
+                    &text,
+                    ctm,
+                    font,
+                    rects,
+                    depth == 0,
+                    removed_meta,
+                ) {
+                    (Some(kept_op), op_changed) => {
+                        changed |= op_changed;
+                        output.push(kept_op);
+                    }
+                    (None, op_changed) => {
+                        changed |= op_changed;
+                    }
+                }
+            }
+            "Do" => {
+                let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                    .map(<[u8]>::to_vec)
+                else {
+                    output.push(operation);
+                    continue;
+                };
+                if !xobjects.contains_key(&name) {
+                    let info = resolve_resource_stack(doc, owners, b"XObject", &name)
+                        .map_or_else(XObjectInfo::other, |(dict, id)| {
+                            XObjectInfo::from_dict(&dict, id)
+                        });
+                    xobjects.insert(name.clone(), info);
+                }
+                if let XObjectInfo::Form {
+                    id: Some(form_id),
+                    bbox,
+                    matrix,
+                } = &xobjects[&name]
+                {
+                    let form_ctm = ctm.mul(*matrix);
+                    let drawn = form_ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
+                    if rects.iter().any(|rect| rect.intersects(drawn))
+                        && depth < MAX_FORM_DEPTH
+                        && !visited.contains(form_id)
+                        && let Some(form_bytes) = read_form_stream_bytes(doc, *form_id)
+                    {
+                        let active_form_id = clone_form_if_shared(doc, owners, &name, *form_id);
+                        visited.push(*form_id);
+                        let mut child_owners = Vec::with_capacity(owners.len() + 1);
+                        child_owners.push(active_form_id);
+                        child_owners.extend_from_slice(owners);
+                        let (updated, child_changed) = strip_text_from_stream(
+                            doc,
+                            &child_owners,
+                            &form_bytes,
+                            form_ctm,
+                            page,
+                            rects,
+                            removed_meta,
+                            target,
+                            depth + 1,
+                            visited,
+                        )?;
+                        visited.pop();
+                        if child_changed {
+                            write_form_stream_bytes(doc, active_form_id, updated, target)?;
+                        }
+                        operation.operands = vec![Object::Name(name)];
+                    }
+                }
+                output.push(operation);
+            }
+            _ => output.push(operation),
+        }
+    }
+
+    if !changed {
+        return Ok((raw.to_vec(), false));
+    }
+    content.operations = output;
+    let encoded = content.encode().map_err(|detail| PdfEditError::Save {
+        path: target.to_path_buf(),
+        detail,
+    })?;
+    Ok((encoded, true))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn strip_glyphs_by_center(
+    original: &Operation,
+    tokens: &[Token],
+    text: &TextState,
+    ctm: Matrix,
+    font: &FontInfo,
+    rects: &[UserRect],
+    on_page_level: bool,
+    removed_meta: &mut [Option<RemovedTextMeta>],
+) -> (Option<Operation>, bool) {
+    let size = text.size.abs();
+    let scale = Matrix::new(size * text.h_scale, 0.0, 0.0, size, 0.0, text.rise);
+    let render = ctm.mul(text.matrix.mul(scale));
+    let (char_units, word_units) = if size > 0.0 {
+        (text.char_spacing / size, text.word_spacing / size)
+    } else {
+        (0.0, 0.0)
+    };
+    let step = font.encoding.code_len().max(1);
+    let format = font.encoding.string_format();
+
+    let mut output: Vec<Token> = Vec::new();
+    let mut run: Vec<u8> = Vec::new();
+    let mut skipped = 0.0_f32;
+    let mut removed = 0_usize;
+    let mut kept = 0_usize;
+    let mut pen = 0.0_f32;
+
+    for token in tokens {
+        match token {
+            Token::Text(data) => {
+                let mut offset = 0_usize;
+                while offset + step <= data.len() {
+                    let code = &data[offset..offset + step];
+                    let width = font.glyph_advance(code);
+                    let is_space = step == 1 && code[0] == b' ';
+                    let advance = width + char_units + if is_space { word_units } else { 0.0 };
+                    let bounds = render.bounds(pen, -0.2, pen + advance, 0.8);
+                    let cx = (bounds.x0 + bounds.x1) * 0.5;
+                    let cy = (bounds.y0 + bounds.y1) * 0.5;
+                    let mut hit_any = false;
+                    for (idx, rect) in rects.iter().enumerate() {
+                        if rect.contains_point(cx, cy) {
+                            if removed_meta[idx].is_none() {
+                                removed_meta[idx] = Some(RemovedTextMeta {
+                                    font_name: on_page_level.then(|| text.font.clone()).flatten(),
+                                    font_y_flipped: font.is_y_flipped(),
+                                    encoding: font.encoding.clone(),
+                                });
+                            }
+                            hit_any = true;
+                        }
+                    }
+                    if hit_any {
+                        removed += 1;
+                        skipped += advance;
+                        if !run.is_empty() {
+                            output.push(Token::Text(std::mem::take(&mut run)));
+                        }
+                    } else {
+                        if skipped != 0.0 {
+                            output.push(Token::Skip(-skipped * 1000.0));
+                            skipped = 0.0;
+                        }
+                        run.extend_from_slice(code);
+                        kept += 1;
+                    }
+                    pen += advance;
+                    offset += step;
+                }
+            }
+            Token::Skip(value) => {
+                pen += -*value / 1000.0;
+                output.push(Token::Skip(*value));
+            }
+        }
+    }
+    if !run.is_empty() {
+        output.push(Token::Text(run));
+    }
+    if removed == 0 {
+        return (Some(original.clone()), false);
+    }
+    if kept == 0 {
+        return (None, true);
+    }
+
+    let operands = output
+        .into_iter()
+        .map(|token| match token {
+            Token::Text(bytes) => Object::String(bytes, format),
+            Token::Skip(value) => Object::Real(value),
+        })
+        .collect();
+    (
+        Some(Operation::new("TJ", vec![Object::Array(operands)])),
+        true,
+    )
+}
+
 /// Reescribe el contenido de `page_id` (y de sus `Form XObjects` afectados)
 /// eliminando todo lo que toque `rects`.
 pub(crate) fn redact_page(
@@ -499,7 +917,7 @@ fn redact_stream(
             }
             "cm" => {
                 if let Some(matrix) = matrix_operands(&operation.operands, 6) {
-                    ctm = matrix.mul(ctm);
+                    ctm = ctm.mul(matrix);
                 }
                 output.push(operation);
             }
@@ -541,14 +959,14 @@ fn redact_stream(
             "Td" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
                 output.push(operation);
             }
             "TD" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
                 text.leading = -ty;
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
                 output.push(operation);
             }
             "Tm" => {
@@ -558,7 +976,7 @@ fn redact_stream(
                 output.push(operation);
             }
             "T*" => {
-                text.matrix = Matrix::translate(0.0, -text.leading).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(0.0, -text.leading));
                 output.push(operation);
             }
             "Tc" => {
@@ -806,7 +1224,7 @@ fn replace_stream_text(
             }
             "cm" => {
                 if let Some(matrix) = matrix_operands(&operation.operands, 6) {
-                    ctm = matrix.mul(ctm);
+                    ctm = ctm.mul(matrix);
                 }
                 group_id += 1;
             }
@@ -844,13 +1262,13 @@ fn replace_stream_text(
             "Td" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
             }
             "TD" => {
                 let tx = operand_or(&operation.operands, 0, 0.0);
                 let ty = operand_or(&operation.operands, 1, 0.0);
                 text.leading = -ty;
-                text.matrix = Matrix::translate(tx, ty).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(tx, ty));
             }
             "Tm" => {
                 if let Some(matrix) = matrix_operands(&operation.operands, 6) {
@@ -858,7 +1276,7 @@ fn replace_stream_text(
                 }
             }
             "T*" => {
-                text.matrix = Matrix::translate(0.0, -text.leading).mul(text.matrix);
+                text.matrix = text.matrix.mul(Matrix::translate(0.0, -text.leading));
             }
             "Tc" => {
                 text.char_spacing = operand_or(&operation.operands, 0, text.char_spacing);

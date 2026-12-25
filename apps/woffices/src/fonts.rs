@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
-use woffices_ui::theme::SERIF_FAMILY;
+use woffices_core::PdfFontFamily;
+use woffices_ui::theme::{SERIF_FAMILY, pdf_editor_font_family_name};
 
 /// Construye las definiciones tipográficas con las fuentes del sistema.
 ///
@@ -53,6 +54,76 @@ pub fn load() -> Option<FontDefinitions> {
             .font_data
             .insert("woffices-mono".to_owned(), FontData::from_owned(mono));
         prepend(&mut fonts, FontFamily::Monospace, "woffices-mono");
+        loaded = true;
+    }
+
+    // Familias compatibles con las Base-14 del PDF (Arial / Times New Roman / Courier New)
+    // para que el editor en línea muestre la familia, negrita y cursiva reales.
+    let prop_fallback = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_fallback = fonts
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    let pdf_specs: [(PdfFontFamily, bool, bool, &[&str]); 12] = [
+        (PdfFontFamily::Helvetica, false, false, &["arial.ttf"]),
+        (PdfFontFamily::Helvetica, true, false, &["arialbd.ttf"]),
+        (PdfFontFamily::Helvetica, false, true, &["ariali.ttf"]),
+        (PdfFontFamily::Helvetica, true, true, &["arialbi.ttf"]),
+        (
+            PdfFontFamily::Times,
+            false,
+            false,
+            &["times.ttf", "georgia.ttf"],
+        ),
+        (
+            PdfFontFamily::Times,
+            true,
+            false,
+            &["timesbd.ttf", "georgiab.ttf"],
+        ),
+        (
+            PdfFontFamily::Times,
+            false,
+            true,
+            &["timesi.ttf", "georgiai.ttf"],
+        ),
+        (
+            PdfFontFamily::Times,
+            true,
+            true,
+            &["timesbi.ttf", "georgiaz.ttf"],
+        ),
+        (
+            PdfFontFamily::Courier,
+            false,
+            false,
+            &["cour.ttf", "consola.ttf"],
+        ),
+        (PdfFontFamily::Courier, true, false, &["courbd.ttf"]),
+        (PdfFontFamily::Courier, false, true, &["couri.ttf"]),
+        (PdfFontFamily::Courier, true, true, &["courbi.ttf"]),
+    ];
+    for (family, bold, italic, candidates) in pdf_specs {
+        let Some(bytes) = candidates.iter().find_map(|file| read(&dir, file)) else {
+            continue;
+        };
+        let key = pdf_editor_font_family_name(family, bold, italic);
+        fonts
+            .font_data
+            .insert(key.to_owned(), FontData::from_owned(bytes));
+        let mut chain = vec![key.to_owned()];
+        let fallback = if matches!(family, PdfFontFamily::Courier) {
+            &mono_fallback
+        } else {
+            &prop_fallback
+        };
+        chain.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(key.into()), chain);
         loaded = true;
     }
 

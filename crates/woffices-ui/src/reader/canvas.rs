@@ -143,6 +143,10 @@ pub fn render_canvas(
     edit_overlays: &[EditOperation],
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
+    active_text_box_id: Option<u64>,
+    show_content_borders: bool,
+    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
+    hovered_block: Option<(usize, PdfRect)>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
     preview_textures: &HashMap<usize, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
@@ -246,6 +250,10 @@ pub fn render_canvas(
                             edit_overlays,
                             edit_ids,
                             selected_edit_id,
+                            active_text_box_id,
+                            show_content_borders,
+                            detected_blocks,
+                            hovered_block,
                             edit_image_textures,
                             preview_textures,
                             object_selections,
@@ -272,6 +280,10 @@ pub fn render_canvas(
                                 edit_overlays,
                                 edit_ids,
                                 selected_edit_id,
+                                active_text_box_id,
+                                show_content_borders,
+                                detected_blocks,
+                                hovered_block,
                                 edit_image_textures,
                                 preview_textures,
                                 object_selections,
@@ -394,6 +406,10 @@ fn render_page_sheet(
     edit_overlays: &[EditOperation],
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
+    active_text_box_id: Option<u64>,
+    show_content_borders: bool,
+    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
+    hovered_block: Option<(usize, PdfRect)>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
     preview_textures: &HashMap<usize, egui::TextureId>,
     object_selections: &HashMap<usize, Vec<PdfRect>>,
@@ -497,7 +513,15 @@ fn render_page_sheet(
                 {
                     paint_selection(ui, rect, text, from, to, zoom, page_theme);
                 }
-                paint_find_hits(ui, page, zoom, find_hits, find_active, page_theme);
+                paint_find_hits(
+                    ui,
+                    page,
+                    zoom,
+                    find_hits,
+                    find_active,
+                    edit_overlays,
+                    page_theme,
+                );
                 paint_object_selections(
                     ui,
                     rect,
@@ -515,6 +539,10 @@ fn render_page_sheet(
                     edit_overlays,
                     edit_ids,
                     selected_edit_id,
+                    active_text_box_id,
+                    show_content_borders,
+                    detected_blocks,
+                    hovered_block,
                     edit_image_textures,
                     true,
                     page_theme,
@@ -560,7 +588,15 @@ fn render_page_sheet(
                 {
                     paint_selection(ui, rect, text, from, to, zoom, page_theme);
                 }
-                paint_find_hits(ui, page, zoom, find_hits, find_active, page_theme);
+                paint_find_hits(
+                    ui,
+                    page,
+                    zoom,
+                    find_hits,
+                    find_active,
+                    edit_overlays,
+                    page_theme,
+                );
                 paint_object_selections(
                     ui,
                     rect,
@@ -578,6 +614,10 @@ fn render_page_sheet(
                     edit_overlays,
                     edit_ids,
                     selected_edit_id,
+                    active_text_box_id,
+                    show_content_borders,
+                    detected_blocks,
+                    hovered_block,
                     edit_image_textures,
                     false,
                     page_theme,
@@ -668,6 +708,7 @@ fn paint_find_hits(
     zoom: f32,
     hits: &[TextHit],
     active: Option<usize>,
+    edit_overlays: &[EditOperation],
     page_theme: ReaderTheme,
 ) {
     if hits.is_empty() {
@@ -680,6 +721,27 @@ fn paint_find_hits(
 
     for (index, hit) in hits.iter().enumerate() {
         if hit.page != page {
+            continue;
+        }
+        // Oculta coincidencias de búsqueda viejas dentro de bloques ya reemplazados.
+        let hit_cx = hit.x + hit.width * 0.5;
+        let hit_cy = hit.y + hit.height * 0.5;
+        let inside_edited_textbox = edit_overlays.iter().any(|op| {
+            let EditOperation::TextBox(tb) = op else {
+                return false;
+            };
+            if tb.page != page {
+                return false;
+            }
+            let covers = |r: PdfRect| {
+                hit_cx >= r.x - 1.5
+                    && hit_cx <= r.x + r.width + 1.5
+                    && hit_cy >= r.y - 1.5
+                    && hit_cy <= r.y + r.height + 1.5
+            };
+            tb.original_rect.is_some_and(covers) || covers(tb.rect)
+        });
+        if inside_edited_textbox {
             continue;
         }
         let is_active = active == Some(index);
@@ -783,7 +845,16 @@ pub fn edit_operation_screen_rect(
         EditOperation::CoverRect { rect, .. }
         | EditOperation::RedactRect { rect, .. }
         | EditOperation::ReplaceText { rect, .. }
-        | EditOperation::InsertImage { rect, .. } => Some(pdf_rect_to_screen(origin, *rect, zoom)),
+        | EditOperation::InsertImage { rect, .. }
+        | EditOperation::StickyNote { rect, .. } => Some(pdf_rect_to_screen(origin, *rect, zoom)),
+        EditOperation::Highlight { rects, .. } => {
+            let mut union = egui::Rect::NOTHING;
+            for r in rects {
+                union = union.union(pdf_rect_to_screen(origin, *r, zoom));
+            }
+            union.is_positive().then_some(union)
+        }
+        EditOperation::TextBox(tb) => Some(pdf_rect_to_screen(origin, tb.rect, zoom)),
         EditOperation::AddText {
             x,
             y,
@@ -815,6 +886,150 @@ pub fn edit_operation_screen_rect(
     }
 }
 
+/// Asa interactiva de un cuadro de texto editable (8 puntos o borde para mover).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoxHandle {
+    None,
+    Border,
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+/// Devuelve los 8 tiradores de esquina y punto medio alrededor de `rect`.
+#[must_use]
+pub fn edit_textbox_handles(rect: egui::Rect) -> [(BoxHandle, egui::Rect); 8] {
+    let s = egui::vec2(8.0, 8.0);
+    [
+        (
+            BoxHandle::TopLeft,
+            egui::Rect::from_center_size(rect.left_top(), s),
+        ),
+        (
+            BoxHandle::Top,
+            egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top()), s),
+        ),
+        (
+            BoxHandle::TopRight,
+            egui::Rect::from_center_size(rect.right_top(), s),
+        ),
+        (
+            BoxHandle::Right,
+            egui::Rect::from_center_size(egui::pos2(rect.right(), rect.center().y), s),
+        ),
+        (
+            BoxHandle::BottomRight,
+            egui::Rect::from_center_size(rect.right_bottom(), s),
+        ),
+        (
+            BoxHandle::Bottom,
+            egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom()), s),
+        ),
+        (
+            BoxHandle::BottomLeft,
+            egui::Rect::from_center_size(rect.left_bottom(), s),
+        ),
+        (
+            BoxHandle::Left,
+            egui::Rect::from_center_size(egui::pos2(rect.left(), rect.center().y), s),
+        ),
+    ]
+}
+
+/// Determina qué asa o borde de un `TextBox` toca `pos` (el interior se reserva para escribir).
+#[must_use]
+pub fn box_handle_at(rect: egui::Rect, pos: egui::Pos2) -> BoxHandle {
+    for (handle, hrect) in edit_textbox_handles(rect) {
+        if hrect.expand(4.0).contains(pos) {
+            return handle;
+        }
+    }
+    if rect.expand(6.0).contains(pos) && !rect.shrink(6.0).contains(pos) {
+        return BoxHandle::Border;
+    }
+    BoxHandle::None
+}
+
+const MAX_DASHES_PER_EDGE: usize = 48;
+const MAX_SCREEN_EXTENT: f32 = 32_768.0;
+
+#[inline]
+fn finite_clamp(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn is_sane_screen_rect(rect: egui::Rect) -> bool {
+    rect.is_finite()
+        && rect.width() >= 0.0
+        && rect.height() >= 0.0
+        && rect.width() <= MAX_SCREEN_EXTENT
+        && rect.height() <= MAX_SCREEN_EXTENT
+}
+
+fn draw_dashed_rect(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    stroke: Stroke,
+    dash: f32,
+    gap: f32,
+) {
+    if !is_sane_screen_rect(rect)
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+        || !dash.is_finite()
+        || dash <= 0.0
+        || !gap.is_finite()
+        || gap < 0.0
+    {
+        return;
+    }
+    let clip = painter.clip_rect().expand(stroke.width.max(1.0));
+    if !clip.intersects(rect) {
+        return;
+    }
+    let edges = [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ];
+    let base_step = dash + gap;
+    let dash_ratio = dash / base_step;
+    for (a, b) in edges {
+        let delta = b - a;
+        let len = delta.length();
+        if !len.is_finite() || len <= 0.5 {
+            continue;
+        }
+        // Limita los segmentos por arista para evitar explosiones de vértices en `egui_glow`
+        // (p. ej. zoom alto o páginas densas en GPUs integradas Intel).
+        let step = base_step.max(len / MAX_DASHES_PER_EDGE as f32);
+        let eff_dash = (step * dash_ratio).max(1.0);
+        let dir = delta / len;
+        for i in 0..MAX_DASHES_PER_EDGE {
+            let t = i as f32 * step;
+            if t >= len {
+                break;
+            }
+            let p0 = a + dir * t;
+            let p1 = a + dir * (t + eff_dash).min(len);
+            if egui::Rect::from_two_pos(p0, p1).intersects(clip) {
+                painter.line_segment([p0, p1], stroke);
+            }
+        }
+    }
+}
+
 /// Rectángulo interactivo del asa de redimensionado (esquina inferior derecha).
 #[must_use]
 pub fn edit_resize_handle_rect(rect: egui::Rect) -> egui::Rect {
@@ -830,15 +1045,60 @@ fn paint_edit_overlays(
     overlays: &[EditOperation],
     edit_ids: &[u64],
     selected_edit_id: Option<u64>,
+    active_text_box_id: Option<u64>,
+    show_content_borders: bool,
+    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
+    hovered_block: Option<(usize, PdfRect)>,
     edit_image_textures: &HashMap<u64, egui::TextureId>,
     synced_preview: bool,
     page_theme: ReaderTheme,
 ) {
-    if overlays.is_empty() {
+    if !page_rect.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
         return;
     }
     let painter = ui.painter();
+    let clip = painter.clip_rect().expand(64.0);
     let origin = page_rect.min;
+    if show_content_borders && let Some(blocks) = detected_blocks.get(&page) {
+        let base_stroke_color = if Theme::is_light_mode() {
+            Color32::from_rgba_unmultiplied(110, 114, 122, 165)
+        } else {
+            Color32::from_rgba_unmultiplied(165, 174, 188, 130)
+        };
+        for block in blocks {
+            let already_replaced = overlays.iter().any(|op| {
+                matches!(
+                    op,
+                    EditOperation::TextBox(tb)
+                        if tb.page == page
+                            && tb.original_rect.is_some_and(|orig| {
+                                (orig.x - block.rect.x).abs() < 1.5
+                                    && (orig.y - block.rect.y).abs() < 1.5
+                                    && (orig.width - block.rect.width).abs() < 1.5
+                            })
+                )
+            });
+            if already_replaced {
+                continue;
+            }
+            let r = pdf_rect_to_screen(origin, block.rect, zoom).expand(2.0);
+            if !is_sane_screen_rect(r) || !clip.intersects(r) {
+                continue;
+            }
+            let is_hovered = hovered_block.is_some_and(|(hp, hr)| {
+                hp == page && (hr.x - block.rect.x).abs() < 1.0 && (hr.y - block.rect.y).abs() < 1.0
+            });
+            let stroke = if is_hovered {
+                Stroke::new(1.2_f32, Theme::accent())
+            } else {
+                Stroke::new(1.0_f32, base_stroke_color)
+            };
+            draw_dashed_rect(painter, r, stroke, 6.0, 4.0);
+        }
+    }
+    if overlays.is_empty() {
+        return;
+    }
     let (paper_bg, _) = paper_swatch(page_theme);
     let luminance = u16::from(paper_bg.r()) + u16::from(paper_bg.g()) + u16::from(paper_bg.b());
     let paper_ink = if luminance > 384 {
@@ -858,7 +1118,10 @@ fn paint_edit_overlays(
                 color,
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                if !synced_preview {
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview && clip.intersects(r) {
                     painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
                     painter.rect_stroke(
                         r,
@@ -870,7 +1133,10 @@ fn paint_edit_overlays(
             }
             EditOperation::RedactRect { page: p, rect } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                if !synced_preview {
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview && clip.intersects(r) {
                     let danger = Theme::danger();
                     painter.rect_filled(r, Rounding::ZERO, danger.gamma_multiply(0.35));
                     // Forma distintiva: doble trazo, además del color y del texto.
@@ -899,8 +1165,11 @@ fn paint_edit_overlays(
                 ..
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
                 let cover = r.expand(1.0);
-                if !synced_preview {
+                if !synced_preview && clip.intersects(cover) {
                     // Cubierta opaca con el tono de la hoja para evitar el doble texto fantasma.
                     let accent = Theme::accent();
                     painter.rect_filled(cover, Rounding::ZERO, paper_bg);
@@ -909,7 +1178,7 @@ fn paint_edit_overlays(
                         Rounding::ZERO,
                         Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
                     );
-                    let font_size = (r.height() * 0.86).clamp(6.0, 96.0);
+                    let font_size = finite_clamp(r.height() * 0.86, 11.0, 6.0, 96.0);
                     painter.text(
                         egui::pos2(r.left() + 1.5, r.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -931,23 +1200,28 @@ fn paint_edit_overlays(
                 bold,
                 italic,
             } if *p == page => {
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                let safe_font = finite_clamp(*font_size, 11.0, 6.0, 72.0);
                 if !synced_preview {
-                    let px_size = (*font_size * zoom).max(6.0);
+                    let px_size = finite_clamp(safe_font * zoom, 11.0, 6.0, 160.0);
                     let line_step = px_size * 1.2;
-                    let font_id = if matches!(family, woffices_core::PdfFontFamily::Courier) {
-                        egui::FontId::monospace(px_size)
-                    } else {
-                        egui::FontId::proportional(px_size)
-                    };
+                    let font_id = Theme::pdf_editor_font(*family, *bold, *italic, px_size);
+                    let synthetic_bold =
+                        *bold && !Theme::has_pdf_editor_font(*family, true, *italic);
                     let fg = pdf_color(*color);
                     for (line_idx, line) in text.split('\n').enumerate() {
                         let pos = origin
                             + egui::vec2(
                                 *x * zoom,
-                                (*y - *font_size) * zoom + line_idx as f32 * line_step,
+                                (*y - safe_font) * zoom + line_idx as f32 * line_step,
                             );
+                        if !pos.is_finite() {
+                            continue;
+                        }
                         painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
-                        if *bold {
+                        if synthetic_bold {
                             painter.text(
                                 pos + egui::vec2(0.45, 0.0),
                                 egui::Align2::LEFT_TOP,
@@ -958,7 +1232,8 @@ fn paint_edit_overlays(
                         }
                     }
                 }
-                drawn_rect = edit_operation_screen_rect(origin, op, zoom);
+                drawn_rect = edit_operation_screen_rect(origin, op, zoom)
+                    .filter(|r| is_sane_screen_rect(*r));
                 if is_selected
                     && (*bold || *italic)
                     && let Some(r) = drawn_rect
@@ -977,9 +1252,116 @@ fn paint_edit_overlays(
                     );
                 }
             }
+            EditOperation::TextBox(tb) if tb.page == page => {
+                let is_active_typing = active_text_box_id.is_some() && op_id == active_text_box_id;
+                let r = pdf_rect_to_screen(origin, tb.rect, zoom);
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview && clip.intersects(r.expand(4.0)) {
+                    if let Some(orig) = tb.original_rect {
+                        let cover = pdf_rect_to_screen(origin, orig, zoom).expand(1.5);
+                        if is_sane_screen_rect(cover) && clip.intersects(cover) {
+                            painter.rect_filled(cover, Rounding::ZERO, pdf_color(tb.bg_color));
+                        }
+                    }
+                    if is_active_typing {
+                        painter.rect_filled(r.expand(1.0), Rounding::ZERO, pdf_color(tb.bg_color));
+                    } else {
+                        let safe_font = finite_clamp(tb.font_size, 11.0, 6.0, 72.0);
+                        let px_size = finite_clamp(safe_font * zoom, 11.0, 6.0, 160.0);
+                        let step = px_size * finite_clamp(tb.line_height, 1.3, 1.0, 2.5);
+                        let font_id =
+                            Theme::pdf_editor_font(tb.family, tb.bold, tb.italic, px_size);
+                        let synthetic_bold =
+                            tb.bold && !Theme::has_pdf_editor_font(tb.family, true, tb.italic);
+                        let fg = pdf_color(tb.color);
+                        let lines = woffices_core::wrap_text_lines(
+                            &tb.text,
+                            tb.rect.width,
+                            safe_font,
+                            tb.family,
+                            tb.bold,
+                            tb.first_line_indent,
+                        );
+                        for (line_idx, line) in lines.iter().enumerate() {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let line_w = woffices_core::estimate_text_width(
+                                line, safe_font, tb.family, tb.bold,
+                            );
+                            let x_pdf = match tb.align {
+                                woffices_core::PdfTextAlign::Left => {
+                                    tb.rect.x
+                                        + if line_idx == 0 {
+                                            finite_clamp(tb.first_line_indent, 0.0, 0.0, 48.0)
+                                        } else {
+                                            0.0
+                                        }
+                                }
+                                woffices_core::PdfTextAlign::Center => {
+                                    tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
+                                }
+                                woffices_core::PdfTextAlign::Right => {
+                                    tb.rect.x + (tb.rect.width - line_w).max(0.0)
+                                }
+                            };
+                            let pos = origin
+                                + egui::vec2(
+                                    x_pdf * zoom,
+                                    tb.rect.y * zoom + line_idx as f32 * step,
+                                );
+                            if !pos.is_finite() {
+                                continue;
+                            }
+                            painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
+                            if synthetic_bold {
+                                painter.text(
+                                    pos + egui::vec2(0.45, 0.0),
+                                    egui::Align2::LEFT_TOP,
+                                    line,
+                                    font_id.clone(),
+                                    fg,
+                                );
+                            }
+                        }
+                    }
+                }
+                if is_selected || is_active_typing {
+                    let sel_rect = r.expand(2.0);
+                    if is_sane_screen_rect(sel_rect) && clip.intersects(sel_rect.expand(8.0)) {
+                        painter.rect_stroke(
+                            sel_rect,
+                            Rounding::ZERO,
+                            Stroke::new(1.5_f32, Theme::accent()),
+                        );
+                        for (_, hrect) in edit_textbox_handles(sel_rect) {
+                            painter.rect(
+                                hrect,
+                                Rounding::same(2.0),
+                                Color32::WHITE,
+                                Stroke::new(1.2_f32, Theme::accent()),
+                            );
+                        }
+                    }
+                } else if show_content_borders {
+                    draw_dashed_rect(
+                        painter,
+                        r.expand(2.0),
+                        Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.5)),
+                        6.0,
+                        4.0,
+                    );
+                }
+                drawn_rect = None;
+            }
             EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
-                if !synced_preview {
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview && clip.intersects(r) {
                     if let Some(id) = op_id
                         && let Some(&tex_id) = edit_image_textures.get(&id)
                     {
@@ -999,6 +1381,65 @@ fn paint_edit_overlays(
                             Theme::accent().gamma_multiply(if is_selected { 0.95 } else { 0.45 }),
                         ),
                     );
+                }
+                drawn_rect = Some(r);
+            }
+            EditOperation::Highlight {
+                page: p,
+                rects,
+                color,
+            } if *p == page => {
+                let mut union = egui::Rect::NOTHING;
+                let base = pdf_color(*color);
+                let fill = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 98);
+                for rect in rects {
+                    let r = pdf_rect_to_screen(origin, *rect, zoom);
+                    if !is_sane_screen_rect(r) {
+                        continue;
+                    }
+                    union = union.union(r);
+                    if !synced_preview && clip.intersects(r) {
+                        painter.rect_filled(r, Rounding::same(2.0), fill);
+                    }
+                }
+                drawn_rect = union.is_positive().then_some(union);
+            }
+            EditOperation::StickyNote {
+                page: p,
+                rect,
+                contents,
+                color,
+            } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview && clip.intersects(r) {
+                    let fill = pdf_color(*color);
+                    let border = Color32::from_rgb(
+                        fill.r().saturating_sub(55),
+                        fill.g().saturating_sub(55),
+                        fill.b().saturating_sub(55),
+                    );
+                    painter.rect(r, Rounding::same(3.0), fill, Stroke::new(1.0_f32, border));
+                    let ink = Color32::from_rgb(38, 32, 16);
+                    painter.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        crate::icons::NOTE,
+                        egui::FontId::proportional((r.height() * 0.65).clamp(10.0, 18.0)),
+                        ink,
+                    );
+                    if !contents.is_empty() && is_selected {
+                        let preview: String = contents.chars().take(48).collect();
+                        painter.text(
+                            egui::pos2(r.right() + 4.0, r.top()),
+                            egui::Align2::LEFT_TOP,
+                            preview,
+                            egui::FontId::proportional(10.5),
+                            Theme::text_primary(),
+                        );
+                    }
                 }
                 drawn_rect = Some(r);
             }
@@ -1031,7 +1472,7 @@ fn pdf_rect_to_screen(origin: egui::Pos2, rect: PdfRect, zoom: f32) -> egui::Rec
 }
 
 fn pdf_color(color: PdfColor) -> Color32 {
-    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let to_u8 = |v: f32| (finite_clamp(v, 0.0, 0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(
         to_u8(color.r),
         to_u8(color.g),
@@ -1132,6 +1573,10 @@ mod tests {
                     &ops,
                     &[1],
                     Some(1),
+                    None,
+                    false,
+                    &super::HashMap::new(),
+                    None,
                     &super::HashMap::new(),
                     false,
                     super::ReaderTheme::Light,
@@ -1152,5 +1597,40 @@ mod tests {
             _ => false,
         });
         assert!(has_text, "faltó el texto de reemplazo");
+    }
+
+    #[test]
+    fn draw_dashed_rect_skips_non_finite_and_caps_segments() {
+        let ctx = egui::Context::default();
+        super::Theme::apply(&ctx);
+        let stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+        let count_segments = |rect: egui::Rect| {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::draw_dashed_rect(ui.painter(), rect, stroke, 4.0, 3.0);
+                });
+            });
+            output
+                .shapes
+                .iter()
+                .filter(|clipped| matches!(clipped.shape, egui::Shape::LineSegment { .. }))
+                .count()
+        };
+
+        let nan_rect =
+            egui::Rect::from_min_size(egui::pos2(f32::NAN, 10.0), egui::vec2(200.0, 100.0));
+        assert_eq!(count_segments(nan_rect), 0);
+
+        let inf_rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(f32::INFINITY, 100.0));
+        assert_eq!(count_segments(inf_rect), 0);
+
+        let huge_rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(20_000.0, 20_000.0));
+        let segs = count_segments(huge_rect);
+        assert!(
+            segs <= super::MAX_DASHES_PER_EDGE * 4,
+            "demasiados segmentos: {segs}"
+        );
     }
 }

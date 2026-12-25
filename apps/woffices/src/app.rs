@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use woffices_core::{
     DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, EditDraft,
-    EditOperation, OutlineItem, PageObjects, PageText, PdfColor, PdfFontFamily, PdfRect,
-    RasterImage, ReaderTheme, RenderQuality, TextHit, TextPoint, TextSelection,
+    EditOperation, EditableTextBlock, OutlineItem, PageObjects, PageText, PdfColor, PdfFontFamily,
+    PdfRect, PdfTextAlign, RasterImage, ReaderTheme, RenderQuality, TextBoxEdit, TextHit,
+    TextPoint, TextSelection, group_page_text_blocks,
 };
 use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
@@ -26,9 +27,11 @@ use crate::config::{
     Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{
-    DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag, PreviewEvent,
-    PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, edit_op_page, spawn_save_copy,
-    transform_edit_operation,
+    ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, OverlayDrag,
+    PendingOverwrite, PendingPageOpDialog, PreviewEvent, PreviewIssueKind, PreviewStatus,
+    PreviewWorker, ReplaceMode, StickyNoteDraft, TextBoxDefaults, align_galley_rows, edit_op_page,
+    spawn_page_operation, spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
+    textbox_only_height_changed, transform_edit_operation_with_handle,
 };
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
@@ -39,8 +42,9 @@ use woffices_ui::reader::{
     OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
     PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
     TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput,
-    edit_operation_screen_rect, edit_resize_handle_rect, render_canvas, render_find_bar,
-    render_outline_panel, render_reader_hud, render_tabs, render_toolbar,
+    box_handle_at, edit_operation_screen_rect, edit_resize_handle_rect, render_canvas,
+    render_find_bar, render_outline_panel_with_actions, render_reader_hud, render_tabs,
+    render_toolbar,
 };
 use woffices_ui::{
     DensityPreference, LanguagePreference, LibraryAction, LibraryCounts, LibraryDocument,
@@ -328,6 +332,15 @@ pub struct WofficesApp {
     pending_redaction_fallback: Option<RedactionFallback>,
     /// Diálogo de texto nuevo, si está abierto.
     edit_text: Option<EditTextDraft>,
+    /// Diálogo de nota adhesiva (`/Annot /Text`), si está abierto.
+    sticky_note_draft: Option<StickyNoteDraft>,
+    /// Confirmación explícita antes de sobrescribir el original con `.bak`.
+    pending_overwrite_confirm: bool,
+    /// Operación de sobrescritura esperando a que PDFium libere el archivo.
+    pending_overwrite: Option<PendingOverwrite>,
+    /// Diálogo para confirmar una operación estructural sobre páginas.
+    pending_page_op_dialog: Option<PendingPageOpDialog>,
+    overwrite_reply_seq: u64,
     /// `true` cuando está visible la barra contextual de edición sobre el lector.
     edit_mode: bool,
     /// Herramienta activa dentro de la barra de edición.
@@ -336,6 +349,16 @@ pub struct WofficesApp {
     selected_edit_id: Option<u64>,
     /// Arrastre activo (mover o redimensionar) sobre un overlay seleccionado.
     overlay_drag: Option<OverlayDrag>,
+    /// Cuadro de texto con foco de escritura directa sobre la página.
+    active_text_box: Option<ActiveTextBox>,
+    /// Mostrar bordes punteados sobre párrafos editables detectados en la página.
+    show_content_borders: bool,
+    /// Bloques de párrafo agrupados por página (cacheados desde `page_texts`).
+    cached_text_blocks: HashMap<usize, Vec<EditableTextBlock>>,
+    /// Bloque punteado actualmente bajo el puntero.
+    hovered_block: Option<(usize, PdfRect)>,
+    /// Estilo por defecto de la cinta de edición.
+    text_box_defaults: TextBoxDefaults,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
     edit_image_textures: HashMap<u64, egui::TextureHandle>,
     /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
@@ -349,6 +372,7 @@ pub struct WofficesApp {
     preview_last_ppp: f32,
     preview_debounce_at: Option<Instant>,
     preview_page_textures: HashMap<usize, egui::TextureHandle>,
+    preview_page_ready: HashSet<usize>,
     /// Rectángulos de pantalla de las hojas visibles.
     edit_page_rects: Vec<(usize, egui::Rect)>,
     /// Copia pedida que espera el texto de alguna hoja.
@@ -601,10 +625,20 @@ impl WofficesApp {
             pending_close_tab: None,
             pending_redaction_fallback: None,
             edit_text: None,
+            sticky_note_draft: None,
+            pending_overwrite_confirm: false,
+            pending_overwrite: None,
+            pending_page_op_dialog: None,
+            overwrite_reply_seq: 1,
             edit_mode: false,
             edit_tool: EditorTool::Select,
             selected_edit_id: None,
             overlay_drag: None,
+            active_text_box: None,
+            show_content_borders: true,
+            cached_text_blocks: HashMap::new(),
+            hovered_block: None,
+            text_box_defaults: TextBoxDefaults::default(),
             edit_image_textures: HashMap::new(),
             preview_worker,
             preview_receiver,
@@ -616,6 +650,7 @@ impl WofficesApp {
             preview_last_ppp: 1.0,
             preview_debounce_at: None,
             preview_page_textures: HashMap::new(),
+            preview_page_ready: HashSet::new(),
             edit_page_rects: Vec::new(),
             pending_copy: None,
             text_queue: VecDeque::new(),
@@ -1551,6 +1586,9 @@ impl WofficesApp {
         self.edit_text = None;
         self.selected_edit_id = None;
         self.overlay_drag = None;
+        self.active_text_box = None;
+        self.cached_text_blocks.clear();
+        self.hovered_block = None;
         self.edit_image_textures.clear();
         self.reset_edit_preview_state();
         self.edit_page_rects.clear();
@@ -1736,6 +1774,9 @@ impl WofficesApp {
             self.edit_text = None;
             self.selected_edit_id = None;
             self.overlay_drag = None;
+            self.active_text_box = None;
+            self.cached_text_blocks.clear();
+            self.hovered_block = None;
             self.edit_image_textures.clear();
             self.reset_edit_preview_state();
             self.edit_page_rects.clear();
@@ -3718,16 +3759,29 @@ impl WofficesApp {
                     data,
                 } if generation == self.open_generation && revision == self.preview_revision => {
                     let size = [data.image.width, data.image.height];
-                    if size[0] > 0 && size[1] > 0 && data.image.rgba.len() == size[0] * size[1] * 4
+                    let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
+                    let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
+                    if size[0] > 0
+                        && size[1] > 0
+                        && size[0] <= max_tex
+                        && size[1] <= max_tex
+                        && expected_len == Some(data.image.rgba.len())
                     {
                         let image =
                             egui::ColorImage::from_rgba_unmultiplied(size, &data.image.rgba);
-                        let handle = ctx.load_texture(
-                            format!("edit_preview_p{page}_r{revision}"),
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        self.preview_page_textures.insert(page, handle);
+                        // Reutiliza el mismo handle GL por página para evitar crear y destruir
+                        // texturas en cada pulsación (previene corrupción en drivers Intel OpenGL).
+                        if let Some(handle) = self.preview_page_textures.get_mut(&page) {
+                            handle.set(image, egui::TextureOptions::LINEAR);
+                        } else {
+                            let handle = ctx.load_texture(
+                                format!("edit_preview_p{page}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.preview_page_textures.insert(page, handle);
+                        }
+                        self.preview_page_ready.insert(page);
                         self.preview_status = PreviewStatus::Synced;
                         ctx.request_repaint();
                     }
@@ -3738,12 +3792,25 @@ impl WofficesApp {
                     page,
                     message,
                 } if generation == self.open_generation && revision == self.preview_revision => {
-                    self.preview_page_textures.remove(&page);
+                    self.preview_page_ready.remove(&page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail: message,
                         kind: PreviewIssueKind::Failed,
                     };
+                }
+                RenderResponse::DocumentClosed { reply_id } => {
+                    if self
+                        .pending_overwrite
+                        .as_ref()
+                        .is_some_and(|pending| match pending {
+                            PendingOverwrite::Edits { reply_id: rid, .. }
+                            | PendingOverwrite::PageOp { reply_id: rid, .. } => *rid == reply_id,
+                        })
+                        && let Some(pending) = self.pending_overwrite.take()
+                    {
+                        self.start_pending_overwrite(pending);
+                    }
                 }
                 RenderResponse::Found {
                     generation,
@@ -4027,6 +4094,9 @@ impl WofficesApp {
     }
 
     fn handle_text_drag(&mut self, drag: TextDrag) {
+        if self.edit_mode {
+            return;
+        }
         let Some(index) = self
             .page_texts
             .get(&drag.page)
@@ -4052,6 +4122,9 @@ impl WofficesApp {
 
     /// Selecciona la palabra o el renglón de un doble o triple clic.
     fn handle_text_click(&mut self, click: TextClick) {
+        if self.edit_mode {
+            return;
+        }
         let Some(text) = self.page_texts.get(&click.page) else {
             return;
         };
@@ -4397,26 +4470,77 @@ impl WofficesApp {
         while let Ok(event) = self.edit_save_receiver.try_recv() {
             self.saving_edit_copy = false;
             match event {
-                EditSaveEvent::Saved { source, report } => {
-                    if self.current_path.as_ref() == Some(&source) {
+                EditSaveEvent::Saved {
+                    source,
+                    report,
+                    backup,
+                    reload,
+                } => {
+                    let was_current = self.current_path.as_ref() == Some(&source);
+                    if was_current && !reload {
                         self.edit_draft.clear();
                         self.selected_edit_id = None;
                         self.overlay_drag = None;
+                        self.active_text_box = None;
                         self.edit_image_textures.clear();
                         self.reset_edit_preview_state();
                     }
-                    self.edit_drafts.remove(&source);
+                    if reload {
+                        self.edit_draft.clear();
+                        self.selected_edit_id = None;
+                        self.overlay_drag = None;
+                        self.active_text_box = None;
+                        self.edit_image_textures.clear();
+                        self.edit_drafts.remove(&source);
+                        if was_current {
+                            let restore = Some((
+                                self.current_page.min(self.total_pages.saturating_sub(1)),
+                                self.zoom,
+                                self.scroll_offset.y,
+                            ));
+                            self.load_active(&source, restore);
+                        }
+                    } else {
+                        self.edit_drafts.remove(&source);
+                    }
                     let redaction_note = if report.redactions_applied > 0 {
                         format!(" ({} redacción/es)", report.redactions_applied)
                     } else {
                         String::new()
                     };
-                    self.show_toast(format!(
-                        "Copia guardada ({} cambio/s{}): {}",
-                        report.operations_applied,
-                        redaction_note,
-                        report.output.display()
-                    ));
+                    if let Some(bak) = backup {
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!(
+                                "Saved ({} change(s){}). Backup: {}",
+                                report.operations_applied,
+                                redaction_note,
+                                bak.display()
+                            )
+                        } else {
+                            format!(
+                                "Original actualizado ({} cambio/s{}). Respaldo: {}",
+                                report.operations_applied,
+                                redaction_note,
+                                bak.display()
+                            )
+                        });
+                    } else {
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!(
+                                "Copy saved ({} change(s){}): {}",
+                                report.operations_applied,
+                                redaction_note,
+                                report.output.display()
+                            )
+                        } else {
+                            format!(
+                                "Copia guardada ({} cambio/s{}): {}",
+                                report.operations_applied,
+                                redaction_note,
+                                report.output.display()
+                            )
+                        });
+                    }
                 }
                 EditSaveEvent::UnsupportedRedaction {
                     source,
@@ -4460,8 +4584,23 @@ impl WofficesApp {
                         ));
                     }
                 }
-                EditSaveEvent::Failed(err) => {
-                    self.show_toast(format!("No se pudo guardar la copia: {err}"));
+                EditSaveEvent::Failed {
+                    source,
+                    message,
+                    reopen,
+                } => {
+                    if reopen
+                        && let Some(path) = source
+                        && self.current_path.as_ref() == Some(&path)
+                    {
+                        let restore = Some((self.current_page, self.zoom, self.scroll_offset.y));
+                        self.load_active(&path, restore);
+                    }
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("Could not save PDF: {message}")
+                    } else {
+                        format!("No se pudo guardar el PDF: {message}")
+                    });
                 }
             }
         }
@@ -4471,14 +4610,11 @@ impl WofficesApp {
         if !self.edit_mode || self.total_pages == 0 || self.fullscreen {
             return;
         }
-        let canvas = self.canvas_rect;
-        if canvas.width() < 320.0 || canvas.height() < 120.0 {
-            return;
-        }
 
-        // Si está activa la herramienta «Añadir texto», un clic en la hoja abre el editor allí.
-        if self.edit_tool == EditorTool::AddText
+        // Si está activa «Añadir texto» o «Nota», un clic en la hoja crea el elemento.
+        if matches!(self.edit_tool, EditorTool::AddText | EditorTool::StickyNote)
             && self.edit_text.is_none()
+            && self.sticky_note_draft.is_none()
             && self.context_menu.is_none()
             && let Some(pos) = ctx.input(|input| {
                 input
@@ -4487,12 +4623,49 @@ impl WofficesApp {
                     .then(|| input.pointer.interact_pos())
                     .flatten()
             })
-            && pos.y > canvas.top() + 56.0
-            && self.point_in_page(pos).is_some()
+            && self.canvas_rect.contains(pos)
+            && let Some((page, local_x, local_y)) = self.point_in_page(pos)
         {
-            self.open_add_text(pos);
+            if self.edit_tool == EditorTool::AddText {
+                self.open_add_text(pos);
+            } else {
+                self.sticky_note_draft = Some(StickyNoteDraft {
+                    editing_id: None,
+                    page,
+                    rect: PdfRect::new(local_x, local_y, 22.0, 22.0),
+                    contents: String::new(),
+                    color: PdfColor::rgba(1.0, 0.88, 0.32, 1.0),
+                });
+            }
             self.edit_tool = EditorTool::Select;
         }
+
+        let active_style = self
+            .selected_edit_id
+            .and_then(|id| self.edit_draft.find(id))
+            .and_then(|(_, op)| match op {
+                EditOperation::TextBox(tb) => Some((
+                    tb.family,
+                    tb.font_size,
+                    tb.bold,
+                    tb.italic,
+                    tb.color,
+                    tb.align,
+                    tb.line_height,
+                    tb.first_line_indent,
+                )),
+                _ => None,
+            })
+            .unwrap_or((
+                self.text_box_defaults.family,
+                self.text_box_defaults.font_size,
+                self.text_box_defaults.bold,
+                self.text_box_defaults.italic,
+                self.text_box_defaults.color,
+                self.text_box_defaults.align,
+                self.text_box_defaults.line_height,
+                self.text_box_defaults.first_line_indent,
+            ));
 
         let mut close_mode = false;
         let mut do_cover = false;
@@ -4500,247 +4673,451 @@ impl WofficesApp {
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_save = false;
+        let mut do_overwrite_prompt = false;
+        let mut do_highlight = false;
         let mut do_insert_image = false;
         let mut do_convert_visual: Option<PreviewIssueKind> = None;
         let mut delete_selected = None;
+        let mut next_family = None;
+        let mut next_size = None;
+        let mut toggle_bold = false;
+        let mut toggle_italic = false;
+        let mut next_color = None;
+        let mut next_align = None;
+        let mut next_line_height = None;
+        let mut next_indent = None;
         let count = self.edit_draft.operations().len();
 
-        egui::Area::new(egui::Id::new("reader_edit_mode_bar"))
-            .order(egui::Order::Foreground)
-            .anchor(
-                egui::Align2::CENTER_TOP,
-                egui::vec2(0.0, canvas.top() + 12.0),
-            )
-            .show(ctx, |ui| {
+        egui::TopBottomPanel::top("reader_edit_ribbon")
+            .frame(
                 egui::Frame::none()
                     .fill(Theme::bg_surface())
-                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
-                    .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_PILL))
-                    .shadow(egui::Shadow {
-                        offset: egui::vec2(0.0, 6.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
-                    .inner_margin(egui::Margin::symmetric(10.0, 5.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let add_active = self.edit_tool == EditorTool::AddText;
-                            if woffices_ui::ghost_button(
-                                ui,
-                                format!(
-                                    "{} {}",
-                                    woffices_ui::icons::PLUS,
-                                    woffices_ui::tr("Texto", "Text")
-                                ),
-                                add_active,
-                            )
-                            .on_hover_text(woffices_ui::tr(
-                                "Haz clic en una página para añadir texto",
-                                "Click on a page to add text",
-                            ))
-                            .clicked()
-                            {
-                                self.edit_tool = if add_active {
-                                    EditorTool::Select
-                                } else {
-                                    EditorTool::AddText
-                                };
-                            }
-                            if woffices_ui::ghost_button(
-                                ui,
-                                format!(
-                                    "{} {}",
-                                    woffices_ui::icons::IMAGE,
-                                    woffices_ui::tr("Imagen", "Image")
-                                ),
-                                false,
-                            )
-                            .on_hover_text(woffices_ui::tr(
-                                "Insertar imagen o firma PNG sobre la página actual",
-                                "Insert PNG image or signature on current page",
-                            ))
-                            .clicked()
-                            {
-                                do_insert_image = true;
-                            }
-                            if let Some(sel_id) = self.selected_edit_id
-                                && woffices_ui::ghost_button(
-                                    ui,
-                                    woffices_ui::icons::X_CIRCLE,
-                                    false,
-                                )
-                                .on_hover_text(woffices_ui::tr(
-                                    "Eliminar el cambio seleccionado (Supr)",
-                                    "Delete selected change (Del)",
-                                ))
-                                .clicked()
-                            {
-                                delete_selected = Some(sel_id);
-                            }
-                            if woffices_ui::ghost_button(
-                                ui,
-                                format!(
-                                    "{} {}",
-                                    woffices_ui::icons::ERASER,
-                                    woffices_ui::tr("Tapar", "Cover")
-                                ),
-                                false,
-                            )
-                            .on_hover_text(woffices_ui::tr(
-                                "Cubre visualmente el texto seleccionado",
-                                "Visually cover selected text",
-                            ))
-                            .clicked()
-                            {
-                                do_cover = true;
-                            }
-                            if woffices_ui::ghost_button(
-                                ui,
-                                format!(
-                                    "{} {}",
-                                    woffices_ui::icons::X_CIRCLE,
-                                    woffices_ui::tr("Redactar", "Redact")
-                                ),
-                                false,
-                            )
-                            .on_hover_text(woffices_ui::tr(
-                                "Elimina el texto seleccionado al guardar la copia",
-                                "Permanently remove selected text when saving",
-                            ))
-                            .clicked()
-                            {
-                                do_redact = true;
-                            }
+                    .inner_margin(egui::Margin::symmetric(10.0, 5.0)),
+            )
+            .show(ctx, |ui| {
+                woffices_ui::bottom_rule(ui, egui::vec2(10.0, 5.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
 
-                            if self.edit_draft.can_undo()
-                                && woffices_ui::ghost_button(
+                    let select_active = self.edit_tool == EditorTool::Select;
+                    if woffices_ui::ghost_button(
+                        ui,
+                        format!(
+                            "{} {}",
+                            woffices_ui::icons::PENCIL_SIMPLE,
+                            woffices_ui::tr("Editar", "Edit")
+                        ),
+                        select_active,
+                    )
+                    .on_hover_text(woffices_ui::tr(
+                        "Haz clic en cualquier párrafo punteado para editarlo en el sitio",
+                        "Click any dashed paragraph to edit it in place",
+                    ))
+                    .clicked()
+                    {
+                        self.edit_tool = EditorTool::Select;
+                    }
+                    let add_active = self.edit_tool == EditorTool::AddText;
+                    if woffices_ui::ghost_button(
+                        ui,
+                        format!(
+                            "{} {}",
+                            woffices_ui::icons::PLUS,
+                            woffices_ui::tr("Texto", "Text")
+                        ),
+                        add_active,
+                    )
+                    .on_hover_text(woffices_ui::tr(
+                        "Haz clic en una página para crear un cuadro de texto",
+                        "Click on a page to create a text box",
+                    ))
+                    .clicked()
+                    {
+                        self.edit_tool = if add_active {
+                            EditorTool::Select
+                        } else {
+                            EditorTool::AddText
+                        };
+                    }
+                    if woffices_ui::ghost_button(
+                        ui,
+                        format!(
+                            "{} {}",
+                            woffices_ui::icons::IMAGE,
+                            woffices_ui::tr("Imagen", "Image")
+                        ),
+                        false,
+                    )
+                    .on_hover_text(woffices_ui::tr(
+                        "Insertar imagen o firma PNG sobre la página actual",
+                        "Insert PNG image or signature on current page",
+                    ))
+                    .clicked()
+                    {
+                        do_insert_image = true;
+                    }
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::HIGHLIGHTER, false)
+                        .on_hover_text(woffices_ui::tr(
+                            "Resaltar texto seleccionado (/Annot /Highlight)",
+                            "Highlight selected text (/Annot /Highlight)",
+                        ))
+                        .clicked()
+                    {
+                        do_highlight = true;
+                    }
+                    let note_active = self.edit_tool == EditorTool::StickyNote;
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::NOTE_PENCIL, note_active)
+                        .on_hover_text(woffices_ui::tr(
+                            "Haz clic en una página para añadir una nota adhesiva",
+                            "Click on a page to place a sticky note",
+                        ))
+                        .clicked()
+                    {
+                        self.edit_tool = if note_active {
+                            EditorTool::Select
+                        } else {
+                            EditorTool::StickyNote
+                        };
+                    }
+                    ui.separator();
+
+                    // Controles tipográficos (se aplican en vivo al cuadro seleccionado).
+                    if woffices_ui::ghost_button(ui, active_style.0.label(), false)
+                        .on_hover_text(woffices_ui::tr(
+                            "Cambiar familia tipográfica",
+                            "Cycle font family",
+                        ))
+                        .clicked()
+                    {
+                        next_family = Some(active_style.0.next());
+                    }
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false).clicked() {
+                        next_size = Some((active_style.1 - 1.0).max(6.0));
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}", active_style.1))
+                            .size(11.5)
+                            .monospace()
+                            .color(Theme::text_primary()),
+                    );
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false).clicked() {
+                        next_size = Some((active_style.1 + 1.0).min(72.0));
+                    }
+                    if woffices_ui::ghost_button(ui, "B", active_style.2)
+                        .on_hover_text(woffices_ui::tr("Negrita", "Bold"))
+                        .clicked()
+                    {
+                        toggle_bold = true;
+                    }
+                    if woffices_ui::ghost_button(ui, "I", active_style.3)
+                        .on_hover_text(woffices_ui::tr("Cursiva", "Italic"))
+                        .clicked()
+                    {
+                        toggle_italic = true;
+                    }
+                    let mut rgb = [
+                        active_style.4.r.clamp(0.0, 1.0),
+                        active_style.4.g.clamp(0.0, 1.0),
+                        active_style.4.b.clamp(0.0, 1.0),
+                    ];
+                    if ui
+                        .color_edit_button_rgb(&mut rgb)
+                        .on_hover_text(woffices_ui::tr("Color del texto", "Text color"))
+                        .changed()
+                    {
+                        next_color = Some(PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0));
+                    }
+                    ui.separator();
+
+                    for (align, lbl) in [
+                        (PdfTextAlign::Left, woffices_ui::tr("Izq.", "L")),
+                        (PdfTextAlign::Center, woffices_ui::tr("Cen.", "C")),
+                        (PdfTextAlign::Right, woffices_ui::tr("Der.", "R")),
+                    ] {
+                        if woffices_ui::ghost_button(ui, lbl, active_style.5 == align)
+                            .on_hover_text(woffices_ui::tr(
+                                "Alineación del párrafo",
+                                "Paragraph alignment",
+                            ))
+                            .clicked()
+                        {
+                            next_align = Some(align);
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new(woffices_ui::tr("Int.", "LH"))
+                            .size(11.0)
+                            .color(Theme::text_muted()),
+                    );
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false).clicked() {
+                        next_line_height = Some((active_style.6 - 0.1).max(1.05));
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.2}", active_style.6))
+                            .size(11.0)
+                            .monospace()
+                            .color(Theme::text_secondary()),
+                    );
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false).clicked() {
+                        next_line_height = Some((active_style.6 + 0.1).min(2.2));
+                    }
+                    ui.label(
+                        egui::RichText::new(woffices_ui::tr("Sang.", "Ind."))
+                            .size(11.0)
+                            .color(Theme::text_muted()),
+                    );
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false).clicked() {
+                        next_indent = Some((active_style.7 - 4.0).max(0.0));
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}", active_style.7))
+                            .size(11.0)
+                            .monospace()
+                            .color(Theme::text_secondary()),
+                    );
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false).clicked() {
+                        next_indent = Some((active_style.7 + 4.0).min(48.0));
+                    }
+                    ui.separator();
+
+                    ui.checkbox(
+                        &mut self.show_content_borders,
+                        egui::RichText::new(woffices_ui::tr("Bordes", "Borders"))
+                            .size(11.5)
+                            .color(Theme::text_secondary()),
+                    )
+                    .on_hover_text(woffices_ui::tr(
+                        "Mostrar borde punteado del contenido",
+                        "Show dashed content borders",
+                    ));
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::ERASER, false)
+                        .on_hover_text(woffices_ui::tr("Tapar selección", "Cover selection"))
+                        .clicked()
+                    {
+                        do_cover = true;
+                    }
+                    if woffices_ui::ghost_button(ui, woffices_ui::icons::X_CIRCLE, false)
+                        .on_hover_text(woffices_ui::tr(
+                            "Redactar selección (elimina del PDF)",
+                            "Redact selection (removes from PDF)",
+                        ))
+                        .clicked()
+                    {
+                        do_redact = true;
+                    }
+                    if let Some(sel_id) = self.selected_edit_id
+                        && woffices_ui::ghost_button(ui, woffices_ui::tr("Quitar", "Delete"), false)
+                            .on_hover_text(woffices_ui::tr(
+                                "Eliminar el cambio seleccionado (Supr)",
+                                "Delete selected change (Del)",
+                            ))
+                            .clicked()
+                    {
+                        delete_selected = Some(sel_id);
+                    }
+                    if self.edit_draft.can_undo()
+                        && woffices_ui::ghost_button(
+                            ui,
+                            woffices_ui::icons::CARET_DOUBLE_LEFT,
+                            false,
+                        )
+                        .on_hover_text(woffices_ui::tr("Deshacer (Ctrl Z)", "Undo (Ctrl Z)"))
+                        .clicked()
+                    {
+                        do_undo = true;
+                    }
+                    if self.edit_draft.can_redo()
+                        && woffices_ui::ghost_button(
+                            ui,
+                            woffices_ui::icons::CARET_DOUBLE_RIGHT,
+                            false,
+                        )
+                        .on_hover_text(woffices_ui::tr("Rehacer (Ctrl Y)", "Redo (Ctrl Y)"))
+                        .clicked()
+                    {
+                        do_redo = true;
+                    }
+
+                    if count > 0 {
+                        match &self.preview_status {
+                            PreviewStatus::Editing => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::PENCIL_SIMPLE,
+                                        woffices_ui::tr("Editando…", "Editing…")
+                                    ))
+                                    .size(11.0)
+                                    .color(Theme::text_secondary()),
+                                );
+                            }
+                            PreviewStatus::Updating => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::ARROWS_CLOCKWISE,
+                                        woffices_ui::tr("Actualizando…", "Updating…")
+                                    ))
+                                    .size(11.0)
+                                    .color(Theme::text_secondary()),
+                                );
+                            }
+                            PreviewStatus::Synced => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::CHECK,
+                                        woffices_ui::tr("Sincronizado", "Synced")
+                                    ))
+                                    .size(11.0)
+                                    .color(Theme::success()),
+                                );
+                            }
+                            PreviewStatus::Warning { page, detail, kind } => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::WARNING,
+                                        woffices_ui::tr("Modo visual", "Visual mode")
+                                    ))
+                                    .size(11.0)
+                                    .color(Theme::warning()),
+                                )
+                                .on_hover_text(format!(
+                                    "{} {}: {detail}",
+                                    woffices_ui::tr("Página", "Page"),
+                                    page + 1
+                                ));
+                                if matches!(
+                                    kind,
+                                    PreviewIssueKind::UnsupportedTextEdit
+                                        | PreviewIssueKind::UnsupportedRedaction
+                                ) && woffices_ui::ghost_button(
                                     ui,
-                                    woffices_ui::icons::CARET_DOUBLE_LEFT,
+                                    woffices_ui::tr("Usar visual", "Use visual"),
                                     false,
                                 )
-                                .on_hover_text(woffices_ui::tr(
-                                    "Deshacer cambio (Ctrl Z)",
-                                    "Undo change (Ctrl Z)",
-                                ))
                                 .clicked()
-                            {
-                                do_undo = true;
-                            }
-                            if self.edit_draft.can_redo()
-                                && woffices_ui::ghost_button(
-                                    ui,
-                                    woffices_ui::icons::CARET_DOUBLE_RIGHT,
-                                    false,
-                                )
-                                .on_hover_text(woffices_ui::tr(
-                                    "Rehacer cambio (Ctrl Y)",
-                                    "Redo change (Ctrl Y)",
-                                ))
-                                .clicked()
-                            {
-                                do_redo = true;
-                            }
-                            if count > 0 {
-                                match &self.preview_status {
-                                    PreviewStatus::Updating => {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} {}",
-                                                woffices_ui::icons::ARROWS_CLOCKWISE,
-                                                woffices_ui::tr(
-                                                    "Actualizando vista previa…",
-                                                    "Updating preview…",
-                                                )
-                                            ))
-                                            .size(11.0)
-                                            .color(Theme::text_secondary()),
-                                        );
-                                    }
-                                    PreviewStatus::Synced => {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{} {}",
-                                                woffices_ui::icons::CHECK,
-                                                woffices_ui::tr("Sincronizado", "Synced")
-                                            ))
-                                            .size(11.0)
-                                            .color(Theme::success()),
-                                        );
-                                    }
-                                    PreviewStatus::Warning { page, detail, kind } => {
-                                        let label = format!(
-                                            "{} {}",
-                                            woffices_ui::icons::WARNING,
-                                            woffices_ui::tr(
-                                                "Modo visual recomendado",
-                                                "Visual mode recommended",
-                                            )
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(label)
-                                                .size(11.0)
-                                                .color(Theme::warning()),
-                                        )
-                                        .on_hover_text(
-                                            format!(
-                                                "{} {}: {detail}",
-                                                woffices_ui::tr("Página", "Page"),
-                                                page + 1
-                                            ),
-                                        );
-                                        if matches!(
-                                            kind,
-                                            PreviewIssueKind::UnsupportedTextEdit
-                                                | PreviewIssueKind::UnsupportedRedaction
-                                        ) && woffices_ui::ghost_button(
-                                            ui,
-                                            woffices_ui::tr("Usar modo visual", "Use visual mode"),
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            do_convert_visual = Some(*kind);
-                                        }
-                                    }
-                                    PreviewStatus::Idle => {}
+                                {
+                                    do_convert_visual = Some(*kind);
                                 }
                             }
-                            if count > 0
-                                && !self.saving_edit_copy
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(woffices_ui::tr(
-                                                "Guardar copia…",
-                                                "Save copy…",
-                                            ))
-                                            .size(11.5)
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(Theme::accent_fill())
-                                        .rounding(
-                                            egui::Rounding::same(woffices_ui::theme::RADIUS_PILL),
-                                        ),
-                                    )
-                                    .clicked()
-                            {
-                                do_save = true;
-                            }
-                            if woffices_ui::ghost_button(ui, woffices_ui::icons::X, false)
-                                .on_hover_text(woffices_ui::tr(
-                                    "Salir del modo edición",
-                                    "Exit edit mode",
-                                ))
-                                .clicked()
-                            {
-                                close_mode = true;
-                            }
-                        });
-                    });
+                            PreviewStatus::Idle => {}
+                        }
+                    }
+                    if count > 0
+                        && !self.saving_edit_copy
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(woffices_ui::tr("Guardar…", "Save…"))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(Theme::accent_fill())
+                                .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_PILL)),
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Guardar copia editada del PDF",
+                                "Save edited PDF copy",
+                            ))
+                            .clicked()
+                    {
+                        do_save = true;
+                    }
+                    if count > 0
+                        && !self.saving_edit_copy
+                        && woffices_ui::ghost_button(ui, woffices_ui::icons::FLOPPY_DISK, false)
+                            .on_hover_text(woffices_ui::tr(
+                                "Sobrescribir el archivo original (crea respaldo .bak)",
+                                "Overwrite original file (creates .bak backup)",
+                            ))
+                            .clicked()
+                    {
+                        do_overwrite_prompt = true;
+                    }
+                    if woffices_ui::ghost_button(
+                        ui,
+                        format!(
+                            "{} {}",
+                            woffices_ui::icons::X,
+                            woffices_ui::tr("Salir", "Exit")
+                        ),
+                        false,
+                    )
+                    .on_hover_text(woffices_ui::tr("Salir del modo edición", "Exit edit mode"))
+                    .clicked()
+                    {
+                        close_mode = true;
+                    }
+                });
             });
+
+        // No contamina `text_box_defaults` cuando el usuario solo ajusta un bloque existente.
+        let editing_existing_textbox = self
+            .selected_edit_id
+            .and_then(|id| self.edit_draft.find(id))
+            .is_some_and(|(_, op)| matches!(op, EditOperation::TextBox(_)));
+        if let Some(fam) = next_family {
+            if !editing_existing_textbox {
+                self.text_box_defaults.family = fam;
+            }
+            self.apply_style_to_active_textbox(|tb| {
+                tb.family = fam;
+                tb.preserve_original_font = false;
+            });
+        }
+        if let Some(sz) = next_size {
+            if !editing_existing_textbox {
+                self.text_box_defaults.font_size = sz;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.font_size = sz);
+        }
+        if toggle_bold {
+            let v = !active_style.2;
+            if !editing_existing_textbox {
+                self.text_box_defaults.bold = v;
+            }
+            self.apply_style_to_active_textbox(|tb| {
+                tb.bold = v;
+                tb.preserve_original_font = false;
+            });
+        }
+        if toggle_italic {
+            let v = !active_style.3;
+            if !editing_existing_textbox {
+                self.text_box_defaults.italic = v;
+            }
+            self.apply_style_to_active_textbox(|tb| {
+                tb.italic = v;
+                tb.preserve_original_font = false;
+            });
+        }
+        if let Some(c) = next_color {
+            if !editing_existing_textbox {
+                self.text_box_defaults.color = c;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.color = c);
+        }
+        if let Some(a) = next_align {
+            if !editing_existing_textbox {
+                self.text_box_defaults.align = a;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.align = a);
+        }
+        if let Some(lh) = next_line_height {
+            if !editing_existing_textbox {
+                self.text_box_defaults.line_height = lh;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.line_height = lh);
+        }
+        if let Some(ind) = next_indent {
+            if !editing_existing_textbox {
+                self.text_box_defaults.first_line_indent = ind;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.first_line_indent = ind);
+        }
 
         if do_cover {
             self.cover_selection();
@@ -4748,19 +5125,25 @@ impl WofficesApp {
         if do_insert_image {
             self.insert_image_dialog();
         }
-        if let Some(sel_id) = delete_selected
-            && self.edit_draft.remove(sel_id)
-        {
-            self.selected_edit_id = None;
-            self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
+        if do_highlight {
+            self.highlight_selection();
+        }
+        if let Some(sel_id) = delete_selected {
+            self.active_text_box = None;
+            if self.edit_draft.remove(sel_id) {
+                self.selected_edit_id = None;
+                self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
+            }
         }
         if do_redact {
             self.redact_selection();
         }
         if do_undo {
+            self.commit_active_text_box();
             self.undo_edit();
         }
         if do_redo {
+            self.commit_active_text_box();
             self.redo_edit();
         }
         if let Some(kind) = do_convert_visual {
@@ -4775,6 +5158,7 @@ impl WofficesApp {
             };
             if converted > 0 {
                 self.selected_edit_id = None;
+                self.active_text_box = None;
                 self.show_toast(woffices_ui::tr(
                     "Convertido a modo visual (tapado + texto).",
                     "Converted to visual mode (cover + text).",
@@ -4782,13 +5166,20 @@ impl WofficesApp {
             }
         }
         if do_save {
+            self.commit_active_text_box();
             self.save_edit_copy();
         }
+        if do_overwrite_prompt {
+            self.commit_active_text_box();
+            self.pending_overwrite_confirm = true;
+        }
         if close_mode {
+            self.commit_active_text_box();
             self.edit_mode = false;
             self.edit_tool = EditorTool::Select;
             self.selected_edit_id = None;
             self.overlay_drag = None;
+            self.hovered_block = None;
         }
     }
 
@@ -4800,6 +5191,7 @@ impl WofficesApp {
         self.preview_last_zoom = self.zoom;
         self.preview_last_ppp = self.pixels_per_point;
         self.preview_debounce_at = None;
+        self.preview_page_ready.clear();
         self.preview_page_textures.clear();
         self.preview_status = PreviewStatus::Idle;
         if let Some(worker) = self.preview_worker.as_ref() {
@@ -4840,7 +5232,7 @@ impl WofficesApp {
                     if generation != self.open_generation || revision != self.preview_revision {
                         continue;
                     }
-                    self.preview_page_textures.remove(&page);
+                    self.preview_page_ready.remove(&page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -4856,7 +5248,7 @@ impl WofficesApp {
                     if generation != self.open_generation || revision != self.preview_revision {
                         continue;
                     }
-                    self.preview_page_textures.remove(&page);
+                    self.preview_page_ready.remove(&page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -4872,7 +5264,7 @@ impl WofficesApp {
                     if generation != self.open_generation || revision != self.preview_revision {
                         continue;
                     }
-                    self.preview_page_textures.remove(&page);
+                    self.preview_page_ready.remove(&page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -4897,11 +5289,16 @@ impl WofficesApp {
             self.preview_last_zoom = self.zoom;
             self.preview_last_ppp = self.pixels_per_point;
             self.preview_last_theme = self.page_theme;
-            self.preview_page_textures.clear();
+            self.preview_page_ready.clear();
             self.preview_revision = self.preview_revision.wrapping_add(1);
             if self.edit_draft.is_dirty() {
                 self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
-                self.preview_status = PreviewStatus::Updating;
+                self.preview_status =
+                    if self.overlay_drag.is_some() || self.active_text_box.is_some() {
+                        PreviewStatus::Editing
+                    } else {
+                        PreviewStatus::Updating
+                    };
             } else {
                 self.preview_debounce_at = None;
                 self.preview_status = PreviewStatus::Idle;
@@ -4912,8 +5309,11 @@ impl WofficesApp {
         if !self.edit_draft.is_dirty() {
             return;
         }
-        if self.overlay_drag.is_some() {
+        if self.overlay_drag.is_some() || self.active_text_box.is_some() {
             self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+            if !matches!(self.preview_status, PreviewStatus::Editing) {
+                self.preview_status = PreviewStatus::Editing;
+            }
             return;
         }
 
@@ -4985,7 +5385,14 @@ impl WofficesApp {
             } = op
             {
                 let size = [*pixel_width as usize, *pixel_height as usize];
-                if size[0] > 0 && size[1] > 0 && pixels.len() == size[0] * size[1] * 4 {
+                let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
+                let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
+                if size[0] > 0
+                    && size[1] > 0
+                    && size[0] <= max_tex
+                    && size[1] <= max_tex
+                    && expected_len == Some(pixels.len())
+                {
                     let img = egui::ColorImage::from_rgba_unmultiplied(size, pixels);
                     let handle = ctx.load_texture(
                         format!("edit_img_{id}"),
@@ -5050,19 +5457,298 @@ impl WofficesApp {
         ));
     }
 
+    /// Agrupa y cachea los bloques de párrafo editables de cada hoja cargada.
+    fn sync_detected_text_blocks(&mut self) {
+        if !self.edit_mode {
+            return;
+        }
+        for &(page, _) in &self.edit_page_rects {
+            if self.cached_text_blocks.contains_key(&page) {
+                continue;
+            }
+            if let Some(page_text) = self.page_texts.get(&page) {
+                let blocks = group_page_text_blocks(page, page_text);
+                self.cached_text_blocks.insert(page, blocks);
+            }
+        }
+    }
+
+    fn hit_test_detected_block(&self, screen: egui::Pos2) -> Option<EditableTextBlock> {
+        for &(page, page_rect) in &self.edit_page_rects {
+            if !page_rect.contains(screen) {
+                continue;
+            }
+            let Some(blocks) = self.cached_text_blocks.get(&page) else {
+                continue;
+            };
+            for block in blocks {
+                let already_replaced = self.edit_draft.operations().iter().any(|op| {
+                    matches!(
+                        op,
+                        EditOperation::TextBox(tb)
+                            if tb.page == page
+                                && tb.original_rect.is_some_and(|orig| {
+                                    (orig.x - block.rect.x).abs() < 1.5
+                                        && (orig.y - block.rect.y).abs() < 1.5
+                                        && (orig.width - block.rect.width).abs() < 1.5
+                                })
+                    )
+                });
+                if already_replaced {
+                    continue;
+                }
+                let r = egui::Rect::from_min_size(
+                    page_rect.min + egui::vec2(block.rect.x * self.zoom, block.rect.y * self.zoom),
+                    egui::vec2(block.rect.width * self.zoom, block.rect.height * self.zoom),
+                )
+                .expand(3.0);
+                if r.contains(screen) {
+                    return Some(block.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_style_to_active_textbox(&mut self, mutate: impl FnOnce(&mut TextBoxEdit)) {
+        let Some(sel_id) = self.selected_edit_id else {
+            return;
+        };
+        let Some((_, EditOperation::TextBox(mut tb))) =
+            self.edit_draft.find(sel_id).map(|(i, o)| (i, o.clone()))
+        else {
+            return;
+        };
+        let before = EditOperation::TextBox(tb.clone());
+        mutate(&mut tb);
+        let after = EditOperation::TextBox(tb);
+        if self
+            .active_text_box
+            .as_ref()
+            .is_some_and(|a| a.id == sel_id)
+        {
+            self.edit_draft.update_in_place(sel_id, after);
+        } else {
+            self.edit_draft.commit_replace(sel_id, before, after);
+        }
+    }
+
+    fn commit_active_text_box(&mut self) {
+        let Some(active) = self.active_text_box.take() else {
+            return;
+        };
+        let Some((_, current)) = self.edit_draft.find(active.id).map(|(i, o)| (i, o.clone()))
+        else {
+            return;
+        };
+        let is_empty_new = matches!(
+            &current,
+            EditOperation::TextBox(tb) if tb.original_rect.is_none() && tb.text.trim().is_empty()
+        );
+        let untouched_new = active.created_on_open
+            && (current == active.initial
+                || textbox_only_height_changed(&active.initial, &current));
+        if is_empty_new || untouched_new {
+            self.edit_draft.remove(active.id);
+            if self.selected_edit_id == Some(active.id) {
+                self.selected_edit_id = None;
+            }
+            return;
+        }
+        if !active.created_on_open
+            && current != active.initial
+            && !textbox_only_height_changed(&active.initial, &current)
+        {
+            self.edit_draft
+                .commit_replace(active.id, active.initial, current);
+        }
+    }
+
+    fn cancel_active_text_box(&mut self) {
+        let Some(active) = self.active_text_box.take() else {
+            return;
+        };
+        if active.created_on_open {
+            self.edit_draft.remove(active.id);
+            if self.selected_edit_id == Some(active.id) {
+                self.selected_edit_id = None;
+            }
+        } else {
+            self.edit_draft.update_in_place(active.id, active.initial);
+        }
+    }
+
+    /// Dibuja el `TextEdit` multilínea directamente dentro del cuadro azul activo.
+    fn render_active_text_box_editor(&mut self, ctx: &egui::Context) {
+        if !self.edit_mode || self.overlay_drag.is_some() {
+            return;
+        }
+        let Some(active_id) = self.active_text_box.as_ref().map(|a| a.id) else {
+            return;
+        };
+        let Some((_, EditOperation::TextBox(mut tb))) =
+            self.edit_draft.find(active_id).map(|(i, o)| (i, o.clone()))
+        else {
+            self.active_text_box = None;
+            return;
+        };
+        let Some((_, page_rect)) = self.edit_page_rects.iter().find(|(p, _)| *p == tb.page) else {
+            return;
+        };
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_active_text_box();
+            return;
+        }
+
+        if !page_rect.is_finite()
+            || !self.zoom.is_finite()
+            || self.zoom <= 0.0
+            || !tb.rect.x.is_finite()
+            || !tb.rect.y.is_finite()
+            || !tb.rect.width.is_finite()
+            || !tb.rect.height.is_finite()
+        {
+            return;
+        }
+        let box_rect = egui::Rect::from_min_size(
+            page_rect.min + egui::vec2(tb.rect.x * self.zoom, tb.rect.y * self.zoom),
+            egui::vec2(tb.rect.width * self.zoom, tb.rect.height * self.zoom),
+        );
+        if !box_rect.is_finite()
+            || !self.canvas_rect.is_finite()
+            || !box_rect.intersects(self.canvas_rect.expand(40.0))
+        {
+            return;
+        }
+        let box_w = box_rect.width().clamp(24.0, 4096.0);
+        let raw_px = tb.font_size * self.zoom;
+        let px_size = if raw_px.is_finite() {
+            raw_px.clamp(7.0, 160.0)
+        } else {
+            11.0
+        };
+        let safe_lh = if tb.line_height.is_finite() {
+            tb.line_height.clamp(1.05, 2.5)
+        } else {
+            1.3
+        };
+        let safe_indent = if tb.first_line_indent.is_finite() {
+            tb.first_line_indent.clamp(0.0, 48.0) * self.zoom
+        } else {
+            0.0
+        };
+        let font_id = Theme::pdf_editor_font(tb.family, tb.bold, tb.italic, px_size);
+        let synthetic_italic = tb.italic && !Theme::has_pdf_editor_font(tb.family, tb.bold, true);
+        let align = tb.align;
+        let leading_space = if align == PdfTextAlign::Left {
+            safe_indent
+        } else {
+            0.0
+        };
+        let to_u8 = |v: f32| {
+            let safe = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (safe * 255.0).round() as u8
+        };
+        let fg = egui::Color32::from_rgba_unmultiplied(
+            to_u8(tb.color.r),
+            to_u8(tb.color.g),
+            to_u8(tb.color.b),
+            255,
+        );
+        let need_focus = self
+            .active_text_box
+            .as_ref()
+            .is_some_and(|a| a.focus_requested);
+        if let Some(active) = &mut self.active_text_box {
+            active.focus_requested = false;
+        }
+
+        let mut text_changed = false;
+        let mut galley_h_px = 0.0_f32;
+        let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = box_w;
+            job.halign = egui::Align::LEFT;
+            job.append(
+                string,
+                leading_space,
+                egui::TextFormat {
+                    font_id: font_id.clone(),
+                    color: fg,
+                    italics: synthetic_italic,
+                    line_height: Some(px_size * safe_lh),
+                    ..Default::default()
+                },
+            );
+            let mut galley = ui.fonts(|f| f.layout_job(job));
+            align_galley_rows(&mut galley, box_w, align);
+            galley_h_px = galley_h_px.max(galley.size().y);
+            galley
+        };
+        // `.constrain(false)` evita que egui empuje el cuadro hacia arriba cuando
+        // el bloque es alto (con zoom fuerte) y sobresale por abajo del viewport.
+        egui::Area::new(egui::Id::new(("active_text_box_editor", active_id)))
+            .order(egui::Order::Middle)
+            .constrain(false)
+            .fixed_pos(box_rect.min)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(self.canvas_rect.intersect(ui.clip_rect()));
+                ui.set_min_width(box_w);
+                ui.set_max_width(box_w);
+                let edit = egui::TextEdit::multiline(&mut tb.text)
+                    .id(egui::Id::new(("active_tb_input", active_id)))
+                    .frame(false)
+                    .margin(egui::Margin::ZERO)
+                    .desired_width(box_w)
+                    .layouter(&mut layouter);
+                let resp = ui.add(edit);
+                if need_focus {
+                    resp.request_focus();
+                }
+                if resp.changed() {
+                    text_changed = true;
+                }
+            });
+
+        let needed_h = (galley_h_px / self.zoom).max(tb.font_size * safe_lh);
+        let height_grew = needed_h.is_finite() && needed_h > tb.rect.height + 0.5;
+        if text_changed || height_grew {
+            if needed_h.is_finite() && needed_h > tb.rect.height {
+                tb.rect.height = needed_h;
+            }
+            self.edit_draft
+                .update_in_place(active_id, EditOperation::TextBox(tb));
+        }
+    }
+
     /// Gestiona selección, arrastre, redimensionado, doble clic y borrado de overlays.
     fn handle_edit_overlay_interactions(&mut self, ctx: &egui::Context) {
         if !self.edit_mode
             || self.edit_tool != EditorTool::Select
             || self.edit_text.is_some()
             || self.context_menu.is_some()
-            || self.edit_draft.operations().is_empty()
         {
+            self.hovered_block = None;
             return;
         }
 
+        // Actualiza el bloque punteado bajo el cursor.
+        let hover_pos = ctx.pointer_hover_pos();
+        self.hovered_block = hover_pos
+            .filter(|pos| self.canvas_rect.contains(*pos))
+            .and_then(|pos| self.hit_test_detected_block(pos))
+            .map(|b| (b.page, b.rect));
+        if self.hovered_block.is_some() && self.overlay_drag.is_none() {
+            ctx.set_cursor_icon(egui::CursorIcon::Text);
+        }
+
         // Tecla Supr/Backspace borra el overlay seleccionado si no hay foco en texto.
-        let editing_text = ctx.memory(|m| m.focused()).is_some();
+        let editing_text = self.active_text_box.is_some() || ctx.memory(|m| m.focused()).is_some();
         if !editing_text
             && let Some(sel_id) = self.selected_edit_id
             && ctx
@@ -5097,22 +5783,26 @@ impl WofficesApp {
             return;
         };
 
-        // Ignorar clics dentro de la barra flotante de edición.
-        if pressed && pointer_pos.y <= self.canvas_rect.top() + 56.0 {
-            return;
-        }
-
         if let Some(drag) = self.overlay_drag.clone() {
             if down {
                 let delta = (pointer_pos - drag.start_screen) / self.zoom.max(0.1);
-                let next =
-                    transform_edit_operation(&drag.before, delta, drag.resize, drag.aspect_ratio);
+                let next = transform_edit_operation_with_handle(
+                    &drag.before,
+                    delta,
+                    drag.resize,
+                    drag.box_handle,
+                    drag.aspect_ratio,
+                );
                 self.edit_draft.update_in_place(drag.id, next);
                 return;
             }
             if released {
                 self.overlay_drag = None;
                 if let Some((_, after)) = self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
+                    && self
+                        .active_text_box
+                        .as_ref()
+                        .is_none_or(|a| a.id != drag.id)
                 {
                     self.edit_draft.commit_replace(drag.id, drag.before, after);
                 }
@@ -5124,17 +5814,51 @@ impl WofficesApp {
             return;
         }
 
-        if double_clicked {
-            if let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos) {
-                self.open_edit_existing_overlay(id, &op);
-            }
+        if double_clicked
+            && let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos)
+            && !matches!(op, EditOperation::TextBox(_))
+        {
+            self.open_edit_existing_overlay(id, &op);
             return;
         }
 
         if pressed {
-            // Prioridad 1: asa de redimensionado del elemento seleccionado.
+            // Prioridad 1: los 8 tiradores o el borde del TextBox seleccionado.
             if let Some(sel_id) = self.selected_edit_id
                 && let Some((_, op)) = self.edit_draft.find(sel_id)
+                && matches!(op, EditOperation::TextBox(_))
+                && let Some(op_page) = edit_op_page(op)
+                && let Some((_, page_rect)) =
+                    self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
+                && let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
+            {
+                let handle = box_handle_at(screen_rect.expand(2.0), pointer_pos);
+                if handle != woffices_ui::reader::BoxHandle::None {
+                    self.overlay_drag = Some(OverlayDrag {
+                        id: sel_id,
+                        resize: handle != woffices_ui::reader::BoxHandle::Border,
+                        box_handle: Some(handle),
+                        start_screen: pointer_pos,
+                        before: op.clone(),
+                        aspect_ratio: None,
+                    });
+                    return;
+                }
+                // Clic dentro del TextBox ya activo: dejar que egui::TextEdit mueva el cursor.
+                if self
+                    .active_text_box
+                    .as_ref()
+                    .is_some_and(|a| a.id == sel_id)
+                    && screen_rect.contains(pointer_pos)
+                {
+                    return;
+                }
+            }
+
+            // Prioridad 2: asa inferior derecha para imágenes, capas y AddText clásico.
+            if let Some(sel_id) = self.selected_edit_id
+                && let Some((_, op)) = self.edit_draft.find(sel_id)
+                && !matches!(op, EditOperation::TextBox(_))
                 && let Some(op_page) = edit_op_page(op)
                 && let Some((_, page_rect)) =
                     self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
@@ -5152,6 +5876,7 @@ impl WofficesApp {
                 self.overlay_drag = Some(OverlayDrag {
                     id: sel_id,
                     resize: true,
+                    box_handle: None,
                     start_screen: pointer_pos,
                     before: op.clone(),
                     aspect_ratio,
@@ -5159,19 +5884,49 @@ impl WofficesApp {
                 return;
             }
 
-            // Prioridad 2: seleccionar / empezar a mover cualquier overlay visible.
+            // Prioridad 3: clic en cualquier overlay ya existente.
             if let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos) {
+                self.commit_active_text_box();
                 self.selected_edit_id = Some(id);
-                self.overlay_drag = Some(OverlayDrag {
-                    id,
-                    resize: false,
-                    start_screen: pointer_pos,
-                    before: op,
-                    aspect_ratio: None,
-                });
-            } else {
-                self.selected_edit_id = None;
+                if matches!(op, EditOperation::TextBox(_)) {
+                    self.active_text_box = Some(ActiveTextBox {
+                        id,
+                        initial: op,
+                        created_on_open: false,
+                        focus_requested: true,
+                    });
+                } else {
+                    self.overlay_drag = Some(OverlayDrag {
+                        id,
+                        resize: false,
+                        box_handle: None,
+                        start_screen: pointer_pos,
+                        before: op,
+                        aspect_ratio: None,
+                    });
+                }
+                return;
             }
+
+            // Prioridad 4: clic en un párrafo punteado detectado → edición directa en tiempo real.
+            if let Some(block) = self.hit_test_detected_block(pointer_pos) {
+                self.commit_active_text_box();
+                let max_page_w = self.page_sizes.get(block.page).map(|s| s.x);
+                let op = textbox_from_detected_block(&block, max_page_w);
+                let id = self.edit_draft.push_with_id(op.clone());
+                self.selected_edit_id = Some(id);
+                self.active_text_box = Some(ActiveTextBox {
+                    id,
+                    initial: op,
+                    created_on_open: true,
+                    focus_requested: true,
+                });
+                return;
+            }
+
+            // Clic en vacío: confirmar y cerrar el cuadro activo.
+            self.commit_active_text_box();
+            self.selected_edit_id = None;
         }
     }
 
@@ -5248,6 +6003,20 @@ impl WofficesApp {
                     replace_rects: vec![(*page, *rect)],
                     replace_mode: ReplaceMode::Native,
                     bg_color: PdfColor::white(),
+                });
+            }
+            EditOperation::StickyNote {
+                page,
+                rect,
+                contents,
+                color,
+            } => {
+                self.sticky_note_draft = Some(StickyNoteDraft {
+                    editing_id: Some(id),
+                    page: *page,
+                    rect: *rect,
+                    contents: contents.clone(),
+                    color: *color,
                 });
             }
             _ => {}
@@ -5374,6 +6143,7 @@ impl WofficesApp {
             self.edit_draft.clear();
             self.selected_edit_id = None;
             self.overlay_drag = None;
+            self.active_text_box = None;
             self.edit_image_textures.clear();
             self.reset_edit_preview_state();
             if let Some(path) = self.current_path.as_ref() {
@@ -5586,6 +6356,393 @@ impl WofficesApp {
             self.pending_redaction_fallback = None;
         }
     }
+
+    /// Crea una anotación estándar `/Highlight` a partir de la selección actual.
+    fn highlight_selection(&mut self) {
+        let rects = self.selection_rects();
+        if rects.is_empty() {
+            self.show_toast(woffices_ui::tr(
+                "Selecciona texto primero para resaltar.",
+                "Select text first to highlight.",
+            ));
+            return;
+        }
+        let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
+        for (page, rect) in rects {
+            by_page.entry(page).or_default().push(rect);
+        }
+        let mut count = 0_usize;
+        for (page, page_rects) in by_page {
+            count += 1;
+            self.edit_draft.push(EditOperation::Highlight {
+                page,
+                rects: page_rects,
+                color: PdfColor::rgba(1.0, 0.88, 0.28, 1.0),
+            });
+        }
+        self.selection = None;
+        self.show_toast(if woffices_ui::is_english() {
+            format!("Highlight added ({count} page(s)). Save to persist as PDF annotation.")
+        } else {
+            format!("Resaltado añadido ({count} pág.). Guarda para escribir la anotación PDF.")
+        });
+    }
+
+    fn prompt_page_operation(&mut self, op: woffices_pdf_edit::PageOperation, label: String) {
+        if self.saving_edit_copy {
+            self.show_toast(woffices_ui::tr(
+                "Ya hay un guardado en curso…",
+                "A save operation is already running…",
+            ));
+            return;
+        }
+        if self.edit_draft.is_dirty() {
+            self.show_toast(woffices_ui::tr(
+                "Guarda o descarta los cambios de texto antes de modificar páginas.",
+                "Save or discard text edits before modifying pages.",
+            ));
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            return;
+        };
+        self.pending_page_op_dialog = Some(PendingPageOpDialog { source, op, label });
+    }
+
+    fn request_overwrite_edits(&mut self) {
+        if self.saving_edit_copy || !self.edit_draft.is_dirty() {
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            return;
+        };
+        let reply_id = self.overwrite_reply_seq;
+        self.overwrite_reply_seq = self.overwrite_reply_seq.wrapping_add(1);
+        let ops = self.edit_draft.operations().to_vec();
+        self.reset_edit_preview_state();
+        self.saving_edit_copy = true;
+        self.pending_overwrite = Some(PendingOverwrite::Edits {
+            source,
+            operations: ops,
+            reply_id,
+        });
+        let _ = self
+            .requests
+            .send(RenderRequest::CloseDocument { reply_id });
+        self.show_toast(woffices_ui::tr(
+            "Creando respaldo .bak y sobrescribiendo original…",
+            "Creating .bak backup and overwriting original…",
+        ));
+    }
+
+    fn request_overwrite_page_op(&mut self, source: PathBuf, op: woffices_pdf_edit::PageOperation) {
+        if self.saving_edit_copy {
+            return;
+        }
+        let reply_id = self.overwrite_reply_seq;
+        self.overwrite_reply_seq = self.overwrite_reply_seq.wrapping_add(1);
+        self.reset_edit_preview_state();
+        self.saving_edit_copy = true;
+        self.pending_overwrite = Some(PendingOverwrite::PageOp {
+            source,
+            op,
+            reply_id,
+        });
+        let _ = self
+            .requests
+            .send(RenderRequest::CloseDocument { reply_id });
+        self.show_toast(woffices_ui::tr(
+            "Creando respaldo .bak y aplicando operación de página…",
+            "Creating .bak backup and applying page operation…",
+        ));
+    }
+
+    fn start_pending_overwrite(&mut self, pending: PendingOverwrite) {
+        let res = match pending {
+            PendingOverwrite::Edits {
+                source, operations, ..
+            } => spawn_save_overwrite(source, operations, self.edit_save_sender.clone()),
+            PendingOverwrite::PageOp { source, op, .. } => {
+                spawn_page_operation(source, None, op, self.edit_save_sender.clone())
+            }
+        };
+        if let Err(err) = res {
+            self.saving_edit_copy = false;
+            if let Some(path) = self.current_path.clone() {
+                let restore = Some((self.current_page, self.zoom, self.scroll_offset.y));
+                self.load_active(&path, restore);
+            }
+            self.show_toast(if woffices_ui::is_english() {
+                format!("Could not start overwrite: {err}")
+            } else {
+                format!("No se pudo iniciar la sobrescritura: {err}")
+            });
+        }
+    }
+
+    fn render_sticky_note_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.sticky_note_draft.take() else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+
+        egui::Window::new(woffices_ui::tr("Nota adhesiva PDF", "PDF sticky note"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(300.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.contents)
+                        .desired_rows(4)
+                        .desired_width(300.0)
+                        .hint_text(woffices_ui::tr(
+                            "Escribe el contenido de la nota…",
+                            "Write the note contents…",
+                        )),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(woffices_ui::tr("Color:", "Color:"))
+                            .size(11.5)
+                            .color(Theme::text_secondary()),
+                    );
+                    for (r, g, b, label) in [
+                        (1.0, 0.88, 0.32, woffices_ui::tr("Ámbar", "Amber")),
+                        (0.45, 0.78, 1.0, woffices_ui::tr("Azul", "Blue")),
+                        (0.48, 0.88, 0.62, woffices_ui::tr("Verde", "Green")),
+                    ] {
+                        let c = PdfColor::rgba(r, g, b, 1.0);
+                        let active = (draft.color.r - r).abs() < 0.05
+                            && (draft.color.g - g).abs() < 0.05
+                            && (draft.color.b - b).abs() < 0.05;
+                        if woffices_ui::ghost_button(ui, label, active).clicked() {
+                            draft.color = c;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(woffices_ui::tr("Guardar nota", "Save note"))
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if save {
+            let op = EditOperation::StickyNote {
+                page: draft.page,
+                rect: draft.rect,
+                contents: draft.contents,
+                color: draft.color,
+            };
+            if let Some(id) = draft.editing_id
+                && let Some((_, before)) = self.edit_draft.find(id).map(|(i, o)| (i, o.clone()))
+            {
+                self.edit_draft.commit_replace(id, before, op);
+            } else {
+                let id = self.edit_draft.push_with_id(op);
+                self.selected_edit_id = Some(id);
+            }
+            self.show_toast(woffices_ui::tr(
+                "Nota adhesiva añadida al borrador.",
+                "Sticky note added to draft.",
+            ));
+        } else if !cancel {
+            self.sticky_note_draft = Some(draft);
+        }
+    }
+
+    fn render_overwrite_confirm_dialog(&mut self, ctx: &egui::Context) {
+        if !self.pending_overwrite_confirm {
+            return;
+        }
+        let mut confirm = false;
+        let mut cancel = false;
+        let filename = self
+            .current_path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("PDF");
+
+        egui::Window::new(woffices_ui::tr(
+            "Sobrescribir archivo original",
+            "Overwrite original file",
+        ))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_min_width(340.0);
+            ui.set_max_width(420.0);
+            ui.add(
+                egui::Label::new(if woffices_ui::is_english() {
+                    format!("Overwrite \"{filename}\" directly on disk?")
+                } else {
+                    format!("¿Sobrescribir \"{filename}\" directamente en disco?")
+                })
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(woffices_ui::tr(
+                        "Antes de escribir se guardará una copia de respaldo (.bak) junto al archivo original.",
+                        "A backup copy (.bak) will be saved next to the original file before writing.",
+                    ))
+                    .color(Theme::text_secondary()),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(woffices_ui::tr(
+                                "Sobrescribir con .bak",
+                                "Overwrite with .bak",
+                            ))
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                        )
+                        .fill(Theme::danger_fill()),
+                    )
+                    .clicked()
+                {
+                    confirm = true;
+                }
+                if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
+                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    cancel = true;
+                }
+            });
+        });
+
+        if confirm {
+            self.pending_overwrite_confirm = false;
+            self.request_overwrite_edits();
+        } else if cancel {
+            self.pending_overwrite_confirm = false;
+        }
+    }
+
+    fn render_page_op_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.pending_page_op_dialog.clone() else {
+            return;
+        };
+        let mut save_copy = false;
+        let mut overwrite = false;
+        let mut cancel = false;
+
+        egui::Window::new(woffices_ui::tr("Operación de página", "Page operation"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.set_max_width(420.0);
+                ui.add(egui::Label::new(&dialog.label).wrap());
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(woffices_ui::tr(
+                            "Elige guardar una copia nueva (recomendado) o sobrescribir el original creando respaldo .bak.",
+                            "Choose saving a new copy (recommended) or overwriting the original with a .bak backup.",
+                        ))
+                        .color(Theme::text_secondary()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(woffices_ui::tr(
+                                    "Guardar copia…",
+                                    "Save copy…",
+                                ))
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        save_copy = true;
+                    }
+                    if ui
+                        .button(woffices_ui::tr("Sobrescribir (.bak)", "Overwrite (.bak)"))
+                        .clicked()
+                    {
+                        overwrite = true;
+                    }
+                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if save_copy {
+            self.pending_page_op_dialog = None;
+            let stem = dialog
+                .source
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("documento");
+            if let Some(target) = rfd::FileDialog::new()
+                .set_title(woffices_ui::tr("Guardar copia editada", "Save edited copy"))
+                .set_file_name(format!("{stem} (paginas).pdf"))
+                .add_filter("PDF", &["pdf"])
+                .save_file()
+            {
+                match spawn_page_operation(
+                    dialog.source,
+                    Some(target),
+                    dialog.op,
+                    self.edit_save_sender.clone(),
+                ) {
+                    Ok(()) => {
+                        self.saving_edit_copy = true;
+                        self.show_toast(woffices_ui::tr(
+                            "Aplicando operación de página…",
+                            "Applying page operation…",
+                        ));
+                    }
+                    Err(err) => {
+                        self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+                    }
+                }
+            }
+        } else if overwrite {
+            self.pending_page_op_dialog = None;
+            self.request_overwrite_page_op(dialog.source, dialog.op);
+        } else if cancel {
+            self.pending_page_op_dialog = None;
+        }
+    }
     /// Busca si hay una imagen visible bajo `screen` y devuelve su rectángulo en pantalla.
     fn image_at_screen(
         &self,
@@ -5624,27 +6781,40 @@ impl WofficesApp {
         Some((*page, local.x.max(0.0), local.y.max(0.0)))
     }
 
-    /// Abre el diálogo de texto nuevo en el punto del menú contextual.
+    /// Crea un nuevo cuadro de texto editable en el punto indicado.
     fn open_add_text(&mut self, screen: egui::Pos2) {
         let Some((page, x, y)) = self.point_in_page(screen) else {
-            self.show_toast("El clic no está sobre una página.");
+            self.show_toast(woffices_ui::tr(
+                "El clic no está sobre una página.",
+                "The click is not on a page.",
+            ));
             return;
         };
-        self.edit_text = Some(EditTextDraft {
-            editing_id: None,
+        self.commit_active_text_box();
+        let d = self.text_box_defaults;
+        let op = EditOperation::TextBox(TextBoxEdit {
             page,
-            x,
-            y,
-            original_text: String::new(),
-            text: String::new(),
-            font_size: 12.0,
-            font_family: PdfFontFamily::Helvetica,
-            bold: false,
-            italic: false,
-            color: PdfColor::black(),
-            replace_rects: Vec::new(),
-            replace_mode: ReplaceMode::Cover,
+            original_rect: None,
             bg_color: PdfColor::white(),
+            rect: PdfRect::new(x, y, 190.0, (d.font_size * 1.8).max(24.0)),
+            text: String::new(),
+            font_size: d.font_size,
+            line_height: d.line_height,
+            first_line_indent: d.first_line_indent,
+            align: d.align,
+            color: d.color,
+            family: d.family,
+            bold: d.bold,
+            italic: d.italic,
+            preserve_original_font: false,
+        });
+        let id = self.edit_draft.push_with_id(op.clone());
+        self.selected_edit_id = Some(id);
+        self.active_text_box = Some(ActiveTextBox {
+            id,
+            initial: op,
+            created_on_open: true,
+            focus_requested: true,
         });
         self.context_menu = None;
     }
@@ -7588,7 +8758,7 @@ impl WofficesApp {
                 .show(ctx, |ui| {
                     card_frame.show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
-                        match render_outline_panel(
+                        match render_outline_panel_with_actions(
                             ui,
                             &mut self.outline_state,
                             &self.outline,
@@ -7596,9 +8766,72 @@ impl WofficesApp {
                             self.current_page,
                             &self.page_views,
                             &self.outline_thumbnails,
+                            self.total_pages > 0,
                         ) {
                             Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
                             Some(OutlineAction::Close) => self.sidebar_open = false,
+                            Some(OutlineAction::RotatePage {
+                                page,
+                                delta_degrees,
+                            }) => self.prompt_page_operation(
+                                woffices_pdf_edit::PageOperation::Rotate {
+                                    page,
+                                    delta_degrees,
+                                },
+                                if woffices_ui::is_english() {
+                                    format!("Rotate page {} by {delta_degrees}°", page + 1)
+                                } else {
+                                    format!("Rotar página {} {delta_degrees}°", page + 1)
+                                },
+                            ),
+                            Some(OutlineAction::MovePage { from, to }) => {
+                                if from != to && from < self.total_pages && to < self.total_pages {
+                                    let mut order: Vec<usize> = (0..self.total_pages).collect();
+                                    order.swap(from, to);
+                                    self.prompt_page_operation(
+                                        woffices_pdf_edit::PageOperation::Reorder { order },
+                                        if woffices_ui::is_english() {
+                                            format!("Move page {} to position {}", from + 1, to + 1)
+                                        } else {
+                                            format!(
+                                                "Mover página {} a la posición {}",
+                                                from + 1,
+                                                to + 1
+                                            )
+                                        },
+                                    );
+                                }
+                            }
+                            Some(OutlineAction::InsertBlankAfter(page)) => {
+                                let size = self
+                                    .page_sizes
+                                    .get(page)
+                                    .copied()
+                                    .unwrap_or(egui::vec2(612.0, 792.0));
+                                self.prompt_page_operation(
+                                    woffices_pdf_edit::PageOperation::InsertBlank {
+                                        after_page: Some(page),
+                                        width: size.x.max(72.0),
+                                        height: size.y.max(72.0),
+                                    },
+                                    if woffices_ui::is_english() {
+                                        format!("Insert blank page after page {}", page + 1)
+                                    } else {
+                                        format!(
+                                            "Insertar página en blanco tras la página {}",
+                                            page + 1
+                                        )
+                                    },
+                                );
+                            }
+                            Some(OutlineAction::DeletePage(page)) => self.prompt_page_operation(
+                                woffices_pdf_edit::PageOperation::Delete { page },
+                                if woffices_ui::is_english() {
+                                    format!("Delete page {}", page + 1)
+                                } else {
+                                    format!("Eliminar página {}", page + 1)
+                                },
+                            ),
                             None => {}
                         }
                     });
@@ -7640,6 +8873,8 @@ impl WofficesApp {
         // páginas del salto o del tramo de rueda ya están en marcha al llegar.
         self.request_visible_pages(target_scroll);
         self.pump_text_requests();
+        self.render_edit_mode_bar(ctx);
+        self.sync_detected_text_blocks();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Theme::bg_reader()))
@@ -7663,9 +8898,13 @@ impl WofficesApp {
                         .map(|(&id, handle)| (id, handle.id()))
                         .collect();
                     let preview_tex_ids: HashMap<usize, egui::TextureId> = self
-                        .preview_page_textures
+                        .preview_page_ready
                         .iter()
-                        .map(|(&page, handle)| (page, handle.id()))
+                        .filter_map(|&page| {
+                            self.preview_page_textures
+                                .get(&page)
+                                .map(|handle| (page, handle.id()))
+                        })
                         .collect();
                     let output: CanvasOutput = render_canvas(
                         ui,
@@ -7678,6 +8917,10 @@ impl WofficesApp {
                         self.edit_draft.operations(),
                         self.edit_draft.ids(),
                         self.selected_edit_id,
+                        self.active_text_box.as_ref().map(|a| a.id),
+                        self.edit_mode && self.show_content_borders,
+                        &self.cached_text_blocks,
+                        self.hovered_block,
                         &edit_img_ids,
                         &preview_tex_ids,
                         &object_selections,
@@ -7713,6 +8956,9 @@ impl WofficesApp {
                     // hay menús, diálogos o áreas flotantes encima.
                     let overlays_open = self.context_menu.is_some()
                         || self.edit_text.is_some()
+                        || self.sticky_note_draft.is_some()
+                        || self.pending_overwrite_confirm
+                        || self.pending_page_op_dialog.is_some()
                         || self.pending_close_tab.is_some()
                         || self.pending_redaction_fallback.is_some()
                         || self.palette.open
@@ -7837,9 +9083,12 @@ impl WofficesApp {
         }
 
         self.render_edit_text_dialog(ctx);
+        self.render_sticky_note_dialog(ctx);
         self.handle_edit_overlay_interactions(ctx);
-        self.render_edit_mode_bar(ctx);
+        self.render_active_text_box_editor(ctx);
         self.render_edit_pending_pill(ctx);
+        self.render_overwrite_confirm_dialog(ctx);
+        self.render_page_op_dialog(ctx);
         self.render_close_tab_confirm(ctx);
         self.render_redaction_fallback_dialog(ctx);
         self.render_context_menu(ctx);

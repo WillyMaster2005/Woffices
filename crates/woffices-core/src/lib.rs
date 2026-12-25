@@ -14,12 +14,15 @@ pub mod text;
 pub mod theme;
 
 pub use document::{DocumentId, DocumentStatus};
-pub use edit::{EditDraft, EditOperation, PdfColor, PdfFontFamily, PdfRect};
+pub use edit::{
+    EditDraft, EditOperation, EditableTextBlock, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign,
+    TextBoxEdit, estimate_text_width, group_page_text_blocks, wrap_text_lines,
+};
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{
     DocumentInfo, OutlineItem, PageObject, PageObjectKind, PageObjects, PageSize, PageText,
-    RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection,
+    RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection, TextStyle,
 };
 pub use paths::strip_verbatim_prefix;
 pub use query::{

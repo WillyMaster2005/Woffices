@@ -110,6 +110,72 @@ impl PdfFontFamily {
     }
 }
 
+/// Alineación horizontal de un cuadro o párrafo de texto editable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PdfTextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl PdfTextAlign {
+    /// Etiqueta corta para la cinta de edición.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Izq.",
+            Self::Center => "Centro",
+            Self::Right => "Der.",
+        }
+    }
+}
+
+/// Bloque de párrafo detectado automáticamente desde la capa de texto de una página.
+#[derive(Clone, PartialEq, Debug)]
+pub struct EditableTextBlock {
+    pub page: usize,
+    pub rect: PdfRect,
+    pub text: String,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub first_line_indent: f32,
+    pub family: PdfFontFamily,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: PdfColor,
+}
+
+/// Cuadro de texto editable (párrafo PDF reemplazado o texto añadido con reflow).
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextBoxEdit {
+    /// Índice de página, base 0.
+    pub page: usize,
+    /// Si existe, área original que se cubre en `bg_color` (deja el papel limpio al mover).
+    pub original_rect: Option<PdfRect>,
+    /// Color de cubierta para `original_rect`.
+    pub bg_color: PdfColor,
+    /// Rectángulo actual del cuadro en puntos PDF (origen arriba-izquierda).
+    pub rect: PdfRect,
+    /// Contenido editable (acepta saltos manuales `\n` y reflow automático por ancho).
+    pub text: String,
+    /// Tamaño de fuente en puntos.
+    pub font_size: f32,
+    /// Multiplicador de interlineado (p. ej. `1.25` o `1.55`).
+    pub line_height: f32,
+    /// Sangría de primera línea en puntos PDF.
+    pub first_line_indent: f32,
+    /// Alineación horizontal de cada línea ajustada.
+    pub align: PdfTextAlign,
+    pub color: PdfColor,
+    pub family: PdfFontFamily,
+    pub bold: bool,
+    pub italic: bool,
+    /// Intenta reutilizar la fuente original exacta del PDF al reemplazar glifos
+    /// (se desactiva si el usuario cambia familia, negrita o cursiva en la cinta).
+    pub preserve_original_font: bool,
+}
+
 /// Operación de edición visual sobre una página.
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
@@ -161,6 +227,8 @@ pub enum EditOperation {
         /// `true` para estilo inclinado/cursiva.
         italic: bool,
     },
+    /// Cuadro de texto editable con ajuste de línea (*word-wrap*), alineación e interlineado.
+    TextBox(TextBoxEdit),
     /// Inserta una imagen raster (RGBA8) sobre la página.
     InsertImage {
         /// Índice de página, base 0.
@@ -172,6 +240,26 @@ pub enum EditOperation {
         pixel_width: u32,
         /// Alto de la imagen en píxeles.
         pixel_height: u32,
+    },
+    /// Resaltado estándar PDF (`/Annot /Subtype /Highlight`).
+    Highlight {
+        /// Índice de página, base 0.
+        page: usize,
+        /// Rectángulos a resaltar en puntos PDF (origen arriba-izquierda).
+        rects: Vec<PdfRect>,
+        /// Color RGB del resaltado.
+        color: PdfColor,
+    },
+    /// Nota adhesiva estándar PDF (`/Annot /Subtype /Text`).
+    StickyNote {
+        /// Índice de página, base 0.
+        page: usize,
+        /// Rectángulo del icono de nota en puntos PDF (origen arriba-izquierda).
+        rect: PdfRect,
+        /// Texto de la nota en Unicode (se codifica en UTF-16BE con BOM).
+        contents: String,
+        /// Color RGB de la anotación.
+        color: PdfColor,
     },
 }
 
@@ -546,6 +634,342 @@ impl EditDraft {
     }
 }
 
+#[inline]
+fn finite_clamp(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+/// Agrupa los glifos de `page_text` en bloques de párrafo editables (líneas y párrafos).
+#[must_use]
+pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<EditableTextBlock> {
+    struct RawLine {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        height: f32,
+        text: String,
+        styles: Vec<crate::TextStyle>,
+    }
+
+    let mut lines: Vec<RawLine> = Vec::new();
+    let mut current: Option<RawLine> = None;
+
+    for ch in &page_text.chars {
+        if ch.ch == '\r' {
+            continue;
+        }
+        if ch.ch == '\n' {
+            if let Some(line) = current.take()
+                && !line.text.trim().is_empty()
+            {
+                lines.push(line);
+            }
+            continue;
+        }
+        if !ch.x.is_finite() || !ch.y.is_finite() || !ch.width.is_finite() || !ch.height.is_finite()
+        {
+            continue;
+        }
+        let ch_h = ch.height.clamp(4.0, 200.0);
+        let ch_x0 = ch.x;
+        let ch_x1 = ch.x + ch.width.clamp(0.0, 20_000.0);
+        let ch_y0 = ch.y;
+        let ch_y1 = ch.y + ch_h;
+
+        let starts_new_line = current.as_ref().is_some_and(|line| {
+            let ref_h = line.height.max(ch_h);
+            let vertical_break = (ch_y0 - line.y0).abs() > ref_h * 0.65;
+            let column_gap = ch_x0 - line.x1 > ref_h * 2.5 && !ch.ch.is_whitespace();
+            let backtrack = ch_x1 < line.x0 - ref_h * 1.5;
+            vertical_break || column_gap || backtrack
+        });
+
+        if starts_new_line
+            && let Some(line) = current.take()
+            && !line.text.trim().is_empty()
+        {
+            lines.push(line);
+        }
+
+        if let Some(line) = &mut current {
+            // Añade espacio implícito si hay separación de palabra sin carácter `' '`.
+            let gap = ch_x0 - line.x1;
+            let ref_h = line.height.max(ch_h);
+            if !ch.ch.is_whitespace()
+                && !line.text.ends_with(' ')
+                && gap > ref_h * 0.16
+                && ch.width > 0.0
+            {
+                line.text.push(' ');
+            }
+            line.text.push(ch.ch);
+            if !ch.ch.is_whitespace() {
+                line.styles.push(ch.style);
+            }
+            if ch.width > 0.0 {
+                line.x0 = line.x0.min(ch_x0);
+                line.x1 = line.x1.max(ch_x1);
+            }
+            line.y0 = line.y0.min(ch_y0);
+            line.y1 = line.y1.max(ch_y1);
+            line.height = line.height.max(ch_h);
+        } else if !ch.ch.is_whitespace() {
+            current = Some(RawLine {
+                x0: ch_x0,
+                y0: ch_y0,
+                x1: ch_x1,
+                y1: ch_y1,
+                height: ch_h,
+                text: ch.ch.to_string(),
+                styles: vec![ch.style],
+            });
+        }
+    }
+    if let Some(line) = current
+        && !line.text.trim().is_empty()
+    {
+        lines.push(line);
+    }
+
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    let mut blocks: Vec<EditableTextBlock> = Vec::new();
+    let mut group: Vec<RawLine> = Vec::new();
+
+    let flush_group = |group: &mut Vec<RawLine>, blocks: &mut Vec<EditableTextBlock>| {
+        if group.is_empty() {
+            return;
+        }
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        let mut heights = Vec::with_capacity(group.len());
+        let mut real_sizes = Vec::new();
+        let mut mono_votes = 0_usize;
+        let mut serif_votes = 0_usize;
+        let mut bold_votes = 0_usize;
+        let mut italic_votes = 0_usize;
+        let mut total_styles = 0_usize;
+        let mut first_color = [0_u8, 0, 0];
+        let mut has_color = false;
+        let mut text = String::new();
+        for (idx, line) in group.iter().enumerate() {
+            x0 = x0.min(line.x0);
+            y0 = y0.min(line.y0);
+            x1 = x1.max(line.x1);
+            y1 = y1.max(line.y1);
+            heights.push(line.height);
+            for st in &line.styles {
+                total_styles += 1;
+                if st.font_size.is_finite() && st.font_size > 1.0 {
+                    real_sizes.push(st.font_size);
+                }
+                if st.is_monospace {
+                    mono_votes += 1;
+                }
+                if st.is_serif {
+                    serif_votes += 1;
+                }
+                if st.is_bold {
+                    bold_votes += 1;
+                }
+                if st.is_italic {
+                    italic_votes += 1;
+                }
+                if !has_color {
+                    first_color = st.color;
+                    has_color = true;
+                }
+            }
+            let trimmed = line.text.trim();
+            if idx > 0 && !text.is_empty() {
+                if text.ends_with('-') && !text.ends_with(" -") {
+                    text.pop();
+                } else {
+                    text.push(' ');
+                }
+            }
+            text.push_str(trimmed);
+        }
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            group.clear();
+            return;
+        }
+        heights.sort_by(f32::total_cmp);
+        let median_h = finite_clamp(heights[heights.len() / 2], 11.0, 6.0, 200.0);
+        let font_size = if !real_sizes.is_empty() {
+            real_sizes.sort_by(f32::total_cmp);
+            finite_clamp(real_sizes[real_sizes.len() / 2], 11.0, 6.0, 72.0)
+        } else {
+            finite_clamp(median_h * 0.92, 11.0, 6.0, 72.0)
+        };
+        let half = total_styles / 2;
+        let family = if mono_votes > half {
+            PdfFontFamily::Courier
+        } else if serif_votes > half {
+            PdfFontFamily::Times
+        } else {
+            PdfFontFamily::Helvetica
+        };
+        let bold = bold_votes > half && total_styles > 0;
+        let italic = italic_votes > half && total_styles > 0;
+        let color = PdfColor::rgba(
+            f32::from(first_color[0]) / 255.0,
+            f32::from(first_color[1]) / 255.0,
+            f32::from(first_color[2]) / 255.0,
+            1.0,
+        );
+        let line_height = if group.len() >= 2 {
+            let mut steps: Vec<f32> = group
+                .windows(2)
+                .map(|w| (w[1].y0 - w[0].y0).max(font_size * 1.05))
+                .collect();
+            steps.sort_by(f32::total_cmp);
+            finite_clamp(steps[steps.len() / 2] / font_size, 1.28, 1.1, 2.0)
+        } else {
+            1.28
+        };
+        let left_gap = group[0].x0 - x0;
+        let right_gap = x1 - group[0].x1;
+        // En títulos centrados de varias líneas la primera línea más corta queda
+        // desplazada simétricamente respecto a ambos bordes: no es una sangría.
+        let is_centered_lead =
+            group.len() >= 2 && left_gap > 4.0 && (left_gap - right_gap).abs() <= font_size * 0.5;
+        let first_line_indent = if is_centered_lead {
+            0.0
+        } else {
+            finite_clamp(left_gap, 0.0, 0.0, 48.0)
+        };
+        let width = finite_clamp(x1 - x0, 28.0, 28.0, 20_000.0);
+        let height = finite_clamp(y1 - y0, font_size * 1.2, font_size * 1.2, 20_000.0);
+        blocks.push(EditableTextBlock {
+            page,
+            rect: PdfRect::new(x0, y0, width, height),
+            text,
+            font_size,
+            line_height,
+            first_line_indent,
+            family,
+            bold,
+            italic,
+            color,
+        });
+        group.clear();
+    };
+
+    for line in lines {
+        let should_merge = group.last().is_some_and(|prev| {
+            let max_h = prev.height.max(line.height).max(4.0);
+            let min_h = prev.height.min(line.height).max(4.0);
+            let size_similar = max_h / min_h <= 1.35;
+            let gap = line.y0 - prev.y1;
+            let close_vertically = gap >= -max_h * 0.35 && gap <= max_h * 0.95;
+            let horiz_overlap =
+                line.x0 <= prev.x1 + max_h * 2.0 && prev.x0 <= line.x1 + max_h * 2.0;
+            let left_aligned = (line.x0 - prev.x0).abs() <= max_h * 3.2;
+            size_similar && close_vertically && horiz_overlap && left_aligned
+        });
+        if !should_merge {
+            flush_group(&mut group, &mut blocks);
+        }
+        group.push(line);
+    }
+    flush_group(&mut group, &mut blocks);
+
+    blocks
+}
+
+/// Ancho estimado de una cadena en puntos PDF para fuentes estándar (`Helvetica`/`Times`/`Courier`).
+#[must_use]
+pub fn estimate_text_width(text: &str, font_size: f32, family: PdfFontFamily, bold: bool) -> f32 {
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return 0.0;
+    }
+    let bold_factor = if bold { 1.04 } else { 1.0 };
+    let total_em: f32 = text
+        .chars()
+        .map(|ch| {
+            if matches!(family, PdfFontFamily::Courier) {
+                return 0.60;
+            }
+            let base = match ch {
+                'i' | 'l' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => 0.24,
+                'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' | ' ' => 0.28,
+                'm' | 'w' | 'M' | 'W' => 0.80,
+                'A'..='Z' => 0.62,
+                _ if matches!(family, PdfFontFamily::Times) => 0.46,
+                _ => 0.50,
+            };
+            base * bold_factor
+        })
+        .sum();
+    total_em * font_size
+}
+
+/// Ajusta `text` en líneas visuales para que quepa en `max_width` puntos PDF.
+#[must_use]
+pub fn wrap_text_lines(
+    text: &str,
+    max_width: f32,
+    font_size: f32,
+    family: PdfFontFamily,
+    bold: bool,
+    first_line_indent: f32,
+) -> Vec<String> {
+    let font_size = finite_clamp(font_size, 11.0, 1.0, 200.0);
+    let first_line_indent = finite_clamp(first_line_indent, 0.0, 0.0, 500.0);
+    let width_limit = finite_clamp(max_width, font_size * 1.5, font_size * 1.5, 20_000.0);
+    let mut result = Vec::new();
+    let mut is_first_line = true;
+
+    for raw_para in text.split('\n') {
+        let trimmed = raw_para.trim_end();
+        if trimmed.is_empty() {
+            result.push(String::new());
+            is_first_line = false;
+            continue;
+        }
+        let mut line = String::new();
+        for word in trimmed.split_whitespace() {
+            let avail = if is_first_line {
+                (width_limit - first_line_indent.max(0.0)).max(font_size * 1.5)
+            } else {
+                width_limit
+            };
+            let candidate = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || estimate_text_width(&candidate, font_size, family, bold) <= avail
+            {
+                line = candidate;
+            } else {
+                result.push(std::mem::take(&mut line));
+                is_first_line = false;
+                line.push_str(word);
+            }
+        }
+        if !line.is_empty() {
+            result.push(line);
+            is_first_line = false;
+        }
+    }
+
+    if result.is_empty() {
+        result.push(String::new());
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,6 +1118,148 @@ mod tests {
         assert_eq!(
             PdfFontFamily::Courier.base_font_name(true, false),
             "Courier-Bold"
+        );
+    }
+
+    #[test]
+    fn group_page_text_blocks_splits_paragraphs_and_preserves_indent() {
+        let mut chars = Vec::new();
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 6.0,
+                    height: 11.0,
+                    style: crate::TextStyle::default(),
+                });
+                x += 6.0;
+            }
+        };
+        push_line(&mut chars, 64.0, 50.0, "Decisiones estrategicas:");
+        push_line(&mut chars, 50.0, 64.0, "Segunda linea del mismo parrafo.");
+        push_line(&mut chars, 64.0, 96.0, "Decisiones tacticas:");
+        push_line(&mut chars, 50.0, 110.0, "Otro parrafo distinto abajo.");
+
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
+        assert!(blocks[0].text.starts_with("Decisiones estrategicas:"));
+        assert!(blocks[0].first_line_indent > 10.0);
+        assert!(blocks[1].text.starts_with("Decisiones tacticas:"));
+    }
+
+    #[test]
+    fn group_page_text_blocks_does_not_indent_centered_lines() {
+        let mut chars = Vec::new();
+        let push_line = |chars: &mut Vec<crate::TextChar>, x0: f32, y: f32, text: &str| {
+            let mut x = x0;
+            for ch in text.chars() {
+                chars.push(crate::TextChar {
+                    ch,
+                    x,
+                    y,
+                    width: 10.0,
+                    height: 20.0,
+                    style: crate::TextStyle {
+                        font_size: 20.0,
+                        ..crate::TextStyle::default()
+                    },
+                });
+                x += 10.0;
+            }
+        };
+        // Línea 1 centrada: 10 chars (100 pt) entre x=120..220; línea 2: 14 chars (140 pt) x=100..240.
+        push_line(&mut chars, 120.0, 50.0, "DONQUIJOTE");
+        push_line(&mut chars, 100.0, 74.0, "DELAMANCHAABCD");
+
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].first_line_indent, 0.0);
+    }
+
+    #[test]
+    fn wrap_text_lines_reflows_according_to_box_width() {
+        let text = "Una decision puede considerarse estrategica cuando afecta al futuro.";
+        let wide = wrap_text_lines(text, 400.0, 11.0, PdfFontFamily::Helvetica, false, 0.0);
+        let narrow = wrap_text_lines(text, 120.0, 11.0, PdfFontFamily::Helvetica, false, 0.0);
+        assert!(wide.len() < narrow.len());
+        assert_eq!(narrow.join(" "), text);
+    }
+
+    #[test]
+    fn group_page_text_blocks_ignores_non_finite_chars_and_sizes() {
+        let chars = vec![
+            crate::TextChar {
+                ch: 'X',
+                x: f32::NAN,
+                y: 10.0,
+                width: 6.0,
+                height: 11.0,
+                style: crate::TextStyle::default(),
+            },
+            crate::TextChar {
+                ch: 'Y',
+                x: 20.0,
+                y: f32::INFINITY,
+                width: 6.0,
+                height: 11.0,
+                style: crate::TextStyle::default(),
+            },
+            crate::TextChar {
+                ch: 'A',
+                x: 40.0,
+                y: 50.0,
+                width: 7.0,
+                height: 12.0,
+                style: crate::TextStyle {
+                    font_size: f32::NAN,
+                    ..crate::TextStyle::default()
+                },
+            },
+            crate::TextChar {
+                ch: 'B',
+                x: 47.0,
+                y: 50.0,
+                width: 7.0,
+                height: 12.0,
+                style: crate::TextStyle {
+                    font_size: f32::INFINITY,
+                    ..crate::TextStyle::default()
+                },
+            },
+        ];
+        let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "AB");
+        assert!(blocks[0].rect.x.is_finite());
+        assert!(blocks[0].rect.y.is_finite());
+        assert!(blocks[0].rect.width.is_finite());
+        assert!(blocks[0].rect.height.is_finite());
+        assert!(blocks[0].font_size.is_finite() && blocks[0].font_size >= 6.0);
+        assert!(blocks[0].line_height.is_finite());
+        assert!(blocks[0].first_line_indent.is_finite());
+    }
+
+    #[test]
+    fn wrap_text_lines_handles_non_finite_inputs() {
+        let lines = wrap_text_lines(
+            "hola mundo",
+            f32::NAN,
+            f32::INFINITY,
+            PdfFontFamily::Helvetica,
+            false,
+            f32::NAN,
+        );
+        assert!(!lines.is_empty());
+        assert_eq!(
+            estimate_text_width("hola", f32::NAN, PdfFontFamily::Helvetica, false),
+            0.0
+        );
+        assert_eq!(
+            estimate_text_width("hola", f32::INFINITY, PdfFontFamily::Helvetica, false),
+            0.0
         );
     }
 }

@@ -5,11 +5,14 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+mod annot;
 mod encoding;
 mod error;
+mod pages;
 mod redact;
 
 pub use error::PdfEditError;
+pub use pages::{PageOperation, apply_page_operations, apply_page_operations_overwrite};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -217,6 +220,38 @@ pub fn apply_edits(
     })
 }
 
+/// Aplica operaciones creando primero un respaldo `.bak` único y sobrescribiendo
+/// el archivo original de forma atómica.
+///
+/// El llamante debe asegurarse de que el lector (PDFium) ya haya cerrado el
+/// handle del archivo en Windows antes de invocar esta función.
+pub fn apply_edits_overwrite_with_backup(
+    source: &Path,
+    operations: &[EditOperation],
+) -> Result<(EditReport, PathBuf), PdfEditError> {
+    if operations.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no hay operaciones para aplicar".to_owned(),
+        });
+    }
+
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    let redactions_applied = apply_operations_to_doc(&mut doc, operations, source)?;
+    let backup = backup_and_overwrite(&mut doc, source)?;
+
+    Ok((
+        EditReport {
+            output: source.to_path_buf(),
+            operations_applied: operations.len(),
+            redactions_applied,
+        },
+        backup,
+    ))
+}
+
 /// Caché en memoria del `lopdf::Document` original para generar vistas previas
 /// rápidas sin re-parsear el archivo en cada cambio del usuario.
 #[derive(Default)]
@@ -360,7 +395,10 @@ fn operation_page(op: &EditOperation) -> usize {
         | EditOperation::RedactRect { page, .. }
         | EditOperation::ReplaceText { page, .. }
         | EditOperation::AddText { page, .. }
-        | EditOperation::InsertImage { page, .. } => *page,
+        | EditOperation::InsertImage { page, .. }
+        | EditOperation::Highlight { page, .. }
+        | EditOperation::StickyNote { page, .. } => *page,
+        EditOperation::TextBox(tb) => tb.page,
         // EditOperation es #[non_exhaustive]: fallback defensivo.
         _ => usize::MAX,
     }
@@ -410,6 +448,23 @@ fn apply_page_ops(
     if !redactions.is_empty() {
         redact::redact_page(doc, page_id, page, &redactions, target)?;
     }
+
+    // Elimina realmente los glifos originales bajo cada `TextBox` (incluyendo Type3/Type0 de Chrome/Skia).
+    // Si una caja no logró borrar glifos (p. ej. texto escaneado), cae a cubierta visual opaca.
+    let textbox_orig_rects: Vec<UserRect> = operations
+        .iter()
+        .filter_map(|op| match op {
+            EditOperation::TextBox(tb) => tb.original_rect.map(|r| page_box.rect_to_user(r)),
+            _ => None,
+        })
+        .filter(|user| user.x1 > user.x0 && user.y1 > user.y0)
+        .collect();
+    let textbox_removed_meta = if !textbox_orig_rects.is_empty() {
+        redact::remove_text_for_textbox(doc, page_id, page, &textbox_orig_rects, target)?
+    } else {
+        Vec::new()
+    };
+    let mut tb_removal_cursor = 0_usize;
 
     let mut content = Content {
         operations: Vec::new(),
@@ -515,6 +570,189 @@ fn apply_page_ops(
                     gs_name.as_deref(),
                 );
             }
+            EditOperation::TextBox(tb) => {
+                let removed_meta = if let Some(orig) = tb.original_rect
+                    && orig.is_visible()
+                {
+                    let user = page_box.rect_to_user(orig);
+                    if user.x1 > user.x0 && user.y1 > user.y0 {
+                        let meta = textbox_removed_meta
+                            .get(tb_removal_cursor)
+                            .cloned()
+                            .flatten();
+                        tb_removal_cursor += 1;
+                        meta
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(orig) = tb.original_rect
+                    && orig.is_visible()
+                    && removed_meta.is_none()
+                {
+                    let gs_name = if tb.bg_color.a < 1.0 {
+                        let a = tb.bg_color.a.clamp(0.0, 1.0);
+                        Some(match &alpha_gs {
+                            Some((name, _)) => name.clone(),
+                            None => {
+                                let name = pick_unique_resource_name(
+                                    doc,
+                                    page_id,
+                                    b"ExtGState",
+                                    "WoffGs",
+                                    &mut reserved_gs,
+                                );
+                                alpha_gs = Some((name.clone(), a));
+                                name
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    push_fill_rect(
+                        &mut content,
+                        orig,
+                        tb.bg_color,
+                        page_box,
+                        gs_name.as_deref(),
+                    );
+                }
+                if tb.text.is_empty() || tb.font_size <= 0.0 || !tb.rect.is_visible() {
+                    continue;
+                }
+                let lines = woffices_core::wrap_text_lines(
+                    &tb.text,
+                    tb.rect.width,
+                    tb.font_size,
+                    tb.family,
+                    tb.bold,
+                    tb.first_line_indent,
+                );
+                // Reutiliza la fuente original exacta del PDF cuando el usuario no
+                // cambió familia/peso y todos los glifos existen en su codificación.
+                let reuse_original = tb
+                    .preserve_original_font
+                    .then_some(removed_meta.as_ref())
+                    .flatten()
+                    .and_then(|meta| {
+                        let orig_name = meta.font_name.as_ref()?;
+                        let encoded_lines: Result<Vec<Vec<u8>>, String> = lines
+                            .iter()
+                            .map(|line| meta.encoding.encode_str(line))
+                            .collect();
+                        encoded_lines.ok().map(|encoded| {
+                            (
+                                orig_name.clone(),
+                                meta.font_y_flipped,
+                                meta.encoding.is_tounicode() || meta.encoding.code_len() > 1,
+                                encoded,
+                            )
+                        })
+                    });
+
+                let fallback_fname = if reuse_original.is_none() {
+                    let base_font = tb.family.base_font_name(tb.bold, tb.italic);
+                    Some(match font_map.get(base_font) {
+                        Some(name) => name.clone(),
+                        None => {
+                            let name = pick_unique_resource_name(
+                                doc,
+                                page_id,
+                                b"Font",
+                                "WoffF",
+                                &mut reserved_fonts,
+                            );
+                            font_map.insert(base_font, name.clone());
+                            name
+                        }
+                    })
+                } else {
+                    None
+                };
+                let gs_name = if tb.color.a < 1.0 {
+                    let a = tb.color.a.clamp(0.0, 1.0);
+                    Some(match &alpha_gs {
+                        Some((name, _)) => name.clone(),
+                        None => {
+                            let name = pick_unique_resource_name(
+                                doc,
+                                page_id,
+                                b"ExtGState",
+                                "WoffGs",
+                                &mut reserved_gs,
+                            );
+                            alpha_gs = Some((name.clone(), a));
+                            name
+                        }
+                    })
+                } else {
+                    None
+                };
+                let step = tb.font_size * tb.line_height.clamp(1.0, 2.5);
+                for (line_idx, line) in lines.iter().enumerate() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let line_w =
+                        woffices_core::estimate_text_width(line, tb.font_size, tb.family, tb.bold);
+                    let x = match tb.align {
+                        woffices_core::PdfTextAlign::Left => {
+                            tb.rect.x
+                                + if line_idx == 0 {
+                                    tb.first_line_indent.max(0.0)
+                                } else {
+                                    0.0
+                                }
+                        }
+                        woffices_core::PdfTextAlign::Center => {
+                            tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
+                        }
+                        woffices_core::PdfTextAlign::Right => {
+                            tb.rect.x + (tb.rect.width - line_w).max(0.0)
+                        }
+                    };
+                    let top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
+                    if let Some((ref orig_name, y_flipped, use_hex, ref encoded_lines)) =
+                        reuse_original
+                    {
+                        let raw_bytes = encoded_lines[line_idx].clone();
+                        let fmt = if use_hex {
+                            lopdf::StringFormat::Hexadecimal
+                        } else {
+                            lopdf::StringFormat::Literal
+                        };
+                        push_raw_text_line(
+                            &mut content,
+                            x,
+                            top_y,
+                            raw_bytes,
+                            fmt,
+                            tb.font_size,
+                            tb.color,
+                            orig_name,
+                            y_flipped,
+                            page_box,
+                            gs_name.as_deref(),
+                        );
+                    } else if let Some(ref fname) = fallback_fname {
+                        push_text(
+                            &mut content,
+                            TextOp {
+                                x,
+                                top_y,
+                                text: line,
+                                font_size: tb.font_size,
+                                color: tb.color,
+                                font_name: fname,
+                            },
+                            page_box,
+                            gs_name.as_deref(),
+                        );
+                    }
+                }
+            }
             EditOperation::InsertImage {
                 rect,
                 pixels,
@@ -536,6 +774,17 @@ fn apply_page_ops(
                 push_image(&mut content, &name, *rect, page_box);
                 image_placements.push(ImagePlacement { name, object_id });
             }
+            EditOperation::Highlight { rects, color, .. } => {
+                annot::add_highlight_annot(doc, page_id, page_box, rects, *color);
+            }
+            EditOperation::StickyNote {
+                rect,
+                contents,
+                color,
+                ..
+            } => {
+                annot::add_sticky_note_annot(doc, page_id, page_box, *rect, contents, *color);
+            }
             _ => {
                 return Err(PdfEditError::InvalidOperation {
                     detail: "operación de edición no soportada por este motor".to_owned(),
@@ -544,26 +793,28 @@ fn apply_page_ops(
         }
     }
 
-    content.operations.push(Operation::new("Q", vec![]));
+    if content.operations.len() > 1 {
+        content.operations.push(Operation::new("Q", vec![]));
 
-    let mut encoded = content.encode().map_err(|detail| PdfEditError::Save {
-        path: target.to_path_buf(),
-        detail,
-    })?;
-    // Separa el stream añadido del anterior para evitar que tokens como `ET` y `q` se fusionen.
-    encoded.insert(0, b'\n');
-    let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
+        let mut encoded = content.encode().map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+        // Separa el stream añadido del anterior para evitar que tokens como `ET` y `q` se fusionen.
+        encoded.insert(0, b'\n');
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
 
-    let fonts: Vec<(&'static str, Vec<u8>)> = font_map.into_iter().collect();
-    ensure_page_resources(
-        doc,
-        page_id,
-        &fonts,
-        alpha_gs.as_ref().map(|(n, a)| (n.as_slice(), *a)),
-        &image_placements,
-        target,
-    )?;
-    append_content_to_page(doc, page_id, content_id, target)?;
+        let fonts: Vec<(&'static str, Vec<u8>)> = font_map.into_iter().collect();
+        ensure_page_resources(
+            doc,
+            page_id,
+            &fonts,
+            alpha_gs.as_ref().map(|(n, a)| (n.as_slice(), *a)),
+            &image_placements,
+            target,
+        )?;
+        append_content_to_page(doc, page_id, content_id, target)?;
+    }
     Ok(())
 }
 
@@ -603,6 +854,54 @@ struct TextOp<'a> {
     font_size: f32,
     color: PdfColor,
     font_name: &'a [u8],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_raw_text_line(
+    content: &mut Content,
+    x: f32,
+    top_y: f32,
+    encoded_bytes: Vec<u8>,
+    format: lopdf::StringFormat,
+    font_size: f32,
+    color: PdfColor,
+    font_name: &[u8],
+    y_flipped: bool,
+    page_box: PageBox,
+    gs_name: Option<&[u8]>,
+) {
+    if let Some(name) = gs_name {
+        content
+            .operations
+            .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
+    }
+    let [a, b, c, d, tx, ty] = page_box.text_matrix(x, top_y);
+    let y_sign = if y_flipped { -1.0 } else { 1.0 };
+    content.operations.push(Operation::new("BT", vec![]));
+    content.operations.push(Operation::new(
+        "rg",
+        vec![color.r.into(), color.g.into(), color.b.into()],
+    ));
+    content.operations.push(Operation::new(
+        "Tf",
+        vec![Object::Name(font_name.to_vec()), font_size.into()],
+    ));
+    content.operations.push(Operation::new(
+        "Tm",
+        vec![
+            a.into(),
+            b.into(),
+            (c * y_sign).into(),
+            (d * y_sign).into(),
+            tx.into(),
+            ty.into(),
+        ],
+    ));
+    content.operations.push(Operation::new(
+        "Tj",
+        vec![Object::String(encoded_bytes, format)],
+    ));
+    content.operations.push(Operation::new("ET", vec![]));
 }
 
 fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: Option<&[u8]>) {
@@ -896,31 +1195,109 @@ fn append_content_to_page(
     content_id: ObjectId,
     target: &Path,
 ) -> Result<(), PdfEditError> {
-    let page = doc
+    let existing = doc
         .get_object(page_id)
         .and_then(Object::as_dict)
         .map_err(|detail| PdfEditError::Save {
             path: target.to_path_buf(),
             detail,
         })?
-        .clone();
+        .get(b"Contents")
+        .ok()
+        .cloned();
 
-    let new_contents = match page.get(b"Contents") {
-        Ok(Object::Reference(id)) => {
-            Object::Array(vec![Object::Reference(*id), Object::Reference(content_id)])
-        }
-        Ok(Object::Array(arr)) => {
-            let mut arr = arr.clone();
+    let new_contents = match existing {
+        Some(obj) => {
+            // Aísla la CTM y el recorte del contenido original en `q ... Q`:
+            // PDFs de Chrome/Skia/WeasyPrint suelen aplicar `.24 0 0 -.24 0 842 cm`
+            // fuera de `q ... Q`, lo que invierte, encoge y desplaza cualquier overlay.
+            let (pre_q, post_q) = q_isolation_counts(doc, page_id);
+            let mut arr = Vec::new();
+            let pre_bytes = b"q\n".repeat(pre_q);
+            arr.push(Object::Reference(
+                doc.add_object(Stream::new(Dictionary::new(), pre_bytes)),
+            ));
+            match obj {
+                Object::Reference(id) => arr.push(Object::Reference(id)),
+                Object::Array(items) => arr.extend(items),
+                _ => {}
+            }
+            let mut post_bytes = Vec::with_capacity(post_q * 2 + 1);
+            post_bytes.push(b'\n');
+            for _ in 0..post_q {
+                post_bytes.extend_from_slice(b"Q\n");
+            }
+            arr.push(Object::Reference(
+                doc.add_object(Stream::new(Dictionary::new(), post_bytes)),
+            ));
             arr.push(Object::Reference(content_id));
             Object::Array(arr)
         }
-        _ => Object::Reference(content_id),
+        None => Object::Reference(content_id),
     };
 
     if let Ok(page_mut) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
         page_mut.set("Contents", new_contents);
     }
     Ok(())
+}
+
+fn q_isolation_counts(doc: &Document, page_id: ObjectId) -> (usize, usize) {
+    let Ok(raw) = doc.get_page_content(page_id) else {
+        return (1, 1);
+    };
+    let Ok(content) = Content::decode(&raw) else {
+        return (1, 1);
+    };
+    let mut depth: i32 = 0;
+    let mut min_depth: i32 = 0;
+    for op in &content.operations {
+        match op.operator.as_str() {
+            "q" => depth = depth.saturating_add(1),
+            "Q" => {
+                depth = depth.saturating_sub(1);
+                min_depth = min_depth.min(depth);
+            }
+            _ => {}
+        }
+    }
+    let pre = (1_i32 - min_depth).clamp(1, 64) as usize;
+    let post = (pre as i32 + depth).clamp(0, 128) as usize;
+    (pre, post)
+}
+
+/// Calcula una ruta de respaldo `.bak` que no sobrescriba respaldos previos.
+#[must_use]
+pub fn backup_path_for(source: &Path) -> PathBuf {
+    let parent = source.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("documento.pdf");
+    let first = parent.join(format!("{file_name}.bak"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 1..1000_u32 {
+        let candidate = parent.join(format!("{file_name}.bak.{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{file_name}.bak.{}", std::process::id()))
+}
+
+pub(crate) fn backup_and_overwrite(
+    doc: &mut Document,
+    source: &Path,
+) -> Result<PathBuf, PdfEditError> {
+    let backup = backup_path_for(source);
+    std::fs::copy(source, &backup).map_err(|detail| PdfEditError::TempWrite {
+        path: backup.clone(),
+        detail,
+    })?;
+    save_atomically(doc, source)?;
+    Ok(backup)
 }
 
 fn save_atomically(doc: &mut Document, target: &Path) -> Result<(), PdfEditError> {
@@ -1908,6 +2285,233 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(std::fs::read(&source).expect("orig intacto"), orig_bytes);
 
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn applies_textbox_with_origin_cover_reflow_and_alignment() {
+        let dir = std::env::temp_dir().join(format!("woffices_textbox_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let op = EditOperation::TextBox(woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: Some(PdfRect::new(20.0, 20.0, 120.0, 24.0)),
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(60.0, 40.0, 100.0, 60.0),
+            text: "Una prueba de texto que se ajusta dentro del cuadro.".to_owned(),
+            font_size: 10.0,
+            line_height: 1.5,
+            first_line_indent: 8.0,
+            align: woffices_core::PdfTextAlign::Center,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            preserve_original_font: false,
+        });
+        let report = apply_edits(&source, &out, &[op]).expect("guardar textbox");
+        assert_eq!(report.operations_applied, 1);
+
+        let edited = Document::load(&out).expect("cargar salida");
+        let page_id = *edited.get_pages().values().next().expect("página");
+        let content = edited.get_page_content(page_id).expect("contenido");
+        let decoded = Content::decode(&content).expect("decode");
+        let fill_count = decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "f")
+            .count();
+        assert_eq!(fill_count, 1, "debe cubrir el área original sin borde");
+        let tm_count = decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "Tm")
+            .count();
+        assert!(tm_count >= 2, "debe partir el texto en varias líneas");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn overlay_isolates_unwrapped_negative_scale_ctm_from_chrome_pdf() {
+        let dir = std::env::temp_dir().join(format!("woffices_chrome_ctm_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        // Reproduce el patrón real de Chrome/Skia: CTM escalada y con Y invertida fuera de `q/Q`.
+        make_test_pdf_with_content(
+            &source,
+            b".24 0 0 -.24 0 841.92 cm q BT /F1 40 Tf 200 400 Td (Caso) Tj ET Q",
+        );
+
+        let op = EditOperation::TextBox(woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: Some(PdfRect::new(50.0, 90.0, 60.0, 14.0)),
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(50.0, 90.0, 80.0, 16.0),
+            text: "MIKASA".to_owned(),
+            font_size: 11.0,
+            line_height: 1.25,
+            first_line_indent: 0.0,
+            align: woffices_core::PdfTextAlign::Left,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            preserve_original_font: false,
+        });
+        apply_edits(&source, &out, &[op]).expect("aplicar overlay");
+
+        let edited = Document::load(&out).expect("cargar salida");
+        let page_id = *edited.get_pages().values().next().expect("página");
+        let content = edited.get_page_content(page_id).expect("contenido");
+        let decoded = Content::decode(&content).expect("decodificar");
+        let mut depth = 0_i32;
+        let mut mikasa_depth = None;
+        for (idx, op) in decoded.operations.iter().enumerate() {
+            match op.operator.as_str() {
+                "q" => depth += 1,
+                "Q" => depth -= 1,
+                "Tj" => {
+                    if let Some(Object::String(bytes, _)) = op.operands.first()
+                        && bytes == b"MIKASA"
+                    {
+                        mikasa_depth = Some((idx, depth));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // `MIKASA` debe dibujarse en profundidad 1 (solo nuestro propio `q`, fuera del `cm` original).
+        assert_eq!(
+            mikasa_depth.map(|(_, d)| d),
+            Some(1),
+            "ops: {:?}",
+            decoded.operations
+        );
+        assert_eq!(depth, 0, "el balance final q/Q debe ser 0");
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn textbox_truly_removes_type3_chrome_glyphs_without_white_cover() {
+        let dir = std::env::temp_dir().join(format!("woffices_type3_tb_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut widths = vec![Object::Integer(1024); 128];
+        widths[b' ' as usize] = Object::Integer(569);
+        let font_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type3".to_vec())),
+            (
+                "FontMatrix",
+                Object::Array(vec![
+                    Object::Real(0.000_488_281_25),
+                    0.into(),
+                    0.into(),
+                    Object::Real(-0.000_488_281_25),
+                    0.into(),
+                    0.into(),
+                ]),
+            ),
+            ("FirstChar", 0.into()),
+            ("LastChar", 127.into()),
+            ("Widths", Object::Array(widths)),
+        ]));
+        let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+            "Font",
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                "F7",
+                Object::Reference(font_id),
+            )])),
+        )]));
+        // Replica exactamente la jerarquía de `cm` + `1 0 0 -1` de Chrome/Skia (`Clase 5`).
+        let stream = b".24 0 0 -.24 0 841.92 cm q 3.125 0 0 3.125 0 0 cm BT /F7 14.66 Tf 1 0 0 -1 68 200 Tm (Planificacion) Tj 120 0 Td (Operativa) Tj ET Q";
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), stream.to_vec()));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", Object::Reference(pages_id)),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 595.into(), Object::Real(841.92)]),
+            ),
+            ("Resources", Object::Reference(resources_id)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter(vec![
+                ("Type", Object::Name(b"Pages".to_vec())),
+                ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+                ("Count", Object::Integer(1)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Catalog".to_vec())),
+            ("Pages", Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        doc.save(&source).expect("guardar fuente type3");
+
+        // En espacio de usuario: x = 0.75 * 68 = 51, y_user = 841.92 - 0.75 * 200 = 691.92
+        // => top_y = 841.92 - 691.92 = 150.
+        let op = EditOperation::TextBox(woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: Some(PdfRect::new(49.0, 138.0, 75.0, 18.0)),
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(49.0, 138.0, 90.0, 18.0),
+            text: "EDICION SI".to_owned(),
+            font_size: 11.0,
+            line_height: 1.25,
+            first_line_indent: 0.0,
+            align: woffices_core::PdfTextAlign::Left,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            preserve_original_font: false,
+        });
+        apply_edits(&source, &out, &[op]).expect("reemplazar glifos Type3");
+
+        let raw = std::fs::read(&out).expect("leer salida");
+        let text = String::from_utf8_lossy(&raw);
+        assert!(
+            !text.contains("Planificacion"),
+            "el texto original debe desaparecer del PDF: {text}"
+        );
+        assert!(
+            text.contains("Operativa"),
+            "el texto vecino debe conservarse intacto: {text}"
+        );
+        assert!(text.contains("(EDICION SI) Tj"), "falta EDICION SI: {text}");
+        let edited = Document::load(&out).expect("cargar salida");
+        let p_id = *edited.get_pages().values().next().expect("página");
+        let decoded =
+            Content::decode(&edited.get_page_content(p_id).expect("content")).expect("decode");
+        let fills = decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "f")
+            .count();
+        assert_eq!(
+            fills, 0,
+            "no debe tapar con rectángulo blanco si ya borró los glifos"
+        );
+
+        let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_dir(&dir);
     }

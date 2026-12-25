@@ -7,7 +7,7 @@ use pdfium_render::prelude::*;
 use woffices_core::{
     DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageObject,
     PageObjectKind, PageObjects, PageSize, PageText, PdfRect, RasterImage, ReaderTheme,
-    RenderQuality, RenderedPage, TextChar, TextHit,
+    RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
 };
 
 use crate::error::PdfError;
@@ -115,6 +115,10 @@ pub enum RenderRequest {
         quality: RenderQuality,
         generation: u64,
         revision: u64,
+    },
+    /// Cierra el documento abierto en PDFium para liberar el handle de archivo en Windows.
+    CloseDocument {
+        reply_id: u64,
     },
     /// Busca un texto en el documento abierto en el lector.
     Find {
@@ -231,6 +235,10 @@ pub enum RenderResponse {
         revision: u64,
         page: usize,
         message: String,
+    },
+    /// Confirmación de que PDFium cerró el archivo abierto y liberó su handle.
+    DocumentClosed {
+        reply_id: u64,
     },
     /// Resultado de una búsqueda dentro del documento.
     Found {
@@ -374,6 +382,11 @@ impl PdfEngine {
             pdfium,
             current_doc: None,
         })
+    }
+
+    /// Cierra el documento abierto liberando el descriptor de archivo en disco.
+    pub fn close_document(&mut self) {
+        self.current_doc = None;
     }
 
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) -> Result<DocumentInfo, PdfError> {
@@ -576,6 +589,9 @@ impl PdfEngine {
                 detail: error.to_string(),
             })?;
         let height = page.height().value;
+        if !height.is_finite() {
+            return Ok(PageText::default());
+        }
         let Ok(text) = page.text() else {
             return Ok(PageText::default());
         };
@@ -592,18 +608,110 @@ impl PdfEngine {
             let Ok(bounds) = ch.loose_bounds() else {
                 continue;
             };
+            let left = bounds.left().value;
+            let top = bounds.top().value;
             let width = bounds.width().value;
+            let char_height = bounds.height().value;
+            let y = height - top;
+            // Descarta glifos con geometría corrupta o no finita para no propagar NaN/inf a la UI.
+            if !left.is_finite()
+                || !top.is_finite()
+                || !width.is_finite()
+                || !char_height.is_finite()
+                || !y.is_finite()
+            {
+                continue;
+            }
             // Los espacios sin glifo tienen ancho cero; se conservan porque
             // separan palabras al copiar.
             if width <= 0.0 && !value.is_whitespace() {
                 continue;
             }
+            let font_name = ch.font_name().to_ascii_lowercase();
+            let is_monospace = ch.font_is_fixed_pitch()
+                || font_name.contains("mono")
+                || font_name.contains("courier")
+                || font_name.contains("consolas");
+            const SERIF_HINTS: &[&str] = &[
+                "times",
+                "georgia",
+                "garamond",
+                "cambria",
+                "serif",
+                "palatino",
+                "baskerville",
+                "minion",
+                "century",
+                "caslon",
+                "bookman",
+                "constantia",
+                "calisto",
+                "bodoni",
+                "didot",
+                "goudy",
+                "sabon",
+                "lora",
+                "merriweather",
+                "crimson",
+                "bitter",
+                "perpetua",
+                "rockwell",
+                "sylfaen",
+                "utopia",
+                "charter",
+                "plantin",
+                "antiqua",
+                "roman",
+                "nimbusrom",
+                "cmr",
+                "ptserif",
+            ];
+            let is_serif = !is_monospace
+                && (ch.font_is_serif() || SERIF_HINTS.iter().any(|hint| font_name.contains(hint)));
+            let weight = ch.font_weight();
+            let is_bold = ch.font_is_bold_reenforced()
+                || font_name.contains("bold")
+                || font_name.contains("black")
+                || font_name.contains("heavy")
+                || font_name.contains("semibold")
+                || matches!(
+                    weight,
+                    Some(
+                        PdfFontWeight::Weight600
+                            | PdfFontWeight::Weight700Bold
+                            | PdfFontWeight::Weight800
+                            | PdfFontWeight::Weight900
+                    )
+                )
+                || matches!(weight, Some(PdfFontWeight::Custom(w)) if w >= 600);
+            let is_italic = ch.font_is_italic()
+                || font_name.contains("italic")
+                || font_name.contains("oblique");
+            let color = ch
+                .fill_color()
+                .map(|c| [c.red(), c.green(), c.blue()])
+                .unwrap_or([0, 0, 0]);
+            let raw_font_size = ch.scaled_font_size().value;
+            let font_size = if raw_font_size.is_finite() {
+                raw_font_size.max(0.0)
+            } else {
+                0.0
+            };
+
             chars.push(TextChar {
                 ch: value,
-                x: bounds.left().value,
-                y: height - bounds.top().value,
+                x: left,
+                y,
                 width,
-                height: bounds.height().value,
+                height: char_height,
+                style: TextStyle {
+                    font_size,
+                    is_serif,
+                    is_monospace,
+                    is_bold,
+                    is_italic,
+                    color,
+                },
             });
         }
 
@@ -1101,6 +1209,12 @@ pub fn spawn_render_worker(
                 };
 
                 match request {
+                    RenderRequest::CloseDocument { reply_id } => {
+                        if let Some(engine) = &mut engine {
+                            engine.close_document();
+                        }
+                        let _ = responses.send(RenderResponse::DocumentClosed { reply_id });
+                    }
                     RenderRequest::Open {
                         path,
                         generation: request_generation,

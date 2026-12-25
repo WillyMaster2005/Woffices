@@ -1,15 +1,50 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 
-use egui::{Color32, FontDefinitions, FontFamily, RichText};
-use woffices_core::{AccentPreset, ReaderTheme};
+use egui::{Color32, FontDefinitions, FontFamily, FontId, RichText};
+use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme};
 
 /// Familia serif editorial que registra el anfitrión (Georgia en Windows).
 pub const SERIF_FAMILY: &str = "serif";
+
+/// Índice de bit (0..12) para las variantes tipográficas del editor PDF.
+const fn pdf_font_bit(family: PdfFontFamily, bold: bool, italic: bool) -> u16 {
+    let base = match family {
+        PdfFontFamily::Helvetica => 0,
+        PdfFontFamily::Times => 4,
+        PdfFontFamily::Courier => 8,
+    };
+    let style = (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 });
+    1_u16 << (base + style)
+}
+
+/// Nombre interno de la familia tipográfica registrada para el editor PDF.
+#[must_use]
+pub const fn pdf_editor_font_family_name(
+    family: PdfFontFamily,
+    bold: bool,
+    italic: bool,
+) -> &'static str {
+    match (family, bold, italic) {
+        (PdfFontFamily::Helvetica, false, false) => "pdf-helvetica",
+        (PdfFontFamily::Helvetica, true, false) => "pdf-helvetica-bold",
+        (PdfFontFamily::Helvetica, false, true) => "pdf-helvetica-italic",
+        (PdfFontFamily::Helvetica, true, true) => "pdf-helvetica-bi",
+        (PdfFontFamily::Times, false, false) => "pdf-times",
+        (PdfFontFamily::Times, true, false) => "pdf-times-bold",
+        (PdfFontFamily::Times, false, true) => "pdf-times-italic",
+        (PdfFontFamily::Times, true, true) => "pdf-times-bi",
+        (PdfFontFamily::Courier, false, false) => "pdf-courier",
+        (PdfFontFamily::Courier, true, false) => "pdf-courier-bold",
+        (PdfFontFamily::Courier, false, true) => "pdf-courier-italic",
+        (PdfFontFamily::Courier, true, true) => "pdf-courier-bi",
+    }
+}
 
 /// `true` cuando el anfitrión instaló la familia serif. Sin ella, los títulos
 /// usan la sans por defecto; pedir una familia no registrada hace paniquear a
 /// epaint, así que la comprobación es obligatoria.
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
+static PDF_FONT_MASK: AtomicU16 = AtomicU16::new(0);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static COMPACT_DENSITY: AtomicBool = AtomicBool::new(false);
@@ -219,7 +254,7 @@ impl Theme {
     /// Relleno de acciones destructivas; blanco encima cumple AA.
     pub const DANGER_FILL: Color32 = Color32::from_rgb(185, 28, 28);
 
-    /// Instala las fuentes del sistema y anota si hay serif editorial.
+    /// Instala las fuentes del sistema y anota si hay serif editorial y familias del editor PDF.
     ///
     /// Las lee el anfitrión (`apps/woffices`): la UI no toca el disco.
     pub fn install_fonts(ctx: &egui::Context, fonts: FontDefinitions) {
@@ -229,7 +264,54 @@ impl Theme {
                 .contains_key(&FontFamily::Name(SERIF_FAMILY.into())),
             Ordering::Relaxed,
         );
+        let mut mask = 0_u16;
+        for family in [
+            PdfFontFamily::Helvetica,
+            PdfFontFamily::Times,
+            PdfFontFamily::Courier,
+        ] {
+            for bold in [false, true] {
+                for italic in [false, true] {
+                    let name = pdf_editor_font_family_name(family, bold, italic);
+                    if fonts.families.contains_key(&FontFamily::Name(name.into())) {
+                        mask |= pdf_font_bit(family, bold, italic);
+                    }
+                }
+            }
+        }
+        PDF_FONT_MASK.store(mask, Ordering::Relaxed);
         ctx.set_fonts(fonts);
+    }
+
+    /// Indica si el anfitrión registró la variante exacta para el editor PDF.
+    #[must_use]
+    pub fn has_pdf_editor_font(family: PdfFontFamily, bold: bool, italic: bool) -> bool {
+        (PDF_FONT_MASK.load(Ordering::Relaxed) & pdf_font_bit(family, bold, italic)) != 0
+    }
+
+    /// Devuelve el `FontId` del editor PDF compatible con las fuentes Base-14.
+    #[must_use]
+    pub fn pdf_editor_font(family: PdfFontFamily, bold: bool, italic: bool, size: f32) -> FontId {
+        let mask = PDF_FONT_MASK.load(Ordering::Relaxed);
+        if (mask & pdf_font_bit(family, bold, italic)) != 0 {
+            return FontId::new(
+                size,
+                FontFamily::Name(pdf_editor_font_family_name(family, bold, italic).into()),
+            );
+        }
+        if (mask & pdf_font_bit(family, false, false)) != 0 {
+            return FontId::new(
+                size,
+                FontFamily::Name(pdf_editor_font_family_name(family, false, false).into()),
+            );
+        }
+        match family {
+            PdfFontFamily::Times if SERIF_READY.load(Ordering::Relaxed) => {
+                FontId::new(size, FontFamily::Name(SERIF_FAMILY.into()))
+            }
+            PdfFontFamily::Courier => FontId::monospace(size),
+            _ => FontId::proportional(size),
+        }
     }
 
     /// Título editorial: serif si está instalada, sans si no.

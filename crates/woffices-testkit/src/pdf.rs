@@ -412,3 +412,51 @@ fn single_page_pdf_with_font(font_dict: &[u8], stream: &[u8], w: i32, h: i32) ->
     ];
     assemble_pdf(&objects, None)
 }
+
+/// PDF de una página con rotación explícita (`90`, `180` o `270`).
+#[must_use]
+pub fn rotated_page_pdf(rotation_degrees: i32) -> Vec<u8> {
+    let stream = b"BT /F1 12 Tf 40 150 Td (Rotado) Tj ET";
+    let mut content_obj = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();
+    content_obj.extend_from_slice(stream);
+    content_obj.extend_from_slice(b"\nendstream");
+
+    let page_obj = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Rotate {rotation_degrees} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        content_obj,
+        page_obj.into_bytes(),
+    ];
+    assemble_pdf(&objects, None)
+}
+
+/// PDF de 3 páginas con árbol `/Pages` anidado y `/MediaBox` + `/Resources` heredados.
+#[must_use]
+pub fn nested_pages_tree_pdf() -> Vec<u8> {
+    let make_stream = |label: &str| {
+        let content = format!("BT /F1 14 Tf 40 150 Td ({label}) Tj ET");
+        let mut obj = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        obj.extend_from_slice(content.as_bytes());
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        // Raíz con atributos heredables (/MediaBox y /Resources) y un nodo intermedio (3 0 R).
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 3 /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Pages /Parent 2 0 R /Kids [6 0 R 7 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        make_stream("Pagina 1"),
+        b"<< /Type /Page /Parent 3 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 3 0 R /Contents 9 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 10 0 R >>".to_vec(),
+        make_stream("Pagina 2"),
+        make_stream("Pagina 3"),
+    ];
+    assemble_pdf(&objects, None)
+}
