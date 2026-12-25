@@ -5,6 +5,14 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.4.2] - 2026-12-24
+
+### Corregido
+- mantener tamaño compacto y orden del selector Cuadrícula/Lista (`ba56165`)
+
+### Documentación y mantenimiento
+- docs(changelog): marcar v0.4.1 como cancelada (`7cd3104`)
+
 ## [0.4.1] - 2026-12-24 (cancelada)
 
 > Versión cancelada antes de su publicación por una regresión crítica en la cabecera de la biblioteca (selector `Cuadrícula | Lista` estirado), corregida en `0.4.2`.
