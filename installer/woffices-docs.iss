@@ -2,7 +2,7 @@
 ; No requiere privilegios de administrador y nunca roba la asociación predeterminada de .pdf.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #error "Falta /DAppVersion=X.Y.Z. Ejecuta .\build-installer.ps1."
 #endif
 
 #define AppName "Woffices Docs"

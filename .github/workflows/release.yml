@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Build Windows x64 release & MSI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches Cargo.toml version
+        id: version
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content Cargo.toml -Raw
+          $match = [regex]::Match($cargoToml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw "No se encontró [workspace.package].version en Cargo.toml" }
+          $cargoVersion = $match.Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVersion -ne $cargoVersion) {
+              throw "El tag '$env:GITHUB_REF_NAME' no coincide con Cargo.toml ('$cargoVersion')"
+            }
+          }
+          "version=$cargoVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          cargo build --release -p woffices
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Force target\release\woffices.exe dist\woffices.exe
+
+      - name: Install WiX 5.0.2
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
+
+      - name: Build MSI installer
+        shell: pwsh
+        run: .\build-msi.ps1
+
+      - name: Extract changelog notes
+        id: notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $out = "dist\release-notes.md"
+          if (Test-Path CHANGELOG.md) {
+            $log = Get-Content CHANGELOG.md -Raw
+            $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\r?\n(.*?)(?=^## \[|\z)"
+            $m = [regex]::Match($log, $pattern)
+            if ($m.Success -and $m.Groups[1].Value.Trim().Length -gt 0) {
+              $m.Groups[1].Value.Trim() | Set-Content -Path $out -Encoding UTF8
+              "has_notes=true" >> $env:GITHUB_OUTPUT
+              return
+            }
+          }
+          "has_notes=false" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/woffices.exe
+            dist/WofficesDocs-${{ steps.version.outputs.version }}-x64.msi
+          body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'dist/release-notes.md' || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}

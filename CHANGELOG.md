@@ -1,0 +1,37 @@
+# Changelog
+
+Todos los cambios notables de **Woffices Docs** se documentan en este archivo.
+El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el
+versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
+verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
+
+## [0.4.0] - 2026-12-24
+
+### Añadido
+- Edición por capas, redacción y tipos de edición en `woffices-pdf-edit` (`36f9a5b`).
+- Integración de edición en el lector, asociación opt-in de `.pdf` con Windows y motor de scroll fluido (`9a7fb4d`).
+- Instaladores por usuario MSI (WiX) e Inno Setup con icono dedicado `.pdf` (`350404f`).
+- Panel de índice flotante redondeado, menú contextual en pestañas (`Cerrar`, `Cerrar otras`, `Mostrar en el Explorador`) y alineación del menú `+` (`511e893`).
+- Paneles flotantes unificados en Biblioteca, Búsqueda y Ajustes, cabecera alineada (`34 px` / `24 px`), desplegable de orden propio, controles `segmented`/`toggle` animado/`Slider`, confirmación destructiva de estadísticas y fila `Copiar ruta` con aviso temporal (`eb93fca`, `2d7f979`).
+
+### Interfaz y estilo
+- Escala armónica de radios (`4 / 8 / 10 / 14 / 18 / 999 px`), barras de desplazamiento flotantes delgadas y recorte redondeado de portadas (`44adccf`).
+- Paleta oscura obsidiana calibrada cercana al negro, primitivos compartidos en `theme.rs` y pruebas de contraste WCAG ampliadas en claro y oscuro (`1cbc81c`).
+
+### Corregido
+- Eliminadas las líneas horizontales entre franjas del PDF causadas por *feathering* de `RectShape` (`7b6ccaa`).
+- Corregido el incrustado de icono y metadatos en `windows-gnu` usando `rc.exe` + `cvtres.exe` sin avisos de compilación (`a11c23d`).
+- Añadidos estados de carga y error en el lector y retirada la sala vacía sin uso (`187c305`).
+- Evitado el descarte de `RenderResponse::Opened` por cambio HiDPI al abrir un PDF directamente desde CLI o Explorador (`30bdc97`).
+
+### Documentación
+- Actualización de documentación y registro de decisiones ADR 0014–0018 (`adc1fbc`).
+
+## [0.3.0]
+Ver etiqueta [`v0.3.0`](https://github.com/WillyMaster2005/Woffices/releases/tag/v0.3.0).
+
+## [0.2.0]
+Ver etiqueta [`v0.2.0`](https://github.com/WillyMaster2005/Woffices/releases/tag/v0.2.0).
+
+## [0.1.0]
+Ver etiqueta [`v0.1.0`](https://github.com/WillyMaster2005/Woffices/releases/tag/v0.1.0).
