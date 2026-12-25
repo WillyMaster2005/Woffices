@@ -1725,6 +1725,18 @@ impl WofficesApp {
     }
 
     /// Abre los ajustes con el modelo sincronizado con la configuración.
+    fn open_deep_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if !trimmed.is_empty() {
+            self.search_view.query = trimmed.to_owned();
+            self.search_view.scope = SearchScope::All;
+            self.search_view.active = 0;
+            self.remember_search_query();
+        }
+        self.go_to(Screen::Search);
+        self.focus_search = true;
+    }
+
     fn open_settings(&mut self) {
         // Si ya está abierta, no se pisa lo que el usuario acaba de cambiar.
         if self.screen == Screen::Settings {
@@ -6076,6 +6088,14 @@ impl WofficesApp {
             }
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
             Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
+            Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
+            Some(LibraryAction::OpenPalette) => {
+                self.palette.open = true;
+                self.palette.query.clear();
+                self.palette.active = 0;
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
+            }
+            Some(LibraryAction::ShowShortcuts) => self.show_shortcuts = true,
             Some(LibraryAction::OpenSettings) => self.open_settings(),
             Some(LibraryAction::ContinueReading) => self.continue_reading(),
             None => {}
@@ -6416,8 +6436,13 @@ impl WofficesApp {
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
         }
         if open_search {
-            self.go_to(Screen::Search);
-            self.focus_search = true;
+            if self.screen == Screen::Library && !self.library_view.search.trim().is_empty() {
+                let query = self.library_view.search.trim().to_owned();
+                self.open_deep_search(&query);
+            } else {
+                self.go_to(Screen::Search);
+                self.focus_search = true;
+            }
         }
         if open_settings {
             self.open_settings();

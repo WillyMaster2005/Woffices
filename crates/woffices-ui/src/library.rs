@@ -176,6 +176,12 @@ pub enum LibraryAction {
     SetTags(String, Vec<String>),
     /// Alterna entre modo claro y modo oscuro de la interfaz.
     ToggleUiTheme,
+    /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
+    DeepSearch(String),
+    /// Abre la paleta de comandos (`Ctrl+K`).
+    OpenPalette,
+    /// Abre el diálogo de atajos de teclado (`F1`).
+    ShowShortcuts,
     /// Abre la pantalla de ajustes.
     OpenSettings,
     /// Vuelve al documento que ya estaba abierto en el lector.
@@ -340,24 +346,89 @@ pub fn render_library(
                                     },
                                 ));
                                 let has_clear = !view.search.is_empty();
-                                let show_kbd = capsule_width > 250.0;
-                                let right_reserve = (if show_kbd { 58.0 } else { 0.0 })
-                                    + (if has_clear { 24.0 } else { 0.0 });
+                                let show_kbd = capsule_width > 260.0;
+                                let deep_label = "En contenido ↵";
+                                let right_reserve = if has_clear {
+                                    if show_kbd { 132.0 } else { 24.0 }
+                                } else if show_kbd {
+                                    58.0
+                                } else {
+                                    0.0
+                                };
                                 let input_w = (ui.available_width() - right_reserve).max(60.0);
-                                ui.add(
+                                let input_resp = ui.add(
                                     egui::TextEdit::singleline(&mut view.search)
                                         .id(search_id)
                                         .frame(false)
-                                        .hint_text("Buscar por título o autor…")
+                                        .hint_text("Filtrar o buscar en contenido…")
                                         .desired_width(input_w),
                                 );
+                                let submitted = has_clear
+                                    && input_resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if submitted {
+                                    let query = view.search.trim();
+                                    if !query.is_empty() {
+                                        action = Some(LibraryAction::DeepSearch(query.to_owned()));
+                                    }
+                                }
                                 if show_kbd || has_clear {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(Align::Center),
                                         |ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
-                                            if show_kbd {
-                                                crate::theme::kbd_pill(ui, "Ctrl K");
+                                            if show_kbd && has_clear {
+                                                let deep_btn = egui::Button::new(
+                                                    RichText::new(deep_label)
+                                                        .size(10.0)
+                                                        .color(Theme::accent_text()),
+                                                )
+                                                .fill(Theme::accent_subtle())
+                                                .stroke(Stroke::new(1.0_f32, Theme::accent()))
+                                                .rounding(Rounding::same(crate::theme::RADIUS_SM));
+                                                if ui
+                                                    .add(deep_btn)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(
+                                                        "Buscar dentro del texto de los PDFs (Enter)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    let query = view.search.trim();
+                                                    if !query.is_empty() {
+                                                        action = Some(LibraryAction::DeepSearch(
+                                                            query.to_owned(),
+                                                        ));
+                                                    }
+                                                }
+                                            } else if show_kbd {
+                                                let ctrl_f = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Ctrl F")
+                                                                .size(9.5)
+                                                                .monospace()
+                                                                .color(Theme::text_muted()),
+                                                        )
+                                                        .fill(Theme::bg_card())
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            Theme::border_subtle(),
+                                                        ))
+                                                        .rounding(Rounding::same(
+                                                            crate::theme::RADIUS_SM,
+                                                        ))
+                                                        .min_size(Vec2::new(42.0, 20.0)),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(
+                                                        "Abrir búsqueda profunda en contenido (Ctrl+F)",
+                                                    );
+                                                if ctrl_f.clicked() {
+                                                    action = Some(LibraryAction::DeepSearch(
+                                                        String::new(),
+                                                    ));
+                                                }
                                             }
                                             if has_clear
                                                 && ui
@@ -369,7 +440,7 @@ pub fn render_library(
                                                         )
                                                         .frame(false),
                                                     )
-                                                    .on_hover_text("Limpiar búsqueda")
+                                                    .on_hover_text("Limpiar filtro")
                                                     .clicked()
                                             {
                                                 view.search.clear();
@@ -383,7 +454,7 @@ pub fn render_library(
             });
         });
 
-    render_status_bar(ctx, counts, documents.len());
+    render_status_bar(ctx, counts, documents.len(), &mut action);
 
     egui::CentralPanel::default()
         .frame(
@@ -402,7 +473,7 @@ pub fn render_library(
             ui.add_space(16.0);
 
             if documents.is_empty() {
-                render_empty_library(ui, counts.all == 0, importing, &mut action);
+                render_empty_library(ui, view, counts.all == 0, importing, &mut action);
             } else if view.mode == LibraryMode::Grid {
                 render_grid(ui, view, documents, thumbnails, &mut action);
             } else {
@@ -1041,7 +1112,12 @@ fn count_label(count: u64, one: &str, many: &str) -> String {
     }
 }
 
-fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize) {
+fn render_status_bar(
+    ctx: &egui::Context,
+    counts: &LibraryCounts,
+    visible: usize,
+    action: &mut Option<LibraryAction>,
+) {
     egui::TopBottomPanel::bottom("library_status")
         .show_separator_line(false)
         .frame(
@@ -1079,14 +1155,85 @@ fn render_status_bar(ctx: &egui::Context, counts: &LibraryCounts, visible: usize
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Windows · x64")
-                            .size(11.0)
-                            .color(Theme::text_muted()),
-                    );
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if status_shortcut_hint(ui, "Atajos", "F1", "Ver atajos de teclado (F1)") {
+                        *action = Some(LibraryAction::ShowShortcuts);
+                    }
+                    ui.label(RichText::new("·").size(10.5).color(Theme::text_muted()));
+                    if status_shortcut_hint(
+                        ui,
+                        "Comandos",
+                        "Ctrl K",
+                        "Abrir la paleta de comandos (Ctrl+K)",
+                    ) {
+                        *action = Some(LibraryAction::OpenPalette);
+                    }
                 });
             });
         });
+}
+
+fn status_shortcut_hint(ui: &mut egui::Ui, label: &str, keys: &str, tooltip: &str) -> bool {
+    let label_font = egui::FontId::proportional(10.5);
+    let keys_font = egui::FontId::monospace(9.0);
+    let gap = 5.0_f32;
+    let pad_x = 6.0_f32;
+    let label_w = ui
+        .fonts(|f| f.layout_no_wrap(label.to_owned(), label_font.clone(), Color32::WHITE))
+        .size()
+        .x;
+    let keys_w = ui
+        .fonts(|f| f.layout_no_wrap(keys.to_owned(), keys_font.clone(), Color32::WHITE))
+        .size()
+        .x;
+    let pill_w = keys_w + 8.0;
+    let total_w = pad_x + label_w + gap + pill_w + pad_x;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(total_w, 20.0), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_SM);
+        if response.hovered() {
+            painter.rect_filled(rect, rounding, Theme::bg_hover());
+        }
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+        let text_color = if response.hovered() {
+            Theme::text_primary()
+        } else {
+            Theme::text_muted()
+        };
+        painter.text(
+            egui::pos2(rect.left() + pad_x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            label_font,
+            text_color,
+        );
+        let pill_rect = Rect::from_center_size(
+            egui::pos2(rect.right() - pad_x - pill_w * 0.5, rect.center().y),
+            Vec2::new(pill_w, 16.0),
+        );
+        painter.rect(
+            pill_rect,
+            Rounding::same(crate::theme::RADIUS_XS),
+            Theme::bg_card(),
+            Stroke::new(1.0_f32, Theme::border_subtle()),
+        );
+        painter.text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            keys,
+            keys_font,
+            text_color,
+        );
+    }
+
+    response.clicked()
 }
 
 fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[LibraryDocument]) {
@@ -2938,12 +3085,54 @@ fn list_row(
 
 fn render_empty_library(
     ui: &mut egui::Ui,
+    view: &mut LibraryView,
     library_is_empty: bool,
     importing: bool,
     action: &mut Option<LibraryAction>,
 ) {
+    let query = view.search.trim().to_owned();
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.22);
+        if !query.is_empty() && !library_is_empty {
+            ui.label(
+                RichText::new("Sin coincidencias en título o autor")
+                    .size(19.0)
+                    .strong()
+                    .color(Theme::text_primary()),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "«{query}» podría aparecer dentro del texto de tus PDFs."
+                ))
+                .size(12.0)
+                .color(Theme::text_secondary()),
+            );
+            ui.add_space(18.0);
+            let deep = egui::Button::new(
+                RichText::new(format!(
+                    "{}  Buscar «{query}» en contenido",
+                    icons::MAGNIFYING_GLASS
+                ))
+                .size(13.0)
+                .strong()
+                .color(Color32::WHITE),
+            )
+            .fill(Theme::accent_fill())
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui
+                .add(deep)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *action = Some(LibraryAction::DeepSearch(query));
+            }
+            ui.add_space(8.0);
+            if crate::theme::ghost_button(ui, "Limpiar filtro", false).clicked() {
+                view.search.clear();
+            }
+            return;
+        }
         ui.label(
             RichText::new(if library_is_empty {
                 "Tu biblioteca está en calma"
@@ -3392,7 +3581,7 @@ mod tests {
             let _ = ctx.run(input(), &mut draw);
             let output = ctx.run(input(), &mut draw);
 
-            let search_label = "Buscar por título o autor…";
+            let search_label = "Filtrar o buscar en contenido…";
             // Solo la barra superior: la pantalla vacía repite el texto de importar.
             let topbar_texts: Vec<&str> = output
                 .shapes
@@ -3465,6 +3654,45 @@ mod tests {
             texts.iter().any(|text| text == "Continuar en la página 3"),
             "faltó la página de continuación: {texts:?}"
         );
+    }
+
+    #[test]
+    fn empty_filter_with_query_offers_deep_search() {
+        let mut view = LibraryView {
+            search: "cláusula".to_owned(),
+            ..LibraryView::default()
+        };
+        let documents: [LibraryDocument; 0] = [];
+        let counts = LibraryCounts {
+            all: 5,
+            ..LibraryCounts::default()
+        };
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 800.0), |ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+                None,
+            );
+        });
+
+        for expected in [
+            "Sin coincidencias en título o autor".to_owned(),
+            format!(
+                "{}  Buscar «cláusula» en contenido",
+                icons::MAGNIFYING_GLASS
+            ),
+            "En contenido ↵".to_owned(),
+            "Limpiar filtro".to_owned(),
+        ] {
+            assert!(
+                texts.iter().any(|text| text == &expected),
+                "faltó «{expected}»: {texts:?}"
+            );
+        }
     }
 
     #[test]
