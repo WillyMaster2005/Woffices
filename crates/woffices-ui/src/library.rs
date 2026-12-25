@@ -93,6 +93,25 @@ const fn scope_icon(scope: DocumentScope) -> &'static str {
     }
 }
 
+/// Nodo plano (en preorden) del árbol real de carpetas importadas (`[library].roots`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderNode {
+    /// Ruta completa en disco de la carpeta representada.
+    pub path: String,
+    /// Nombre visible; las cadenas sin PDFs ni ramas intermedias se compactan con ` / `.
+    pub label: String,
+    /// Profundidad visual en el árbol (`0` para cada raíz importada).
+    pub depth: usize,
+    /// `true` si tiene subcarpetas con al menos un PDF.
+    pub has_children: bool,
+    /// `true` si corresponde a una raíz configurada en `[library].roots`.
+    pub is_root: bool,
+    /// Total de PDFs contenidos en esta carpeta y sus subcarpetas.
+    pub count: usize,
+    /// Ruta de la carpeta padre en el árbol, para las migas de pan.
+    pub parent_path: Option<String>,
+}
+
 /// Cómo se presenta la retícula.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibraryMode {
@@ -116,6 +135,12 @@ pub struct LibraryView {
     pub hovered: Option<String>,
     /// Etiqueta activa en la barra lateral; `None` es todas.
     pub tag: Option<String>,
+    /// Carpeta importada activa en la barra lateral; `None` es todas.
+    pub folder: Option<String>,
+    /// Claves normalizadas de las carpetas actualmente desplegadas.
+    pub expanded_folders: std::collections::HashSet<String>,
+    /// `true` tras expandir inicialmente las carpetas raíz la primera vez que llegan datos.
+    pub folders_initialized: bool,
     /// Texto del campo para añadir una etiqueta desde los detalles.
     pub tag_input: String,
     /// `true` si la lista de etiquetas de la barra lateral muestra todas.
@@ -147,6 +172,9 @@ impl Default for LibraryView {
             selection: Vec::new(),
             hovered: None,
             tag: None,
+            folder: None,
+            expanded_folders: std::collections::HashSet::new(),
+            folders_initialized: false,
             tag_input: String::new(),
             show_all_tags: false,
             sidebar_collapsed: false,
@@ -173,6 +201,8 @@ pub enum LibraryAction {
     ToggleRead(String),
     /// Abre el Explorador del sistema con el archivo seleccionado.
     Reveal(String),
+    /// Abre una carpeta importada en el Explorador del sistema.
+    RevealFolder(String),
     /// Abre el documento en el visor externo del sistema (`RF-LEC-05`).
     OpenExternal(String),
     /// Reintenta analizar un documento fallido o desactualizado (`RF-BIB-08`).
@@ -223,6 +253,28 @@ pub fn render_library(
         && !counts.tags.iter().any(|(tag, _)| tag == active)
     {
         view.tag = None;
+    }
+    if !view.folders_initialized && !counts.folders.is_empty() {
+        let root_count = counts.folders.iter().filter(|node| node.is_root).count();
+        if root_count <= 4 {
+            for node in &counts.folders {
+                if node.is_root && node.has_children {
+                    view.expanded_folders
+                        .insert(woffices_core::normalize_folder_key(&node.path));
+                }
+            }
+        }
+        view.folders_initialized = true;
+    }
+    if let Some(active) = view.folder.as_deref() {
+        let active_key = woffices_core::normalize_folder_key(active);
+        if !counts
+            .folders
+            .iter()
+            .any(|node| woffices_core::normalize_folder_key(&node.path) == active_key)
+        {
+            view.folder = None;
+        }
     }
 
     render_sidebar(ctx, view, counts, &mut action);
@@ -501,7 +553,7 @@ pub fn render_library(
                 }),
         )
         .show(ctx, |ui| {
-            render_header(ui, view, documents);
+            render_header(ui, view, documents, &counts.folders);
 
             ui.add_space(16.0);
 
@@ -637,6 +689,8 @@ pub struct LibraryCounts {
     pub size: u64,
     /// Etiquetas de toda la biblioteca con su número de documentos, por nombre.
     pub tags: Vec<(String, usize)>,
+    /// Árbol real de carpetas importadas (`[library].roots`) con al menos un PDF.
+    pub folders: Vec<FolderNode>,
 }
 
 impl LibraryCounts {
@@ -701,7 +755,7 @@ fn render_sidebar(
                         if !narrow_window {
                             ui.add_space(6.0);
                             if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                                .on_hover_text("Expandir barra lateral")
+                                .on_hover_text(tr("Expandir barra lateral", "Expand sidebar"))
                                 .clicked()
                             {
                                 view.sidebar_collapsed = false;
@@ -710,8 +764,11 @@ fn render_sidebar(
                     });
                     ui.add_space(16.0);
                     for scope in SCOPES {
-                        let selected =
-                            view.filter == scope && view.status.is_none() && !view.only_scanned;
+                        let selected = view.filter == scope
+                            && view.status.is_none()
+                            && !view.only_scanned
+                            && view.folder.is_none()
+                            && view.tag.is_none();
                         let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
                         if sidebar_rail_item(
                             ui,
@@ -725,6 +782,8 @@ fn render_sidebar(
                             view.filter = scope;
                             view.status = None;
                             view.only_scanned = false;
+                            view.folder = None;
+                            view.tag = None;
                         }
                     }
                     crate::theme::hairline_divider_spaced(ui, 6.0);
@@ -732,13 +791,13 @@ fn render_sidebar(
                         (
                             DocumentStatus::Failed,
                             icons::X_CIRCLE,
-                            "Fallidos",
+                            tr("Fallidos", "Failed"),
                             counts.failed,
                         ),
                         (
                             DocumentStatus::Missing,
                             icons::WARNING,
-                            "Faltantes",
+                            tr("Faltantes", "Missing"),
                             counts.missing,
                         ),
                     ] {
@@ -753,6 +812,7 @@ fn render_sidebar(
                             .clicked()
                         {
                             view.only_scanned = false;
+                            view.folder = None;
                             view.status = if selected { None } else { Some(status) };
                         }
                     }
@@ -762,10 +822,15 @@ fn render_sidebar(
                         Theme::text_muted()
                     };
                     if sidebar_rail_item(ui, icons::FILE_TEXT, view.only_scanned, scanned_color)
-                        .on_hover_text(format!("Sin texto ({})", counts.scanned))
+                        .on_hover_text(format!(
+                            "{} ({})",
+                            tr("Sin texto", "No text"),
+                            counts.scanned
+                        ))
                         .clicked()
                     {
                         view.status = None;
+                        view.folder = None;
                         view.only_scanned = !view.only_scanned;
                     }
                     return;
@@ -783,7 +848,7 @@ fn render_sidebar(
                                 .color(Theme::text_primary()),
                         );
                         ui.label(
-                            RichText::new("Documentos")
+                            RichText::new(tr("Documentos", "Documents"))
                                 .size(10.0)
                                 .strong()
                                 .color(Theme::text_muted()),
@@ -791,7 +856,7 @@ fn render_sidebar(
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                            .on_hover_text("Plegar a raíl de iconos")
+                            .on_hover_text(tr("Plegar a raíl de iconos", "Collapse to icon rail"))
                             .clicked()
                         {
                             view.sidebar_collapsed = true;
@@ -799,244 +864,276 @@ fn render_sidebar(
                     });
                 });
 
-                ui.add_space(22.0);
-                ui.label(
-                    RichText::new(tr("BIBLIOTECA", "LIBRARY"))
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
-                ui.add_space(6.0);
-
-                for scope in SCOPES {
-                    let selected =
-                        view.filter == scope && view.status.is_none() && !view.only_scanned;
-                    if sidebar_row(
-                        ui,
-                        scope_icon(scope),
-                        scope_label(scope),
-                        counts.for_scope(scope),
-                        selected,
-                        Theme::text_secondary(),
-                    )
-                    .clicked()
-                    {
-                        view.filter = scope;
-                        view.status = None;
-                        view.only_scanned = false;
-                    }
-                }
-
-                ui.add_space(22.0);
-                ui.label(
-                    RichText::new(tr("ESTADO", "STATUS"))
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
-                ui.add_space(6.0);
-                for (status, icon, label, count) in [
-                    (
-                        DocumentStatus::Failed,
-                        icons::X_CIRCLE,
-                        tr("Fallidos", "Failed"),
-                        counts.failed,
-                    ),
-                    (
-                        DocumentStatus::Missing,
-                        icons::WARNING,
-                        tr("Faltantes", "Missing"),
-                        counts.missing,
-                    ),
-                ] {
-                    let selected = view.status == Some(status);
-                    let color = if count > 0 {
-                        Theme::danger()
-                    } else {
-                        Theme::text_muted()
-                    };
-                    if sidebar_row(ui, icon, label, count, selected, color).clicked() {
-                        view.only_scanned = false;
-                        view.status = if selected { None } else { Some(status) };
-                    }
-                }
-                let scanned_color = if counts.scanned > 0 {
-                    Theme::warning()
+                ui.add_space(18.0);
+                let footer_reserve = if counts.indexing_total > counts.indexing_done {
+                    82.0
                 } else {
-                    Theme::text_muted()
+                    54.0
                 };
-                if sidebar_row(
-                    ui,
-                    icons::FILE_TEXT,
-                    tr("Sin texto", "No text"),
-                    counts.scanned,
-                    view.only_scanned,
-                    scanned_color,
-                )
-                .clicked()
-                {
-                    view.status = None;
-                    view.only_scanned = !view.only_scanned;
-                }
+                let nav_height = (ui.available_height() - footer_reserve).max(60.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("library_sidebar_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(nav_height)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(
+                            RichText::new(tr("BIBLIOTECA", "LIBRARY"))
+                                .size(9.5)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                        ui.add_space(6.0);
 
-                if !counts.tags.is_empty() {
-                    ui.add_space(22.0);
-                    ui.label(
-                        RichText::new(tr("ETIQUETAS", "TAGS"))
-                            .size(9.5)
-                            .strong()
-                            .color(Theme::text_muted()),
-                    );
-                    ui.add_space(6.0);
-                    let limit = if view.show_all_tags {
-                        counts.tags.len()
-                    } else {
-                        TAGS_VISIBLE.min(counts.tags.len())
-                    };
-                    for (tag, count) in counts.tags.iter().take(limit) {
-                        let selected = view.tag.as_deref() == Some(tag.as_str());
+                        for scope in SCOPES {
+                            let selected = view.filter == scope
+                                && view.status.is_none()
+                                && !view.only_scanned
+                                && view.folder.is_none()
+                                && view.tag.is_none();
+                            if sidebar_row(
+                                ui,
+                                scope_icon(scope),
+                                scope_label(scope),
+                                counts.for_scope(scope),
+                                selected,
+                                Theme::text_secondary(),
+                            )
+                            .clicked()
+                            {
+                                view.filter = scope;
+                                view.status = None;
+                                view.only_scanned = false;
+                                view.folder = None;
+                                view.tag = None;
+                            }
+                        }
+
+                        ui.add_space(22.0);
+                        ui.label(
+                            RichText::new(tr("ESTADO", "STATUS"))
+                                .size(9.5)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                        ui.add_space(6.0);
+                        for (status, icon, label, count) in [
+                            (
+                                DocumentStatus::Failed,
+                                icons::X_CIRCLE,
+                                tr("Fallidos", "Failed"),
+                                counts.failed,
+                            ),
+                            (
+                                DocumentStatus::Missing,
+                                icons::WARNING,
+                                tr("Faltantes", "Missing"),
+                                counts.missing,
+                            ),
+                        ] {
+                            let selected = view.status == Some(status);
+                            let color = if count > 0 {
+                                Theme::danger()
+                            } else {
+                                Theme::text_muted()
+                            };
+                            if sidebar_row(ui, icon, label, count, selected, color).clicked() {
+                                view.only_scanned = false;
+                                view.folder = None;
+                                view.status = if selected { None } else { Some(status) };
+                            }
+                        }
+                        let scanned_color = if counts.scanned > 0 {
+                            Theme::warning()
+                        } else {
+                            Theme::text_muted()
+                        };
                         if sidebar_row(
                             ui,
-                            icons::TAG,
-                            tag,
-                            *count,
-                            selected,
-                            Theme::text_secondary(),
+                            icons::FILE_TEXT,
+                            tr("Sin texto", "No text"),
+                            counts.scanned,
+                            view.only_scanned,
+                            scanned_color,
                         )
                         .clicked()
                         {
-                            view.tag = if selected { None } else { Some(tag.clone()) };
+                            view.status = None;
+                            view.folder = None;
+                            view.only_scanned = !view.only_scanned;
                         }
-                    }
-                    if counts.tags.len() > TAGS_VISIBLE {
-                        let label = if view.show_all_tags {
-                            tr("Ver menos", "Show less").to_owned()
-                        } else if crate::i18n::is_english() {
-                            format!("Show {} more", counts.tags.len() - TAGS_VISIBLE)
-                        } else {
-                            format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
-                        };
-                        let width = ui.available_width();
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if ui.is_rect_visible(rect) {
-                            let painter = ui.painter();
-                            let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
-                            if resp.hovered() {
-                                painter.rect_filled(rect, rounding, Theme::bg_hover());
-                            }
-                            if resp.has_focus() {
-                                crate::theme::paint_focus_ring(painter, rect, rounding);
-                            }
-                            painter.text(
-                                egui::pos2(rect.left() + 10.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                label,
-                                egui::FontId::proportional(11.0),
-                                if resp.hovered() {
-                                    Theme::text_primary()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                            );
-                        }
-                        if resp.clicked() {
-                            view.show_all_tags = !view.show_all_tags;
-                        }
-                    }
-                }
 
-                if !rail && !view.saved_searches.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(
-                        RichText::new(tr("GUARDADAS", "SAVED"))
-                            .size(9.5)
-                            .strong()
-                            .color(Theme::text_muted()),
-                    );
-                    ui.add_space(6.0);
-                    let mut remove_saved = None;
-                    for query in view.saved_searches.iter().take(6) {
-                        let width = ui.available_width();
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
-                        let resp = resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("Buscar «{query}»"));
-                        let remove_rect = Rect::from_center_size(
-                            egui::pos2(rect.right() - 14.0, rect.center().y),
-                            Vec2::splat(18.0),
-                        );
-                        let remove_resp = ui
-                            .interact(
-                                remove_rect,
-                                ui.id().with(("remove_saved_search", query)),
-                                egui::Sense::click(),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(tr("Quitar búsqueda guardada", "Remove saved search"));
-                        if ui.is_rect_visible(rect) {
-                            let painter = ui.painter();
-                            let hovered = resp.hovered() || remove_resp.hovered();
-                            if hovered {
-                                painter.rect_filled(
-                                    rect,
-                                    Rounding::same(crate::theme::RADIUS_SM),
-                                    Theme::bg_hover(),
-                                );
-                            }
-                            if resp.has_focus() {
-                                crate::theme::paint_focus_ring(
-                                    painter,
-                                    rect,
-                                    Rounding::same(crate::theme::RADIUS_SM),
-                                );
-                            }
-                            let text_color = if hovered {
-                                Theme::text_primary()
+                        if !counts.folders.is_empty() {
+                            render_folders_section(ui, view, &counts.folders, action);
+                        }
+
+                        if !counts.tags.is_empty() {
+                            ui.add_space(22.0);
+                            ui.label(
+                                RichText::new(tr("ETIQUETAS", "TAGS"))
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add_space(6.0);
+                            let limit = if view.show_all_tags {
+                                counts.tags.len()
                             } else {
-                                Theme::text_secondary()
+                                TAGS_VISIBLE.min(counts.tags.len())
                             };
-                            painter.text(
-                                egui::pos2(rect.left() + 8.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                icons::BOOKMARK_SIMPLE,
-                                egui::FontId::proportional(12.0),
-                                text_color,
-                            );
-                            let shown = ellipsize_two_lines(query, 20);
-                            painter.text(
-                                egui::pos2(rect.left() + 26.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                shown,
-                                egui::FontId::proportional(11.5),
-                                text_color,
-                            );
-                            if hovered {
-                                painter.text(
-                                    remove_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    icons::X,
-                                    egui::FontId::proportional(10.0),
-                                    if remove_resp.hovered() {
-                                        Theme::danger()
-                                    } else {
-                                        Theme::text_muted()
-                                    },
+                            for (tag, count) in counts.tags.iter().take(limit) {
+                                let selected = view.tag.as_deref() == Some(tag.as_str());
+                                if sidebar_row(
+                                    ui,
+                                    icons::TAG,
+                                    tag,
+                                    *count,
+                                    selected,
+                                    Theme::text_secondary(),
+                                )
+                                .clicked()
+                                {
+                                    view.folder = None;
+                                    view.tag = if selected { None } else { Some(tag.clone()) };
+                                }
+                            }
+                            if counts.tags.len() > TAGS_VISIBLE {
+                                let label = if view.show_all_tags {
+                                    tr("Ver menos", "Show less").to_owned()
+                                } else if crate::i18n::is_english() {
+                                    format!("Show {} more", counts.tags.len() - TAGS_VISIBLE)
+                                } else {
+                                    format!("Ver {} más", counts.tags.len() - TAGS_VISIBLE)
+                                };
+                                let width = ui.available_width();
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(width, 24.0),
+                                    egui::Sense::click(),
                                 );
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if ui.is_rect_visible(rect) {
+                                    let painter = ui.painter();
+                                    let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                                    if resp.hovered() {
+                                        painter.rect_filled(rect, rounding, Theme::bg_hover());
+                                    }
+                                    if resp.has_focus() {
+                                        crate::theme::paint_focus_ring(painter, rect, rounding);
+                                    }
+                                    painter.text(
+                                        egui::pos2(rect.left() + 10.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        egui::FontId::proportional(11.0),
+                                        if resp.hovered() {
+                                            Theme::text_primary()
+                                        } else {
+                                            Theme::text_muted()
+                                        },
+                                    );
+                                }
+                                if resp.clicked() {
+                                    view.show_all_tags = !view.show_all_tags;
+                                }
                             }
                         }
-                        if remove_resp.clicked() {
-                            remove_saved = Some(query.clone());
-                        } else if resp.clicked() {
-                            *action = Some(LibraryAction::DeepSearch(query.clone()));
+
+                        if !rail && !view.saved_searches.is_empty() {
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(tr("GUARDADAS", "SAVED"))
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add_space(6.0);
+                            let mut remove_saved = None;
+                            for query in view.saved_searches.iter().take(6) {
+                                let width = ui.available_width();
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(width, 28.0),
+                                    egui::Sense::click(),
+                                );
+                                let resp = resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(format!("Buscar «{query}»"));
+                                let remove_rect = Rect::from_center_size(
+                                    egui::pos2(rect.right() - 14.0, rect.center().y),
+                                    Vec2::splat(18.0),
+                                );
+                                let remove_resp = ui
+                                    .interact(
+                                        remove_rect,
+                                        ui.id().with(("remove_saved_search", query)),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(tr(
+                                        "Quitar búsqueda guardada",
+                                        "Remove saved search",
+                                    ));
+                                if ui.is_rect_visible(rect) {
+                                    let painter = ui.painter();
+                                    let hovered = resp.hovered() || remove_resp.hovered();
+                                    if hovered {
+                                        painter.rect_filled(
+                                            rect,
+                                            Rounding::same(crate::theme::RADIUS_SM),
+                                            Theme::bg_hover(),
+                                        );
+                                    }
+                                    if resp.has_focus() {
+                                        crate::theme::paint_focus_ring(
+                                            painter,
+                                            rect,
+                                            Rounding::same(crate::theme::RADIUS_SM),
+                                        );
+                                    }
+                                    let text_color = if hovered {
+                                        Theme::text_primary()
+                                    } else {
+                                        Theme::text_secondary()
+                                    };
+                                    painter.text(
+                                        egui::pos2(rect.left() + 8.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        icons::BOOKMARK_SIMPLE,
+                                        egui::FontId::proportional(12.0),
+                                        text_color,
+                                    );
+                                    let shown = ellipsize_two_lines(query, 20);
+                                    painter.text(
+                                        egui::pos2(rect.left() + 26.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        shown,
+                                        egui::FontId::proportional(11.5),
+                                        text_color,
+                                    );
+                                    if hovered {
+                                        painter.text(
+                                            remove_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            icons::X,
+                                            egui::FontId::proportional(10.0),
+                                            if remove_resp.hovered() {
+                                                Theme::danger()
+                                            } else {
+                                                Theme::text_muted()
+                                            },
+                                        );
+                                    }
+                                }
+                                if remove_resp.clicked() {
+                                    remove_saved = Some(query.clone());
+                                } else if resp.clicked() {
+                                    *action = Some(LibraryAction::DeepSearch(query.clone()));
+                                }
+                            }
+                            if let Some(query) = remove_saved {
+                                *action = Some(LibraryAction::RemoveSavedSearch(query));
+                            }
                         }
-                    }
-                    if let Some(query) = remove_saved {
-                        *action = Some(LibraryAction::RemoveSavedSearch(query));
-                    }
-                }
+                    });
 
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.label(
@@ -1046,9 +1143,12 @@ fn render_sidebar(
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Local-first · sin telemetría")
-                            .size(10.0)
-                            .color(Theme::text_muted()),
+                        RichText::new(tr(
+                            "Local-first · sin telemetría",
+                            "Local-first · no telemetry",
+                        ))
+                        .size(10.0)
+                        .color(Theme::text_muted()),
                     );
                     if counts.indexing_total > counts.indexing_done {
                         ui.add_space(10.0);
@@ -1139,6 +1239,271 @@ fn sidebar_rail_item(
         }
     }
     response
+}
+
+/// Recorta un texto por caracteres respetando UTF-8.
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Árbol colapsable de carpetas importadas estilo explorador (`[library].roots`).
+fn render_folders_section(
+    ui: &mut egui::Ui,
+    view: &mut LibraryView,
+    folders: &[FolderNode],
+    action: &mut Option<LibraryAction>,
+) {
+    const INDENT_STEP: f32 = 14.0;
+    ui.add_space(22.0);
+    ui.label(
+        RichText::new(tr("CARPETAS", "FOLDERS"))
+            .size(9.5)
+            .strong()
+            .color(Theme::text_muted()),
+    );
+    ui.add_space(6.0);
+
+    let active_key = view
+        .folder
+        .as_deref()
+        .map(woffices_core::normalize_folder_key);
+    let mut hidden_below_depth: Option<usize> = None;
+
+    for node in folders {
+        if let Some(limit) = hidden_below_depth {
+            if node.depth <= limit {
+                hidden_below_depth = None;
+            } else {
+                continue;
+            }
+        }
+        let key = woffices_core::normalize_folder_key(&node.path);
+        let is_expanded = node.has_children && view.expanded_folders.contains(&key);
+        let selected = active_key.as_deref() == Some(key.as_str());
+
+        let width = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
+        let resp = resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(&node.path);
+
+        let x0 = rect.left() + 8.0;
+        let indent = node.depth as f32 * INDENT_STEP;
+        let base_x = x0 + indent;
+        let chevron_rect = Rect::from_min_size(
+            egui::pos2(base_x - 2.0, rect.top()),
+            Vec2::new(18.0, rect.height()),
+        );
+        let chevron_resp = if node.has_children {
+            Some(
+                ui.interact(
+                    chevron_rect,
+                    ui.id().with(("folder_chevron", key.as_str())),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+            )
+        } else {
+            None
+        };
+
+        if ui.is_rect_visible(rect) {
+            let hovered =
+                resp.hovered() || chevron_resp.as_ref().is_some_and(egui::Response::hovered);
+            let painter = ui.painter();
+            if selected || hovered {
+                let fill = if selected {
+                    Theme::accent_subtle()
+                } else {
+                    Theme::bg_hover()
+                };
+                painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CONTROL), fill);
+            }
+            if selected {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        egui::pos2(rect.left(), rect.top() + 6.0),
+                        Vec2::new(3.0, rect.height() - 12.0),
+                    ),
+                    Rounding::same(crate::theme::RADIUS_XS),
+                    Theme::accent(),
+                );
+            }
+            if resp.has_focus() {
+                crate::theme::paint_focus_ring(
+                    painter,
+                    rect,
+                    Rounding::same(crate::theme::RADIUS_CONTROL),
+                );
+            }
+
+            // Guías verticales discretas estilo VS Code Explorer.
+            let guide_stroke = Stroke::new(1.0_f32, Theme::border_subtle());
+            for col in 0..node.depth {
+                let gx = x0 + 6.0 + col as f32 * INDENT_STEP;
+                painter.line_segment(
+                    [egui::pos2(gx, rect.top()), egui::pos2(gx, rect.bottom())],
+                    guide_stroke,
+                );
+            }
+
+            if let Some(ch_resp) = &chevron_resp {
+                let glyph = if is_expanded {
+                    icons::CARET_DOWN
+                } else {
+                    icons::CARET_RIGHT
+                };
+                let color = if ch_resp.hovered() {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_muted()
+                };
+                painter.text(
+                    egui::pos2(base_x + 6.0, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(10.5),
+                    color,
+                );
+            }
+
+            let icon = if selected || is_expanded {
+                icons::FOLDER_OPEN
+            } else {
+                icons::FOLDER
+            };
+            let text_color = if selected {
+                Theme::text_primary()
+            } else {
+                Theme::text_secondary()
+            };
+            painter.text(
+                egui::pos2(base_x + 17.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                icon,
+                egui::FontId::proportional(13.0),
+                if selected {
+                    Theme::accent_text()
+                } else {
+                    text_color
+                },
+            );
+
+            let count_galley = painter.layout_no_wrap(
+                node.count.to_string(),
+                egui::FontId::monospace(10.5),
+                if selected {
+                    Theme::accent_text()
+                } else {
+                    Theme::text_muted()
+                },
+            );
+            let pill_w = (count_galley.size().x + 10.0).max(20.0);
+            let pill_rect = Rect::from_center_size(
+                egui::pos2(rect.right() - 6.0 - pill_w * 0.5, rect.center().y),
+                Vec2::new(pill_w, 17.0),
+            );
+            painter.rect_filled(
+                pill_rect,
+                Rounding::same(crate::theme::RADIUS_PILL),
+                if selected {
+                    Theme::bg_card()
+                } else {
+                    Theme::bg_subtle()
+                },
+            );
+            painter.galley(
+                pill_rect.center() - count_galley.size() * 0.5,
+                count_galley,
+                Color32::WHITE,
+            );
+
+            let text_left = base_x + 35.0;
+            let text_max_w = (pill_rect.left() - 6.0 - text_left).max(24.0);
+            let max_chars = ((text_max_w / 6.6).floor() as usize).max(6);
+            let shown = truncate_chars(&node.label, max_chars);
+            painter.text(
+                egui::pos2(text_left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                shown,
+                egui::FontId::proportional(12.0),
+                text_color,
+            );
+        }
+
+        let mut toggled_expand = false;
+        if chevron_resp.is_some_and(|ch| ch.clicked())
+            || (resp.double_clicked() && node.has_children)
+        {
+            toggled_expand = true;
+        } else if resp.clicked() {
+            if selected {
+                view.folder = None;
+            } else {
+                view.folder = Some(node.path.clone());
+                view.tag = None;
+                view.status = None;
+                view.only_scanned = false;
+                view.filter = DocumentScope::All;
+            }
+        }
+
+        resp.context_menu(|ui| {
+            ui.set_min_width(224.0);
+            ui.set_max_width(224.0);
+            if crate::theme::context_menu_item(
+                ui,
+                icons::ARROW_SQUARE_OUT,
+                tr("Abrir en el Explorador", "Open in Explorer"),
+                None,
+                true,
+            ) {
+                *action = Some(LibraryAction::RevealFolder(node.path.clone()));
+                ui.close_menu();
+            }
+            if node.has_children {
+                let (icon, label) = if is_expanded {
+                    (icons::CARET_RIGHT, tr("Contraer", "Collapse"))
+                } else {
+                    (icons::CARET_DOWN, tr("Expandir", "Expand"))
+                };
+                if crate::theme::context_menu_item(ui, icon, label, None, true) {
+                    toggled_expand = true;
+                    ui.close_menu();
+                }
+            }
+            if selected {
+                crate::theme::hairline_divider_spaced(ui, 4.0);
+                if crate::theme::context_menu_item(
+                    ui,
+                    icons::X,
+                    tr("Quitar filtro", "Clear filter"),
+                    None,
+                    true,
+                ) {
+                    view.folder = None;
+                    ui.close_menu();
+                }
+            }
+        });
+
+        if toggled_expand {
+            if is_expanded {
+                view.expanded_folders.remove(&key);
+            } else {
+                view.expanded_folders.insert(key);
+            }
+        }
+
+        if node.has_children && !is_expanded {
+            hidden_below_depth = Some(node.depth);
+        }
+    }
 }
 
 /// Elemento de la barra lateral: etiqueta a la izquierda, píldora de recuento a la derecha.
@@ -1443,11 +1808,29 @@ fn status_shortcut_hint(ui: &mut egui::Ui, label: &str, keys: &str, tooltip: &st
     response.clicked()
 }
 
-fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[LibraryDocument]) {
-    // Sin antetítulo cuando el título ya dice dónde estás: repetirlo añade una
-    // línea que no informa. La etiqueta y el estado sí lo llevan.
+fn render_header(
+    ui: &mut egui::Ui,
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    folders: &[FolderNode],
+) {
+    // Buscamos la cabecera; cuando hay una carpeta seleccionada se muestran
+    // migas de pan clicables arriba del título.
+    let folder_trail = if view.search.trim().is_empty() {
+        view.folder
+            .as_deref()
+            .map(|active| folder_breadcrumbs(active, folders))
+    } else {
+        None
+    };
     let (eyebrow, title) = if !view.search.trim().is_empty() {
         (None, tr("Resultados", "Results").to_owned())
+    } else if let Some(trail) = &folder_trail {
+        let leaf_title = trail
+            .last()
+            .map(|(_, label)| label.clone())
+            .unwrap_or_default();
+        (Some(tr("CARPETA", "FOLDER")), leaf_title)
     } else if let Some(tag) = view.tag.as_deref() {
         (Some(tr("ETIQUETA", "TAG")), tag.to_owned())
     } else if view.only_scanned {
@@ -1485,7 +1868,14 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
     let stacked = ui.available_width() < 560.0;
 
     if stacked {
-        header_title_block(ui, eyebrow, &title, &subtitle);
+        header_title_block(
+            ui,
+            eyebrow,
+            &title,
+            &subtitle,
+            folder_trail.as_deref(),
+            view,
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -1495,7 +1885,11 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
     } else {
         // Anclar la altura evita que `Layout::right_to_left(Align::Center)` consuma
         // todo el alto restante del panel central y empuje la retícula/lista fuera.
-        let header_h = if eyebrow.is_some() { 72.0 } else { 56.0 };
+        let header_h = if eyebrow.is_some() || folder_trail.is_some() {
+            76.0
+        } else {
+            56.0
+        };
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), header_h),
             Layout::right_to_left(Align::Center),
@@ -1504,16 +1898,96 @@ fn render_header(ui: &mut egui::Ui, view: &mut LibraryView, documents: &[Library
                 segmented_view_toggle(ui, &mut view.mode);
                 sort_dropdown(ui, &mut view.sort);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    header_title_block(ui, eyebrow, &title, &subtitle);
+                    header_title_block(
+                        ui,
+                        eyebrow,
+                        &title,
+                        &subtitle,
+                        folder_trail.as_deref(),
+                        view,
+                    );
                 });
             },
         );
     }
 }
 
-fn header_title_block(ui: &mut egui::Ui, eyebrow: Option<&str>, title: &str, subtitle: &str) {
+/// Construye la cadena de migas de pan desde la raíz hasta `active_path`.
+fn folder_breadcrumbs(active_path: &str, folders: &[FolderNode]) -> Vec<(String, String)> {
+    let mut trail = Vec::new();
+    let mut current = Some(active_path.to_owned());
+    let mut guard = 0_usize;
+    while let Some(target) = current.take() {
+        if guard > 32 {
+            break;
+        }
+        guard += 1;
+        let key = woffices_core::normalize_folder_key(&target);
+        if let Some(node) = folders
+            .iter()
+            .find(|n| woffices_core::normalize_folder_key(&n.path) == key)
+        {
+            trail.push((node.path.clone(), node.label.clone()));
+            current = node.parent_path.clone();
+        } else {
+            let fallback = target
+                .rsplit(['\\', '/'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(&target)
+                .to_owned();
+            trail.push((target, fallback));
+        }
+    }
+    trail.reverse();
+    trail
+}
+
+fn header_title_block(
+    ui: &mut egui::Ui,
+    eyebrow: Option<&str>,
+    title: &str,
+    subtitle: &str,
+    folder_trail: Option<&[(String, String)]>,
+    view: &mut LibraryView,
+) {
     ui.vertical(|ui| {
-        if let Some(eyebrow) = eyebrow {
+        if let Some(trail) = folder_trail {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let root_btn = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(tr("Biblioteca", "Library"))
+                                .size(10.5)
+                                .color(Theme::text_muted()),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if root_btn.clicked() {
+                    view.folder = None;
+                }
+                for (idx, (path, label)) in trail.iter().enumerate() {
+                    ui.label(RichText::new("›").size(10.5).color(Theme::text_muted()));
+                    let is_last = idx + 1 == trail.len();
+                    let text = RichText::new(label).size(10.5).color(if is_last {
+                        Theme::text_secondary()
+                    } else {
+                        Theme::text_muted()
+                    });
+                    if is_last {
+                        ui.label(text);
+                    } else {
+                        let crumb = ui
+                            .add(egui::Label::new(text).sense(egui::Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if crumb.clicked() {
+                            view.folder = Some(path.clone());
+                        }
+                    }
+                }
+            });
+        } else if let Some(eyebrow) = eyebrow {
             ui.label(
                 RichText::new(eyebrow)
                     .size(9.5)
@@ -3782,7 +4256,7 @@ mod tests {
         let texts = drawn_texts(|ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
-                .show(ctx, |ui| render_header(ui, &mut view, &documents));
+                .show(ctx, |ui| render_header(ui, &mut view, &documents, &[]));
         });
 
         assert!(
@@ -3809,7 +4283,7 @@ mod tests {
         let mut draw = |ctx: &egui::Context| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
-                .show(ctx, |ui| render_header(ui, &mut view, &documents));
+                .show(ctx, |ui| render_header(ui, &mut view, &documents, &[]));
         };
         let _ = ctx.run(input(), &mut draw);
         let output = ctx.run(input(), &mut draw);
@@ -4408,7 +4882,18 @@ mod tests {
             ingest_paused: true,
             ..LibraryView::default()
         };
-        let counts = LibraryCounts::default();
+        let counts = LibraryCounts {
+            folders: vec![FolderNode {
+                path: r"C:\Docs".to_owned(),
+                label: "Docs".to_owned(),
+                depth: 0,
+                has_children: false,
+                is_root: true,
+                count: 4,
+                parent_path: None,
+            }],
+            ..LibraryCounts::default()
+        };
         let ctx = egui::Context::default();
         Theme::apply(&ctx);
         let input = egui::RawInput {
@@ -4436,10 +4921,12 @@ mod tests {
         for expected in [
             "LIBRARY",
             "STATUS",
+            "FOLDERS",
             "All",
             "Unread",
             "Commands",
             "Shortcuts",
+            "Local-first · no telemetry",
         ] {
             assert!(
                 texts.contains(&expected),
@@ -4450,5 +4937,99 @@ mod tests {
             texts.iter().any(|t| t.contains("Ingestion paused")),
             "faltó Ingestion paused en inglés: {texts:?}"
         );
+    }
+
+    #[test]
+    fn sidebar_renders_folder_tree_and_breadcrumbs() {
+        let root = r"C:\Users\Ana\Documents".to_owned();
+        let child = r"C:\Users\Ana\Documents\Universidad\Redes".to_owned();
+        let folders = vec![
+            FolderNode {
+                path: root.clone(),
+                label: "Documents".to_owned(),
+                depth: 0,
+                has_children: true,
+                is_root: true,
+                count: 5,
+                parent_path: None,
+            },
+            FolderNode {
+                path: child.clone(),
+                label: "Universidad / Redes".to_owned(),
+                depth: 1,
+                has_children: false,
+                is_root: false,
+                count: 3,
+                parent_path: Some(root.clone()),
+            },
+        ];
+        let mut view = LibraryView {
+            folder: Some(child),
+            folders_initialized: true,
+            expanded_folders: std::collections::HashSet::from([
+                woffices_core::normalize_folder_key(&root),
+            ]),
+            ..LibraryView::default()
+        };
+        let counts = LibraryCounts {
+            folders: folders.clone(),
+            ..LibraryCounts::default()
+        };
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut action = None;
+        let output = ctx.run(input, |ctx| {
+            render_sidebar(ctx, &mut view, &counts, &mut action);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_header(ui, &mut view, &[], &folders);
+            });
+        });
+
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["CARPETAS", "Documents", "Universidad / Redes", "Biblioteca"] {
+            assert!(
+                texts.contains(&expected),
+                "faltó «{expected}» en árbol/migas: {texts:?}"
+            );
+        }
+
+        // Contraer la raíz oculta la carpeta hija.
+        view.expanded_folders.clear();
+        let output_collapsed = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    Vec2::new(1200.0, 800.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                render_sidebar(ctx, &mut view, &counts, &mut action);
+            },
+        );
+        let collapsed_texts: Vec<&str> = output_collapsed
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(collapsed_texts.contains(&"Documents"));
+        assert!(!collapsed_texts.contains(&"Universidad / Redes"));
     }
 }

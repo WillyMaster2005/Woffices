@@ -22,7 +22,10 @@ pub use page::{
     RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection,
 };
 pub use paths::strip_verbatim_prefix;
-pub use query::{DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey};
+pub use query::{
+    DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey, folder_contains_document,
+    normalize_folder_key,
+};
 pub use text::{
     DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, TextSnippet,
     build_snippet, is_scanned_document, normalize_page_text,

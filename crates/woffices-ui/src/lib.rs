@@ -18,8 +18,8 @@ pub mod theme;
 
 pub use i18n::{Locale, current_locale, is_english, set_locale, tr};
 pub use library::{
-    LIBRARY_SEARCH_INPUT_ID, LibraryAction, LibraryCounts, LibraryDocument, LibraryMode,
-    LibraryView, render_library,
+    FolderNode, LIBRARY_SEARCH_INPUT_ID, LibraryAction, LibraryCounts, LibraryDocument,
+    LibraryMode, LibraryView, render_library,
 };
 pub use onboarding::{
     OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep,

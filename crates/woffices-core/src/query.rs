@@ -78,6 +78,42 @@ pub trait QueryDocument {
     fn read(&self) -> bool {
         false
     }
+    /// Ruta absoluta del archivo en disco, si se conoce.
+    fn path(&self) -> &str {
+        ""
+    }
+}
+
+/// Normaliza una ruta de carpeta para comparaciones insensibles a mayúsculas
+/// y separadores en Windows (quita el prefijo `\\?\` si existe).
+#[must_use]
+pub fn normalize_folder_key(raw: &str) -> String {
+    let stripped = crate::strip_verbatim_prefix(raw.trim());
+    let mut normalized = stripped.replace('/', "\\");
+    while normalized.ends_with('\\') {
+        if normalized.len() == 3 && normalized.as_bytes()[1] == b':' {
+            break;
+        }
+        normalized.pop();
+    }
+    normalized.to_lowercase()
+}
+
+/// `true` si `document_path` está directamente dentro de `folder` o de una
+/// subcarpeta suya.
+#[must_use]
+pub fn folder_contains_document(folder: &str, document_path: &str) -> bool {
+    let dir = normalize_folder_key(folder);
+    let doc = normalize_folder_key(document_path);
+    if dir.is_empty() || doc.is_empty() {
+        return false;
+    }
+    if dir.ends_with('\\') {
+        doc.starts_with(&dir)
+    } else {
+        doc.strip_prefix(&dir)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
 }
 
 /// Campo del documento sobre el que actúa el texto de búsqueda en el catálogo.
@@ -109,6 +145,8 @@ pub struct DocumentFilter {
     pub status: Option<DocumentStatus>,
     /// Etiqueta concreta que se quiere ver; `None` admite todas.
     pub tag: Option<String>,
+    /// Carpeta importada concreta (incluye subcarpetas); `None` admite todas.
+    pub folder: Option<String>,
     /// Filtra por documentos escaneados (`Some(true)`) o con texto (`Some(false)`).
     pub scanned: Option<bool>,
 }
@@ -165,6 +203,13 @@ impl DocumentFilter {
         self
     }
 
+    /// Filtra por una carpeta real (incluye subcarpetas), o quita el filtro con `None`.
+    #[must_use]
+    pub fn with_folder(mut self, folder: Option<String>) -> Self {
+        self.folder = folder;
+        self
+    }
+
     /// Filtra por documentos escaneados («Sin texto»), o quita el filtro con `None`.
     #[must_use]
     pub fn with_scanned(mut self, scanned: Option<bool>) -> Self {
@@ -194,6 +239,13 @@ impl DocumentFilter {
                 .iter()
                 .any(|candidate| candidate.eq_ignore_ascii_case(tag))
         }) {
+            return false;
+        }
+        if self
+            .folder
+            .as_deref()
+            .is_some_and(|folder| !folder_contains_document(folder, document.path()))
+        {
             return false;
         }
         match self.scope {
@@ -522,5 +574,26 @@ mod tests {
             .with_sort(SortKey::AddedAt)
             .apply(library());
         assert_eq!(titles(&by_added), ["alfa", "Beta", "Zeta"]);
+    }
+
+    #[test]
+    fn folder_matching_handles_subfolders_case_and_verbatim_prefix() {
+        assert!(folder_contains_document(r"C:\Docs", r"C:\Docs\manual.pdf"));
+        assert!(folder_contains_document(
+            r"C:\Docs\",
+            r"c:\docs\sub\manual.pdf"
+        ));
+        assert!(folder_contains_document(
+            r"C:\Docs",
+            r"\\?\C:\Docs\sub\manual.pdf"
+        ));
+        assert!(folder_contains_document("C:/Docs", r"C:\Docs\nested\a.pdf"));
+        assert!(folder_contains_document(r"C:\", r"C:\root.pdf"));
+        assert!(!folder_contains_document(
+            r"C:\Docs",
+            r"C:\Docs2\manual.pdf"
+        ));
+        assert!(!folder_contains_document(r"C:\Docs", r"D:\Docs\manual.pdf"));
+        assert!(!folder_contains_document("", r"C:\Docs\manual.pdf"));
     }
 }

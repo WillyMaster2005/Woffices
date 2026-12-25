@@ -159,6 +159,10 @@ impl QueryDocument for DocumentRecord {
     fn read(&self) -> bool {
         self.read
     }
+
+    fn path(&self) -> &str {
+        &self.path
+    }
 }
 
 /// Estado de lectura persistido.

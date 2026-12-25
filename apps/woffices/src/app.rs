@@ -976,6 +976,190 @@ fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     counts
 }
 
+struct RawFolder {
+    path: String,
+    name: String,
+    direct_count: usize,
+    total_count: usize,
+    children: std::collections::BTreeMap<String, RawFolder>,
+}
+
+fn path_segments(raw: &str) -> Vec<String> {
+    woffices_core::strip_verbatim_prefix(raw.trim())
+        .split(['\\', '/'])
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn join_windows_segment(base: &str, seg: &str) -> String {
+    if base.ends_with('\\') {
+        format!("{base}{seg}")
+    } else {
+        format!("{base}\\{seg}")
+    }
+}
+
+fn root_display_path(root: &Path) -> String {
+    let raw = root.display().to_string();
+    let stripped = woffices_core::strip_verbatim_prefix(raw.trim()).replace('/', "\\");
+    let mut out = stripped;
+    while out.ends_with('\\') {
+        if out.len() == 3 && out.as_bytes()[1] == b':' {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+fn flatten_folder(
+    dir: RawFolder,
+    depth: usize,
+    is_root: bool,
+    parent_path: Option<&str>,
+    out: &mut Vec<woffices_ui::FolderNode>,
+) {
+    let mut label = dir.name;
+    let mut path = dir.path;
+    let mut direct_count = dir.direct_count;
+    let mut children = dir.children;
+
+    if !is_root {
+        while direct_count == 0 && children.len() == 1 {
+            let Some((_, child)) = children.pop_first() else {
+                break;
+            };
+            label = format!("{label} / {}", child.name);
+            path = child.path;
+            direct_count = child.direct_count;
+            children = child.children;
+        }
+    }
+
+    let has_children = !children.is_empty();
+    out.push(woffices_ui::FolderNode {
+        path: path.clone(),
+        label,
+        depth,
+        has_children,
+        is_root,
+        count: dir.total_count,
+        parent_path: parent_path.map(str::to_owned),
+    });
+    for child in children.into_values() {
+        flatten_folder(child, depth + 1, false, Some(&path), out);
+    }
+}
+
+/// Construye el árbol plano de carpetas importadas (`[library].roots`) con PDFs.
+///
+/// Compacta cadenas lineales sin PDFs ni ramas intermedias (estilo VS Code
+/// `compactFolders`) y solo incluye carpetas que contienen al menos un documento.
+fn build_folder_tree(
+    roots: &[PathBuf],
+    records: &[DocumentRecord],
+) -> Vec<woffices_ui::FolderNode> {
+    let mut raw_roots: Vec<(String, Vec<String>, RawFolder)> = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    for root in roots {
+        let display = root_display_path(root);
+        let key = woffices_core::normalize_folder_key(&display);
+        if key.is_empty() || !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let segs = path_segments(&display);
+        let segs_lower: Vec<String> = segs.iter().map(|s| s.to_lowercase()).collect();
+        let name = segs.last().cloned().unwrap_or_else(|| display.clone());
+        let label = if name.ends_with(':') {
+            format!("{name}\\")
+        } else {
+            name
+        };
+        raw_roots.push((
+            key,
+            segs_lower,
+            RawFolder {
+                path: display,
+                name: label,
+                direct_count: 0,
+                total_count: 0,
+                children: std::collections::BTreeMap::new(),
+            },
+        ));
+    }
+
+    // Ordenar de más profunda a más superficial para que, si dos raíces se
+    // anidan, cada PDF cuelgue de la raíz más específica.
+    let mut match_order: Vec<usize> = (0..raw_roots.len()).collect();
+    match_order.sort_by(|&a, &b| raw_roots[b].1.len().cmp(&raw_roots[a].1.len()));
+
+    for record in records {
+        let doc_segs = path_segments(&record.path);
+        if doc_segs.len() < 2 {
+            continue;
+        }
+        let parent_segs = &doc_segs[..doc_segs.len() - 1];
+        let matched = match_order.iter().copied().find(|&idx| {
+            let root_segs = &raw_roots[idx].1;
+            parent_segs.len() >= root_segs.len()
+                && parent_segs[..root_segs.len()]
+                    .iter()
+                    .zip(root_segs.iter())
+                    .all(|(a, b)| a.to_lowercase() == *b)
+        });
+        let Some(root_idx) = matched else {
+            continue;
+        };
+        let root_len = raw_roots[root_idx].1.len();
+        let root_dir = &mut raw_roots[root_idx].2;
+        root_dir.total_count += 1;
+
+        let rel = &parent_segs[root_len..];
+        if rel.is_empty() {
+            root_dir.direct_count += 1;
+            continue;
+        }
+
+        let mut current = root_dir;
+        for seg in rel {
+            let next_path = join_windows_segment(&current.path, seg);
+            let child_key = seg.to_lowercase();
+            current = current
+                .children
+                .entry(child_key)
+                .or_insert_with(|| RawFolder {
+                    path: next_path,
+                    name: seg.clone(),
+                    direct_count: 0,
+                    total_count: 0,
+                    children: std::collections::BTreeMap::new(),
+                });
+            current.total_count += 1;
+        }
+        current.direct_count += 1;
+    }
+
+    let mut non_empty: Vec<RawFolder> = raw_roots
+        .into_iter()
+        .map(|(_, _, dir)| dir)
+        .filter(|dir| dir.total_count > 0)
+        .collect();
+    non_empty.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
+    });
+
+    let mut out = Vec::new();
+    for dir in non_empty {
+        flatten_folder(dir, 0, true, None, &mut out);
+    }
+    out
+}
+
 /// Fabrica el mapa de páginas guardadas a partir de los estados de lectura.
 ///
 /// La página 1 no es una continuación útil, así que no entra en el mapa.
@@ -1588,6 +1772,7 @@ impl WofficesApp {
         match catalog.list_documents() {
             Ok(records) => {
                 let mut counts = library_counts(&records);
+                counts.folders = build_folder_tree(&self.library_roots, &records);
                 for record in &records {
                     if record.status == DocumentStatus::Ready {
                         counts.indexing_total += 1;
@@ -2138,6 +2323,7 @@ impl WofficesApp {
             .with_sort(self.library_view.sort)
             .with_status(self.library_view.status)
             .with_tag(self.library_view.tag.clone())
+            .with_folder(self.library_view.folder.clone())
             .with_scanned(self.library_view.only_scanned.then_some(true))
     }
 
@@ -2178,6 +2364,11 @@ impl WofficesApp {
             return;
         };
         self.library_error = crate::platform::reveal_in_explorer(&path).err();
+    }
+
+    /// Abre una carpeta importada directamente en el Explorador de Windows.
+    fn reveal_folder(&mut self, path: &str) {
+        self.library_error = crate::platform::open_folder(Path::new(path)).err();
     }
 
     /// Abre el archivo con el visor externo del sistema (`RF-LEC-05`).
@@ -6336,6 +6527,7 @@ impl WofficesApp {
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
             Some(LibraryAction::ToggleRead(id)) => self.toggle_read(&id, false),
             Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
+            Some(LibraryAction::RevealFolder(path)) => self.reveal_folder(&path),
             Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
             Some(LibraryAction::Retry(id)) => self.retry_document(&id),
             Some(LibraryAction::UpdateMetadata { id, title, author }) => {
@@ -7711,5 +7903,80 @@ mod tests {
             &record,
             &parse_query("path:novelas").expect("parse")
         ));
+    }
+
+    #[test]
+    fn build_folder_tree_compacts_chains_and_respects_nested_roots() {
+        let make_doc = |id: &str, path: &str| {
+            DocumentRecord::new_pending(
+                DocumentId::new(id),
+                PathBuf::from(path),
+                format!("hash-{id}"),
+                100,
+                0,
+                "2026-12-25T10:00:00Z".to_owned(),
+            )
+        };
+        let roots = vec![
+            PathBuf::from(r"C:\Users\Ana\Documents"),
+            PathBuf::from(r"C:\Users\Ana\Documents\Work"),
+            PathBuf::from(r"C:\Empty"),
+        ];
+        let records = vec![
+            make_doc(
+                "d1",
+                r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\MiniLab\guide.pdf",
+            ),
+            make_doc(
+                "d2",
+                r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\KeyLab\guide.pdf",
+            ),
+            make_doc("d3", r"C:\Users\Ana\Documents\Libros\novela.pdf"),
+            make_doc("d4", r"C:\Users\Ana\Documents\Work\report.pdf"),
+            make_doc("d5", r"D:\Outside\other.pdf"),
+        ];
+
+        let nodes = build_folder_tree(&roots, &records);
+        let summary: Vec<(&str, &str, usize, bool, usize)> = nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.label.as_str(),
+                    n.path.as_str(),
+                    n.depth,
+                    n.has_children,
+                    n.count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Documents", r"C:\Users\Ana\Documents", 0, true, 3),
+                (
+                    "Image-Line / FL Studio / Settings / Hardware",
+                    r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware",
+                    1,
+                    true,
+                    2,
+                ),
+                (
+                    "KeyLab",
+                    r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\KeyLab",
+                    2,
+                    false,
+                    1,
+                ),
+                (
+                    "MiniLab",
+                    r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\MiniLab",
+                    2,
+                    false,
+                    1,
+                ),
+                ("Libros", r"C:\Users\Ana\Documents\Libros", 1, false, 1),
+                ("Work", r"C:\Users\Ana\Documents\Work", 0, false, 1),
+            ]
+        );
     }
 }
