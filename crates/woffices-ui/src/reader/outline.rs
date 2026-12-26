@@ -434,6 +434,19 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
         enable_page_actions,
     } = ctx;
     let mut action = None;
+    let drag_id = egui::Id::new("outline_dragging_page");
+    let mut dragging_page = if enable_page_actions && total_pages > 1 {
+        ui.data(|d| d.get_temp::<usize>(drag_id))
+            .filter(|&p| p < total_pages)
+    } else {
+        None
+    };
+    let pointer_pos = ui.ctx().pointer_latest_pos();
+    let pointer_released = ui.input(|i| i.pointer.any_released());
+    let cancel_drag = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut drop_target: Option<usize> = None;
+    let mut drag_started_on: Option<usize> = None;
+
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
     egui::ScrollArea::vertical()
         .id_salt("outline_pages_scroll")
@@ -445,10 +458,28 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
             for page in row_range {
                 let is_current = page == current_page;
                 let is_edited = state.edited_pages.contains(&page);
+                let is_drag_source = dragging_page == Some(page);
                 let width = ui.available_width();
+                let sense = if enable_page_actions && total_pages > 1 {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                };
                 let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), Sense::click());
-                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), sense);
+                if response.drag_started() {
+                    drag_started_on = Some(page);
+                }
+                let is_drop_hover = dragging_page.is_some_and(|from| from != page)
+                    && pointer_pos.is_some_and(|pos| rect.contains(pos));
+                if is_drop_hover {
+                    drop_target = Some(page);
+                }
+                let response = response.on_hover_cursor(if dragging_page.is_some() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::PointingHand
+                });
                 let response = if is_edited {
                     response.on_hover_text(tr(
                         "Página con cambios sin guardar",
@@ -461,7 +492,18 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                 if ui.is_rect_visible(rect) {
                     let painter = ui.painter();
                     let hovered = response.hovered();
-                    if is_current || hovered {
+                    if is_drag_source {
+                        painter.rect_filled(
+                            rect,
+                            Rounding::same(RADIUS_CONTROL),
+                            Theme::accent().gamma_multiply(0.14),
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            Rounding::same(RADIUS_CONTROL),
+                            Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.65)),
+                        );
+                    } else if is_current || (hovered && dragging_page.is_none()) {
                         painter.rect_filled(
                             rect,
                             Rounding::same(RADIUS_CONTROL),
@@ -470,6 +512,18 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                             } else {
                                 Theme::bg_hover()
                             },
+                        );
+                    }
+                    if is_drop_hover && let Some(from) = dragging_page {
+                        let line_y = if page < from {
+                            rect.top()
+                        } else {
+                            rect.bottom()
+                        };
+                        painter.hline(
+                            rect.x_range().shrink(6.0),
+                            line_y,
+                            Stroke::new(2.0_f32, Theme::accent()),
                         );
                     }
                     if is_current {
@@ -551,7 +605,8 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                     } else {
                         Theme::text_secondary()
                     };
-                    let show_actions = enable_page_actions && (hovered || is_current);
+                    let show_actions =
+                        enable_page_actions && dragging_page.is_none() && (hovered || is_current);
                     let top_y = if show_actions {
                         rect.top() + 16.0
                     } else {
@@ -614,6 +669,7 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
 
                 let mut icon_clicked = false;
                 if enable_page_actions
+                    && dragging_page.is_none()
                     && (response.hovered() || is_current || ui.rect_contains_pointer(rect))
                 {
                     let row_right = rect.right() - 6.0;
@@ -715,11 +771,54 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                     }
                 }
 
-                if !icon_clicked && response.clicked() {
+                if !icon_clicked && dragging_page.is_none() && response.clicked() {
                     action = Some(OutlineAction::SelectPage(page));
                 }
             }
         });
+
+    if let Some(started) = drag_started_on {
+        dragging_page = Some(started);
+        ui.data_mut(|d| d.insert_temp(drag_id, started));
+    }
+    if cancel_drag {
+        ui.data_mut(|d| d.remove::<usize>(drag_id));
+    } else if let Some(from) = dragging_page {
+        if pointer_released {
+            ui.data_mut(|d| d.remove::<usize>(drag_id));
+            if let Some(to) = drop_target
+                && to != from
+            {
+                action = Some(OutlineAction::MovePage { from, to });
+            }
+        } else if let Some(pos) = pointer_pos {
+            let text = if crate::i18n::is_english() {
+                format!("Move page {}", from + 1)
+            } else {
+                format!("Mover página {}", from + 1)
+            };
+            let painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(egui::Order::Tooltip, drag_id));
+            let galley =
+                painter.layout_no_wrap(text, FontId::proportional(11.5), Theme::text_primary());
+            let pill = Rect::from_min_size(
+                pos + Vec2::new(12.0, -12.0),
+                galley.size() + Vec2::new(16.0, 8.0),
+            );
+            painter.rect(
+                pill,
+                Rounding::same(RADIUS_PILL),
+                Theme::bg_surface(),
+                Stroke::new(1.0_f32, Theme::accent()),
+            );
+            painter.galley(
+                pill.min + Vec2::new(8.0, 4.0),
+                galley,
+                Theme::text_primary(),
+            );
+        }
+    }
 
     action
 }
@@ -1027,5 +1126,64 @@ mod tests {
                 assert_eq!(act, None);
             });
         });
+    }
+
+    #[test]
+    fn outline_pages_drag_and_drop_emits_move_page() {
+        let ctx = egui::Context::default();
+        let mut state = OutlineState {
+            tab: OutlineTab::Pages,
+            initialized_for_doc: true,
+            enable_page_actions: true,
+            ..OutlineState::default()
+        };
+        let views = HashMap::new();
+        let thumbs = HashMap::new();
+        let screen = Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(284.0, 600.0),
+        ));
+        let mut run_frame = |events: Vec<egui::Event>| -> Option<OutlineAction> {
+            let raw = egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            };
+            let mut got = None;
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    got = render_outline_panel(ui, &mut state, &[], &[], 4, 0, &views, &thumbs);
+                });
+            });
+            got
+        };
+
+        // Primer frame para calcular posiciones de fila.
+        let _ = run_frame(Vec::new());
+        // Arrastre desde la fila 0 (debajo de cabecera y pestañas, aprox. y=115) hasta la fila 2 (aprox. y=230).
+        let start = egui::pos2(80.0, 115.0);
+        let mid = egui::pos2(80.0, 150.0);
+        let dest = egui::pos2(80.0, 230.0);
+        let _ = run_frame(vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let _ = run_frame(vec![egui::Event::PointerMoved(mid)]);
+        let _ = run_frame(vec![egui::Event::PointerMoved(dest)]);
+        let act = run_frame(vec![egui::Event::PointerButton {
+            pos: dest,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            matches!(act, Some(OutlineAction::MovePage { from: 0, to }) if to > 0),
+            "se esperaba MovePage desde página 0, se obtuvo {act:?}"
+        );
     }
 }
