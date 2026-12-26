@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageObject,
-    PageObjectKind, PageObjects, PageSize, PageText, PdfRect, RasterImage, ReaderTheme,
-    RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
+    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageAnnotation,
+    PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfColor, PdfRect, RasterImage,
+    ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
 };
 
 use crate::error::PdfError;
@@ -777,7 +777,50 @@ impl PdfEngine {
             });
         }
 
-        Ok(PageObjects { items })
+        let mut annotations = Vec::new();
+        for annot in page.annotations().iter() {
+            if annot.annotation_type() != PdfPageAnnotationType::Text {
+                continue;
+            }
+            let Some(contents) = annot.contents() else {
+                continue;
+            };
+            let contents = contents.trim().to_owned();
+            if contents.is_empty() {
+                continue;
+            }
+            let Ok(bounds) = annot.bounds() else {
+                continue;
+            };
+            let x = bounds.left().value;
+            let y = page_height - bounds.top().value;
+            let width = bounds.width().value;
+            let height = bounds.height().value;
+            if !x.is_finite()
+                || !y.is_finite()
+                || !width.is_finite()
+                || !height.is_finite()
+                || width <= 0.0
+                || height <= 0.0
+            {
+                continue;
+            }
+            let color = annot.fill_color().ok().map(|c| {
+                PdfColor::rgba(
+                    f32::from(c.red()) / 255.0,
+                    f32::from(c.green()) / 255.0,
+                    f32::from(c.blue()) / 255.0,
+                    1.0,
+                )
+            });
+            annotations.push(PageAnnotation {
+                bounds: PdfRect::new(x, y, width, height),
+                contents,
+                color,
+            });
+        }
+
+        Ok(PageObjects { items, annotations })
     }
 
     /// Renderiza una región de la página (en puntos PDF sin escalar) como imagen RGBA.

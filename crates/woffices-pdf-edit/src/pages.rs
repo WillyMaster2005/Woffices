@@ -88,6 +88,218 @@ pub fn apply_page_operations_overwrite(
     ))
 }
 
+/// Parsea una especificación de páginas en base 1 (p. ej. `"1-3, 5, 7-9"`)
+/// y devuelve índices base 0 deduplicados en el orden indicado.
+pub fn parse_page_range(spec: &str, total_pages: usize) -> Result<Vec<usize>, PdfEditError> {
+    if total_pages == 0 {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "el documento no tiene páginas".to_owned(),
+        });
+    }
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "indica al menos una página o rango (p. ej. 1-3, 5)".to_owned(),
+        });
+    }
+
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(PdfEditError::InvalidOperation {
+                detail: format!("rango vacío cerca de '{spec}'"),
+            });
+        }
+        if let Some((start_s, end_s)) = token.split_once('-') {
+            let start =
+                start_s
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| PdfEditError::InvalidOperation {
+                        detail: format!("número de página inválido: '{token}'"),
+                    })?;
+            let end =
+                end_s
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| PdfEditError::InvalidOperation {
+                        detail: format!("número de página inválido: '{token}'"),
+                    })?;
+            if start == 0 || end == 0 || start > total_pages || end > total_pages {
+                return Err(PdfEditError::InvalidOperation {
+                    detail: format!("el rango '{token}' está fuera de las páginas 1-{total_pages}"),
+                });
+            }
+            if start > end {
+                return Err(PdfEditError::InvalidOperation {
+                    detail: format!("el rango '{token}' está invertido"),
+                });
+            }
+            for page_1 in start..=end {
+                let idx = page_1 - 1;
+                if seen.insert(idx) {
+                    result.push(idx);
+                }
+            }
+        } else {
+            let page_1 = token
+                .parse::<usize>()
+                .map_err(|_| PdfEditError::InvalidOperation {
+                    detail: format!("número de página inválido: '{token}'"),
+                })?;
+            if page_1 == 0 || page_1 > total_pages {
+                return Err(PdfEditError::InvalidOperation {
+                    detail: format!("la página {page_1} está fuera del rango 1-{total_pages}"),
+                });
+            }
+            let idx = page_1 - 1;
+            if seen.insert(idx) {
+                result.push(idx);
+            }
+        }
+    }
+
+    if result.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no se seleccionó ninguna página".to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+/// Extrae las páginas `pages` (base 0) de `source` a un PDF nuevo en `target`.
+pub fn extract_pages(
+    source: &Path,
+    target: &Path,
+    pages: &[usize],
+) -> Result<EditReport, PdfEditError> {
+    if pages.is_empty() {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no hay páginas seleccionadas para extraer".to_owned(),
+        });
+    }
+    if same_path(source, target) {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "el archivo de destino debe ser distinto al original".to_owned(),
+        });
+    }
+
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    let (pages_id, kids) = flatten_pages_tree(&mut doc)?;
+    let mut selected = Vec::with_capacity(pages.len());
+    for &idx in pages {
+        let page_id = *kids
+            .get(idx)
+            .ok_or(PdfEditError::MissingPage { page: idx })?;
+        selected.push(page_id);
+    }
+
+    let count = i64::try_from(selected.len()).map_err(|_| PdfEditError::InvalidOperation {
+        detail: "demasiadas páginas para extraer".to_owned(),
+    })?;
+    let pages_dict = doc
+        .get_object_mut(pages_id)
+        .and_then(Object::as_dict_mut)
+        .map_err(|_| PdfEditError::InvalidOperation {
+            detail: "no se encontró el nodo raíz /Pages".to_owned(),
+        })?;
+    pages_dict.set(
+        "Kids",
+        Object::Array(selected.into_iter().map(Object::Reference).collect()),
+    );
+    pages_dict.set("Count", Object::Integer(count));
+    doc.prune_objects();
+    save_atomically(&mut doc, target)?;
+
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: pages.len(),
+        redactions_applied: 0,
+    })
+}
+
+/// Une dos o más PDFs en orden en un archivo nuevo `target`.
+pub fn merge_pdfs(sources: &[PathBuf], target: &Path) -> Result<EditReport, PdfEditError> {
+    if sources.len() < 2 {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "selecciona al menos dos archivos PDF para unir".to_owned(),
+        });
+    }
+    for src in sources {
+        if same_path(src, target) {
+            return Err(PdfEditError::InvalidOperation {
+                detail: "el archivo de destino debe ser distinto a los archivos de origen"
+                    .to_owned(),
+            });
+        }
+    }
+
+    let mut merged = Document::with_version("1.5");
+    let merged_pages_id: ObjectId = (1, 0);
+    let merged_catalog_id: ObjectId = (2, 0);
+    let mut next_id: u32 = 3;
+    let mut merged_kids: Vec<Object> = Vec::new();
+
+    for src in sources {
+        let mut doc = Document::load(src).map_err(|detail| PdfEditError::Read {
+            path: src.clone(),
+            detail,
+        })?;
+        doc.renumber_objects_with(next_id);
+        next_id = doc.max_id.saturating_add(1).max(next_id.saturating_add(1));
+
+        let old_catalog_id = doc.trailer.get(b"Root").and_then(Object::as_reference).ok();
+        let (old_pages_id, kids) = flatten_pages_tree(&mut doc)?;
+        for &kid_id in &kids {
+            if let Ok(dict) = doc.get_object_mut(kid_id).and_then(Object::as_dict_mut) {
+                dict.set("Parent", Object::Reference(merged_pages_id));
+            }
+            merged_kids.push(Object::Reference(kid_id));
+        }
+        doc.objects.remove(&old_pages_id);
+        if let Some(cat_id) = old_catalog_id {
+            doc.objects.remove(&cat_id);
+        }
+        merged.objects.extend(doc.objects);
+    }
+
+    merged.max_id = next_id.saturating_sub(1);
+    let count = i64::try_from(merged_kids.len()).map_err(|_| PdfEditError::InvalidOperation {
+        detail: "demasiadas páginas al unir los documentos".to_owned(),
+    })?;
+    let total_pages = merged_kids.len();
+    merged.objects.insert(
+        merged_pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(merged_kids),
+            "Count" => Object::Integer(count),
+        }),
+    );
+    merged.objects.insert(
+        merged_catalog_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(merged_pages_id),
+        }),
+    );
+    merged
+        .trailer
+        .set("Root", Object::Reference(merged_catalog_id));
+    save_atomically(&mut merged, target)?;
+
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: total_pages,
+        redactions_applied: 0,
+    })
+}
+
 #[derive(Clone, Default)]
 struct InheritedPageProps {
     media_box: Option<Object>,
@@ -349,4 +561,101 @@ fn collect_page_leaves(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_pdf(labels: &[&str]) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::with_capacity(labels.len());
+        for label in labels {
+            let content = format!("BT /F1 12 Tf 40 150 Td ({label}) Tj ET");
+            let cid = doc.add_object(lopdf::Stream::new(Dictionary::new(), content.into_bytes()));
+            let pid = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => Object::Reference(font_id) } },
+                "Contents" => Object::Reference(cid),
+            });
+            kids.push(Object::Reference(pid));
+        }
+        let count = kids.len() as i64;
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Object::Array(kids),
+                "Count" => Object::Integer(count),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("save test pdf");
+        out
+    }
+
+    #[test]
+    fn parse_page_range_handles_valid_and_invalid_specs() {
+        assert_eq!(
+            parse_page_range("1-3, 5, 2", 6).expect("valid"),
+            vec![0, 1, 2, 4]
+        );
+        assert_eq!(
+            parse_page_range("4, 1-2", 4).expect("reordered"),
+            vec![3, 0, 1]
+        );
+        assert!(parse_page_range("", 5).is_err());
+        assert!(parse_page_range("0", 5).is_err());
+        assert!(parse_page_range("6", 5).is_err());
+        assert!(parse_page_range("4-2", 5).is_err());
+        assert!(parse_page_range("1, abc", 5).is_err());
+    }
+
+    #[test]
+    fn extract_pages_and_merge_pdfs_produce_valid_outputs() {
+        let dir = std::env::temp_dir().join(format!("woffices-pages-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let a = dir.join("a.pdf");
+        let b = dir.join("b.pdf");
+        let extracted = dir.join("extracted.pdf");
+        let merged = dir.join("merged.pdf");
+        std::fs::write(&a, test_pdf(&["A1", "A2", "A3"])).expect("write a");
+        std::fs::write(&b, test_pdf(&["B1", "B2"])).expect("write b");
+
+        let ex_report = extract_pages(&a, &extracted, &[2, 0]).expect("extract");
+        assert_eq!(ex_report.operations_applied, 2);
+        let ex_doc = Document::load(&extracted).expect("reload extracted");
+        assert_eq!(ex_doc.get_pages().len(), 2);
+        let p0_raw = ex_doc
+            .get_page_content(*ex_doc.get_pages().get(&1).expect("p1"))
+            .expect("content 0");
+        assert!(String::from_utf8_lossy(&p0_raw).contains("(A3)"));
+
+        let mg_report = merge_pdfs(&[a, b], &merged).expect("merge");
+        assert_eq!(mg_report.operations_applied, 5);
+        let mg_doc = Document::load(&merged).expect("reload merged");
+        let mg_pages = mg_doc.get_pages();
+        assert_eq!(mg_pages.len(), 5);
+        let p4_raw = mg_doc
+            .get_page_content(*mg_pages.get(&5).expect("p5"))
+            .expect("content 4");
+        assert!(String::from_utf8_lossy(&p4_raw).contains("(B2)"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

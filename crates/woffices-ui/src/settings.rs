@@ -165,6 +165,7 @@ pub struct SettingsModel {
     pub scan_on_startup: bool,
     pub watch_folders: bool,
     pub ingest_paused: bool,
+    pub notify_new_pdfs: bool,
     pub rescan_minutes: u32,
     pub roots: Vec<String>,
     pub exclude_patterns: Vec<String>,
@@ -184,6 +185,7 @@ impl Default for SettingsModel {
             scan_on_startup: true,
             watch_folders: true,
             ingest_paused: false,
+            notify_new_pdfs: true,
             rescan_minutes: 360,
             roots: Vec::new(),
             exclude_patterns: Vec::new(),
@@ -233,6 +235,8 @@ pub enum SettingsAction {
     ExportBackup,
     /// Importa y fusiona un respaldo portable JSON (`RF-SIS-03`).
     ImportBackup,
+    /// Envía una notificación nativa de Windows de prueba.
+    TestNotification,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -1092,6 +1096,27 @@ fn library(
                 "Pauses reconciliation, folder watching, metadata probes, and text extraction. Persists across sessions.",
             ),
             |ui| toggle(ui, &mut model.ingest_paused),
+        );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            tr(
+                "Notificaciones de Windows para PDFs nuevos",
+                "Windows notifications for new PDFs",
+            ),
+            tr(
+                "Muestra un aviso nativo de Windows al detectar un PDF nuevo en tus carpetas vigiladas.",
+                "Shows a native Windows toast when a new PDF is detected in your watched folders.",
+            ),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if crate::theme::ghost_button(ui, tr("Probar", "Test"), false).clicked() {
+                        *action = Some(SettingsAction::TestNotification);
+                    }
+                    toggle(ui, &mut model.notify_new_pdfs);
+                });
+            },
         );
         crate::theme::hairline_divider(ui);
         setting_row(

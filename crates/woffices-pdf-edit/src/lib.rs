@@ -12,7 +12,10 @@ mod pages;
 mod redact;
 
 pub use error::PdfEditError;
-pub use pages::{PageOperation, apply_page_operations, apply_page_operations_overwrite};
+pub use pages::{
+    PageOperation, apply_page_operations, apply_page_operations_overwrite, extract_pages,
+    merge_pdfs, parse_page_range,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

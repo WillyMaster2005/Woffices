@@ -21,8 +21,9 @@ pub use edit::{
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{
-    DocumentInfo, OutlineItem, PageObject, PageObjectKind, PageObjects, PageSize, PageText,
-    RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection, TextStyle,
+    DocumentInfo, OutlineItem, PageAnnotation, PageObject, PageObjectKind, PageObjects, PageSize,
+    PageText, RasterImage, RenderedPage, TextBlock, TextChar, TextHit, TextPoint, TextSelection,
+    TextStyle,
 };
 pub use paths::strip_verbatim_prefix;
 pub use query::{

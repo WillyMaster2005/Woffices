@@ -75,6 +75,10 @@ pub enum PaletteAction {
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Abre el diálogo para extraer un rango de páginas a un PDF nuevo.
+    ExtractPages,
+    /// Abre los selectores para unir varios PDFs en un único archivo.
+    MergePdfs,
     /// Alterna el estado leído / no leído del documento activo (`RF-ORG-05`).
     ToggleRead,
     /// Salta a una página concreta (base 0) dentro del documento abierto.
@@ -239,6 +243,23 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
         });
     }
 
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: tr("DOCUMENTO", "DOCUMENT"),
+            action: PaletteAction::MergePdfs,
+            icon: icons::FILE_PLUS,
+            label: tr("Unir varios PDFs…", "Merge multiple PDFs…").to_owned(),
+            subtitle: tr(
+                "Combina dos o más archivos PDF en una copia nueva",
+                "Combines two or more PDF files into a new copy",
+            )
+            .to_owned(),
+            keys: "",
+        },
+    );
+
     if context.in_reader {
         push_if_matches(
             &mut items,
@@ -301,6 +322,25 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     keys: "",
                 },
             );
+            if context.total_pages > 1 {
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::ExtractPages,
+                        icon: icons::FILE_TEXT,
+                        label: tr("Extraer páginas a un PDF…", "Extract pages to a PDF…")
+                            .to_owned(),
+                        subtitle: tr(
+                            "Crea un PDF nuevo con un rango (p. ej. 1-3, 5)",
+                            "Creates a new PDF from a range (e.g. 1-3, 5)",
+                        )
+                        .to_owned(),
+                        keys: "",
+                    },
+                );
+            }
             let (read_icon, read_label) = if context.doc_read {
                 (
                     icons::BOOK_OPEN,
@@ -1001,6 +1041,16 @@ mod tests {
             !items("exportar", &[], PaletteContext::default())
                 .iter()
                 .any(|item| item.action == PaletteAction::ExportPage)
+        );
+        assert!(
+            items("extraer", &[], reader_ctx)
+                .iter()
+                .any(|item| item.action == PaletteAction::ExtractPages)
+        );
+        assert!(
+            items("unir", &[], PaletteContext::default())
+                .iter()
+                .any(|item| item.action == PaletteAction::MergePdfs)
         );
     }
 }

@@ -210,6 +210,15 @@ pub enum PendingOverwrite {
     },
 }
 
+/// Estado del diálogo para extraer un rango de páginas a un PDF nuevo.
+#[derive(Clone, Debug)]
+pub struct ExtractPagesDialog {
+    pub source: PathBuf,
+    pub total_pages: usize,
+    pub range_input: String,
+    pub error: Option<String>,
+}
+
 /// Confirmación pendiente para una operación estructural sobre páginas.
 #[derive(Clone, Debug)]
 pub struct PendingPageOpDialog {
@@ -894,6 +903,61 @@ pub fn spawn_page_operation(
         .map(|_handle| ())
 }
 
+/// Extrae `pages` (base 0) de `source` a `target` en un hilo de fondo.
+pub fn spawn_extract_pages(
+    source: PathBuf,
+    target: PathBuf,
+    pages: Vec<usize>,
+    sender: Sender<EditSaveEvent>,
+) -> Result<(), std::io::Error> {
+    std::thread::Builder::new()
+        .name("woffices-pdf-extract".to_owned())
+        .spawn(move || {
+            let event = match woffices_pdf_edit::extract_pages(&source, &target, &pages) {
+                Ok(report) => EditSaveEvent::Saved {
+                    source,
+                    report,
+                    backup: None,
+                    reload: false,
+                },
+                Err(error) => EditSaveEvent::Failed {
+                    source: Some(source),
+                    message: error.to_string(),
+                    reopen: false,
+                },
+            };
+            let _ = sender.send(event);
+        })
+        .map(|_handle| ())
+}
+
+/// Une `sources` en orden en `target` en un hilo de fondo.
+pub fn spawn_merge_pdfs(
+    sources: Vec<PathBuf>,
+    target: PathBuf,
+    sender: Sender<EditSaveEvent>,
+) -> Result<(), std::io::Error> {
+    std::thread::Builder::new()
+        .name("woffices-pdf-merge".to_owned())
+        .spawn(move || {
+            let event = match woffices_pdf_edit::merge_pdfs(&sources, &target) {
+                Ok(report) => EditSaveEvent::Saved {
+                    source: sources.first().cloned().unwrap_or_default(),
+                    report,
+                    backup: None,
+                    reload: false,
+                },
+                Err(error) => EditSaveEvent::Failed {
+                    source: None,
+                    message: error.to_string(),
+                    reopen: false,
+                },
+            };
+            let _ = sender.send(event);
+        })
+        .map(|_handle| ())
+}
+
 /// Tipo de advertencia reportada por la vista previa en vivo del motor PDF.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PreviewIssueKind {
@@ -1338,6 +1402,15 @@ mod tests {
         let s2: String = p2_text.chars.iter().map(|c| c.ch).collect();
         assert!(s0.contains("dos"), "p0 debería ser dos: {s0:?}");
         assert!(s2.contains("uno"), "p2 debería ser uno: {s2:?}");
+        let p2_objects = engine.page_objects(2).expect("page 2 objects");
+        assert!(
+            p2_objects
+                .annotations
+                .iter()
+                .any(|a| a.contents == "Nota Fase 4: ñ á é"),
+            "debe leer la nota adhesiva guardada en UTF-16BE: {:?}",
+            p2_objects.annotations
+        );
         engine.close_document();
 
         let _ = std::fs::remove_dir_all(&dir);

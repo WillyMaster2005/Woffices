@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Vec2};
 use woffices_core::{
     DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, EditDraft,
-    EditOperation, EditableTextBlock, OutlineItem, PageObjects, PageText, PdfColor, PdfFontFamily,
-    PdfRect, PdfTextAlign, RasterImage, ReaderTheme, RenderQuality, TextBoxEdit, TextHit,
-    TextPoint, TextSelection, group_page_text_blocks,
+    EditOperation, EditableTextBlock, OutlineItem, PageAnnotation, PageObjects, PageText, PdfColor,
+    PdfFontFamily, PdfRect, PdfTextAlign, RasterImage, ReaderTheme, RenderQuality, TextBoxEdit,
+    TextHit, TextPoint, TextSelection, group_page_text_blocks,
 };
 use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
@@ -29,11 +29,12 @@ use crate::config::{
     Accent, Config, Density, Language, LoadedConfig, PageTheme, StartView, UiTheme, ZoomMode,
 };
 use crate::editor::{
-    ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, HIGHLIGHT_PRESETS,
-    OverlayDrag, PageColorSample, PendingOverwrite, PendingPageOpDialog, PreviewEvent,
-    PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, StickyNoteDraft, TextBoxDefaults,
-    align_galley_rows, duplicate_edit_operation, edit_op_page, edit_operation_summary,
-    spawn_page_operation, spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
+    ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, ExtractPagesDialog,
+    HIGHLIGHT_PRESETS, OverlayDrag, PageColorSample, PendingOverwrite, PendingPageOpDialog,
+    PreviewEvent, PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, StickyNoteDraft,
+    TextBoxDefaults, align_galley_rows, duplicate_edit_operation, edit_op_page,
+    edit_operation_summary, spawn_extract_pages, spawn_merge_pdfs, spawn_page_operation,
+    spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
     textbox_only_height_changed, transform_edit_operation_with_handle,
 };
 use crate::paths::Paths;
@@ -342,12 +343,16 @@ pub struct WofficesApp {
     edit_text: Option<EditTextDraft>,
     /// Diálogo de nota adhesiva (`/Annot /Text`), si está abierto.
     sticky_note_draft: Option<StickyNoteDraft>,
+    /// Nota adhesiva guardada del PDF actualmente abierta para lectura.
+    open_note_popup: Option<(usize, PageAnnotation)>,
     /// Confirmación explícita antes de sobrescribir el original con `.bak`.
     pending_overwrite_confirm: bool,
     /// Operación de sobrescritura esperando a que PDFium libere el archivo.
     pending_overwrite: Option<PendingOverwrite>,
     /// Diálogo para confirmar una operación estructural sobre páginas.
     pending_page_op_dialog: Option<PendingPageOpDialog>,
+    /// Diálogo para extraer un rango de páginas a un PDF nuevo.
+    extract_pages_dialog: Option<ExtractPagesDialog>,
     overwrite_reply_seq: u64,
     /// `true` cuando está visible la barra contextual de edición sobre el lector.
     edit_mode: bool,
@@ -462,6 +467,10 @@ pub struct WofficesApp {
     /// Intervalo entre reconciliaciones; `None` cuando está desactivado.
     rescan_interval: Option<Duration>,
     last_reconcile: Instant,
+    /// `true` tras completar la primera reconciliación de la sesión (evita ráfagas al abrir).
+    initial_reconcile_done: bool,
+    /// `true` cuando la reconciliación actual la disparó el vigilante de carpetas.
+    watch_triggered_reconcile: bool,
     current_document_id: Option<String>,
     /// Evita volver a marcar como leído el documento abierto si el usuario lo desmarcó en la última página.
     auto_read_suppressed: bool,
@@ -639,9 +648,11 @@ impl WofficesApp {
             pending_redaction_fallback: None,
             edit_text: None,
             sticky_note_draft: None,
+            open_note_popup: None,
             pending_overwrite_confirm: false,
             pending_overwrite: None,
             pending_page_op_dialog: None,
+            extract_pages_dialog: None,
             overwrite_reply_seq: 1,
             edit_mode: false,
             edit_tool: EditorTool::Select,
@@ -723,6 +734,8 @@ impl WofficesApp {
             scan_options,
             rescan_interval,
             last_reconcile: Instant::now(),
+            initial_reconcile_done: false,
+            watch_triggered_reconcile: false,
             current_document_id: None,
             auto_read_suppressed: false,
             probing: HashSet::new(),
@@ -843,6 +856,7 @@ pub(crate) struct ImportSummary {
     updated: usize,
     duplicates: usize,
     unchanged: usize,
+    added_paths: Vec<PathBuf>,
 }
 
 impl ImportSummary {
@@ -859,6 +873,7 @@ pub(crate) struct ReconcileSummary {
     missing: usize,
     moved: usize,
     stale: usize,
+    added_paths: Vec<PathBuf>,
 }
 
 impl ReconcileSummary {
@@ -897,6 +912,7 @@ fn settings_from_config(config: &Config) -> SettingsModel {
         scan_on_startup: config.library.scan_on_startup,
         watch_folders: config.ingest.watch,
         ingest_paused: config.ingest.paused,
+        notify_new_pdfs: config.ingest.notify_new_pdfs,
         rescan_minutes: config.library.rescan_interval_minutes,
         roots: config
             .library
@@ -1451,6 +1467,7 @@ pub(crate) fn reconcile_into(
     let imported = apply_import_plan(catalog, import_plan, &now)?;
     summary.added = imported.added;
     summary.updated = imported.updated;
+    summary.added_paths = imported.added_paths;
 
     Ok(summary)
 }
@@ -1468,9 +1485,13 @@ fn apply_import_plan(
         match action {
             ImportAction::New(candidate) => {
                 let id = document_id_for_hash(&candidate.content_hash);
+                let canon = PathBuf::from(canonical_path(&candidate.path));
+                if summary.added_paths.len() < 20 {
+                    summary.added_paths.push(canon.clone());
+                }
                 let record = DocumentRecord::new_pending(
                     DocumentId::new(id),
-                    PathBuf::from(canonical_path(&candidate.path)),
+                    canon,
                     candidate.content_hash,
                     candidate.size_bytes,
                     candidate.mtime_unix,
@@ -1588,6 +1609,7 @@ impl WofficesApp {
         self.page_texts.clear();
         self.page_objects.clear();
         self.page_objects_pending.clear();
+        self.open_note_popup = None;
         self.texts_pending.clear();
         self.selection = None;
         self.object_selection = None;
@@ -1783,6 +1805,7 @@ impl WofficesApp {
             self.page_texts.clear();
             self.page_objects.clear();
             self.page_objects_pending.clear();
+            self.open_note_popup = None;
             self.selection = None;
             self.object_selection = None;
             self.object_marquee = None;
@@ -2093,6 +2116,7 @@ impl WofficesApp {
         self.config.library.scan_on_startup = self.settings_model.scan_on_startup;
         self.config.ingest.watch = self.settings_model.watch_folders;
         self.config.ingest.paused = self.settings_model.ingest_paused;
+        self.config.ingest.notify_new_pdfs = self.settings_model.notify_new_pdfs;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
         self.config.ui.reduce_motion = self.settings_model.reduce_motion;
         self.config.library.roots = roots;
@@ -2298,6 +2322,8 @@ impl WofficesApp {
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
+            PaletteAction::ExtractPages => self.open_extract_pages_dialog(),
+            PaletteAction::MergePdfs => self.start_merge_pdfs_dialog(),
             PaletteAction::ToggleRead => {
                 if let Some(id) = self.current_document_id.clone() {
                     self.toggle_read(&id, true);
@@ -2996,6 +3022,7 @@ impl WofficesApp {
             && !self.shutting_down
         {
             self.watch_pending = false;
+            self.watch_triggered_reconcile = true;
             self.start_reconcile();
         }
     }
@@ -3052,6 +3079,16 @@ impl WofficesApp {
                 Ok(ImportEvent::Reconciled(Ok(summary))) => {
                     self.worker = Worker::Idle;
                     self.import_status = Some(summary.message());
+                    let allow_notify =
+                        self.initial_reconcile_done || self.watch_triggered_reconcile;
+                    let should_notify = allow_notify
+                        && self.config.ingest.notify_new_pdfs
+                        && !summary.added_paths.is_empty();
+                    self.initial_reconcile_done = true;
+                    self.watch_triggered_reconcile = false;
+                    if should_notify {
+                        let _ = crate::platform::notify_new_pdfs(&summary.added_paths);
+                    }
                     self.refresh_library();
                     self.probe_unresolved();
                 }
@@ -4464,6 +4501,86 @@ impl WofficesApp {
     }
 
     /// Busca si hay una imagen visible bajo `screen` y devuelve su rectángulo en pantalla.
+    fn annotation_at_screen(
+        &self,
+        screen: egui::Pos2,
+    ) -> Option<(usize, PageAnnotation, egui::Rect)> {
+        if !self.canvas_rect.contains(screen) {
+            return None;
+        }
+        let (page, page_rect) = self
+            .edit_page_rects
+            .iter()
+            .find(|(_, rect)| rect.contains(screen))?;
+        let objects = self.page_objects.get(page)?;
+        let local = (screen - page_rect.min) / self.zoom.max(0.05);
+        let pad = (4.0 / self.zoom.max(0.25)).min(8.0);
+        let hit = objects.annotations.iter().rev().find(|annot| {
+            local.x >= annot.bounds.x - pad
+                && local.x <= annot.bounds.x + annot.bounds.width + pad
+                && local.y >= annot.bounds.y - pad
+                && local.y <= annot.bounds.y + annot.bounds.height + pad
+        })?;
+        let screen_rect = egui::Rect::from_min_size(
+            page_rect.min + egui::vec2(hit.bounds.x * self.zoom, hit.bounds.y * self.zoom),
+            egui::vec2(hit.bounds.width * self.zoom, hit.bounds.height * self.zoom),
+        );
+        Some((*page, hit.clone(), screen_rect))
+    }
+
+    fn render_saved_note_popup(&mut self, ctx: &egui::Context) {
+        let Some((page, annot)) = self.open_note_popup.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut copy_text = false;
+        egui::Window::new(if woffices_ui::is_english() {
+            format!("Note · Page {}", page + 1)
+        } else {
+            format!("Nota · Página {}", page + 1)
+        })
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(true)
+        .show(ctx, |ui| {
+            ui.set_min_width(260.0);
+            ui.set_max_width(420.0);
+            egui::ScrollArea::vertical()
+                .id_salt("saved_pdf_note_scroll")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&annot.contents).size(13.0)).wrap(),
+                    );
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!(
+                        "{} {}",
+                        woffices_ui::icons::CLIPBOARD,
+                        woffices_ui::tr("Copiar", "Copy")
+                    ))
+                    .clicked()
+                {
+                    copy_text = true;
+                }
+                if ui.button(woffices_ui::tr("Cerrar", "Close")).clicked()
+                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    close = true;
+                }
+            });
+        });
+        if copy_text {
+            ctx.copy_text(annot.contents);
+            self.show_toast(woffices_ui::tr("Nota copiada.", "Note copied."));
+        }
+        if close {
+            self.open_note_popup = None;
+        }
+    }
+
     fn image_at_screen(
         &self,
         screen: egui::Pos2,
@@ -6700,6 +6817,7 @@ impl WofficesApp {
                         || self.sticky_note_draft.is_some()
                         || self.pending_overwrite_confirm
                         || self.pending_page_op_dialog.is_some()
+                        || self.extract_pages_dialog.is_some()
                         || self.pending_close_tab.is_some()
                         || self.pending_close_app
                         || self.pending_redaction_fallback.is_some()
@@ -6719,9 +6837,60 @@ impl WofficesApp {
                         self.highlight_selection();
                     }
 
+                    // Hover sobre notas adhesivas guardadas (`/Annot /Text`) para leer su texto.
+                    let mut hovered_note = false;
+                    if !overlays_open
+                        && let Some(pos) = ctx.pointer_hover_pos()
+                        && !pointer_over_overlay(pos)
+                        && let Some((note_page, annot, screen_rect)) =
+                            self.annotation_at_screen(pos)
+                    {
+                        hovered_note = true;
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                            screen_rect.expand(2.0),
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            egui::Stroke::new(1.5_f32, Theme::accent()),
+                        );
+                        egui::show_tooltip_at_pointer(
+                            ctx,
+                            ui.layer_id(),
+                            egui::Id::new(("saved_pdf_note_tip", note_page)),
+                            |ui| {
+                                ui.set_max_width(280.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::NOTE,
+                                        if woffices_ui::is_english() {
+                                            format!("Note · p. {}", note_page + 1)
+                                        } else {
+                                            format!("Nota · p. {}", note_page + 1)
+                                        }
+                                    ))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Theme::accent_text()),
+                                );
+                                ui.add_space(2.0);
+                                ui.add(egui::Label::new(&annot.contents).wrap());
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(woffices_ui::tr(
+                                        "Clic para abrir",
+                                        "Click to open",
+                                    ))
+                                    .size(10.0)
+                                    .color(Theme::text_muted()),
+                                );
+                            },
+                        );
+                    }
+
                     // Hover visual sutil sobre imágenes, recortado al lienzo y
                     // por debajo de la UI flotante (menú contextual, HUD, etc.).
                     if !overlays_open
+                        && !hovered_note
                         && let Some(pos) = ctx.pointer_hover_pos()
                         && !pointer_over_overlay(pos)
                         && let Some((_, _, screen_rect)) = self.image_at_screen(pos)
@@ -6754,7 +6923,9 @@ impl WofficesApp {
                         && self.canvas_rect.contains(pos)
                         && !pointer_over_overlay(pos)
                     {
-                        if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
+                        if let Some((page, annot, _)) = self.annotation_at_screen(pos) {
+                            self.open_note_popup = Some((page, annot));
+                        } else if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
                             self.selection = None;
                             self.object_selection = Some(ObjectSelectionState {
                                 page,
@@ -6835,6 +7006,7 @@ impl WofficesApp {
 
         self.render_edit_text_dialog(ctx);
         self.render_sticky_note_dialog(ctx);
+        self.render_saved_note_popup(ctx);
         self.handle_edit_overlay_interactions(ctx);
         self.render_active_text_box_editor(ctx);
         self.render_edit_pending_pill(ctx);
@@ -7238,6 +7410,13 @@ impl WofficesApp {
                 }
                 SettingsAction::ExportBackup => self.export_catalog_backup(),
                 SettingsAction::ImportBackup => self.import_catalog_backup(),
+                SettingsAction::TestNotification => match crate::platform::notify_test_pdf() {
+                    Ok(()) => self.show_toast(woffices_ui::tr(
+                        "Notificación de prueba enviada.",
+                        "Test notification sent.",
+                    )),
+                    Err(error) => self.settings.notice = Some(error),
+                },
             }
         }
 
@@ -7640,6 +7819,7 @@ impl eframe::App for WofficesApp {
             || self.edit_text.is_some()
             || self.pending_close_tab.is_some()
             || self.pending_close_app
+            || self.extract_pages_dialog.is_some()
             || self.pending_redaction_fallback.is_some()
         {
             self.pending_wheel_events.clear();

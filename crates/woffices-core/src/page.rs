@@ -440,10 +440,23 @@ pub struct PageObject {
     pub pixel_height: Option<u32>,
 }
 
+/// Anotación de texto (nota adhesiva `/Annot /Text`) leída de una página PDF.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PageAnnotation {
+    /// Rectángulo envolvente en puntos PDF (origen arriba-izquierda).
+    pub bounds: crate::PdfRect,
+    /// Contenido textual de la nota.
+    pub contents: String,
+    /// Color de relleno RGB si la anotación lo declara.
+    pub color: Option<crate::PdfColor>,
+}
+
 /// Objetos visibles de una página.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct PageObjects {
     pub items: Vec<PageObject>,
+    /// Notas adhesivas (`/Annot /Text`) con contenido legible en la página.
+    pub annotations: Vec<PageAnnotation>,
 }
 
 impl PageObjects {

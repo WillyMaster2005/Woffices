@@ -1953,7 +1953,187 @@ impl WofficesApp {
 
     pub(super) fn render_shortcuts_dialog_and_overlays(&mut self, ctx: &egui::Context) {
         render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+        self.render_extract_pages_dialog(ctx);
         self.render_close_app_confirm(ctx);
+    }
+
+    pub(super) fn open_extract_pages_dialog(&mut self) {
+        if self.saving_edit_copy {
+            self.show_toast(woffices_ui::tr(
+                "Ya hay un guardado en curso…",
+                "A save operation is already running…",
+            ));
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            return;
+        };
+        if self.total_pages < 2 {
+            return;
+        }
+        let default_range = format!("{}", self.current_page + 1);
+        self.extract_pages_dialog = Some(ExtractPagesDialog {
+            source,
+            total_pages: self.total_pages,
+            range_input: default_range,
+            error: None,
+        });
+    }
+
+    pub(super) fn start_merge_pdfs_dialog(&mut self) {
+        if self.saving_edit_copy {
+            self.show_toast(woffices_ui::tr(
+                "Ya hay un guardado en curso…",
+                "A save operation is already running…",
+            ));
+            return;
+        }
+        let Some(sources) = rfd::FileDialog::new()
+            .set_title(woffices_ui::tr(
+                "Selecciona dos o más PDFs para unir",
+                "Select two or more PDFs to merge",
+            ))
+            .add_filter("PDF", &["pdf"])
+            .pick_files()
+        else {
+            return;
+        };
+        if sources.len() < 2 {
+            self.show_toast(woffices_ui::tr(
+                "Selecciona al menos dos archivos PDF para unir.",
+                "Select at least two PDF files to merge.",
+            ));
+            return;
+        }
+        let Some(target) = rfd::FileDialog::new()
+            .set_title(woffices_ui::tr("Guardar PDF unido", "Save merged PDF"))
+            .set_file_name(woffices_ui::tr(
+                "documento-unido.pdf",
+                "merged-document.pdf",
+            ))
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+        match spawn_merge_pdfs(sources, target, self.edit_save_sender.clone()) {
+            Ok(()) => {
+                self.saving_edit_copy = true;
+                self.show_toast(woffices_ui::tr("Uniendo PDFs…", "Merging PDFs…"));
+            }
+            Err(err) => {
+                self.show_toast(format!("No se pudo iniciar la unión: {err}"));
+            }
+        }
+    }
+
+    fn render_extract_pages_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.extract_pages_dialog.take() else {
+            return;
+        };
+        let mut submit = false;
+        let mut cancel = false;
+
+        egui::Window::new(woffices_ui::tr("Extraer páginas", "Extract pages"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.set_max_width(420.0);
+                ui.label(if woffices_ui::is_english() {
+                    format!(
+                        "Enter pages or ranges from 1 to {} (e.g. 1-3, 5):",
+                        dialog.total_pages
+                    )
+                } else {
+                    format!(
+                        "Indica páginas o rangos del 1 al {} (p. ej. 1-3, 5):",
+                        dialog.total_pages
+                    )
+                });
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut dialog.range_input)
+                        .desired_width(f32::INFINITY),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                if let Some(err) = &dialog.error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(err).size(11.5).color(Theme::danger()));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(woffices_ui::tr("Extraer…", "Extract…"))
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(Theme::accent_fill()),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel {
+            return;
+        }
+        if submit {
+            match woffices_pdf_edit::parse_page_range(&dialog.range_input, dialog.total_pages) {
+                Ok(pages) => {
+                    let stem = dialog
+                        .source
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("documento");
+                    if let Some(target) = rfd::FileDialog::new()
+                        .set_title(woffices_ui::tr(
+                            "Guardar páginas extraídas",
+                            "Save extracted pages",
+                        ))
+                        .set_file_name(format!("{stem} (extracto).pdf"))
+                        .add_filter("PDF", &["pdf"])
+                        .save_file()
+                    {
+                        match spawn_extract_pages(
+                            dialog.source,
+                            target,
+                            pages,
+                            self.edit_save_sender.clone(),
+                        ) {
+                            Ok(()) => {
+                                self.saving_edit_copy = true;
+                                self.show_toast(woffices_ui::tr(
+                                    "Extrayendo páginas…",
+                                    "Extracting pages…",
+                                ));
+                            }
+                            Err(err) => {
+                                self.show_toast(format!("No se pudo iniciar la extracción: {err}"));
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    dialog.error = Some(err.to_string());
+                    self.extract_pages_dialog = Some(dialog);
+                }
+            }
+        } else {
+            self.extract_pages_dialog = Some(dialog);
+        }
     }
 
     pub(super) fn render_close_app_confirm(&mut self, ctx: &egui::Context) {

@@ -476,6 +476,144 @@ pub(crate) fn system_prefers_english() -> bool {
         .is_ok_and(|name| name.to_ascii_lowercase().starts_with("en"))
 }
 
+/// Envía una notificación nativa de Windows cuando se detectan nuevos PDFs en
+/// carpetas vigiladas. Usa WinRT `ToastNotificationManager` vía PowerShell oculto
+/// (`CREATE_NO_WINDOW`) sin añadir dependencias ni código `unsafe`.
+#[cfg(target_os = "windows")]
+pub(crate) fn notify_new_pdfs(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let is_en = woffices_ui::is_english();
+    let (title, body) = build_pdf_notification_payload(paths, is_en);
+    show_windows_toast(&title, &body)
+}
+
+/// Envía una notificación nativa de prueba para confirmar que Windows las muestra.
+#[cfg(target_os = "windows")]
+pub(crate) fn notify_test_pdf() -> Result<(), String> {
+    let (title, body) = if woffices_ui::is_english() {
+        (
+            "Woffices Docs · Test notification",
+            "Native Windows notifications for new PDFs are active.",
+        )
+    } else {
+        (
+            "Woffices Docs · Notificación de prueba",
+            "Las notificaciones nativas de Windows para PDFs nuevos están activas.",
+        )
+    };
+    show_windows_toast(title, body)
+}
+
+#[cfg(target_os = "windows")]
+fn show_windows_toast(title: &str, body: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        xml_escape(title),
+        xml_escape(body),
+    );
+
+    // Nota: Windows PowerShell 5.1 no admite `Register-ObjectEvent` sobre eventos
+    // WinRT (`INVALID_REGISTRATION`), así que evitamos suscripciones para que
+    // `Show($toast)` se ejecute siempre sin error y sin ventana de consola.
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($env:WOFFICES_TOAST_XML)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+"#;
+
+    std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("WOFFICES_TOAST_XML", xml)
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| format!("No se pudo lanzar la notificación de Windows: {error}"))
+}
+
+/// Respaldo fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn notify_new_pdfs(_paths: &[std::path::PathBuf]) -> Result<(), String> {
+    Ok(())
+}
+
+/// Respaldo fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn notify_test_pdf() -> Result<(), String> {
+    Err("Las notificaciones nativas solo están disponibles en Windows.".to_owned())
+}
+
+fn build_pdf_notification_payload(paths: &[std::path::PathBuf], is_en: bool) -> (String, String) {
+    let file_name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("documento.pdf")
+            .to_owned()
+    };
+    if paths.len() == 1 {
+        let path = &paths[0];
+        let name = file_name(path);
+        let folder = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str());
+        let body = match folder {
+            Some(dir) if !dir.is_empty() => format!("{name} ({dir})"),
+            _ => name,
+        };
+        let title = if is_en {
+            "Woffices Docs · New PDF detected"
+        } else {
+            "Woffices Docs · Nuevo PDF detectado"
+        };
+        (title.to_owned(), body)
+    } else {
+        let count = paths.len();
+        let preview: Vec<String> = paths.iter().take(2).map(|p| file_name(p)).collect();
+        let mut body = preview.join(", ");
+        if count > 2 {
+            body.push('…');
+        }
+        let title = if is_en {
+            format!("Woffices Docs · {count} new PDFs detected")
+        } else {
+            format!("Woffices Docs · {count} PDFs nuevos detectados")
+        };
+        (title, body)
+    }
+}
+
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Respaldo fuera de Windows: revisa `LC_ALL` y `LANG`.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn system_prefers_english() -> bool {
@@ -505,5 +643,30 @@ mod tests {
             .expect("debe extraer el ejecutable");
         assert_eq!(parsed, Path::new(r"C:\Program Files\Woffices\woffices.exe"));
         assert_eq!(command_exe(""), None);
+    }
+
+    #[test]
+    fn xml_escape_sanitizes_special_xml_chars() {
+        assert_eq!(
+            xml_escape("a & <b> \"c\" 'd'"),
+            "a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos;"
+        );
+    }
+
+    #[test]
+    fn pdf_notification_payload_handles_single_and_multiple_files() {
+        let single = [std::path::PathBuf::from(r"C:\Users\Ana\Desktop\tesis.pdf")];
+        let (title, body) = build_pdf_notification_payload(&single, false);
+        assert_eq!(title, "Woffices Docs · Nuevo PDF detectado");
+        assert_eq!(body, "tesis.pdf (Desktop)");
+
+        let many = [
+            std::path::PathBuf::from(r"C:\Docs\uno.pdf"),
+            std::path::PathBuf::from(r"C:\Docs\dos.pdf"),
+            std::path::PathBuf::from(r"C:\Docs\tres.pdf"),
+        ];
+        let (title_en, body_en) = build_pdf_notification_payload(&many, true);
+        assert_eq!(title_en, "Woffices Docs · 3 new PDFs detected");
+        assert_eq!(body_en, "uno.pdf, dos.pdf…");
     }
 }
