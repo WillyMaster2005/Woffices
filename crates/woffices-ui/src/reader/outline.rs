@@ -140,10 +140,12 @@ pub fn render_outline_panel(
                     .color(Theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost_button(ui, icons::X, false)
-                    .on_hover_text(tr("Cerrar índice (I)", "Close outline (I)"))
-                    .clicked()
-                {
+                let close_label = tr("Cerrar índice (I)", "Close outline (I)");
+                let close_resp = ghost_button(ui, icons::X, false).on_hover_text(close_label);
+                close_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label)
+                });
+                if close_resp.clicked() {
                     action = Some(OutlineAction::Close);
                 }
                 ui.label(
@@ -699,7 +701,13 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                                 FontId::proportional(12.0),
                                 color,
                             );
+                            if enabled && btn_resp.has_focus() {
+                                paint_focus_ring(ui.painter(), btn_rect, Rounding::same(RADIUS_XS));
+                            }
                         }
+                        btn_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip)
+                        });
                         if enabled && btn_resp.on_hover_text(tooltip).clicked() {
                             action = Some(act);
                             icon_clicked = true;
@@ -834,6 +842,7 @@ fn render_annotations_list(
                 } else {
                     format!("Pág. {}", annot.page + 1)
                 };
+                let row_a11y_label = format!("{kind_label} · {page_label}");
                 let frame = egui::Frame::none()
                     .fill(Theme::bg_subtle())
                     .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -858,7 +867,8 @@ fn render_annotations_list(
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            if ui
+                            let delete_label = tr("Eliminar anotación…", "Delete annotation…");
+                            let delete_resp = ui
                                 .add(
                                     egui::Button::new(
                                         RichText::new(icons::TRASH)
@@ -868,15 +878,26 @@ fn render_annotations_list(
                                     .frame(false),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(tr("Eliminar anotación…", "Delete annotation…"))
-                                .clicked()
-                            {
+                                .on_hover_text(delete_label);
+                            delete_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    delete_label,
+                                )
+                            });
+                            if delete_resp.clicked() {
                                 action = Some(OutlineAction::DeleteAnnotation {
                                     page: annot.page,
                                     annot_index: annot.annot_index,
                                 });
                             }
-                            if ui
+                            let open_label = if annot.kind == AnnotationKind::Note {
+                                tr("Ir y editar nota", "Jump and edit note")
+                            } else {
+                                tr("Ir a la página", "Jump to page")
+                            };
+                            let open_resp = ui
                                 .add(
                                     egui::Button::new(
                                         RichText::new(icons::NOTE_PENCIL)
@@ -886,13 +907,15 @@ fn render_annotations_list(
                                     .frame(false),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(if annot.kind == AnnotationKind::Note {
-                                    tr("Ir y editar nota", "Jump and edit note")
-                                } else {
-                                    tr("Ir a la página", "Jump to page")
-                                })
-                                .clicked()
-                            {
+                                .on_hover_text(open_label);
+                            open_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    open_label,
+                                )
+                            });
+                            if open_resp.clicked() {
                                 action = Some(OutlineAction::OpenAnnotation {
                                     page: annot.page,
                                     annot_index: annot.annot_index,
@@ -930,6 +953,20 @@ fn render_annotations_list(
                         Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if row_interact.has_focus() {
+                    paint_focus_ring(
+                        ui.painter(),
+                        card_resp.response.rect,
+                        Rounding::same(RADIUS_CONTROL),
+                    );
+                }
+                row_interact.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        row_a11y_label.clone(),
+                    )
+                });
                 if action.is_none() && row_interact.clicked() {
                     action = Some(OutlineAction::OpenAnnotation {
                         page: annot.page,

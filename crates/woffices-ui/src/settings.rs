@@ -659,7 +659,15 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
     if response.clicked() {
         *value = !on;
     }
-    response.on_hover_text(if on { "Activado" } else { "Desactivado" });
+    let state_label = if on {
+        tr("Activado", "Enabled")
+    } else {
+        tr("Desactivado", "Disabled")
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, state_label)
+    });
+    response.on_hover_text(state_label);
 }
 
 fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
@@ -701,6 +709,9 @@ fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(crate::theme::accent_preset_description(preset));
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, label)
+        });
 
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();

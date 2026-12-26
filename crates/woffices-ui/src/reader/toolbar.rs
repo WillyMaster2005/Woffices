@@ -137,13 +137,15 @@ pub fn render_toolbar(
                 action = Some(ToolbarAction::ChangeTheme(next_theme));
             }
 
-            if ghost_button(ui, icons::IMAGE, false)
-                .on_hover_text(tr(
-                    "Exportar página actual como PNG",
-                    "Export current page as PNG",
-                ))
-                .clicked()
-            {
+            let export_label = tr(
+                "Exportar página actual como PNG",
+                "Export current page as PNG",
+            );
+            let export_resp = ghost_button(ui, icons::IMAGE, false).on_hover_text(export_label);
+            export_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, export_label)
+            });
+            if export_resp.clicked() {
                 action = Some(ToolbarAction::ExportPage);
             }
 
@@ -162,13 +164,16 @@ pub fn render_toolbar(
                 action = Some(ToolbarAction::ToggleEditMode);
             }
 
-            if ghost_button(ui, icons::MAGNIFYING_GLASS, find_open)
-                .on_hover_text(tr(
-                    "Buscar en el documento (Ctrl F)",
-                    "Find in document (Ctrl F)",
-                ))
-                .clicked()
-            {
+            let find_label = tr(
+                "Buscar en el documento (Ctrl F)",
+                "Find in document (Ctrl F)",
+            );
+            let find_resp =
+                ghost_button(ui, icons::MAGNIFYING_GLASS, find_open).on_hover_text(find_label);
+            find_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, find_label)
+            });
+            if find_resp.clicked() {
                 action = Some(ToolbarAction::ToggleFind);
             }
 
@@ -474,7 +479,8 @@ pub fn render_reader_hud(
 
                     // Bloque de paginación.
                     let prev_enabled = current_page > 0;
-                    if ui
+                    let prev_label = tr("Página anterior (← / RePág)", "Previous page (← / PgUp)");
+                    let prev_resp = ui
                         .add_enabled(
                             prev_enabled,
                             egui::Button::new(RichText::new(icons::CARET_LEFT).size(13.0).color(
@@ -488,12 +494,15 @@ pub fn render_reader_hud(
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(RADIUS_PILL)),
                         )
-                        .on_hover_text(tr(
-                            "Página anterior (← / RePág)",
-                            "Previous page (← / PgUp)",
-                        ))
-                        .clicked()
-                    {
+                        .on_hover_text(prev_label);
+                    prev_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            prev_enabled,
+                            prev_label,
+                        )
+                    });
+                    if prev_resp.clicked() {
                         action = Some(ToolbarAction::PrevPage);
                     }
 
@@ -530,7 +539,8 @@ pub fn render_reader_hud(
                         });
 
                     let next_enabled = current_page + 1 < total_pages;
-                    if ui
+                    let next_label = tr("Página siguiente (→ / AvPág)", "Next page (→ / PgDn)");
+                    let next_resp = ui
                         .add_enabled(
                             next_enabled,
                             egui::Button::new(RichText::new(icons::CARET_RIGHT).size(13.0).color(
@@ -544,9 +554,15 @@ pub fn render_reader_hud(
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(RADIUS_PILL)),
                         )
-                        .on_hover_text(tr("Página siguiente (→ / AvPág)", "Next page (→ / PgDn)"))
-                        .clicked()
-                    {
+                        .on_hover_text(next_label);
+                    next_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            next_enabled,
+                            next_label,
+                        )
+                    });
+                    if next_resp.clicked() {
                         action = Some(ToolbarAction::NextPage);
                     }
 
@@ -559,10 +575,13 @@ pub fn render_reader_hud(
                     );
 
                     // Bloque de zoom.
-                    if ghost_button(ui, icons::MINUS, false)
-                        .on_hover_text(tr("Reducir zoom (Ctrl −)", "Zoom out (Ctrl −)"))
-                        .clicked()
-                    {
+                    let zoom_out_label = tr("Reducir zoom (Ctrl −)", "Zoom out (Ctrl −)");
+                    let zoom_out_resp =
+                        ghost_button(ui, icons::MINUS, false).on_hover_text(zoom_out_label);
+                    zoom_out_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_out_label)
+                    });
+                    if zoom_out_resp.clicked() {
                         action = Some(ToolbarAction::ZoomOut);
                     }
 
@@ -588,24 +607,38 @@ pub fn render_reader_hud(
                         action = Some(ToolbarAction::ResetZoom);
                     }
 
-                    if ghost_button(ui, icons::PLUS, false)
-                        .on_hover_text(tr("Aumentar zoom (Ctrl +)", "Zoom in (Ctrl +)"))
-                        .clicked()
-                    {
+                    let zoom_in_label = tr("Aumentar zoom (Ctrl +)", "Zoom in (Ctrl +)");
+                    let zoom_in_resp =
+                        ghost_button(ui, icons::PLUS, false).on_hover_text(zoom_in_label);
+                    zoom_in_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_in_label)
+                    });
+                    if zoom_in_resp.clicked() {
                         action = Some(ToolbarAction::ZoomIn);
                     }
 
-                    if ghost_button(ui, icons::ARROWS_HORIZONTAL, false)
-                        .on_hover_text(tr("Ajustar al ancho de la ventana", "Fit to window width"))
-                        .clicked()
-                    {
+                    let fit_label = tr("Ajustar al ancho de la ventana", "Fit to window width");
+                    let fit_resp =
+                        ghost_button(ui, icons::ARROWS_HORIZONTAL, false).on_hover_text(fit_label);
+                    fit_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, fit_label)
+                    });
+                    if fit_resp.clicked() {
                         action = Some(ToolbarAction::FitWidth);
                     }
 
-                    if ghost_button(ui, icons::BOOK_OPEN, two_page)
-                        .on_hover_text(tr("Vista a doble página (D)", "Two-page view (D)"))
-                        .clicked()
-                    {
+                    let two_page_label = tr("Vista a doble página (D)", "Two-page view (D)");
+                    let two_page_resp =
+                        ghost_button(ui, icons::BOOK_OPEN, two_page).on_hover_text(two_page_label);
+                    two_page_resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            true,
+                            two_page,
+                            two_page_label,
+                        )
+                    });
+                    if two_page_resp.clicked() {
                         action = Some(ToolbarAction::ToggleTwoPage);
                     }
                 });
