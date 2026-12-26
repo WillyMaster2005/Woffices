@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod clock;
 mod config;
+mod crash;
 mod editor;
 mod fonts;
 mod paths;
@@ -35,6 +36,12 @@ fn main() -> ExitCode {
             return ExitCode::from(USAGE_EXIT);
         }
     };
+
+    if !matches!(command, Command::Help)
+        && let Ok(paths) = Paths::resolve()
+    {
+        crash::install(paths.data_dir);
+    }
 
     let outcome = match command {
         Command::Help => cli::print_usage(),

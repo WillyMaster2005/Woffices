@@ -273,6 +273,8 @@ pub fn run_diagnose() -> Result<(), CliError> {
     writeln!(out, "textos en disco: {texts_bytes} bytes")?;
     let index_bytes = dir_size_bytes(&paths.index);
     writeln!(out, "índice en disco: {index_bytes} bytes")?;
+    let crash_count = crate::crash::count_reports(&paths.data_dir);
+    writeln!(out, "informes de fallo locales: {crash_count}")?;
 
     let mut pages = 0_u64;
     let mut size = 0_u64;
@@ -366,7 +368,7 @@ fn redact(path: &Path) -> String {
 }
 
 /// Enmascara apariciones de `%USERPROFILE%`/`%HOME%` dentro de un mensaje de aviso.
-fn redact_text(input: &str) -> String {
+pub(crate) fn redact_text(input: &str) -> String {
     let Some(home) = home_dir() else {
         return input.to_owned();
     };
