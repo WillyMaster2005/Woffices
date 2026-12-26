@@ -139,6 +139,7 @@ Los artefactos se generan en `dist\woffices.exe` y
 
 ## Documentación
 
+- [Guía de usuario](docs/woffices-docs/guia-usuario.md) (primeros pasos, privacidad, impresión y solución de problemas).
 - [Visión](docs/woffices-docs/00-vision.md) y [requisitos](docs/woffices-docs/01-requisitos.md).
 - [Arquitectura](docs/woffices-docs/02-arquitectura.md) y [diseño detallado](docs/woffices-docs/03-diseno-detallado.md).
 - [UI/UX](docs/woffices-docs/04-ui-ux.md) y [datos](docs/woffices-docs/05-datos-y-configuracion.md).

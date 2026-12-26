@@ -60,12 +60,12 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 
 - **Crash handler** local (`crash-handler` + `minidump-writer`): guarda un `.dmp` en `crash/`, con metadatos de versión, SO y último span de `tracing`. No se envía nada automáticamente.
 - En el siguiente arranque: "La aplicación se cerró inesperadamente" con opciones **Ver detalles**, **Abrir carpeta** y **Copiar diagnóstico**. No se envía nada automáticamente ni existe telemetría.
-- `woffices --diagnose --out <ruta>` genera un ZIP con:
+- `woffices --diagnose --out <ruta.txt>` genera un informe `.txt` de texto plano (escritura atómica) con:
   - versión de app, Rust, PDFium y esquema de datos;
   - configuración redactada (`<home>`, raíces enmascaradas);
-  - últimos 7 logs redactados;
-  - métricas locales (latencias, conteos, estado del índice);
+  - métricas locales (conteos, tamaños de catálogo/textos/índice e informes en `crashes/`);
   - sin documentos, sin texto y sin rutas completas.
+- Consulta la [guía de usuario](guia-usuario.md) para pasos de diagnóstico y solución de problemas.
 - El informe se puede adjuntar manualmente a un issue; no hay subida automática.
 
 ## 7. Licencias y cumplimiento

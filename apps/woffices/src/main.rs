@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         Command::OpenGui { path } => run_gui(path),
         Command::Import(folder) => cli::run_import(&folder),
         Command::Search(query) => cli::run_search(&query),
-        Command::Diagnose => cli::run_diagnose(),
+        Command::Diagnose { out } => cli::run_diagnose(out.as_deref()),
         Command::RegisterPdf => cli::run_pdf_association(true),
         Command::UnregisterPdf => cli::run_pdf_association(false),
     };

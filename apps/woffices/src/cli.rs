@@ -27,6 +27,8 @@ Uso:
   woffices --import <dir>   Importa una carpeta sin abrir la interfaz.
   woffices --search <texto> Busca por título o autor en el catálogo.
   woffices --diagnose       Imprime un diagnóstico sin datos personales.
+  woffices --diagnose --out <archivo.txt>
+                            Guarda el diagnóstico redactado en un archivo .txt.
   woffices --register-pdf   Añade Woffices a «Abrir con» para .pdf (sin cambiar el predeterminado).
   woffices --unregister-pdf Quita la asociación propia de Woffices para .pdf.
   woffices --help           Muestra esta ayuda.
@@ -47,8 +49,11 @@ pub enum Command {
     Import(PathBuf),
     /// Busca por título o autor.
     Search(String),
-    /// Imprime un diagnóstico redactado.
-    Diagnose,
+    /// Imprime un diagnóstico redactado (y opcionalmente lo guarda en `.txt`).
+    Diagnose {
+        /// Archivo de salida opcional (`.txt`).
+        out: Option<PathBuf>,
+    },
     /// Muestra la ayuda.
     Help,
     /// Registra Woffices en «Abrir con» para `.pdf` sin cambiar el predeterminado.
@@ -96,11 +101,22 @@ where
 {
     let mut args = args.into_iter().map(Into::into);
     let mut command: Option<Command> = None;
+    let mut diagnose_out: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
+        if arg == "--out" {
+            let path = PathBuf::from(value(&mut args, "--out")?);
+            if diagnose_out.is_some() {
+                return Err(CliError::Usage(
+                    "la opción --out se indicó más de una vez".to_owned(),
+                ));
+            }
+            diagnose_out = Some(path);
+            continue;
+        }
         let parsed = match arg.as_str() {
             "--help" | "-h" => Command::Help,
-            "--diagnose" => Command::Diagnose,
+            "--diagnose" => Command::Diagnose { out: None },
             "--register-pdf" => Command::RegisterPdf,
             "--unregister-pdf" => Command::UnregisterPdf,
             "--import" => Command::Import(PathBuf::from(value(&mut args, "--import")?)),
@@ -130,7 +146,14 @@ where
         command = Some(parsed);
     }
 
-    Ok(command.unwrap_or(Command::OpenGui { path: None }))
+    match (command, diagnose_out) {
+        (Some(Command::Diagnose { .. }), out) => Ok(Command::Diagnose { out }),
+        (Some(other), None) => Ok(other),
+        (None, None) => Ok(Command::OpenGui { path: None }),
+        (_, Some(_)) => Err(CliError::Usage(
+            "la opción --out solo se puede usar junto a --diagnose".to_owned(),
+        )),
+    }
 }
 
 /// Registra o retira la asociación opt-in de `.pdf` en el perfil de Windows.
@@ -246,35 +269,37 @@ pub fn run_search(query: &str) -> Result<(), CliError> {
 /// Devuelve [`CliError::Paths`] si no hay raíces de perfil, [`CliError::Store`]
 /// si el catálogo no se puede leer y [`CliError::Output`] si la salida estándar
 /// no admite escritura.
-pub fn run_diagnose() -> Result<(), CliError> {
+pub fn run_diagnose(out_path: Option<&Path>) -> Result<(), CliError> {
+    use std::fmt::Write as _;
+
     let paths = Paths::resolve()?;
     let loaded = config::load(&paths.config_file);
     let catalog = CatalogStore::open(&paths.catalog)?;
     let documents = catalog.list_documents()?;
 
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "Woffices Docs {}", env!("CARGO_PKG_VERSION"))?;
-    writeln!(
-        out,
+    let mut report = String::new();
+    let _ = writeln!(report, "Woffices Docs {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(
+        report,
         "sistema: {} · {}",
         std::env::consts::OS,
         std::env::consts::ARCH
-    )?;
-    writeln!(
-        out,
+    );
+    let _ = writeln!(
+        report,
         "catálogo: esquema {} (esta build soporta hasta {SCHEMA_VERSION})",
         catalog.schema_version()?
-    )?;
-    writeln!(out, "datos: {}", redact(&paths.data_dir))?;
-    writeln!(out, "configuración: {}", redact(&paths.config_file))?;
+    );
+    let _ = writeln!(report, "datos: {}", redact(&paths.data_dir));
+    let _ = writeln!(report, "configuración: {}", redact(&paths.config_file));
     let catalog_bytes = std::fs::metadata(&paths.catalog).map_or(0, |metadata| metadata.len());
-    writeln!(out, "catálogo en disco: {catalog_bytes} bytes")?;
+    let _ = writeln!(report, "catálogo en disco: {catalog_bytes} bytes");
     let texts_bytes = std::fs::metadata(&paths.texts).map_or(0, |metadata| metadata.len());
-    writeln!(out, "textos en disco: {texts_bytes} bytes")?;
+    let _ = writeln!(report, "textos en disco: {texts_bytes} bytes");
     let index_bytes = dir_size_bytes(&paths.index);
-    writeln!(out, "índice en disco: {index_bytes} bytes")?;
+    let _ = writeln!(report, "índice en disco: {index_bytes} bytes");
     let crash_count = crate::crash::count_reports(&paths.data_dir);
-    writeln!(out, "informes de fallo locales: {crash_count}")?;
+    let _ = writeln!(report, "informes de fallo locales: {crash_count}");
 
     let mut pages = 0_u64;
     let mut size = 0_u64;
@@ -283,37 +308,55 @@ pub fn run_diagnose() -> Result<(), CliError> {
         size += document.size_bytes;
     }
 
-    writeln!(out, "documentos: {}", documents.len())?;
+    let _ = writeln!(report, "documentos: {}", documents.len());
     for status in ALL_STATUSES {
         let count = documents
             .iter()
             .filter(|document| document.status == status)
             .count();
         if count > 0 {
-            writeln!(out, "  {}: {count}", status_label(status))?;
+            let _ = writeln!(report, "  {}: {count}", status_label(status));
         }
     }
-    writeln!(out, "páginas declaradas: {pages}")?;
-    writeln!(out, "tamaño declarado: {} bytes", size)?;
-    writeln!(
-        out,
+    let _ = writeln!(report, "páginas declaradas: {pages}");
+    let _ = writeln!(report, "tamaño declarado: {} bytes", size);
+    let _ = writeln!(
+        report,
         "raíces de biblioteca: {}",
         loaded.config.library.roots.len()
-    )?;
-    writeln!(
-        out,
+    );
+    let _ = writeln!(
+        report,
         "lector: page_theme={:?} · zoom={:?}",
         loaded.config.ui.page_theme, loaded.config.reader.default_zoom
-    )?;
+    );
 
     if loaded.warnings.is_empty() {
-        writeln!(out, "configuración: sin avisos")?;
+        let _ = writeln!(report, "configuración: sin avisos");
     } else {
-        writeln!(out, "configuración: {} aviso(s)", loaded.warnings.len())?;
+        let _ = writeln!(report, "configuración: {} aviso(s)", loaded.warnings.len());
         for warning in &loaded.warnings {
-            writeln!(out, "  {}", redact_text(warning))?;
+            let _ = writeln!(report, "  {}", redact_text(warning));
         }
     }
+
+    {
+        let mut out = std::io::stdout().lock();
+        out.write_all(report.as_bytes())?;
+    }
+
+    if let Some(target) = out_path {
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp = target.with_extension("txt.tmp");
+        std::fs::write(&temp, report.as_bytes())?;
+        if let Err(err) = std::fs::rename(&temp, target) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(CliError::Output(err));
+        }
+    }
+
     Ok(())
 }
 
@@ -469,7 +512,16 @@ mod tests {
             parsed(&["--search", "presupuesto"]),
             Some(Command::Search("presupuesto".to_owned()))
         );
-        assert_eq!(parsed(&["--diagnose"]), Some(Command::Diagnose));
+        assert_eq!(
+            parsed(&["--diagnose"]),
+            Some(Command::Diagnose { out: None })
+        );
+        assert_eq!(
+            parsed(&["--diagnose", "--out", "informe.txt"]),
+            Some(Command::Diagnose {
+                out: Some(PathBuf::from("informe.txt")),
+            })
+        );
         assert_eq!(parsed(&["--help"]), Some(Command::Help));
         assert_eq!(parsed(&["--register-pdf"]), Some(Command::RegisterPdf));
         assert_eq!(parsed(&["--unregister-pdf"]), Some(Command::UnregisterPdf));
@@ -479,6 +531,8 @@ mod tests {
     fn missing_values_and_unknown_flags_are_errors() {
         assert!(parse_args(&["--import"]).is_err());
         assert!(parse_args(&["--search", "  "]).is_err());
+        assert!(parse_args(&["--diagnose", "--out"]).is_err());
+        assert!(parse_args(&["--out", "informe.txt"]).is_err());
         assert!(parse_args(&["--borrar"]).is_err());
     }
 
