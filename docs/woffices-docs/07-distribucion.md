@@ -23,7 +23,7 @@ El MVP se distribuye **solo para Windows 10/11 x64**. No hay edición de pago, l
 
 - **PDFium** viaja junto al ejecutable (`pdfium.dll`, ~7,8 MB). En modo un solo archivo (feature `embedded-pdfium`) se comprime dentro del `.exe` y se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<versión>\` con escritura atómica y verificación de checksum; nunca se sobrescribe una DLL en uso.
 - **Tamaño objetivo:** MSI ≤ 30 MB, ZIP ≤ 28 MB, exe con PDFium embebido ≤ 35 MB.
-- **Recursos:** iconos Phosphor (MIT) mediante `egui-phosphor`; la fuente de iconos va dentro del binario. Sin fuentes de texto redistribuidas. Georgia, Segoe UI Variable y Cascadia Mono son fuentes del sistema; si faltan, se usan alternativas locales con licencia compatible.
+- **Recursos:** iconos Phosphor (MIT/Apache-2.0) mediante `egui-phosphor`; la fuente de iconos va dentro del binario. Además se embeben 7 familias tipográficas libres bajo **SIL OFL 1.1** (`JetBrains Mono`, `Lora`, `Merriweather`, `Montserrat`, `Open Sans`, `Poppins` y `Roboto`) cuyos archivos `*-OFL.txt` se instalan en `licenses/fonts/`.
 
 ## 3. Instalación
 
@@ -72,19 +72,19 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 
 | Componente | Licencia | Obligación |
 | :--- | :--- | :--- |
-| Código propio | MIT OR Apache-2.0 | Incluir `LICENSE-MIT` y `LICENSE-APACHE` |
-| PDFium | BSD-3-Clause | Aviso de copyright y texto de licencia |
-| Tantivy | MIT | Aviso |
-| egui/eframe | MIT OR Apache-2.0 | Aviso |
-| rusqlite / SQLite | MIT / dominio público | Aviso |
-| zstd | BSD-3-Clause OR GPL-2.0 | Se elige BSD-3 |
-| notify, walkdir, blake3, crossbeam | MIT/Apache-2.0 | Aviso |
-| `cargo-about` | — | Genera `THIRD_PARTY_LICENSES.md` |
+| Código propio | MIT | Incluir `LICENSE` |
+| PDFium y `pdfium-binaries` | BSD-3-Clause / MIT | Avisos en `licenses/` (incl. `pdfium.txt`, `pdfium-binaries.txt` y librerías nativas) |
+| Fuentes embebidas (7 familias) | SIL OFL 1.1 | Incluir `assets/fonts/*-OFL.txt` (`licenses/fonts/` en el MSI); respetar *Reserved Font Names* |
+| Tantivy, lopdf, lz4_flex, rfd | MIT | Aviso en `THIRD_PARTY_LICENSES.md` |
+| egui/eframe, egui-phosphor, redb, pdfium-render | MIT OR Apache-2.0 | Aviso en `THIRD_PARTY_LICENSES.md` |
+| notify, blake3 | CC0-1.0 (o Apache-2.0) | Aviso en `THIRD_PARTY_LICENSES.md` |
+| `THIRD_PARTY_LICENSES.md` | — | Inventario completo (nativos, fuentes OFL y crates Rust para Windows x64) |
 
-- `cargo-about` se ejecuta en CI y genera el archivo de atribuciones incluido en el instalador y en **Acerca de**.
-- `cargo-deny` bloquea licencias no permitidas (`deny.toml` con allowlist).
-- PDFium se distribuye como binario; se incluye su `LICENSE` y la versión exacta.
-- Revisión legal antes de 1.0 si se añade OCR (Tesseract, Apache-2.0) o cualquier dependencia GPL.
+- El MSI instala `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licenses/` y `licenses/fonts/`; además la app embebe `LICENSE` y `THIRD_PARTY_LICENSES.md` en **Ajustes → Acerca de → Ver licencias de terceros** (disponible también en modo portable).
+- `deny.toml` fija la allowlist de licencias permisivas para auditorías con `cargo-deny` (pendiente de activar como job automático en `ci.yml`).
+- PDFium se distribuye embebido en `woffices.exe`; se incluyen su `licenses/pdfium.txt`, `licenses/pdfium-binaries.txt` y los textos de las 17 librerías nativas asociadas.
+- `THIRD_PARTY_LICENSES.md` se regenera desde `cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu` (o con `cargo-about` cuando se integre en CI).
+- Revisión legal antes de 1.0 si se añade OCR (Tesseract, Apache-2.0) o cualquier dependencia copyleft (GPL/LGPL/MPL sin alternativa permisiva).
 
 ## 8. Primera ejecución y onboarding
 

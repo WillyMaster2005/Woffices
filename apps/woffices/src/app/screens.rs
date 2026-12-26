@@ -451,7 +451,8 @@ impl WofficesApp {
                         || self.pending_close_app
                         || self.pending_redaction_fallback.is_some()
                         || self.palette.open
-                        || self.show_shortcuts;
+                        || self.show_shortcuts
+                        || self.show_licenses;
                     let pointer_over_overlay = |pos: egui::Pos2| {
                         ctx.layer_id_at(pos)
                             .is_some_and(|layer| layer.order != egui::Order::Background)
@@ -804,7 +805,7 @@ impl WofficesApp {
         ) {
             // Las capas abiertas tienen prioridad: «Enter» no abre un documento
             // detrás de la paleta.
-            if self.palette.open || self.show_shortcuts {
+            if self.palette.open || self.show_shortcuts || self.show_licenses {
                 return;
             }
             match action {
@@ -1053,6 +1054,7 @@ impl WofficesApp {
                     self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
                 }
                 SettingsAction::ShowShortcuts => self.show_shortcuts = true,
+                SettingsAction::ShowLicenses => self.show_licenses = true,
                 SettingsAction::ResetStats => {
                     if let Some(catalog) = self.catalog.as_ref() {
                         match catalog.reset_reading_stats() {
@@ -1191,7 +1193,7 @@ impl WofficesApp {
 
     /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
     pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.palette.open || self.show_shortcuts {
+        if self.palette.open || self.show_shortcuts || self.show_licenses {
             return;
         }
 

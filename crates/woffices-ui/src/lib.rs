@@ -26,8 +26,8 @@ pub use onboarding::{
     render_onboarding,
 };
 pub use overlays::{
-    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SHORTCUT_GROUPS, render_palette,
-    render_shortcuts_dialog,
+    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SHORTCUT_GROUPS,
+    render_licenses_dialog, render_palette, render_shortcuts_dialog,
 };
 pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasDocument, CanvasEditState, CanvasInteraction,

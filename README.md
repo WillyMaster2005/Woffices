@@ -138,3 +138,13 @@ Los artefactos se generan en `dist\woffices.exe` y
 - [UI/UX](docs/woffices-docs/04-ui-ux.md) y [datos](docs/woffices-docs/05-datos-y-configuracion.md).
 - [Calidad](docs/woffices-docs/06-calidad.md) y [distribución](docs/woffices-docs/07-distribucion.md).
 - [Roadmap](docs/woffices-docs/09-roadmap.md) y [ADRs](docs/woffices-docs/adr/README.md).
+
+## Licencia
+
+El código propio de Woffices Docs se distribuye bajo la licencia **MIT**
+([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas
+embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías
+nativas en [licenses/](licenses/), fuentes SIL OFL 1.1 en
+`assets/fonts/*-OFL.txt` y crates de Rust); consulta
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de →
+Ver licencias de terceros** dentro de la aplicación.

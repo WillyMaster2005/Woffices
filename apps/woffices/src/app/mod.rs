@@ -75,8 +75,8 @@ use woffices_ui::{
     OnboardingStep, PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SEARCH_INPUT_ID,
     SearchAction, SearchResultItem, SearchScope, SearchView, SettingsAction, SettingsModel,
     SettingsSection, SettingsState, StartViewPreference, Theme, UiThemePreference, ZoomPreference,
-    record_search_history, render_library, render_onboarding, render_palette, render_search,
-    render_settings, render_shortcuts_dialog,
+    record_search_history, render_library, render_licenses_dialog, render_onboarding,
+    render_palette, render_search, render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
@@ -556,6 +556,7 @@ pub struct WofficesApp {
     search_filter: Option<DocumentFilter>,
     palette: PaletteState,
     show_shortcuts: bool,
+    show_licenses: bool,
     onboarding: OnboardingState,
     settings: SettingsState,
     settings_model: SettingsModel,
@@ -828,6 +829,7 @@ impl WofficesApp {
             search_filter: None,
             palette: PaletteState::default(),
             show_shortcuts: false,
+            show_licenses: false,
             onboarding,
             settings: SettingsState::default(),
             settings_applied: settings_model.clone(),
@@ -2781,7 +2783,7 @@ impl WofficesApp {
 
     fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
         // La paleta y el diálogo consumen sus propias teclas.
-        if self.palette.open || self.show_shortcuts {
+        if self.palette.open || self.show_shortcuts || self.show_licenses {
             return;
         }
         // Con el foco en un campo de texto, «Enter» y «Esc» son de ese campo.
@@ -5369,7 +5371,7 @@ impl WofficesApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.palette.open || self.show_shortcuts {
+        if self.palette.open || self.show_shortcuts || self.show_licenses {
             return;
         }
         let editing_page =
@@ -5775,6 +5777,7 @@ impl eframe::App for WofficesApp {
             || self.total_pages == 0
             || self.palette.open
             || self.show_shortcuts
+            || self.show_licenses
             || self.context_menu.is_some()
             || self.edit_text.is_some()
             || self.pending_close_tab.is_some()

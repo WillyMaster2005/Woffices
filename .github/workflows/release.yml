@@ -58,6 +58,16 @@ jobs:
         shell: pwsh
         run: .\build-msi.ps1
 
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          foreach ($file in @("dist\woffices.exe", "dist\WofficesDocs-$version-x64.msi")) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $file
+            "$hash  $name" | Set-Content -Path "$file.sha256" -Encoding ASCII
+          }
+
       - name: Extract changelog notes
         id: notes
         shell: pwsh
@@ -82,6 +92,10 @@ jobs:
         with:
           files: |
             dist/woffices.exe
+            dist/woffices.exe.sha256
             dist/WofficesDocs-${{ steps.version.outputs.version }}-x64.msi
+            dist/WofficesDocs-${{ steps.version.outputs.version }}-x64.msi.sha256
+            LICENSE
+            THIRD_PARTY_LICENSES.md
           body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'dist/release-notes.md' || '' }}
           generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}

@@ -67,7 +67,17 @@ impl WofficesApp {
     }
 
     pub(in crate::app) fn render_shortcuts_dialog_and_overlays(&mut self, ctx: &egui::Context) {
+        const APP_LICENSE_TEXT: &str = include_str!("../../../../../LICENSE");
+        const THIRD_PARTY_LICENSES_TEXT: &str =
+            include_str!("../../../../../THIRD_PARTY_LICENSES.md");
+
         render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+        render_licenses_dialog(
+            ctx,
+            &mut self.show_licenses,
+            APP_LICENSE_TEXT,
+            THIRD_PARTY_LICENSES_TEXT,
+        );
         self.render_extract_pages_dialog(ctx);
         self.render_close_app_confirm(ctx);
     }

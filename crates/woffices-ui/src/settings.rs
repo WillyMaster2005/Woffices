@@ -223,6 +223,8 @@ pub enum SettingsAction {
     OpenDataFolder,
     /// Muestra el diálogo de atajos.
     ShowShortcuts,
+    /// Muestra el diálogo de licencias y avisos de terceros.
+    ShowLicenses,
     /// Reinicia todas las estadísticas locales de lectura.
     ResetStats,
     /// Añade Woffices a «Abrir con» para `.pdf` sin cambiar el predeterminado.
@@ -1892,10 +1894,23 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 keycap(ui, "Rust");
             },
         );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            tr("Licencia", "License"),
+            tr(
+                "Copyright (c) 2026 Woffices. Incluye avisos de terceros y fuentes OFL 1.1.",
+                "Copyright (c) 2026 Woffices. Includes third-party and OFL 1.1 font notices.",
+            ),
+            |ui| {
+                keycap(ui, "MIT");
+            },
+        );
     });
 
     card(ui, |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let shortcuts = egui::Button::new(
                 RichText::new(tr("Ver atajos", "View shortcuts"))
                     .size(11.0)
@@ -1906,6 +1921,17 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
             .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
             if ui.add(shortcuts).clicked() {
                 *action = Some(SettingsAction::ShowShortcuts);
+            }
+            let licenses = egui::Button::new(
+                RichText::new(tr("Ver licencias de terceros", "View third-party licenses"))
+                    .size(11.0)
+                    .color(Theme::text_primary()),
+            )
+            .fill(Theme::bg_subtle())
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui.add(licenses).clicked() {
+                *action = Some(SettingsAction::ShowLicenses);
             }
         });
         ui.add_space(8.0);

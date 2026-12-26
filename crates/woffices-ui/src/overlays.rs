@@ -979,6 +979,163 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
         });
 }
 
+/// Diálogo modal con la licencia propia y los avisos de software de terceros.
+pub fn render_licenses_dialog(
+    ctx: &egui::Context,
+    open: &mut bool,
+    app_license: &str,
+    third_party: &str,
+) {
+    if !*open {
+        return;
+    }
+    if ctx.input(|input| input.key_pressed(Key::Escape)) {
+        *open = false;
+        return;
+    }
+    if draw_backdrop(ctx, "licenses_backdrop") {
+        *open = false;
+        return;
+    }
+
+    egui::Area::new(Id::new("licenses_dialog"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(Theme::bg_surface())
+                .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CARD))
+                .inner_margin(egui::Margin::same(20.0))
+                .show(ui, |ui| {
+                    let width = (ctx.screen_rect().width() - 80.0).clamp(420.0, 760.0);
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(tr(
+                                    "Licencias y avisos de terceros",
+                                    "Licenses and third-party notices",
+                                ))
+                                .size(19.0)
+                                .strong()
+                                .color(Theme::text_primary()),
+                            );
+                            ui.label(
+                                RichText::new(tr(
+                                    "Woffices Docs (MIT), PDFium, fuentes SIL OFL 1.1 y crates de Rust.",
+                                    "Woffices Docs (MIT), PDFium, SIL OFL 1.1 fonts, and Rust crates.",
+                                ))
+                                .size(11.0)
+                                .color(Theme::text_secondary()),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!(
+                                            "{}  {}",
+                                            icons::X,
+                                            tr("Cerrar", "Close")
+                                        ))
+                                        .size(11.0)
+                                        .color(Theme::text_primary()),
+                                    )
+                                    .fill(Theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
+                                )
+                                .clicked()
+                            {
+                                *open = false;
+                            }
+                        });
+                    });
+
+                    ui.add_space(12.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("licenses_scroll")
+                        .max_height(420.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr("WOFFICES DOCS (MIT)", "WOFFICES DOCS (MIT)"))
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add_space(4.0);
+                            egui::Frame::none()
+                                .fill(Theme::bg_card())
+                                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                                .inner_margin(egui::Margin::same(10.0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(app_license)
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(Theme::text_primary()),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                });
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    "COMPONENTES DE TERCEROS",
+                                    "THIRD-PARTY COMPONENTS",
+                                ))
+                                .size(9.5)
+                                .strong()
+                                .color(Theme::text_muted()),
+                            );
+                            ui.add_space(4.0);
+                            egui::Frame::none()
+                                .fill(Theme::bg_card())
+                                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                                .inner_margin(egui::Margin::same(10.0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(third_party)
+                                                .monospace()
+                                                .size(9.5)
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                });
+                        });
+
+                    crate::theme::hairline_divider_spaced(ui, 4.0);
+                    ui.add_space(6.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr("Cerrar", "Close"))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Theme::accent_fill())
+                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
+                            )
+                            .clicked()
+                        {
+                            *open = false;
+                        }
+                    });
+                });
+        });
+}
+
 pub(crate) fn shortcut_row(ui: &mut egui::Ui, label: &str, keys: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5).color(Theme::text_primary()));

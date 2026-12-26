@@ -52,6 +52,8 @@
       <ComponentRef Id="PdfDocumentIcon" />
       <ComponentRef Id="AppLogoPng" />
       <ComponentRef Id="AppDocs" />
+      <ComponentRef Id="ThirdPartyNativeLicenses" />
+      <ComponentRef Id="ThirdPartyFontLicenses" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="ToastIdentityRegistry" />
     </Feature>
@@ -108,8 +110,43 @@
       </Component>
       <Component Id="AppDocs" Guid="C8A3E1F5-3B94-4C2F-8F3D-6D4B9A2E5C02">
         <File Id="LicenseFile" Source="..\LICENSE" KeyPath="yes" />
+        <File Id="ThirdPartyLicensesFile" Source="..\THIRD_PARTY_LICENSES.md" />
         <File Id="ReadmeFile" Source="..\README.md" />
       </Component>
+      <Directory Id="LicensesDir" Name="licenses">
+        <Component Id="ThirdPartyNativeLicenses" Guid="E4A1B9D2-7C38-4F65-B1A0-9D2E4C6F8A11">
+          <File Id="Lic_pdfium_txt" Source="..\licenses\pdfium.txt" KeyPath="yes" />
+          <File Id="Lic_pdfium_binaries_txt" Source="..\licenses\pdfium-binaries.txt" />
+          <File Id="Lic_abseil_txt" Source="..\licenses\abseil.txt" />
+          <File Id="Lic_agg23_txt" Source="..\licenses\agg23.txt" />
+          <File Id="Lic_dragonbox_Apache2_LLVM_txt" Source="..\licenses\dragonbox-Apache2-LLVM.txt" />
+          <File Id="Lic_dragonbox_Boost_txt" Source="..\licenses\dragonbox-Boost.txt" />
+          <File Id="Lic_fast_float_txt" Source="..\licenses\fast_float.txt" />
+          <File Id="Lic_freetype_txt" Source="..\licenses\freetype.txt" />
+          <File Id="Lic_harfbuzz_txt" Source="..\licenses\harfbuzz.txt" />
+          <File Id="Lic_highway_txt" Source="..\licenses\highway.txt" />
+          <File Id="Lic_icu_txt" Source="..\licenses\icu.txt" />
+          <File Id="Lic_lcms_txt" Source="..\licenses\lcms.txt" />
+          <File Id="Lic_libjpeg_turbo_ijg" Source="..\licenses\libjpeg_turbo.ijg" />
+          <File Id="Lic_libjpeg_turbo_md" Source="..\licenses\libjpeg_turbo.md" />
+          <File Id="Lic_libopenjpeg_txt" Source="..\licenses\libopenjpeg.txt" />
+          <File Id="Lic_libpng_txt" Source="..\licenses\libpng.txt" />
+          <File Id="Lic_llvm_libc_txt" Source="..\licenses\llvm-libc.txt" />
+          <File Id="Lic_simdutf_txt" Source="..\licenses\simdutf.txt" />
+          <File Id="Lic_zlib_txt" Source="..\licenses\zlib.txt" />
+        </Component>
+        <Directory Id="FontLicensesDir" Name="fonts">
+          <Component Id="ThirdPartyFontLicenses" Guid="F8B2C6E1-4D93-4A57-8E21-3C7A5D9B1F22">
+            <File Id="Ofl_JetBrainsMono_OFL_txt" Source="..\assets\fonts\JetBrainsMono-OFL.txt" KeyPath="yes" />
+            <File Id="Ofl_Lora_OFL_txt" Source="..\assets\fonts\Lora-OFL.txt" />
+            <File Id="Ofl_Merriweather_OFL_txt" Source="..\assets\fonts\Merriweather-OFL.txt" />
+            <File Id="Ofl_Montserrat_OFL_txt" Source="..\assets\fonts\Montserrat-OFL.txt" />
+            <File Id="Ofl_OpenSans_OFL_txt" Source="..\assets\fonts\OpenSans-OFL.txt" />
+            <File Id="Ofl_Poppins_OFL_txt" Source="..\assets\fonts\Poppins-OFL.txt" />
+            <File Id="Ofl_Roboto_OFL_txt" Source="..\assets\fonts\Roboto-OFL.txt" />
+          </Component>
+        </Directory>
+      </Directory>
     </DirectoryRef>
 
     <DirectoryRef Id="ApplicationProgramsFolder">
