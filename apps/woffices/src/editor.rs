@@ -9,7 +9,7 @@ use eframe::egui;
 use woffices_core::{
     EditDraft, EditOperation, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign, TextBoxEdit,
 };
-use woffices_pdf_edit::{EditReport, PageOperation, PreviewDocCache};
+use woffices_pdf_edit::{AnnotationOperation, EditReport, PageOperation, PreviewDocCache};
 use woffices_ui::reader::BoxHandle;
 
 /// Herramienta activa dentro de la barra de edición del lector.
@@ -208,6 +208,18 @@ pub enum PendingOverwrite {
         op: PageOperation,
         reply_id: u64,
     },
+    AnnotOp {
+        source: PathBuf,
+        op: AnnotationOperation,
+        reply_id: u64,
+    },
+}
+
+/// Tipo de operación puntual sobre un PDF guardado que pide elegir copia o `.bak`.
+#[derive(Clone, Debug)]
+pub enum PendingFileOp {
+    Page(PageOperation),
+    Annotation(AnnotationOperation),
 }
 
 /// Estado del diálogo para extraer un rango de páginas a un PDF nuevo.
@@ -219,11 +231,11 @@ pub struct ExtractPagesDialog {
     pub error: Option<String>,
 }
 
-/// Confirmación pendiente para una operación estructural sobre páginas.
+/// Confirmación pendiente para una operación estructural o sobre anotaciones guardadas.
 #[derive(Clone, Debug)]
 pub struct PendingPageOpDialog {
     pub source: PathBuf,
-    pub op: PageOperation,
+    pub op: PendingFileOp,
     pub label: String,
 }
 
@@ -903,6 +915,52 @@ pub fn spawn_page_operation(
         .map(|_handle| ())
 }
 
+/// Ejecuta una operación sobre una anotación guardada (copia nueva o sobrescritura con `.bak`).
+pub fn spawn_annotation_operation(
+    source: PathBuf,
+    target: Option<PathBuf>,
+    op: AnnotationOperation,
+    sender: Sender<EditSaveEvent>,
+) -> Result<(), std::io::Error> {
+    std::thread::Builder::new()
+        .name("woffices-pdf-annot-op".to_owned())
+        .spawn(move || {
+            let event = match target {
+                Some(out) => {
+                    match woffices_pdf_edit::apply_annotation_operation(&source, &out, &op) {
+                        Ok(report) => EditSaveEvent::Saved {
+                            source,
+                            report,
+                            backup: None,
+                            reload: false,
+                        },
+                        Err(error) => EditSaveEvent::Failed {
+                            source: Some(source),
+                            message: error.to_string(),
+                            reopen: false,
+                        },
+                    }
+                }
+                None => match woffices_pdf_edit::apply_annotation_operation_overwrite(&source, &op)
+                {
+                    Ok((report, backup)) => EditSaveEvent::Saved {
+                        source,
+                        report,
+                        backup: Some(backup),
+                        reload: true,
+                    },
+                    Err(error) => EditSaveEvent::Failed {
+                        source: Some(source),
+                        message: error.to_string(),
+                        reopen: true,
+                    },
+                },
+            };
+            let _ = sender.send(event);
+        })
+        .map(|_handle| ())
+}
+
 /// Extrae `pages` (base 0) de `source` a `target` en un hilo de fondo.
 pub fn spawn_extract_pages(
     source: PathBuf,
@@ -1403,13 +1461,69 @@ mod tests {
         assert!(s0.contains("dos"), "p0 debería ser dos: {s0:?}");
         assert!(s2.contains("uno"), "p2 debería ser uno: {s2:?}");
         let p2_objects = engine.page_objects(2).expect("page 2 objects");
+        let saved_note = p2_objects
+            .annotations
+            .iter()
+            .find(|a| {
+                a.kind == woffices_core::AnnotationKind::Note && a.contents == "Nota Fase 4: ñ á é"
+            })
+            .cloned()
+            .expect("debe leer la nota adhesiva guardada en UTF-16BE");
+        let doc_annots = engine
+            .document_annotations()
+            .expect("list document annotations");
         assert!(
-            p2_objects
-                .annotations
+            doc_annots
                 .iter()
-                .any(|a| a.contents == "Nota Fase 4: ñ á é"),
-            "debe leer la nota adhesiva guardada en UTF-16BE: {:?}",
-            p2_objects.annotations
+                .any(|a| a.page == 2 && a.kind == woffices_core::AnnotationKind::Highlight),
+            "debe listar el resaltado en página 2: {doc_annots:?}"
+        );
+        assert!(
+            doc_annots.iter().any(|a| a.page == 2
+                && a.annot_index == saved_note.annot_index
+                && a.contents == "Nota Fase 4: ñ á é"),
+            "debe listar la nota en página 2: {doc_annots:?}"
+        );
+        engine.close_document();
+
+        let updated = dir.join("updated.pdf");
+        woffices_pdf_edit::apply_annotation_operation(
+            &annotated,
+            &updated,
+            &AnnotationOperation::UpdateContents {
+                page: 2,
+                annot_index: saved_note.annot_index,
+                contents: "Nota editada: ó ú ü".to_owned(),
+            },
+        )
+        .expect("update annotation contents");
+        engine.open_file(&updated).expect("open updated");
+        let after_update = engine.document_annotations().expect("annots after update");
+        assert!(
+            after_update
+                .iter()
+                .any(|a| a.page == 2 && a.contents == "Nota editada: ó ú ü"),
+            "debe reflejar la nota editada: {after_update:?}"
+        );
+        engine.close_document();
+
+        let deleted = dir.join("deleted.pdf");
+        woffices_pdf_edit::apply_annotation_operation(
+            &updated,
+            &deleted,
+            &AnnotationOperation::Delete {
+                page: 2,
+                annot_index: saved_note.annot_index,
+            },
+        )
+        .expect("delete annotation");
+        engine.open_file(&deleted).expect("open deleted");
+        let after_delete = engine.document_annotations().expect("annots after delete");
+        assert!(
+            !after_delete
+                .iter()
+                .any(|a| a.kind == woffices_core::AnnotationKind::Note),
+            "no debe quedar la nota eliminada: {after_delete:?}"
         );
         engine.close_document();
 

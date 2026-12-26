@@ -6,7 +6,7 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, TextureHandle,
     Vec2,
 };
-use woffices_core::OutlineItem;
+use woffices_core::{AnnotationKind, OutlineItem, PageAnnotation};
 
 use crate::i18n::tr;
 use crate::icons;
@@ -24,6 +24,16 @@ pub enum OutlineTab {
     #[default]
     Chapters,
     Pages,
+    Annotations,
+}
+
+/// Filtro de clase dentro de la pestaña de anotaciones guardadas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnnotationFilter {
+    #[default]
+    All,
+    Notes,
+    Markups,
 }
 
 /// Estado efímero del panel de índice.
@@ -37,6 +47,10 @@ pub struct OutlineState {
     pub enable_page_actions: bool,
     /// Páginas (base 0) con cambios de edición sin guardar.
     pub edited_pages: HashSet<usize>,
+    /// `true` mientras PDFium recopila las anotaciones guardadas del documento.
+    pub annotations_loading: bool,
+    /// Filtro activo en la pestaña `Notas`.
+    pub annotation_filter: AnnotationFilter,
 }
 
 /// Acción devuelta por el panel lateral de índice.
@@ -54,6 +68,10 @@ pub enum OutlineAction {
     InsertBlankAfter(usize),
     /// Elimina la página indicada (si queda más de una).
     DeletePage(usize),
+    /// Navega a la anotación indicada y, si es nota adhesiva, la abre para leer/editar.
+    OpenAnnotation { page: usize, annot_index: usize },
+    /// Solicita eliminar la anotación guardada del PDF (copia nueva o `.bak`).
+    DeleteAnnotation { page: usize, annot_index: usize },
 }
 
 /// Dibuja el panel de índice simple (compatibilidad directa).
@@ -64,12 +82,15 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
         visible_pages: (0, 0),
         enable_page_actions: false,
         edited_pages: HashSet::new(),
+        annotations_loading: false,
+        annotation_filter: AnnotationFilter::All,
     };
     let empty_views = HashMap::new();
     let empty_thumbnails = HashMap::new();
     match render_outline_panel(
         ui,
         &mut state,
+        &[],
         &[],
         total_pages,
         current_page,
@@ -81,11 +102,16 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
     }
 }
 
-/// Dibuja el panel derecho de índice con pestañas `Capítulos` y `Páginas`.
+/// Dibuja el panel derecho de índice con pestañas `Capítulos`, `Páginas` y `Notas`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "la vista del panel lateral recibe los datos prestados del lector sin clonarlos"
+)]
 pub fn render_outline_panel(
     ui: &mut egui::Ui,
     state: &mut OutlineState,
     outline: &[OutlineItem],
+    annotations: &[PageAnnotation],
     total_pages: usize,
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
@@ -134,7 +160,7 @@ pub fn render_outline_panel(
         });
 
         ui.add_space(6.0);
-        segmented_outline_tabs(ui, state, outline.len());
+        segmented_outline_tabs(ui, state, outline.len(), annotations.len());
         crate::theme::hairline_divider_spaced(ui, 6.0);
 
         if total_pages == 0 {
@@ -169,15 +195,23 @@ pub fn render_outline_panel(
                 )
                 .or(action);
             }
+            OutlineTab::Annotations => {
+                action = render_annotations_list(ui, state, annotations).or(action);
+            }
         }
     });
 
     action
 }
 
-fn segmented_outline_tabs(ui: &mut egui::Ui, state: &mut OutlineState, chapter_count: usize) {
+fn segmented_outline_tabs(
+    ui: &mut egui::Ui,
+    state: &mut OutlineState,
+    chapter_count: usize,
+    annot_count: usize,
+) {
     let width = ui.available_width();
-    let half = ((width - 6.0) * 0.5).max(60.0);
+    let third = ((width - 10.0) / 3.0).max(52.0);
     egui::Frame::none()
         .fill(Theme::bg_subtle())
         .rounding(Rounding::same(RADIUS_CONTROL))
@@ -186,20 +220,38 @@ fn segmented_outline_tabs(ui: &mut egui::Ui, state: &mut OutlineState, chapter_c
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let chapters_label = if chapter_count > 0 {
-                    format!("{} ({chapter_count})", tr("Capítulos", "Chapters"))
+                    format!("{} ({chapter_count})", tr("Índ.", "Idx."))
                 } else {
                     tr("Capítulos", "Chapters").to_owned()
                 };
-                if tab_pill(ui, &chapters_label, state.tab == OutlineTab::Chapters, half) {
+                if tab_pill(
+                    ui,
+                    &chapters_label,
+                    state.tab == OutlineTab::Chapters,
+                    third,
+                ) {
                     state.tab = OutlineTab::Chapters;
                 }
                 if tab_pill(
                     ui,
                     tr("Páginas", "Pages"),
                     state.tab == OutlineTab::Pages,
-                    half,
+                    third,
                 ) {
                     state.tab = OutlineTab::Pages;
+                }
+                let notes_label = if annot_count > 0 {
+                    format!("{} ({annot_count})", tr("Notas", "Notes"))
+                } else {
+                    tr("Notas", "Notes").to_owned()
+                };
+                if tab_pill(
+                    ui,
+                    &notes_label,
+                    state.tab == OutlineTab::Annotations,
+                    third,
+                ) {
+                    state.tab = OutlineTab::Annotations;
                 }
             });
         });
@@ -662,4 +714,281 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
         });
 
     action
+}
+
+fn annotation_kind_meta(kind: AnnotationKind) -> (&'static str, &'static str) {
+    match kind {
+        AnnotationKind::Note => (icons::NOTE, tr("Nota", "Note")),
+        AnnotationKind::Highlight => (icons::HIGHLIGHTER, tr("Resaltado", "Highlight")),
+        AnnotationKind::Underline => (icons::PENCIL_SIMPLE, tr("Subrayado", "Underline")),
+        AnnotationKind::StrikeOut => (icons::MINUS, tr("Tachado", "Strikeout")),
+    }
+}
+
+fn annotation_swatch_color(annot: &PageAnnotation) -> Color32 {
+    annot.color.map_or_else(
+        || match annot.kind {
+            AnnotationKind::Note => Color32::from_rgb(245, 208, 66),
+            AnnotationKind::Highlight => Color32::from_rgb(250, 224, 92),
+            AnnotationKind::Underline | AnnotationKind::StrikeOut => Theme::accent(),
+        },
+        |c| {
+            Color32::from_rgb(
+                (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        },
+    )
+}
+
+fn render_annotations_list(
+    ui: &mut egui::Ui,
+    state: &mut OutlineState,
+    annotations: &[PageAnnotation],
+) -> Option<OutlineAction> {
+    let notes_count = annotations
+        .iter()
+        .filter(|a| a.kind == AnnotationKind::Note)
+        .count();
+    let markups_count = annotations.len().saturating_sub(notes_count);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for (filter, label) in [
+            (
+                AnnotationFilter::All,
+                format!("{} ({})", tr("Todas", "All"), annotations.len()),
+            ),
+            (
+                AnnotationFilter::Notes,
+                format!("{} ({notes_count})", tr("Notas", "Notes")),
+            ),
+            (
+                AnnotationFilter::Markups,
+                format!("{} ({markups_count})", tr("Marcas", "Marks")),
+            ),
+        ] {
+            let active = state.annotation_filter == filter;
+            if ghost_button(ui, &label, active).clicked() {
+                state.annotation_filter = filter;
+            }
+        }
+    });
+    ui.add_space(6.0);
+
+    if state.annotations_loading {
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(tr("Cargando anotaciones…", "Loading annotations…"))
+                    .size(11.5)
+                    .color(Theme::text_muted()),
+            );
+        });
+        return None;
+    }
+
+    let filtered: Vec<&PageAnnotation> = annotations
+        .iter()
+        .filter(|a| match state.annotation_filter {
+            AnnotationFilter::All => true,
+            AnnotationFilter::Notes => a.kind == AnnotationKind::Note,
+            AnnotationFilter::Markups => a.kind != AnnotationKind::Note,
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(if annotations.is_empty() {
+                    tr(
+                        "Este PDF no tiene notas ni resaltados guardados",
+                        "This PDF has no saved notes or highlights",
+                    )
+                } else {
+                    tr(
+                        "Sin anotaciones para este filtro",
+                        "No annotations for this filter",
+                    )
+                })
+                .size(11.5)
+                .color(Theme::text_secondary()),
+            );
+        });
+        return None;
+    }
+
+    let mut action = None;
+    egui::ScrollArea::vertical()
+        .id_salt("outline_annotations_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+            for annot in filtered {
+                let (icon, kind_label) = annotation_kind_meta(annot.kind);
+                let swatch = annotation_swatch_color(annot);
+                let page_label = if crate::i18n::is_english() {
+                    format!("Page {}", annot.page + 1)
+                } else {
+                    format!("Pág. {}", annot.page + 1)
+                };
+                let frame = egui::Frame::none()
+                    .fill(Theme::bg_subtle())
+                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                    .rounding(Rounding::same(RADIUS_CONTROL))
+                    .inner_margin(egui::Margin::symmetric(9.0, 7.0));
+                let card_resp = frame.show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+                        ui.painter().circle(
+                            dot_rect.center(),
+                            4.0,
+                            swatch,
+                            Stroke::new(0.75_f32, Theme::border_subtle()),
+                        );
+                        ui.label(
+                            RichText::new(format!("{icon} {kind_label}"))
+                                .size(11.0)
+                                .strong()
+                                .color(Theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::TRASH)
+                                            .size(11.5)
+                                            .color(Theme::danger()),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tr("Eliminar anotación…", "Delete annotation…"))
+                                .clicked()
+                            {
+                                action = Some(OutlineAction::DeleteAnnotation {
+                                    page: annot.page,
+                                    annot_index: annot.annot_index,
+                                });
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::NOTE_PENCIL)
+                                            .size(11.5)
+                                            .color(Theme::text_secondary()),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(if annot.kind == AnnotationKind::Note {
+                                    tr("Ir y editar nota", "Jump and edit note")
+                                } else {
+                                    tr("Ir a la página", "Jump to page")
+                                })
+                                .clicked()
+                            {
+                                action = Some(OutlineAction::OpenAnnotation {
+                                    page: annot.page,
+                                    annot_index: annot.annot_index,
+                                });
+                            }
+                            ui.label(
+                                RichText::new(page_label)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(Theme::text_muted()),
+                            );
+                        });
+                    });
+                    ui.add_space(3.0);
+                    let preview = if annot.contents.is_empty() {
+                        tr("Sin comentario", "No comment").to_owned()
+                    } else {
+                        annot.contents.replace(['\r', '\n'], " ")
+                    };
+                    let text_color = if annot.contents.is_empty() {
+                        Theme::text_muted()
+                    } else {
+                        Theme::text_secondary()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(preview).size(11.0).color(text_color))
+                            .wrap()
+                            .truncate(),
+                    );
+                });
+                let row_interact = ui
+                    .interact(
+                        card_resp.response.rect,
+                        egui::Id::new(("outline_annot_row", annot.page, annot.annot_index)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if action.is_none() && row_interact.clicked() {
+                    action = Some(OutlineAction::OpenAnnotation {
+                        page: annot.page,
+                        annot_index: annot.annot_index,
+                    });
+                }
+            }
+        });
+
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use woffices_core::{PdfColor, PdfRect};
+
+    #[test]
+    fn outline_panel_renders_annotations_tab_and_filters_items() {
+        let ctx = egui::Context::default();
+        let mut state = OutlineState {
+            tab: OutlineTab::Annotations,
+            initialized_for_doc: true,
+            annotation_filter: AnnotationFilter::Notes,
+            ..OutlineState::default()
+        };
+        let annotations = vec![
+            PageAnnotation {
+                page: 0,
+                annot_index: 0,
+                kind: AnnotationKind::Note,
+                bounds: PdfRect::new(10.0, 10.0, 20.0, 20.0),
+                contents: "Revisar párrafo".to_owned(),
+                color: Some(PdfColor::rgba(1.0, 0.9, 0.3, 1.0)),
+            },
+            PageAnnotation {
+                page: 1,
+                annot_index: 0,
+                kind: AnnotationKind::Highlight,
+                bounds: PdfRect::new(20.0, 30.0, 80.0, 12.0),
+                contents: String::new(),
+                color: None,
+            },
+        ];
+        let views = HashMap::new();
+        let thumbs = HashMap::new();
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(284.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.take(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let act =
+                    render_outline_panel(ui, &mut state, &[], &annotations, 3, 0, &views, &thumbs);
+                assert_eq!(act, None);
+            });
+        });
+    }
 }

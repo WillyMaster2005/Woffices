@@ -1280,7 +1280,17 @@ impl WofficesApp {
             return;
         };
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let modal_open = self.edit_text.is_some()
+            || self.sticky_note_draft.is_some()
+            || self.open_note_popup.is_some()
+            || self.pending_overwrite_confirm
+            || self.pending_page_op_dialog.is_some()
+            || self.extract_pages_dialog.is_some()
+            || self.pending_close_tab.is_some()
+            || self.pending_close_app
+            || self.pending_redaction_fallback.is_some();
+
+        if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cancel_active_text_box();
             return;
         }
@@ -1344,11 +1354,12 @@ impl WofficesApp {
             to_u8(tb.color.b),
             255,
         );
-        let need_focus = self
-            .active_text_box
-            .as_ref()
-            .is_some_and(|a| a.focus_requested);
-        if let Some(active) = &mut self.active_text_box {
+        let need_focus = !modal_open
+            && self
+                .active_text_box
+                .as_ref()
+                .is_some_and(|a| a.focus_requested);
+        if !modal_open && let Some(active) = &mut self.active_text_box {
             active.focus_requested = false;
         }
 
@@ -1378,6 +1389,7 @@ impl WofficesApp {
         // el bloque es alto (con zoom fuerte) y sobresale por abajo del viewport.
         egui::Area::new(egui::Id::new(("active_text_box_editor", active_id)))
             .order(egui::Order::Middle)
+            .interactable(!modal_open)
             .constrain(false)
             .fixed_pos(box_rect.min)
             .show(ctx, |ui| {
@@ -2363,6 +2375,7 @@ impl WofficesApp {
         };
 
         egui::Window::new(title)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -2496,7 +2509,37 @@ impl WofficesApp {
         let Some(source) = self.current_path.clone() else {
             return;
         };
-        self.pending_page_op_dialog = Some(PendingPageOpDialog { source, op, label });
+        self.pending_page_op_dialog = Some(PendingPageOpDialog {
+            source,
+            op: PendingFileOp::Page(op),
+            label,
+        });
+    }
+
+    pub(super) fn prompt_annotation_operation(
+        &mut self,
+        op: woffices_pdf_edit::AnnotationOperation,
+        label: String,
+    ) {
+        if self.saving_edit_copy {
+            self.show_toast(woffices_ui::tr(
+                "Espera a que termine el guardado actual.",
+                "Wait for the current save to finish.",
+            ));
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            self.show_toast(woffices_ui::tr(
+                "No hay ningún documento abierto.",
+                "No document is currently open.",
+            ));
+            return;
+        };
+        self.pending_page_op_dialog = Some(PendingPageOpDialog {
+            source,
+            op: PendingFileOp::Annotation(op),
+            label,
+        });
     }
 
     pub(super) fn request_overwrite_edits(&mut self) {
@@ -2551,6 +2594,32 @@ impl WofficesApp {
         ));
     }
 
+    pub(super) fn request_overwrite_annot_op(
+        &mut self,
+        source: PathBuf,
+        op: woffices_pdf_edit::AnnotationOperation,
+    ) {
+        if self.saving_edit_copy {
+            return;
+        }
+        let reply_id = self.overwrite_reply_seq;
+        self.overwrite_reply_seq = self.overwrite_reply_seq.wrapping_add(1);
+        self.reset_edit_preview_state();
+        self.saving_edit_copy = true;
+        self.pending_overwrite = Some(PendingOverwrite::AnnotOp {
+            source,
+            op,
+            reply_id,
+        });
+        let _ = self
+            .requests
+            .send(RenderRequest::CloseDocument { reply_id });
+        self.show_toast(woffices_ui::tr(
+            "Creando respaldo .bak y actualizando anotación…",
+            "Creating .bak backup and updating annotation…",
+        ));
+    }
+
     pub(super) fn start_pending_overwrite(&mut self, pending: PendingOverwrite) {
         let res = match pending {
             PendingOverwrite::Edits {
@@ -2558,6 +2627,9 @@ impl WofficesApp {
             } => spawn_save_overwrite(source, operations, self.edit_save_sender.clone()),
             PendingOverwrite::PageOp { source, op, .. } => {
                 spawn_page_operation(source, None, op, self.edit_save_sender.clone())
+            }
+            PendingOverwrite::AnnotOp { source, op, .. } => {
+                spawn_annotation_operation(source, None, op, self.edit_save_sender.clone())
             }
         };
         if let Err(err) = res {
@@ -2582,6 +2654,7 @@ impl WofficesApp {
         let mut cancel = false;
 
         egui::Window::new(woffices_ui::tr("Nota adhesiva PDF", "PDF sticky note"))
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -2980,7 +3053,14 @@ impl WofficesApp {
         let mut overwrite = false;
         let mut cancel = false;
 
-        egui::Window::new(woffices_ui::tr("Operación de página", "Page operation"))
+        let title = match dialog.op {
+            PendingFileOp::Page(_) => woffices_ui::tr("Operación de página", "Page operation"),
+            PendingFileOp::Annotation(_) => {
+                woffices_ui::tr("Anotación guardada", "Saved annotation")
+            }
+        };
+        egui::Window::new(title)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -3038,23 +3118,36 @@ impl WofficesApp {
                 .file_stem()
                 .and_then(|n| n.to_str())
                 .unwrap_or("documento");
+            let default_suffix = match dialog.op {
+                PendingFileOp::Page(_) => "paginas",
+                PendingFileOp::Annotation(_) => "anotaciones",
+            };
             if let Some(target) = rfd::FileDialog::new()
                 .set_title(woffices_ui::tr("Guardar copia editada", "Save edited copy"))
-                .set_file_name(format!("{stem} (paginas).pdf"))
+                .set_file_name(format!("{stem} ({default_suffix}).pdf"))
                 .add_filter("PDF", &["pdf"])
                 .save_file()
             {
-                match spawn_page_operation(
-                    dialog.source,
-                    Some(target),
-                    dialog.op,
-                    self.edit_save_sender.clone(),
-                ) {
+                let res = match dialog.op {
+                    PendingFileOp::Page(op) => spawn_page_operation(
+                        dialog.source,
+                        Some(target),
+                        op,
+                        self.edit_save_sender.clone(),
+                    ),
+                    PendingFileOp::Annotation(op) => spawn_annotation_operation(
+                        dialog.source,
+                        Some(target),
+                        op,
+                        self.edit_save_sender.clone(),
+                    ),
+                };
+                match res {
                     Ok(()) => {
                         self.saving_edit_copy = true;
                         self.show_toast(woffices_ui::tr(
-                            "Aplicando operación de página…",
-                            "Applying page operation…",
+                            "Guardando cambios en copia nueva…",
+                            "Saving changes to a new copy…",
                         ));
                     }
                     Err(err) => {
@@ -3064,7 +3157,10 @@ impl WofficesApp {
             }
         } else if overwrite {
             self.pending_page_op_dialog = None;
-            self.request_overwrite_page_op(dialog.source, dialog.op);
+            match dialog.op {
+                PendingFileOp::Page(op) => self.request_overwrite_page_op(dialog.source, op),
+                PendingFileOp::Annotation(op) => self.request_overwrite_annot_op(dialog.source, op),
+            }
         } else if cancel {
             self.pending_page_op_dialog = None;
         }

@@ -11,6 +11,9 @@ mod error;
 mod pages;
 mod redact;
 
+pub use annot::{
+    AnnotationOperation, apply_annotation_operation, apply_annotation_operation_overwrite,
+};
 pub use error::PdfEditError;
 pub use pages::{
     PageOperation, apply_page_operations, apply_page_operations_overwrite, extract_pages,

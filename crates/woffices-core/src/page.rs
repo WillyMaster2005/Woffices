@@ -440,14 +440,34 @@ pub struct PageObject {
     pub pixel_height: Option<u32>,
 }
 
-/// Anotación de texto (nota adhesiva `/Annot /Text`) leída de una página PDF.
+/// Clase de anotación estándar PDF leída de un documento.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AnnotationKind {
+    /// Nota adhesiva (`/Annot /Text`).
+    #[default]
+    Note,
+    /// Resaltado de texto (`/Annot /Highlight`).
+    Highlight,
+    /// Subrayado de texto (`/Annot /Underline`).
+    Underline,
+    /// Tachado de texto (`/Annot /StrikeOut`).
+    StrikeOut,
+}
+
+/// Anotación leída de una página PDF (nota adhesiva o marcado de texto).
 #[derive(Clone, PartialEq, Debug)]
 pub struct PageAnnotation {
+    /// Índice de página (base 0).
+    pub page: usize,
+    /// Índice dentro del arreglo `/Annots` de la página (base 0).
+    pub annot_index: usize,
+    /// Clase de anotación (`/Text`, `/Highlight`, `/Underline`, `/StrikeOut`).
+    pub kind: AnnotationKind,
     /// Rectángulo envolvente en puntos PDF (origen arriba-izquierda).
     pub bounds: crate::PdfRect,
-    /// Contenido textual de la nota.
+    /// Contenido textual de la nota o comentario asociado al marcado.
     pub contents: String,
-    /// Color de relleno RGB si la anotación lo declara.
+    /// Color RGB si la anotación lo declara.
     pub color: Option<crate::PdfColor>,
 }
 

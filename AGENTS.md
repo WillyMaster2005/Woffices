@@ -69,7 +69,8 @@ crates/
   woffices-store/          # catálogo local con redb (SQLite, ver ADR-0011)
   woffices-search/         # (M2) Tantivy
   woffices-import/         # recorrido, hash BLAKE3 y plan de importación
-  woffices-testkit/        # (M1) fixtures
+  woffices-pdf-edit/       # edición/anotaciones/páginas PDF (lopdf, Rust puro)
+  woffices-testkit/        # fixtures deterministas, integración y benchmarks
 apps/
   woffices/                # binario: composición, estado y wiring
 assets/                    # fuentes y licencias de terceros (cuando existan)
@@ -78,8 +79,8 @@ assets/                    # fuentes y licencias de terceros (cuando existan)
 Reglas de dependencia:
 
 - `woffices-core` no depende de ningún otro crate interno.
-- `woffices-pdf`, `woffices-store`, `woffices-search` y `woffices-import` dependen
-  solo de `woffices-core`; no dependen entre sí.
+- `woffices-pdf`, `woffices-pdf-edit`, `woffices-store`, `woffices-search` y
+  `woffices-import` dependen solo de `woffices-core`; no dependen entre sí.
 - `woffices-ui` depende de `woffices-core` y `egui`; no lee archivos ni conoce
   adaptadores.
 - Solo `apps/woffices` conoce todas las implementaciones.
@@ -157,6 +158,19 @@ ejecución).
 - [x] Sustituir el tema provisional del lector por la biblioteca editorial del
   prototipo (M1).
 - [x] Congelar tokens y añadir pruebas de contraste (M1).
+- [x] Asociación opt-in de `.pdf` en Windows sin modificar `UserChoice`
+  (ADR-0018).
+- [x] Respaldo portable JSON, i18n español/inglés en vivo, árbol de carpetas
+  importadas y acciones masivas de etiquetas.
+- [x] Edición de PDF WIP (Fases 0–5, ADR-0016): `woffices-pdf-edit` (`lopdf`),
+  editor por bloques, vista previa PDFium de 1 página, resaltado, notas
+  adhesivas con panel lateral **Notas** (lectura, edición y borrado seguro),
+  operaciones/extracción/unión de páginas y endurecimiento de `Type0/CID` +
+  `/ToUnicode` + redacción acotada.
+- [x] Notificaciones nativas de Windows para PDFs nuevos (ADR-0019): toggle y
+  botón **Probar** en **Ajustes → Biblioteca**, `AUMID` `Woffices.Docs` y
+  protocolo `woffices-docs://` registrados en el instalador MSI (`HKCU`), con
+  respaldo PowerShell en ejecución portátil/debug.
 
 ## 9. Definición de terminado
 

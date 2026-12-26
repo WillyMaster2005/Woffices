@@ -19,9 +19,10 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0013](0013-fondo-mica-opcional.md) | Fondo Mica en Windows 11 | Rechazada |
 | [0014](0014-busqueda-tantivy-texts-redb-m2.md) | Búsqueda full-text con Tantivy y `texts.redb` en Rust puro | Aceptada |
 | [0015](0015-estadisticas-locales-lectura.md) | Estadísticas locales de lectura (`reading_stats`, esquema v4) | Aceptada |
-| [0016](0016-edicion-overlay-pdf.md) | Edición de PDF por capas (overlay) con guardado incremental, «Guardar como» y redacción acotada | Aceptada (Fase 4 parcial) |
+| [0016](0016-edicion-overlay-pdf.md) | Edición de PDF por capas (overlay), bloques, anotaciones, páginas y redacción acotada | Aceptada (Fases 0–5 WIP) |
 | [0017](0017-seleccion-objetos-y-extraccion-imagenes.md) | Selección visual de objetos/imágenes y extracción de imágenes | Propuesta |
 | [0018](0018-asociacion-pdf-opt-in.md) | Asociación opt-in de `.pdf` en Windows sin robar el predeterminado | Aceptada |
+| [0019](0019-notificaciones-nativas-windows.md) | Notificaciones nativas de Windows (`AUMID` `Woffices.Docs` y `woffices-docs://`) | Aceptada |
 
 ---
 

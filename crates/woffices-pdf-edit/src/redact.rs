@@ -3,8 +3,9 @@
 //! Reescribe los streams de una página (y, de forma acotada, de sus `Form XObjects`
 //! clonando los compartidos) para eliminar texto e imágenes bajo un rectángulo o
 //! reemplazar texto conservando posición, tipografía, arrays `TJ` y *kerning*.
-//! La redacción sigue siendo conservadora: ante fuentes `Type0/CID`, `Type3`,
-//! imágenes parcialmente cubiertas o imágenes en línea (`BI`) se aborta sin guardar.
+//! La redacción sigue siendo conservadora: ante fuentes `Type0/CID` verticales
+//! o sin `DescendantFonts`, `Type3`, imágenes parcialmente cubiertas o imágenes
+//! en línea (`BI`) se aborta sin guardar.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -139,10 +140,13 @@ impl Matrix {
 enum FontKind {
     /// Fuente simple con anchos por código; permite redactar glifo a glifo.
     Simple { widths: Vec<f32> },
-    /// Fuente compuesta CID/Type0: en redacción se rechaza; en reemplazo requiere `/ToUnicode`.
+    /// Fuente compuesta CID/Type0: en redacción soporta glifos horizontales de 2 bytes
+    /// usando `/W` y `/DW`; en reemplazo nativo requiere `/ToUnicode`.
     Type0 {
         default_width: f32,
         cid_widths: HashMap<u32, f32>,
+        has_descendant: bool,
+        is_vertical: bool,
     },
     /// Fuente simple sin métricas exactas: se elimina el operador completo en redacción.
     Approximate,
@@ -201,11 +205,22 @@ impl FontInfo {
             };
         }
         if subtype == b"Type0" {
-            let (default_width, cid_widths) = parse_cid_widths(doc, dict);
+            let (default_width, cid_widths, has_descendant) = parse_cid_widths(doc, dict);
+            let is_vertical = dict
+                .get(b"Encoding")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name.ends_with(b"-V"));
+            let encoding = if encoding.is_tounicode() {
+                encoding
+            } else {
+                FontEncoding::raw_two_byte()
+            };
             return Self {
                 kind: FontKind::Type0 {
                     default_width,
                     cid_widths,
+                    has_descendant,
+                    is_vertical,
                 },
                 encoding,
                 is_subset: true,
@@ -328,6 +343,7 @@ impl FontInfo {
             FontKind::Type0 {
                 default_width,
                 cid_widths,
+                ..
             } => {
                 let cid = code_bytes
                     .iter()
@@ -369,7 +385,7 @@ fn parse_type3_widths_and_flip(doc: &Document, dict: &Dictionary) -> (Option<Vec
     (Some(table), y_flipped)
 }
 
-fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32, f32>) {
+fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32, f32>, bool) {
     let mut widths = HashMap::new();
     let Some(descendants) = font_dict
         .get(b"DescendantFonts")
@@ -380,10 +396,10 @@ fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32
             _ => None,
         })
     else {
-        return (1.0, widths);
+        return (1.0, widths, false);
     };
     let Some(first_desc) = descendants.first().and_then(|obj| dict_at(doc, obj)) else {
-        return (1.0, widths);
+        return (1.0, widths, false);
     };
     let default_width = first_desc
         .get(b"DW")
@@ -391,15 +407,15 @@ fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32
         .map_or(1.0, |dw| (dw / 1000.0).max(0.0));
 
     let Ok(w_obj) = first_desc.get(b"W") else {
-        return (default_width, widths);
+        return (default_width, widths, true);
     };
     let w_arr = match w_obj {
         Object::Array(arr) => arr,
         Object::Reference(id) => match doc.get_object(*id).ok().and_then(|o| o.as_array().ok()) {
             Some(arr) => arr,
-            None => return (default_width, widths),
+            None => return (default_width, widths, true),
         },
-        _ => return (default_width, widths),
+        _ => return (default_width, widths, true),
     };
 
     let mut i = 0_usize;
@@ -410,39 +426,42 @@ fn parse_cid_widths(doc: &Document, font_dict: &Dictionary) -> (f32, HashMap<u32
         if start_cid < 0 {
             break;
         }
-        match &w_arr[i + 1] {
-            Object::Array(list) => {
-                for (offset, val) in list.iter().enumerate() {
-                    if widths.len() >= MAX_CID_WIDTH_ENTRIES {
-                        break;
-                    }
-                    if let Ok(w) = val.as_float() {
-                        let cid = (start_cid as u32).saturating_add(offset as u32);
-                        widths.insert(cid, (w / 1000.0).max(0.0));
-                    }
-                }
-                i += 2;
-            }
-            other => {
-                if i + 2 >= w_arr.len() {
+        let next_arr = match &w_arr[i + 1] {
+            Object::Array(list) => Some(list),
+            Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_array().ok()),
+            _ => None,
+        };
+        if let Some(list) = next_arr {
+            for (offset, val) in list.iter().enumerate() {
+                if widths.len() >= MAX_CID_WIDTH_ENTRIES {
                     break;
                 }
-                if let (Ok(end_cid), Ok(w)) = (other.as_i64(), w_arr[i + 2].as_float())
-                    && end_cid >= start_cid
-                {
-                    let capped_end = end_cid.min(start_cid + 512);
-                    for cid in start_cid..=capped_end {
-                        if widths.len() >= MAX_CID_WIDTH_ENTRIES {
-                            break;
-                        }
-                        widths.insert(cid as u32, (w / 1000.0).max(0.0));
-                    }
+                if let Ok(w) = val.as_float() {
+                    let cid = (start_cid as u32).saturating_add(offset as u32);
+                    widths.insert(cid, (w / 1000.0).max(0.0));
                 }
-                i += 3;
             }
+            i += 2;
+        } else {
+            if i + 2 >= w_arr.len() {
+                break;
+            }
+            if let (Ok(end_cid), Ok(w)) = (w_arr[i + 1].as_i64(), w_arr[i + 2].as_float())
+                && end_cid >= start_cid
+            {
+                let remaining = MAX_CID_WIDTH_ENTRIES.saturating_sub(widths.len()) as i64;
+                if remaining == 0 {
+                    break;
+                }
+                let capped_end = end_cid.min(start_cid.saturating_add(remaining - 1));
+                for cid in start_cid..=capped_end {
+                    widths.insert(cid as u32, (w / 1000.0).max(0.0));
+                }
+            }
+            i += 3;
         }
     }
-    (default_width, widths)
+    (default_width, widths, true)
 }
 
 /// Anchos AFM de Helvetica para los códigos ASCII imprimibles, en unidades de em.
@@ -2316,13 +2335,32 @@ fn rewrite_text(
         (0.0, 0.0)
     };
 
-    if font.is_type0() {
-        return Err(
-            "la fuente Type0/CID (2 bytes por glifo) no puede redactarse con seguridad".to_owned(),
-        );
+    if let FontKind::Type0 {
+        has_descendant,
+        is_vertical,
+        ..
+    } = &font.kind
+    {
+        if *is_vertical {
+            return Err(
+                "la fuente Type0/CID vertical no puede redactarse con seguridad".to_owned(),
+            );
+        }
+        if !*has_descendant {
+            return Err(
+                "la fuente Type0/CID sin DescendantFonts no puede redactarse con seguridad"
+                    .to_owned(),
+            );
+        }
+        if font.encoding.code_len() != 2 {
+            return Err(
+                "la fuente Type0/CID con longitud de código distinta de 2 no puede redactarse con seguridad"
+                    .to_owned(),
+            );
+        }
     }
     let mut pen = 0.0_f32;
-    if !font.is_precise() {
+    if !font.is_precise() && !font.is_type0() {
         // Sin métricas fiables se elimina el operador si su caja estimada toca el área.
         for token in tokens {
             match token {
@@ -2343,6 +2381,8 @@ fn rewrite_text(
         return Ok(Some(original.clone()));
     }
 
+    let step = if font.is_type0() { 2 } else { 1 };
+    let string_format = font.encoding.string_format();
     let mut output: Vec<Token> = Vec::new();
     let mut run: Vec<u8> = Vec::new();
     let mut skipped = 0.0_f32;
@@ -2352,11 +2392,23 @@ fn rewrite_text(
     for token in tokens {
         match token {
             Token::Text(data) => {
-                for &code in data {
-                    let width = font
-                        .advance(code)
-                        .ok_or_else(|| "ancho de glifo no disponible".to_owned())?;
-                    let advance = width + char_units + if code == b' ' { word_units } else { 0.0 };
+                if step == 2 && !data.len().is_multiple_of(2) {
+                    return Err(
+                        "cadena Type0/CID con número impar de bytes; se aborta la redacción"
+                            .to_owned(),
+                    );
+                }
+                let mut offset = 0_usize;
+                while offset + step <= data.len() {
+                    let code = &data[offset..offset + step];
+                    let width = if step == 1 {
+                        font.advance(code[0])
+                            .ok_or_else(|| "ancho de glifo no disponible".to_owned())?
+                    } else {
+                        font.glyph_advance(code)
+                    };
+                    let is_space = step == 1 && code[0] == b' ';
+                    let advance = width + char_units + if is_space { word_units } else { 0.0 };
                     let bounds = render.bounds(pen, -0.2, pen + advance, 0.8);
                     if rects.iter().any(|rect| rect.intersects(bounds)) {
                         removed += 1;
@@ -2369,10 +2421,11 @@ fn rewrite_text(
                             output.push(Token::Skip(-skipped * 1000.0));
                             skipped = 0.0;
                         }
-                        run.push(code);
+                        run.extend_from_slice(code);
                         kept += 1;
                     }
                     pen += advance;
+                    offset += step;
                 }
             }
             Token::Skip(value) => {
@@ -2395,7 +2448,7 @@ fn rewrite_text(
     let operands = output
         .into_iter()
         .map(|token| match token {
-            Token::Text(bytes) => Object::String(bytes, StringFormat::Literal),
+            Token::Text(bytes) => Object::String(bytes, string_format),
             Token::Skip(value) => Object::Real(value),
         })
         .collect();
@@ -2671,5 +2724,180 @@ mod tests {
             !text.contains("texto real"),
             "no deben quedar glifos residuales: {text}"
         );
+    }
+
+    fn build_type0_font(
+        doc: &mut Document,
+        encoding_name: &[u8],
+        indirect_w_subarray: bool,
+    ) -> ObjectId {
+        let w_entry = if indirect_w_subarray {
+            let sub = doc.add_object(Object::Array(vec![500.into(), 700.into(), 600.into()]));
+            Object::Array(vec![
+                1.into(),
+                Object::Reference(sub),
+                10.into(),
+                700.into(),
+                400.into(),
+            ])
+        } else {
+            Object::Array(vec![
+                1.into(),
+                Object::Array(vec![500.into(), 700.into(), 600.into()]),
+                10.into(),
+                700.into(),
+                400.into(),
+            ])
+        };
+        let desc = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"CIDFontType2".to_vec())),
+            ("BaseFont", Object::Name(b"ABCDEF+Roboto".to_vec())),
+            ("DW", Object::Integer(1000)),
+            ("W", w_entry),
+        ]));
+        doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Font".to_vec())),
+            ("Subtype", Object::Name(b"Type0".to_vec())),
+            ("BaseFont", Object::Name(b"ABCDEF+Roboto".to_vec())),
+            ("Encoding", Object::Name(encoding_name.to_vec())),
+            (
+                "DescendantFonts",
+                Object::Array(vec![Object::Reference(desc)]),
+            ),
+        ]))
+    }
+
+    #[test]
+    fn parse_cid_widths_resolves_indirect_subarrays_and_large_ranges() {
+        let mut doc = Document::with_version("1.5");
+        let font_id = build_type0_font(&mut doc, b"Identity-H", true);
+        let dict = doc.get_object(font_id).unwrap().as_dict().unwrap();
+        let info = FontInfo::from_dict(&doc, dict);
+        assert!(info.is_type0());
+        assert_eq!(info.encoding.code_len(), 2);
+        assert!((info.glyph_advance(&[0x00, 0x01]) - 0.5).abs() < f32::EPSILON);
+        assert!((info.glyph_advance(&[0x00, 0x02]) - 0.7).abs() < f32::EPSILON);
+        assert!((info.glyph_advance(&[0x02, 0xBC]) - 0.4).abs() < f32::EPSILON);
+        assert!((info.glyph_advance(&[0x03, 0x00]) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn redacts_type0_identity_h_glyph_by_glyph_preserving_hex_and_kerning() {
+        let mut doc = Document::with_version("1.5");
+        let font_id = build_type0_font(&mut doc, b"Identity-H", true);
+        let info = FontInfo::from_dict(&doc, doc.get_object(font_id).unwrap().as_dict().unwrap());
+        let text = TextState {
+            font: Some(b"F1".to_vec()),
+            size: 10.0,
+            matrix: Matrix::translate(10.0, 50.0),
+            ..TextState::default()
+        };
+        let original = Operation::new(
+            "Tj",
+            vec![Object::String(
+                vec![0x00, 0x01, 0x00, 0x02, 0x00, 0x03],
+                StringFormat::Hexadecimal,
+            )],
+        );
+        // Glifo 1: x=[10..15], glifo 2: x=[15..22], glifo 3: x=[22..28]
+        let middle = UserRect {
+            x0: 16.0,
+            y0: 48.0,
+            x1: 21.0,
+            y1: 58.0,
+        };
+        let tokens = text_tokens(&original.operands, 0).expect("tokens");
+        let rewritten = rewrite_text(
+            &original,
+            &tokens,
+            &text,
+            Matrix::IDENTITY,
+            &info,
+            &[middle],
+        )
+        .expect("type0 horizontal redact")
+        .expect("keeps outer glyphs");
+        assert_eq!(rewritten.operator, "TJ");
+        let Object::Array(items) = &rewritten.operands[0] else {
+            panic!("esperaba array TJ");
+        };
+        assert_eq!(items.len(), 3);
+        assert!(matches!(
+            &items[0],
+            Object::String(b, StringFormat::Hexadecimal) if b == &[0x00, 0x01]
+        ));
+        assert!(matches!(&items[1], Object::Real(v) if (*v + 700.0).abs() < 0.1));
+        assert!(matches!(
+            &items[2],
+            Object::String(b, StringFormat::Hexadecimal) if b == &[0x00, 0x03]
+        ));
+    }
+
+    #[test]
+    fn rejects_vertical_type0_redaction_and_strips_without_tounicode_in_pairs() {
+        let mut doc = Document::with_version("1.5");
+        let v_font_id = build_type0_font(&mut doc, b"Identity-V", false);
+        let v_info =
+            FontInfo::from_dict(&doc, doc.get_object(v_font_id).unwrap().as_dict().unwrap());
+        let text = TextState {
+            font: Some(b"F1".to_vec()),
+            size: 10.0,
+            matrix: Matrix::translate(10.0, 50.0),
+            ..TextState::default()
+        };
+        let op = Operation::new(
+            "Tj",
+            vec![Object::String(
+                vec![0x00, 0x01, 0x00, 0x02],
+                StringFormat::Hexadecimal,
+            )],
+        );
+        let tokens = text_tokens(&op.operands, 0).expect("tokens");
+        assert!(
+            rewrite_text(
+                &op,
+                &tokens,
+                &text,
+                Matrix::IDENTITY,
+                &v_info,
+                &[UserRect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 100.0,
+                    y1: 100.0,
+                }],
+            )
+            .is_err()
+        );
+
+        let h_font_id = build_type0_font(&mut doc, b"Identity-H", false);
+        let h_info =
+            FontInfo::from_dict(&doc, doc.get_object(h_font_id).unwrap().as_dict().unwrap());
+        let mut candidates = vec![Vec::new()];
+        let (stripped, changed, _) = strip_glyphs_by_center(
+            &op,
+            &tokens,
+            &text,
+            Matrix::IDENTITY,
+            &h_info,
+            &[UserRect {
+                x0: 10.0,
+                y0: 45.0,
+                x1: 15.0,
+                y1: 60.0,
+            }],
+            true,
+            &mut candidates,
+        );
+        assert!(changed);
+        let stripped = stripped.expect("conserva segundo glifo de 2 bytes");
+        let Object::Array(items) = &stripped.operands[0] else {
+            panic!("esperaba TJ");
+        };
+        assert!(matches!(
+            items.last(),
+            Some(Object::String(b, StringFormat::Hexadecimal)) if b == &[0x00, 0x02]
+        ));
     }
 }

@@ -14,7 +14,7 @@ const MAX_CMAP_BYTES: usize = 512 * 1024;
 /// Número máximo de entradas `code -> Unicode` extraídas de un CMap.
 const MAX_CMAP_ENTRIES: usize = 8_192;
 /// Amplitud máxima permitida para un único rango `beginbfrange`.
-const MAX_BFRANGE_SPAN: u32 = 512;
+const MAX_BFRANGE_SPAN: u32 = 1_024;
 
 /// Entradas `0x80..=0x9F` específicas de `WinAnsiEncoding` (Windows-1252).
 const WINANSI_80_9F: [Option<char>; 32] = [
@@ -158,6 +158,9 @@ enum EncodingKind {
         decode_map: HashMap<Vec<u8>, String>,
         encode_map: HashMap<char, Vec<u8>>,
     },
+    /// Fuente compuesta `Type0/CID` de 2 bytes sin `/ToUnicode` válido.
+    /// Permite medir y borrar glifos de 2 bytes sin corromper fronteras.
+    RawTwoByte,
 }
 
 /// Codificación resuelta de una fuente PDF concreta.
@@ -175,6 +178,13 @@ impl FontEncoding {
                 overrides: HashMap::new(),
                 reverse_overrides: HashMap::new(),
             },
+        }
+    }
+
+    /// Codificación de 2 bytes sin mapa `/ToUnicode` para fuentes `Type0/CID`.
+    pub(crate) fn raw_two_byte() -> Self {
+        Self {
+            kind: EncodingKind::RawTwoByte,
         }
     }
 
@@ -237,6 +247,7 @@ impl FontEncoding {
         match &self.kind {
             EncodingKind::Simple { .. } => 1,
             EncodingKind::ToUnicode { code_len, .. } => *code_len,
+            EncodingKind::RawTwoByte => 2,
         }
     }
 
@@ -293,6 +304,10 @@ impl FontEncoding {
                         spans.push((offset, offset + step));
                     }
                 }
+                EncodingKind::RawTwoByte => {
+                    text.push('\u{FFFD}');
+                    spans.push((offset, offset + step));
+                }
             }
             offset += step;
         }
@@ -342,6 +357,9 @@ impl FontEncoding {
                 }
                 Ok(out)
             }
+            EncodingKind::RawTwoByte => {
+                Err("la fuente Type0/CID sin /ToUnicode no permite recodificar texto".to_owned())
+            }
         }
     }
 }
@@ -373,7 +391,7 @@ fn parse_tounicode(bytes: &[u8]) -> Option<ToUnicodeMap> {
     if bytes.len() > MAX_CMAP_BYTES {
         return None;
     }
-    let text = std::str::from_utf8(bytes).ok()?;
+    let text = strip_cmap_comments(&String::from_utf8_lossy(bytes));
     let mut code_len: Option<usize> = None;
     let mut decode_map: HashMap<Vec<u8>, String> = HashMap::new();
     let mut encode_map: HashMap<char, Vec<u8>> = HashMap::new();
@@ -430,6 +448,19 @@ fn parse_tounicode(bytes: &[u8]) -> Option<ToUnicodeMap> {
         decode_map,
         encode_map,
     })
+}
+
+fn strip_cmap_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.lines() {
+        let trimmed = match line.find('%') {
+            Some(idx) => &line[..idx],
+            None => line,
+        };
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    out
 }
 
 fn register_code_len(current: &mut Option<usize>, len: usize) -> bool {
@@ -932,5 +963,56 @@ endbfrange
         assert_ne!(bytes[3], 0xE9); // MacRoman é es 0x8E, no WinAnsi 0xE9.
         let (decoded, _) = encoding.decode_bytes(&bytes);
         assert_eq!(decoded, "café ñ");
+    }
+
+    #[test]
+    fn tounicode_ignores_comments_and_non_utf8_comment_bytes() {
+        let mut cmap = b"% comentario con <FFFF> y byte latin1: ".to_vec();
+        cmap.push(0xE1);
+        cmap.extend_from_slice(
+            br#"
+1 beginbfchar
+<0001> <0041> % comentario <0099>
+<0002> <0042>
+endbfchar
+"#,
+        );
+        let parsed = parse_tounicode(&cmap).expect("cmap con comentarios");
+        assert_eq!(parsed.code_len, 2);
+        assert_eq!(
+            parsed.decode_map.get(&vec![0x00, 0x01]).map(String::as_str),
+            Some("A")
+        );
+        assert_eq!(
+            parsed.decode_map.get(&vec![0x00, 0x02]).map(String::as_str),
+            Some("B")
+        );
+        assert_eq!(parsed.decode_map.len(), 2);
+    }
+
+    #[test]
+    fn tounicode_handles_bfrange_span_up_to_1024() {
+        let cmap = br#"
+1 beginbfrange
+<0000> <02FF> <0020>
+endbfrange
+"#;
+        let parsed = parse_tounicode(cmap).expect("rango 768 glifos");
+        assert_eq!(parsed.decode_map.len(), 768);
+        assert_eq!(
+            parsed.decode_map.get(&vec![0x00, 0x00]).map(String::as_str),
+            Some(" ")
+        );
+    }
+
+    #[test]
+    fn raw_two_byte_steps_in_pairs_and_rejects_encode() {
+        let enc = FontEncoding::raw_two_byte();
+        assert_eq!(enc.code_len(), 2);
+        assert_eq!(enc.string_format(), StringFormat::Hexadecimal);
+        let (decoded, spans) = enc.decode_bytes(&[0x00, 0x01, 0x00, 0x02]);
+        assert_eq!(decoded.chars().count(), 2);
+        assert_eq!(spans, vec![(0, 2), (2, 4)]);
+        assert!(enc.encode_str("A").is_err());
     }
 }

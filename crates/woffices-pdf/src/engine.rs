@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
-    DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem, PageAnnotation,
-    PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfColor, PdfRect, RasterImage,
-    ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
+    AnnotationKind, DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem,
+    PageAnnotation, PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfColor, PdfRect,
+    RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
 };
 
 use crate::error::PdfError;
@@ -84,6 +84,10 @@ pub enum RenderRequest {
     /// Enumera objetos visibles de una pagina (imagenes, trazados, XObjects).
     PageObjects {
         page: usize,
+        generation: u64,
+    },
+    /// Lista todas las notas y marcados (`/Text`, `/Highlight`, `/Underline`, `/StrikeOut`) del documento.
+    DocumentAnnotations {
         generation: u64,
     },
     /// Extrae una imagen de una pagina como bitmap RGBA.
@@ -193,6 +197,11 @@ pub enum RenderResponse {
         generation: u64,
         page: usize,
         objects: PageObjects,
+    },
+    /// Anotaciones guardadas en todo el documento (notas y marcados).
+    DocumentAnnotations {
+        generation: u64,
+        annotations: Vec<PageAnnotation>,
     },
     /// Imagen extraida de una pagina.
     ExtractedImage {
@@ -777,50 +786,22 @@ impl PdfEngine {
             });
         }
 
-        let mut annotations = Vec::new();
-        for annot in page.annotations().iter() {
-            if annot.annotation_type() != PdfPageAnnotationType::Text {
-                continue;
-            }
-            let Some(contents) = annot.contents() else {
-                continue;
-            };
-            let contents = contents.trim().to_owned();
-            if contents.is_empty() {
-                continue;
-            }
-            let Ok(bounds) = annot.bounds() else {
-                continue;
-            };
-            let x = bounds.left().value;
-            let y = page_height - bounds.top().value;
-            let width = bounds.width().value;
-            let height = bounds.height().value;
-            if !x.is_finite()
-                || !y.is_finite()
-                || !width.is_finite()
-                || !height.is_finite()
-                || width <= 0.0
-                || height <= 0.0
-            {
-                continue;
-            }
-            let color = annot.fill_color().ok().map(|c| {
-                PdfColor::rgba(
-                    f32::from(c.red()) / 255.0,
-                    f32::from(c.green()) / 255.0,
-                    f32::from(c.blue()) / 255.0,
-                    1.0,
-                )
-            });
-            annotations.push(PageAnnotation {
-                bounds: PdfRect::new(x, y, width, height),
-                contents,
-                color,
-            });
-        }
+        let annotations = extract_page_annotations(&page, page_index, page_height);
 
         Ok(PageObjects { items, annotations })
+    }
+
+    /// Lista todas las notas y marcados de texto guardados en el documento abierto.
+    pub fn document_annotations(&self) -> Result<Vec<PageAnnotation>, PdfError> {
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let mut all = Vec::new();
+        for (page_index, page) in pages.iter().enumerate() {
+            let page_height = page.height().value;
+            let mut page_annots = extract_page_annotations(&page, page_index, page_height);
+            all.append(&mut page_annots);
+        }
+        Ok(all)
     }
 
     /// Renderiza una región de la página (en puntos PDF sin escalar) como imagen RGBA.
@@ -1384,6 +1365,23 @@ pub fn spawn_render_worker(
                             objects,
                         });
                     }
+                    RenderRequest::DocumentAnnotations {
+                        generation: request_generation,
+                    } => {
+                        let annotations = match &engine {
+                            Some(engine)
+                                if request_generation
+                                    == current_generation.load(Ordering::Relaxed) =>
+                            {
+                                engine.document_annotations().unwrap_or_default()
+                            }
+                            _ => Vec::new(),
+                        };
+                        let _ = responses.send(RenderResponse::DocumentAnnotations {
+                            generation: request_generation,
+                            annotations,
+                        });
+                    }
                     RenderRequest::ExtractImage {
                         page,
                         object_index,
@@ -1563,6 +1561,67 @@ pub fn spawn_render_worker(
         })
         .map(|_handle| ())
         .map_err(|error| PdfError::Thread(error.to_string()))
+}
+
+fn extract_page_annotations(
+    page: &PdfPage<'_>,
+    page_index: usize,
+    page_height: f32,
+) -> Vec<PageAnnotation> {
+    let mut annotations = Vec::new();
+    for (annot_index, annot) in page.annotations().iter().enumerate() {
+        let kind = match annot.annotation_type() {
+            PdfPageAnnotationType::Text => AnnotationKind::Note,
+            PdfPageAnnotationType::Highlight => AnnotationKind::Highlight,
+            PdfPageAnnotationType::Underline => AnnotationKind::Underline,
+            PdfPageAnnotationType::Strikeout => AnnotationKind::StrikeOut,
+            _ => continue,
+        };
+        let contents = annot
+            .contents()
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default();
+        if kind == AnnotationKind::Note && contents.is_empty() {
+            continue;
+        }
+        let Ok(bounds) = annot.bounds() else {
+            continue;
+        };
+        let x = bounds.left().value;
+        let y = page_height - bounds.top().value;
+        let width = bounds.width().value;
+        let height = bounds.height().value;
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            continue;
+        }
+        let color = annot
+            .fill_color()
+            .or_else(|_| annot.stroke_color())
+            .ok()
+            .map(|c| {
+                PdfColor::rgba(
+                    f32::from(c.red()) / 255.0,
+                    f32::from(c.green()) / 255.0,
+                    f32::from(c.blue()) / 255.0,
+                    1.0,
+                )
+            });
+        annotations.push(PageAnnotation {
+            page: page_index,
+            annot_index,
+            kind,
+            bounds: PdfRect::new(x, y, width, height),
+            contents,
+            color,
+        });
+    }
+    annotations
 }
 
 #[cfg(test)]

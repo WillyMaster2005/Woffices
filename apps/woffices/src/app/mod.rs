@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Vec2};
 use woffices_core::{
-    DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus, EditDraft,
-    EditOperation, EditableTextBlock, OutlineItem, PageAnnotation, PageObjects, PageText, PdfColor,
-    PdfFontFamily, PdfRect, PdfTextAlign, RasterImage, ReaderTheme, RenderQuality, TextBoxEdit,
-    TextHit, TextPoint, TextSelection, group_page_text_blocks,
+    AnnotationKind, DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus,
+    EditDraft, EditOperation, EditableTextBlock, OutlineItem, PageAnnotation, PageObjects,
+    PageText, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign, RasterImage, ReaderTheme,
+    RenderQuality, TextBoxEdit, TextHit, TextPoint, TextSelection, group_page_text_blocks,
 };
 use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
@@ -30,11 +30,11 @@ use crate::config::{
 };
 use crate::editor::{
     ActiveTextBox, DraftStore, EditSaveEvent, EditTextDraft, EditorTool, ExtractPagesDialog,
-    HIGHLIGHT_PRESETS, OverlayDrag, PageColorSample, PendingOverwrite, PendingPageOpDialog,
-    PreviewEvent, PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode, StickyNoteDraft,
-    TextBoxDefaults, align_galley_rows, duplicate_edit_operation, edit_op_page,
-    edit_operation_summary, spawn_extract_pages, spawn_merge_pdfs, spawn_page_operation,
-    spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
+    HIGHLIGHT_PRESETS, OverlayDrag, PageColorSample, PendingFileOp, PendingOverwrite,
+    PendingPageOpDialog, PreviewEvent, PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode,
+    StickyNoteDraft, TextBoxDefaults, align_galley_rows, duplicate_edit_operation, edit_op_page,
+    edit_operation_summary, spawn_annotation_operation, spawn_extract_pages, spawn_merge_pdfs,
+    spawn_page_operation, spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
     textbox_only_height_changed, transform_edit_operation_with_handle,
 };
 use crate::paths::Paths;
@@ -343,8 +343,14 @@ pub struct WofficesApp {
     edit_text: Option<EditTextDraft>,
     /// Diálogo de nota adhesiva (`/Annot /Text`), si está abierto.
     sticky_note_draft: Option<StickyNoteDraft>,
-    /// Nota adhesiva guardada del PDF actualmente abierta para lectura.
+    /// Nota adhesiva guardada del PDF actualmente abierta para lectura/edición.
     open_note_popup: Option<(usize, PageAnnotation)>,
+    /// Borrador editable del texto dentro del popup de nota guardada.
+    open_note_draft: String,
+    /// Todas las anotaciones guardadas (`/Text`, `/Highlight`, `/Underline`, `/StrikeOut`) del documento.
+    document_annotations: Vec<PageAnnotation>,
+    /// `true` mientras PDFium escanea las anotaciones del documento abierto.
+    document_annotations_loading: bool,
     /// Confirmación explícita antes de sobrescribir el original con `.bak`.
     pending_overwrite_confirm: bool,
     /// Operación de sobrescritura esperando a que PDFium libere el archivo.
@@ -649,6 +655,9 @@ impl WofficesApp {
             edit_text: None,
             sticky_note_draft: None,
             open_note_popup: None,
+            open_note_draft: String::new(),
+            document_annotations: Vec::new(),
+            document_annotations_loading: false,
             pending_overwrite_confirm: false,
             pending_overwrite: None,
             pending_page_op_dialog: None,
@@ -1610,6 +1619,9 @@ impl WofficesApp {
         self.page_objects.clear();
         self.page_objects_pending.clear();
         self.open_note_popup = None;
+        self.open_note_draft.clear();
+        self.document_annotations.clear();
+        self.document_annotations_loading = false;
         self.texts_pending.clear();
         self.selection = None;
         self.object_selection = None;
@@ -1806,6 +1818,9 @@ impl WofficesApp {
             self.page_objects.clear();
             self.page_objects_pending.clear();
             self.open_note_popup = None;
+            self.open_note_draft.clear();
+            self.document_annotations.clear();
+            self.document_annotations_loading = false;
             self.selection = None;
             self.object_selection = None;
             self.object_marquee = None;
@@ -3616,6 +3631,11 @@ impl WofficesApp {
                         .collect();
                     self.outline = info.outline;
                     self.outline_state = OutlineState::default();
+                    self.document_annotations.clear();
+                    self.document_annotations_loading = true;
+                    let _ = self.requests.send(RenderRequest::DocumentAnnotations {
+                        generation: self.generation,
+                    });
                     self.current_page = 0;
                     self.page_input = "1".to_string();
                     self.scroll_offset = egui::Vec2::ZERO;
@@ -3718,6 +3738,16 @@ impl WofficesApp {
                         });
                     }
                     self.request_scroll_aware_repaint(ctx);
+                }
+                RenderResponse::DocumentAnnotations {
+                    generation,
+                    annotations,
+                } => {
+                    if generation == self.generation {
+                        self.document_annotations = annotations;
+                        self.document_annotations_loading = false;
+                        self.request_scroll_aware_repaint(ctx);
+                    }
                 }
                 RenderResponse::ExtractedImage {
                     generation,
@@ -3877,7 +3907,8 @@ impl WofficesApp {
                         .as_ref()
                         .is_some_and(|pending| match pending {
                             PendingOverwrite::Edits { reply_id: rid, .. }
-                            | PendingOverwrite::PageOp { reply_id: rid, .. } => *rid == reply_id,
+                            | PendingOverwrite::PageOp { reply_id: rid, .. }
+                            | PendingOverwrite::AnnotOp { reply_id: rid, .. } => *rid == reply_id,
                         })
                         && let Some(pending) = self.pending_overwrite.take()
                     {
@@ -4516,7 +4547,8 @@ impl WofficesApp {
         let local = (screen - page_rect.min) / self.zoom.max(0.05);
         let pad = (4.0 / self.zoom.max(0.25)).min(8.0);
         let hit = objects.annotations.iter().rev().find(|annot| {
-            local.x >= annot.bounds.x - pad
+            annot.kind == AnnotationKind::Note
+                && local.x >= annot.bounds.x - pad
                 && local.x <= annot.bounds.x + annot.bounds.width + pad
                 && local.y >= annot.bounds.y - pad
                 && local.y <= annot.bounds.y + annot.bounds.height + pad
@@ -4534,27 +4566,56 @@ impl WofficesApp {
         };
         let mut close = false;
         let mut copy_text = false;
+        let mut save_edit = false;
+        let mut delete_note = false;
+        let dirty = self.open_note_draft.trim() != annot.contents.trim()
+            && !self.open_note_draft.trim().is_empty();
         egui::Window::new(if woffices_ui::is_english() {
             format!("Note · Page {}", page + 1)
         } else {
             format!("Nota · Página {}", page + 1)
         })
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.set_min_width(260.0);
-            ui.set_max_width(420.0);
+            ui.set_min_width(300.0);
+            ui.set_max_width(440.0);
+            ui.label(
+                egui::RichText::new(woffices_ui::tr(
+                    "Guardada en el PDF · puedes copiar, editar o eliminar.",
+                    "Saved in the PDF · you can copy, edit, or delete.",
+                ))
+                .size(10.5)
+                .color(Theme::text_muted()),
+            );
+            ui.add_space(6.0);
             egui::ScrollArea::vertical()
                 .id_salt("saved_pdf_note_scroll")
                 .max_height(240.0)
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&annot.contents).size(13.0)).wrap(),
+                    ui.add_sized(
+                        [ui.available_width(), 96.0],
+                        egui::TextEdit::multiline(&mut self.open_note_draft)
+                            .font(egui::TextStyle::Body),
                     );
                 });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        dirty,
+                        egui::Button::new(format!(
+                            "{} {}",
+                            woffices_ui::icons::FLOPPY_DISK,
+                            woffices_ui::tr("Guardar…", "Save…")
+                        )),
+                    )
+                    .clicked()
+                {
+                    save_edit = true;
+                }
                 if ui
                     .button(format!(
                         "{} {}",
@@ -4565,6 +4626,19 @@ impl WofficesApp {
                 {
                     copy_text = true;
                 }
+                if ui
+                    .button(
+                        egui::RichText::new(format!(
+                            "{} {}",
+                            woffices_ui::icons::TRASH,
+                            woffices_ui::tr("Eliminar…", "Delete…")
+                        ))
+                        .color(Theme::danger()),
+                    )
+                    .clicked()
+                {
+                    delete_note = true;
+                }
                 if ui.button(woffices_ui::tr("Cerrar", "Close")).clicked()
                     || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 {
@@ -4573,11 +4647,44 @@ impl WofficesApp {
             });
         });
         if copy_text {
-            ctx.copy_text(annot.contents);
+            ctx.copy_text(self.open_note_draft.clone());
             self.show_toast(woffices_ui::tr("Nota copiada.", "Note copied."));
         }
-        if close {
+        if save_edit {
+            let new_text = self.open_note_draft.trim().to_owned();
             self.open_note_popup = None;
+            self.open_note_draft.clear();
+            let label = if woffices_ui::is_english() {
+                format!("Update note on page {}", page + 1)
+            } else {
+                format!("Actualizar nota de la página {}", page + 1)
+            };
+            self.prompt_annotation_operation(
+                woffices_pdf_edit::AnnotationOperation::UpdateContents {
+                    page,
+                    annot_index: annot.annot_index,
+                    contents: new_text,
+                },
+                label,
+            );
+        } else if delete_note {
+            self.open_note_popup = None;
+            self.open_note_draft.clear();
+            let label = if woffices_ui::is_english() {
+                format!("Delete note on page {}", page + 1)
+            } else {
+                format!("Eliminar nota de la página {}", page + 1)
+            };
+            self.prompt_annotation_operation(
+                woffices_pdf_edit::AnnotationOperation::Delete {
+                    page,
+                    annot_index: annot.annot_index,
+                },
+                label,
+            );
+        } else if close {
+            self.open_note_popup = None;
+            self.open_note_draft.clear();
         }
     }
 
@@ -6596,7 +6703,7 @@ impl WofficesApp {
             egui::SidePanel::right("reader_outline")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_width(264.0)
+                .exact_width(284.0)
                 .frame(
                     egui::Frame::none()
                         .fill(Theme::bg_reader())
@@ -6617,10 +6724,12 @@ impl WofficesApp {
                                 self.outline_state.edited_pages.insert(page);
                             }
                         }
+                        self.outline_state.annotations_loading = self.document_annotations_loading;
                         match render_outline_panel(
                             ui,
                             &mut self.outline_state,
                             &self.outline,
+                            &self.document_annotations,
                             self.total_pages,
                             self.current_page,
                             &self.page_views,
@@ -6628,6 +6737,33 @@ impl WofficesApp {
                         ) {
                             Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
                             Some(OutlineAction::Close) => self.sidebar_open = false,
+                            Some(OutlineAction::OpenAnnotation { page, annot_index }) => {
+                                self.goto_page(page);
+                                if let Some(annot) = self
+                                    .document_annotations
+                                    .iter()
+                                    .find(|a| a.page == page && a.annot_index == annot_index)
+                                    .cloned()
+                                    && annot.kind == AnnotationKind::Note
+                                {
+                                    self.open_note_draft = annot.contents.clone();
+                                    self.open_note_popup = Some((page, annot));
+                                }
+                            }
+                            Some(OutlineAction::DeleteAnnotation { page, annot_index }) => {
+                                let label = if woffices_ui::is_english() {
+                                    format!("Delete annotation on page {}", page + 1)
+                                } else {
+                                    format!("Eliminar anotación de la página {}", page + 1)
+                                };
+                                self.prompt_annotation_operation(
+                                    woffices_pdf_edit::AnnotationOperation::Delete {
+                                        page,
+                                        annot_index,
+                                    },
+                                    label,
+                                );
+                            }
                             Some(OutlineAction::RotatePage {
                                 page,
                                 delta_degrees,
@@ -6924,6 +7060,7 @@ impl WofficesApp {
                         && !pointer_over_overlay(pos)
                     {
                         if let Some((page, annot, _)) = self.annotation_at_screen(pos) {
+                            self.open_note_draft = annot.contents.clone();
                             self.open_note_popup = Some((page, annot));
                         } else if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
                             self.selection = None;
@@ -7004,11 +7141,11 @@ impl WofficesApp {
             self.handle_toolbar_action(ctx, hud_action);
         }
 
+        self.handle_edit_overlay_interactions(ctx);
+        self.render_active_text_box_editor(ctx);
         self.render_edit_text_dialog(ctx);
         self.render_sticky_note_dialog(ctx);
         self.render_saved_note_popup(ctx);
-        self.handle_edit_overlay_interactions(ctx);
-        self.render_active_text_box_editor(ctx);
         self.render_edit_pending_pill(ctx);
         self.render_overwrite_confirm_dialog(ctx);
         self.render_page_op_dialog(ctx);

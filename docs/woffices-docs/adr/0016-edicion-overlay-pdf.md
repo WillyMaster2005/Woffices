@@ -1,6 +1,6 @@
 # ADR-0016 — Edición de PDF por capas (overlay) con guardado incremental y «Guardar como»
 
-**Estado:** Aceptada (Fase 4 parcial: redacción acotada) — **Fecha:** 2026-12-19
+**Estado:** Aceptada (Fases 0–5 implementadas en WIP) — **Fecha:** 2026-12-19 (actualizado: 2026-12-25)
 
 ## Contexto
 
@@ -112,17 +112,32 @@ tal; la vista previa de redacción usa color, doble trazo y el texto
 
 ## Estado de implementación
 
-- [x] **Fase 0:** ADR y librería de escritura (`lopdf` MIT) verificada.
+- [x] **Fase 0:** ADR, barra contextual de edición, aviso WIP y librería de
+  escritura (`lopdf` MIT) verificada.
 - [x] **Fase 1:** `woffices-core::edit` y `woffices-pdf-edit` con
-  `CoverRect`/`AddText`/`InsertImage`, guardado atómico a copia nueva y
-  rechazo de `source == target`.
-- [x] **Fase 2:** UI con vista previa, cubrir selección, añadir texto,
-  deshacer/rehacer y «Guardar copia editada…». Inserción de imagen desde la UI
-  pendiente (el motor ya la soporta).
-- [ ] **Fase 3:** resaltado, notas y operaciones de página.
-- [x] **Fase 4 (redacción acotada):** `EditOperation::RedactRect` reescribe el
-  contenido de la página y elimina texto/imágenes bajo el área. Aplanado
-  opcional y robustez amplia de fuentes siguen pendientes.
+  `CoverRect`/`AddText`/`InsertImage`, editor en línea, estilos, guardado
+  atómico a copia nueva y rechazo de `source == target`.
+- [x] **Fase 2:** codificación (`/WinAnsiEncoding`, `/MacRomanEncoding`,
+  `/Differences`, `/ToUnicode`), arrays `TJ`/*kerning* y `Form XObjects`.
+- [x] **Fase 3:** vista previa en vivo de PDFium de 1 página en memoria
+  (`extract_single_page_doc` + `PreviewDocCache`).
+- [x] **Fase 4:** editor por bloques/párrafos (`TextBox`), resaltado
+  interactivo (`/Highlight`), notas adhesivas (`/Text`), operaciones de página
+  (`Rotate`, `Delete`, `Reorder`, `InsertBlank`), respaldo `.bak` opcional
+  (manteniendo **Guardar copia…** por defecto), diálogo de cierre con cambios
+  sin guardar y redacción acotada (`RedactRect`).
+- [x] **Fase 5:** extracción de rango de páginas (`extract_pages`), unión de
+  múltiples PDFs (`merge_pdfs`), lectura/edición/borrado de anotaciones
+  guardadas (`/Annots` + pestaña lateral **Notas**).
+- [x] **Endurecimiento de fuentes (en curso, WIP):** comentarios/bytes no UTF-8
+  y rangos hasta `1 024` en `/ToUnicode`, `FontEncoding::raw_two_byte()` para
+  `Type0` sin mapa, sub-arreglos `/W` indirectos y redacción glifo a glifo de
+  2 bytes en `Type0/CID` horizontales con `DescendantFonts` (mantiene rechazo
+  seguro ante `Identity-V`, falta de `DescendantFonts`, `Type3`, widgets e
+  imágenes parciales).
+
+La etiqueta **WIP** permanece visible en la interfaz y en las notas de versión
+mientras se validan más PDFs reales con fuentes subset / `Type0` / `Type3`.
 
 ## Plan de fases
 
