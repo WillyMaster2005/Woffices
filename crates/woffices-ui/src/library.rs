@@ -223,6 +223,8 @@ pub enum LibraryAction {
     OpenExternal(String),
     /// Reintenta analizar un documento fallido o desactualizado (`RF-BIB-08`).
     Retry(String),
+    /// Permite elegir manualmente la nueva ubicación de un archivo faltante.
+    RelocateMissing(String),
     /// Quita del catálogo la referencia de un documento faltante (no borra archivos).
     RemoveMissing(String),
     /// Solicita confirmación para quitar del catálogo todos los documentos faltantes.
@@ -3222,6 +3224,20 @@ fn render_details(
                             content_width,
                             &format!(
                                 "{}  {}",
+                                icons::FOLDER_OPEN,
+                                tr("Reubicar archivo…", "Relocate file…")
+                            ),
+                            Theme::accent(),
+                        )
+                    {
+                        *action = Some(LibraryAction::RelocateMissing(selected.id.clone()));
+                    }
+                    if selected.status == DocumentStatus::Missing
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
                                 icons::TRASH,
                                 tr("Quitar de la biblioteca", "Remove from library")
                             ),
@@ -4059,6 +4075,18 @@ fn document_context_menu(
         )
     {
         *action = Some(LibraryAction::Retry(doc.id.clone()));
+        close = true;
+    }
+    if doc.status == DocumentStatus::Missing
+        && crate::theme::context_menu_item(
+            ui,
+            icons::FOLDER_OPEN,
+            tr("Reubicar archivo…", "Relocate file…"),
+            None,
+            true,
+        )
+    {
+        *action = Some(LibraryAction::RelocateMissing(doc.id.clone()));
         close = true;
     }
     if doc.status == DocumentStatus::Missing
@@ -5144,6 +5172,7 @@ mod tests {
 
         for expected in [
             format!("{} Quitar faltantes (1)", icons::TRASH),
+            format!("{}  Reubicar archivo…", icons::FOLDER_OPEN),
             format!("{}  Quitar de la biblioteca", icons::TRASH),
         ] {
             assert!(

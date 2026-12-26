@@ -1889,6 +1889,104 @@ impl WofficesApp {
         self.refresh_library();
     }
 
+    /// Reubica manualmente un documento faltante conservando etiquetas y progreso.
+    fn relocate_missing_document(&mut self, id: &str) {
+        let Some(mut record) = self
+            .records
+            .iter()
+            .find(|record| record.id == id && record.status == DocumentStatus::Missing)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title(woffices_ui::tr(
+                "Reubicar PDF faltante",
+                "Relocate missing PDF",
+            ))
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+        else {
+            return;
+        };
+        let canonical = woffices_import::canonical_path(&picked);
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        match catalog.get_document_by_path(&canonical) {
+            Ok(Some(existing)) if existing.id != id => {
+                self.toast = Some(Toast {
+                    text: woffices_ui::tr(
+                        "Ese archivo ya está registrado en la biblioteca.",
+                        "That file is already registered in the library.",
+                    )
+                    .to_owned(),
+                    since: Instant::now(),
+                });
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.library_error = Some(error.to_string());
+                return;
+            }
+        }
+        let candidate = match woffices_import::candidate_from_path(&picked, u64::MAX) {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => return,
+            Err(error) => {
+                self.library_error = Some(error.to_string());
+                return;
+            }
+        };
+        let hash_changed = candidate.content_hash != record.content_hash;
+        record.path = canonical;
+        record.display_path = woffices_core::strip_verbatim_prefix(&picked.to_string_lossy());
+        record.size_bytes = candidate.size_bytes;
+        record.mtime_unix = candidate.mtime_unix;
+        record.content_hash = candidate.content_hash;
+        record.status = if hash_changed {
+            DocumentStatus::Stale
+        } else {
+            DocumentStatus::Ready
+        };
+        record.failure = None;
+        record.updated_at = crate::clock::now_rfc3339();
+        if let Err(error) = catalog.upsert_document(&record) {
+            self.library_error = Some(error.to_string());
+            return;
+        }
+        if hash_changed {
+            if let Some(texts) = self.texts.as_ref() {
+                let _ = texts.remove_document(id);
+            }
+            if let Some(index) = self.search_index.as_ref() {
+                let _ = index.remove_document(id);
+            }
+            self.indexed_docs.remove(id);
+        }
+        self.library_error = None;
+        self.refresh_library();
+        if hash_changed {
+            self.probe_unresolved();
+        }
+        self.toast = Some(Toast {
+            text: if hash_changed {
+                woffices_ui::tr(
+                    "Archivo reubicado. Se actualizarán sus metadatos y texto.",
+                    "File relocated. Metadata and text will be refreshed.",
+                )
+            } else {
+                woffices_ui::tr(
+                    "Archivo reubicado y vinculado correctamente.",
+                    "File relocated and relinked successfully.",
+                )
+            }
+            .to_owned(),
+            since: Instant::now(),
+        });
+    }
+
     /// Quita del catálogo los documentos faltantes indicados (sin borrar archivos).
     fn remove_missing_documents(&mut self, ids: &[String]) {
         let missing_ids: Vec<String> = self

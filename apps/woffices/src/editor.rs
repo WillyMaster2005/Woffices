@@ -526,11 +526,17 @@ pub fn transform_edit_operation_with_handle(
             original_rect,
             rect,
             quarter_turns,
+            flip_x,
+            flip_y,
+            replacement,
         } => EditOperation::TransformImage {
             page,
             original_rect,
             rect: transform_rect(rect, delta_pdf, resize, aspect_ratio),
             quarter_turns,
+            flip_x,
+            flip_y,
+            replacement,
         },
         EditOperation::StickyNote {
             page,
@@ -876,6 +882,34 @@ pub fn rect_overlaps_any(target: PdfRect, others: &[PdfRect], margin: f32) -> bo
             && y0 < r.y + r.height
             && y1 > r.y
     })
+}
+
+/// Voltea un búfer RGBA8 horizontal o verticalmente en su lugar y devuelve el nuevo búfer.
+#[must_use]
+pub fn flip_rgba(pixels: &[u8], width: u32, height: u32, horizontal: bool) -> Option<Vec<u8>> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if pixels.len() < expected {
+        return None;
+    }
+    let mut out = vec![0_u8; expected];
+    for y in 0..h {
+        for x in 0..w {
+            let src = (y * w + x) * 4;
+            let (nx, ny) = if horizontal {
+                (w - 1 - x, y)
+            } else {
+                (x, h - 1 - y)
+            };
+            let dst = (ny * w + nx) * 4;
+            out[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
+        }
+    }
+    Some(out)
 }
 
 /// Rota un búfer RGBA8 90° en sentido horario y devuelve `(pixels, new_width, new_height)`.
@@ -1879,5 +1913,13 @@ mod tests {
         assert_eq!((nw, nh), (1, 2));
         assert_eq!(&rot[0..4], &[255, 0, 0, 255]);
         assert_eq!(&rot[4..8], &[0, 255, 0, 255]);
+
+        let fh = flip_rgba(&src, 2, 1, true).expect("volteo H válido");
+        assert_eq!(&fh[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&fh[4..8], &[255, 0, 0, 255]);
+
+        let fv = flip_rgba(&rot, 1, 2, false).expect("volteo V válido");
+        assert_eq!(&fv[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&fv[4..8], &[255, 0, 0, 255]);
     }
 }

@@ -467,7 +467,7 @@ pub enum EditOperation {
         /// Alto de la imagen en píxeles.
         pixel_height: u32,
     },
-    /// Mueve, redimensiona o rota sin pérdida una imagen `XObject` existente mediante su matriz `cm`.
+    /// Mueve, redimensiona, rota, voltea o reemplaza sin pérdida una imagen `XObject` existente.
     TransformImage {
         /// Índice de página, base 0.
         page: usize,
@@ -477,6 +477,12 @@ pub enum EditOperation {
         rect: PdfRect,
         /// Giros de 90° en sentido horario (`0..=3`).
         quarter_turns: u8,
+        /// Espejo horizontal en pantalla (aplicado tras rotar).
+        flip_x: bool,
+        /// Espejo vertical en pantalla (aplicado tras rotar).
+        flip_y: bool,
+        /// Imagen RGBA8 opcional que reemplaza al `XObject` original sin tocar texto solapado.
+        replacement: Option<Box<ReplacementImage>>,
     },
     /// Resaltado estándar PDF (`/Annot /Subtype /Highlight`).
     Highlight {
@@ -498,6 +504,17 @@ pub enum EditOperation {
         /// Color RGB de la anotación.
         color: PdfColor,
     },
+}
+
+/// Píxeles RGBA8 sin premultiplicar usados para reemplazar una imagen existente del PDF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementImage {
+    /// Píxeles RGBA8 (`pixel_width * pixel_height * 4`).
+    pub pixels: Vec<u8>,
+    /// Ancho en píxeles.
+    pub pixel_width: u32,
+    /// Alto en píxeles.
+    pub pixel_height: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

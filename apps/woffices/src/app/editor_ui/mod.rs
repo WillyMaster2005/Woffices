@@ -401,14 +401,21 @@ impl WofficesApp {
             if self.edit_image_textures.contains_key(&id) {
                 continue;
             }
-            if let EditOperation::InsertImage {
-                pixels,
-                pixel_width,
-                pixel_height,
-                ..
-            } = op
-            {
-                let size = [*pixel_width as usize, *pixel_height as usize];
+            let image_data = match op {
+                EditOperation::InsertImage {
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    ..
+                } => Some((pixels.as_slice(), *pixel_width, *pixel_height)),
+                EditOperation::TransformImage {
+                    replacement: Some(repl),
+                    ..
+                } => Some((repl.pixels.as_slice(), repl.pixel_width, repl.pixel_height)),
+                _ => None,
+            };
+            if let Some((pixels, pixel_width, pixel_height)) = image_data {
+                let size = [pixel_width as usize, pixel_height as usize];
                 let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
                 let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
                 if size[0] > 0

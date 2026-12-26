@@ -417,12 +417,18 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             original_rect,
             rect,
             quarter_turns,
+            flip_x,
+            flip_y,
+            replacement,
             ..
         } => EditOperation::TransformImage {
             page: new_page,
             original_rect,
             rect,
             quarter_turns,
+            flip_x,
+            flip_y,
+            replacement,
         },
         EditOperation::Highlight { rects, color, .. } => EditOperation::Highlight {
             page: new_page,
@@ -716,13 +722,16 @@ fn apply_page_ops(
         redact::redact_page(doc, page_id, page, &redactions, target)?;
     }
 
-    let mut image_transforms: Vec<redact::ImageTransform> = operations
+    let mut image_transforms: Vec<redact::ImageTransform<'_>> = operations
         .iter()
         .filter_map(|op| match op {
             EditOperation::TransformImage {
                 original_rect,
                 rect,
                 quarter_turns,
+                flip_x,
+                flip_y,
+                replacement,
                 ..
             } => {
                 let original = page_box.rect_to_user(*original_rect);
@@ -735,6 +744,9 @@ fn apply_page_ops(
                         original,
                         target: target_rect,
                         quarter_turns: *quarter_turns,
+                        flip_x: *flip_x,
+                        flip_y: *flip_y,
+                        replacement: replacement.as_deref(),
                         matched: false,
                     })
             }
@@ -1763,7 +1775,7 @@ fn encode_pdf_text(text: &str) -> Vec<u8> {
     encoding::encode_winansi_lossy(text)
 }
 
-fn add_image_xobject(
+pub(crate) fn add_image_xobject(
     doc: &mut Document,
     pixels: &[u8],
     width: u32,

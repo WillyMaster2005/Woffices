@@ -17,10 +17,11 @@ pub mod theme;
 pub use document::{DocumentId, DocumentStatus};
 pub use edit::{
     EditDraft, EditOperation, EditableTextBlock, PdfColor, PdfFontFamily, PdfListKind, PdfRect,
-    PdfTextAlign, PdfTextScript, TextBoxEdit, TextSpan, TextSpanStyle, apply_style_to_char_range,
-    estimate_text_width, estimate_text_width_with_tracking, group_page_text_blocks,
-    style_at_char_range, sync_text_spans, toggle_list_prefix, wrap_styled_lines,
-    wrap_styled_lines_with_tracking, wrap_text_lines, wrap_text_lines_with_tracking,
+    PdfTextAlign, PdfTextScript, ReplacementImage, TextBoxEdit, TextSpan, TextSpanStyle,
+    apply_style_to_char_range, estimate_text_width, estimate_text_width_with_tracking,
+    group_page_text_blocks, style_at_char_range, sync_text_spans, toggle_list_prefix,
+    wrap_styled_lines, wrap_styled_lines_with_tracking, wrap_text_lines,
+    wrap_text_lines_with_tracking,
 };
 pub use error::CoreError;
 pub use fonts::{

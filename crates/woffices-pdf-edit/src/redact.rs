@@ -1063,17 +1063,23 @@ fn strip_glyphs_by_center(
     )
 }
 
-/// Transformación geométrica sin pérdida para una imagen `XObject` existente.
+/// Transformación geométrica (y reemplazo opcional) sin pérdida para una imagen `XObject`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ImageTransform {
+pub(crate) struct ImageTransform<'a> {
     pub(crate) original: UserRect,
     pub(crate) target: UserRect,
     /// Giros de 90° en sentido horario (`0..=3`) respecto a pantalla.
     pub(crate) quarter_turns: u8,
+    /// Espejo horizontal en pantalla (aplicado tras rotar).
+    pub(crate) flip_x: bool,
+    /// Espejo vertical en pantalla (aplicado tras rotar).
+    pub(crate) flip_y: bool,
+    /// Imagen RGBA8 opcional que sustituye al `XObject` original sin borrar texto solapado.
+    pub(crate) replacement: Option<&'a woffices_core::ReplacementImage>,
     pub(crate) matched: bool,
 }
 
-impl ImageTransform {
+impl ImageTransform<'_> {
     fn user_matrix(self) -> Option<Matrix> {
         let orig_w = self.original.x1 - self.original.x0;
         let orig_h = self.original.y1 - self.original.y0;
@@ -1093,9 +1099,18 @@ impl ImageTransform {
             2 => (new_w, new_h, Matrix::new(-1.0, 0.0, 0.0, -1.0, 0.0, 0.0)),
             _ => (new_h, new_w, Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0)),
         };
+        let flip = Matrix::new(
+            if self.flip_x { -1.0 } else { 1.0 },
+            0.0,
+            0.0,
+            if self.flip_y { -1.0 } else { 1.0 },
+            0.0,
+            0.0,
+        );
         let scale = Matrix::new(pre_w / orig_w, 0.0, 0.0, pre_h / orig_h, 0.0, 0.0);
         Some(
             Matrix::translate(new_cx, new_cy)
+                .mul(flip)
                 .mul(rot)
                 .mul(scale)
                 .mul(Matrix::translate(-orig_cx, -orig_cy)),
@@ -1117,7 +1132,7 @@ pub(crate) fn transform_page_images(
     doc: &mut Document,
     page_id: ObjectId,
     page: usize,
-    transforms: &mut [ImageTransform],
+    transforms: &mut [ImageTransform<'_>],
     target: &Path,
 ) -> Result<usize, PdfEditError> {
     if transforms.is_empty() {
@@ -1153,7 +1168,7 @@ fn transform_images_stream(
     raw: &[u8],
     initial_ctm: Matrix,
     page: usize,
-    transforms: &mut [ImageTransform],
+    transforms: &mut [ImageTransform<'_>],
     target: &Path,
     depth: usize,
     visited: &mut Vec<ObjectId>,
@@ -1212,6 +1227,19 @@ fn transform_images_stream(
                             && let Some(ctm_inv) = ctm.inverse()
                         {
                             let local = ctm_inv.mul(user_m).mul(ctm);
+                            let draw_op = if let Some(repl) = transform.replacement {
+                                let new_obj = super::add_image_xobject(
+                                    doc,
+                                    &repl.pixels,
+                                    repl.pixel_width,
+                                    repl.pixel_height,
+                                )?;
+                                let owner_id = owners.last().copied().unwrap_or((0, 0));
+                                let new_name = register_xobject_on_owner(doc, owner_id, new_obj)?;
+                                Operation::new("Do", vec![Object::Name(new_name)])
+                            } else {
+                                operation
+                            };
                             transform.matched = true;
                             changed = true;
                             output.push(Operation::new("q", vec![]));
@@ -1226,7 +1254,7 @@ fn transform_images_stream(
                                     local.f.into(),
                                 ],
                             ));
-                            output.push(operation);
+                            output.push(draw_op);
                             output.push(Operation::new("Q", vec![]));
                         } else {
                             output.push(operation);
@@ -1284,6 +1312,83 @@ fn transform_images_stream(
             detail,
         })?;
     Ok((encoded, changed))
+}
+
+/// Registra un `XObject` recién creado bajo un nombre único en `/Resources /XObject` de `owner_id`.
+fn register_xobject_on_owner(
+    doc: &mut Document,
+    owner_id: ObjectId,
+    xobj_id: ObjectId,
+) -> Result<Vec<u8>, PdfEditError> {
+    let resources_ref = doc.get_object(owner_id).ok().and_then(|obj| {
+        let dict = match obj {
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &s.dict,
+            _ => return None,
+        };
+        dict.get(b"Resources").and_then(Object::as_reference).ok()
+    });
+    let resources_owner = resources_ref.unwrap_or(owner_id);
+    let mut xobj_dict = doc
+        .get_object(resources_owner)
+        .ok()
+        .and_then(|obj| match obj {
+            Object::Dictionary(d) => Some(d),
+            Object::Stream(s) => Some(&s.dict),
+            _ => None,
+        })
+        .and_then(|dict| {
+            let res = if resources_ref.is_some() {
+                dict
+            } else {
+                dict.get(b"Resources").ok().and_then(|r| dict_at(doc, r))?
+            };
+            res.get(b"XObject").ok().and_then(|x| dict_at(doc, x))
+        })
+        .cloned()
+        .unwrap_or_default();
+
+    let mut idx = 0_usize;
+    let name = loop {
+        let candidate = format!("WofImg{idx}").into_bytes();
+        if !xobj_dict.has(&candidate) {
+            break candidate;
+        }
+        idx += 1;
+    };
+    xobj_dict.set(name.clone(), Object::Reference(xobj_id));
+    let xobj_ref = doc.add_object(Object::Dictionary(xobj_dict));
+
+    if let Some(res_id) = resources_ref {
+        if let Ok(Object::Dictionary(res_dict)) = doc.get_object_mut(res_id) {
+            res_dict.set(b"XObject".to_vec(), Object::Reference(xobj_ref));
+        }
+    } else {
+        let mut res_dict = doc
+            .get_object(owner_id)
+            .ok()
+            .and_then(|obj| match obj {
+                Object::Dictionary(d) => d.get(b"Resources").ok().and_then(|r| dict_at(doc, r)),
+                Object::Stream(s) => s.dict.get(b"Resources").ok().and_then(|r| dict_at(doc, r)),
+                _ => None,
+            })
+            .cloned()
+            .unwrap_or_default();
+        res_dict.set(b"XObject".to_vec(), Object::Reference(xobj_ref));
+        let owner_obj =
+            doc.get_object_mut(owner_id)
+                .map_err(|detail| PdfEditError::InvalidOperation {
+                    detail: format!("no se pudo registrar XObject de imagen: {detail}"),
+                })?;
+        match owner_obj {
+            Object::Dictionary(d) => d.set(b"Resources".to_vec(), Object::Dictionary(res_dict)),
+            Object::Stream(s) => s
+                .dict
+                .set(b"Resources".to_vec(), Object::Dictionary(res_dict)),
+            _ => {}
+        }
+    }
+    Ok(name)
 }
 
 /// Reescribe el contenido de `page_id` (y de sus `Form XObjects` afectados)
@@ -3265,6 +3370,9 @@ mod tests {
                 y1: 700.0,
             },
             quarter_turns: 1,
+            flip_x: false,
+            flip_y: false,
+            replacement: None,
             matched: false,
         }];
         let count =
@@ -3305,5 +3413,100 @@ mod tests {
             .bounds(0.0, 0.0, 1.0, 1.0);
         assert!((b.x0 - 200.0).abs() < 0.1 && (b.x1 - 300.0).abs() < 0.1);
         assert!((b.y0 - 500.0).abs() < 0.1 && (b.y1 - 700.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn transform_page_images_flips_and_replaces_in_place_without_touching_text() {
+        let mut doc = Document::with_version("1.5");
+        let img_id = doc.add_object(Stream::new(
+            Dictionary::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(1)),
+                ("Height", Object::Integer(1)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+            ]),
+            vec![255, 255, 255],
+        ));
+        let xobj = Dictionary::from_iter([("Im0", Object::Reference(img_id))]);
+        let res = Dictionary::from_iter([("XObject", Object::Dictionary(xobj))]);
+        let raw = b"q 80 0 0 40 20 500 cm /Im0 Do Q BT /F1 12 Tf 30 515 Td (Super) Tj ET";
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), raw.to_vec()));
+        let page_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Resources", Object::Dictionary(res)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        let repl = woffices_core::ReplacementImage {
+            pixels: vec![255, 0, 0, 255, 0, 0, 255, 255],
+            pixel_width: 2,
+            pixel_height: 1,
+        };
+        let mut transforms = [ImageTransform {
+            original: UserRect {
+                x0: 20.0,
+                y0: 500.0,
+                x1: 100.0,
+                y1: 540.0,
+            },
+            target: UserRect {
+                x0: 20.0,
+                y0: 500.0,
+                x1: 100.0,
+                y1: 540.0,
+            },
+            quarter_turns: 0,
+            flip_x: true,
+            flip_y: true,
+            replacement: Some(&repl),
+            matched: false,
+        }];
+        let count =
+            transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
+                .expect("transform ok");
+        assert_eq!(count, 1);
+
+        let decoded =
+            Content::decode(&doc.get_page_content(page_id).expect("content")).expect("decode");
+        assert!(decoded.operations.iter().any(|op| op.operator == "Tj"));
+        let do_name = decoded
+            .operations
+            .iter()
+            .find(|op| op.operator == "Do")
+            .and_then(|op| op.operands.first())
+            .and_then(|obj| obj.as_name().ok())
+            .expect("Do presente");
+        assert_eq!(do_name, b"WofImg0");
+        assert!(
+            resolve_resource(&doc, page_id, b"XObject", b"WofImg0").is_some(),
+            "el XObject de reemplazo debe estar registrado en /Resources /XObject"
+        );
+        // Con flip_x + flip_y, ambos ejes de la CTM efectiva deben quedar invertidos.
+        let mut stack = Vec::new();
+        let mut ctm = Matrix::IDENTITY;
+        let mut image_ctm = None;
+        for op in &decoded.operations {
+            match op.operator.as_str() {
+                "q" => stack.push(ctm),
+                "Q" => {
+                    if let Some(prev) = stack.pop() {
+                        ctm = prev;
+                    }
+                }
+                "cm" => {
+                    if let Some(m) = matrix_operands(&op.operands, 6) {
+                        ctm = ctm.mul(m);
+                    }
+                }
+                "Do" => image_ctm = Some(ctm),
+                _ => {}
+            }
+        }
+        let m = image_ctm.expect("matriz efectiva presente");
+        assert!(
+            m.a < 0.0 && m.d < 0.0,
+            "flip H/V debe invertir a y d: {m:?}"
+        );
     }
 }

@@ -192,6 +192,9 @@ impl WofficesApp {
             original_rect: pending.rect,
             rect: pending.rect,
             quarter_turns: 0,
+            flip_x: false,
+            flip_y: false,
+            replacement: None,
         });
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [image.width, image.height],
@@ -222,6 +225,9 @@ impl WofficesApp {
                 original_rect,
                 rect,
                 quarter_turns,
+                flip_x,
+                flip_y,
+                replacement,
             } => {
                 let cx = rect.x + rect.width * 0.5;
                 let cy = rect.y + rect.height * 0.5;
@@ -236,12 +242,18 @@ impl WofficesApp {
                     original_rect,
                     rect,
                     quarter_turns,
+                    flip_x,
+                    flip_y,
+                    replacement: replacement.clone(),
                 };
                 let after = EditOperation::TransformImage {
                     page,
                     original_rect,
                     rect: next_rect,
                     quarter_turns: (quarter_turns + 1) % 4,
+                    flip_x,
+                    flip_y,
+                    replacement,
                 };
                 self.edit_draft.commit_replace(img_id, before, after);
                 self.show_toast(woffices_ui::tr("Imagen rotada 90°.", "Image rotated 90°."));
@@ -292,20 +304,109 @@ impl WofficesApp {
         }
     }
 
-    pub(super) fn replace_image_dialog(&mut self, img_id: u64) {
-        let Some((
-            _,
+    pub(super) fn flip_edit_image(&mut self, img_id: u64, horizontal: bool) {
+        let Some((_, current)) = self.edit_draft.find(img_id).map(|(i, o)| (i, o.clone())) else {
+            return;
+        };
+        match current {
+            EditOperation::TransformImage {
+                page,
+                original_rect,
+                rect,
+                quarter_turns,
+                flip_x,
+                flip_y,
+                replacement,
+            } => {
+                let before = EditOperation::TransformImage {
+                    page,
+                    original_rect,
+                    rect,
+                    quarter_turns,
+                    flip_x,
+                    flip_y,
+                    replacement: replacement.clone(),
+                };
+                let after = EditOperation::TransformImage {
+                    page,
+                    original_rect,
+                    rect,
+                    quarter_turns,
+                    flip_x: if horizontal { !flip_x } else { flip_x },
+                    flip_y: if horizontal { flip_y } else { !flip_y },
+                    replacement,
+                };
+                self.edit_draft.commit_replace(img_id, before, after);
+                self.show_toast(if horizontal {
+                    woffices_ui::tr(
+                        "Imagen volteada horizontalmente.",
+                        "Image flipped horizontally.",
+                    )
+                } else {
+                    woffices_ui::tr(
+                        "Imagen volteada verticalmente.",
+                        "Image flipped vertically.",
+                    )
+                });
+            }
             EditOperation::InsertImage {
                 page,
                 rect,
                 pixels,
                 pixel_width,
                 pixel_height,
-            },
-        )) = self.edit_draft.find(img_id).map(|(i, o)| (i, o.clone()))
-        else {
+            } => {
+                let Some(flipped) =
+                    crate::editor::flip_rgba(&pixels, pixel_width, pixel_height, horizontal)
+                else {
+                    self.show_toast(woffices_ui::tr(
+                        "No se pudo voltear la imagen.",
+                        "Could not flip the image.",
+                    ));
+                    return;
+                };
+                let before = EditOperation::InsertImage {
+                    page,
+                    rect,
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                };
+                let after = EditOperation::InsertImage {
+                    page,
+                    rect,
+                    pixels: flipped,
+                    pixel_width,
+                    pixel_height,
+                };
+                self.edit_image_textures.remove(&img_id);
+                self.edit_draft.commit_replace(img_id, before, after);
+                self.show_toast(if horizontal {
+                    woffices_ui::tr(
+                        "Imagen volteada horizontalmente.",
+                        "Image flipped horizontally.",
+                    )
+                } else {
+                    woffices_ui::tr(
+                        "Imagen volteada verticalmente.",
+                        "Image flipped vertically.",
+                    )
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn replace_image_dialog(&mut self, img_id: u64) {
+        let Some((_, before)) = self.edit_draft.find(img_id).map(|(i, o)| (i, o.clone())) else {
             return;
         };
+        if !matches!(
+            before,
+            EditOperation::InsertImage { .. } | EditOperation::TransformImage { .. }
+        ) {
+            return;
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 woffices_ui::tr("Imagen (PNG / JPEG)", "Image (PNG / JPEG)"),
@@ -334,20 +435,42 @@ impl WofficesApp {
             ));
             return;
         }
-        let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
-        let before = EditOperation::InsertImage {
-            page,
-            rect,
-            pixels,
-            pixel_width,
-            pixel_height,
-        };
-        let after = EditOperation::InsertImage {
-            page,
-            rect: PdfRect::new(rect.x, rect.y, rect.width, next_h),
-            pixels: rgba.into_raw(),
-            pixel_width: pw,
-            pixel_height: ph,
+        let after = match before.clone() {
+            EditOperation::InsertImage { page, rect, .. } => {
+                let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
+                EditOperation::InsertImage {
+                    page,
+                    rect: PdfRect::new(rect.x, rect.y, rect.width, next_h),
+                    pixels: rgba.into_raw(),
+                    pixel_width: pw,
+                    pixel_height: ph,
+                }
+            }
+            EditOperation::TransformImage {
+                page,
+                original_rect,
+                rect,
+                quarter_turns,
+                flip_x,
+                flip_y,
+                ..
+            } => {
+                let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
+                EditOperation::TransformImage {
+                    page,
+                    original_rect,
+                    rect: PdfRect::new(rect.x, rect.y, rect.width, next_h),
+                    quarter_turns,
+                    flip_x,
+                    flip_y,
+                    replacement: Some(Box::new(woffices_core::ReplacementImage {
+                        pixels: rgba.into_raw(),
+                        pixel_width: pw,
+                        pixel_height: ph,
+                    })),
+                }
+            }
+            other => other,
         };
         self.edit_image_textures.remove(&img_id);
         self.edit_draft.commit_replace(img_id, before, after);
@@ -452,6 +575,8 @@ impl WofficesApp {
         let is_native_transform = matches!(op_snap, EditOperation::TransformImage { .. });
         let mut close = false;
         let mut do_rotate = false;
+        let mut do_flip_h = false;
+        let mut do_flip_v = false;
         let mut do_replace = false;
         let mut do_duplicate = false;
         let mut do_delete = false;
@@ -473,15 +598,33 @@ impl WofficesApp {
                         do_rotate = true;
                         close = true;
                     }
-                    if !is_native_transform
-                        && woffices_ui::context_menu_item(
-                            ui,
-                            woffices_ui::icons::IMAGE,
-                            woffices_ui::tr("Reemplazar imagen…", "Replace image…"),
-                            None,
-                            true,
-                        )
-                    {
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::FLIP_HORIZONTAL,
+                        woffices_ui::tr("Voltear horizontal", "Flip horizontal"),
+                        None,
+                        true,
+                    ) {
+                        do_flip_h = true;
+                        close = true;
+                    }
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::FLIP_VERTICAL,
+                        woffices_ui::tr("Voltear vertical", "Flip vertical"),
+                        None,
+                        true,
+                    ) {
+                        do_flip_v = true;
+                        close = true;
+                    }
+                    if woffices_ui::context_menu_item(
+                        ui,
+                        woffices_ui::icons::IMAGE,
+                        woffices_ui::tr("Reemplazar imagen…", "Replace image…"),
+                        None,
+                        true,
+                    ) {
                         do_replace = true;
                         close = true;
                     }
@@ -537,6 +680,12 @@ impl WofficesApp {
             });
         if do_rotate {
             self.rotate_edit_image_90(img_id);
+        }
+        if do_flip_h {
+            self.flip_edit_image(img_id, true);
+        }
+        if do_flip_v {
+            self.flip_edit_image(img_id, false);
         }
         if do_replace {
             self.replace_image_dialog(img_id);

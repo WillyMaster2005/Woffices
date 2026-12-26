@@ -1425,6 +1425,9 @@ fn paint_edit_overlays(
                 original_rect,
                 rect,
                 quarter_turns,
+                flip_x,
+                flip_y,
+                ..
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
                 if !is_sane_screen_rect(r) {
@@ -1440,7 +1443,7 @@ fn paint_edit_overlays(
                     if let Some(id) = op_id
                         && let Some(&tex_id) = edit_image_textures.get(&id)
                     {
-                        paint_rotated_image(painter, tex_id, r, *quarter_turns);
+                        paint_rotated_image(painter, tex_id, r, *quarter_turns, *flip_x, *flip_y);
                     } else {
                         painter.rect_filled(
                             r,
@@ -1667,8 +1670,10 @@ fn paint_rotated_image(
     tex_id: egui::TextureId,
     rect: egui::Rect,
     quarter_turns: u8,
+    flip_x: bool,
+    flip_y: bool,
 ) {
-    let uvs = match quarter_turns % 4 {
+    let mut uvs = match quarter_turns % 4 {
         0 => [
             egui::pos2(0.0, 0.0),
             egui::pos2(1.0, 0.0),
@@ -1694,6 +1699,14 @@ fn paint_rotated_image(
             egui::pos2(0.0, 0.0),
         ],
     };
+    if flip_x {
+        uvs.swap(0, 1);
+        uvs.swap(3, 2);
+    }
+    if flip_y {
+        uvs.swap(0, 3);
+        uvs.swap(1, 2);
+    }
     let mut mesh = egui::Mesh::with_texture(tex_id);
     for (pos, uv) in [
         (rect.left_top(), uvs[0]),

@@ -725,6 +725,7 @@ impl WofficesApp {
             Some(LibraryAction::RevealFolder(path)) => self.reveal_folder(&path),
             Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
             Some(LibraryAction::Retry(id)) => self.retry_document(&id),
+            Some(LibraryAction::RelocateMissing(id)) => self.relocate_missing_document(&id),
             Some(LibraryAction::RemoveMissing(id)) => self.remove_missing_documents(&[id]),
             Some(LibraryAction::ClearMissing) => {
                 let ids: Vec<String> = self
