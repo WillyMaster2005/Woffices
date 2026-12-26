@@ -5,11 +5,11 @@ Woffices Docs referencia tus PDFs en su sitio: no los copia, no los sube y no
 requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 **español e inglés** en vivo.
 
-> **Estado (`0.9.0` + mejoras en `main`):** Beta funcional con hitos M1–M4
-> completados y base de M5 verificada (MSI, benchmarks a 50k docs, diagnóstico
-> redactado y `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP**
-> (en desarrollo): usa **Guardar copia…** por defecto antes de sustituir un
-> archivo original.
+> **Estado (`0.10.0`):** Beta funcional con hitos M1–M4 completados y base de
+> M5 verificada (MSI, benchmarks a 50k docs, diagnóstico redactado y
+> `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP** (en
+> desarrollo): usa **Guardar copia…** por defecto antes de sustituir un archivo
+> original.
 
 ## Qué incluye
 
@@ -20,8 +20,9 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
   real (`notify`, solo con la app abierta; ignora rutas de red).
 - Árbol de carpetas importadas, filtros combinables, etiquetas con acciones
   masivas, favoritos, estado leído/no leído y búsquedas guardadas.
-- Limpieza segura de archivos faltantes desde la biblioteca (individual y
-  **Quitar faltantes (N)**, sin borrar archivos en disco).
+- Gestión segura de archivos faltantes desde la biblioteca: **Reubicar
+  archivo…** (conservando etiquetas y progreso), eliminación individual y
+  **Quitar faltantes (N)** sin borrar archivos en disco.
 - Extracción de texto y búsqueda **full-text** con **Tantivy** (p95 de
   `16.14 ms` con 50 000 documentos en release) y fragmentos resaltados.
 - Respaldo portable JSON de metadatos y progreso.
@@ -43,14 +44,13 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 - **Edición de PDF (WIP):** cuadros de texto, imágenes PNG/JPEG, resaltado,
   notas adhesivas, operaciones de página y redacción acotada (incluye fuentes
   `Type0/CID` horizontales con `DescendantFonts`), con vista previa en vivo de
-  1 página y diálogo de confirmación al cerrar con cambios pendientes.
-- **Novedades en `main` (tras `0.9.0`):** 7 familias OFL embebidas en el
-  selector de fuentes, ribbon fija de 2 filas y menú contextual compacto de
-  2 filas, estilos inline preservados al cerrar/guardar (negrita, cursiva,
-  subrayado, tachado, superíndice/subíndice, tracking `Tc`), justificado real
-  (incl. `Type0/CID`), listas simples, brocha de formato, atajos `Ctrl+B/I/U` y
-  edición sin pérdida de imágenes existentes (`TransformImage` vía matriz `cm`,
-  mover/redimensionar/rotar 90° sin alterar texto solapado).
+  1 página, 7 familias OFL embebidas, ribbon y menú contextual compactos de
+  2 filas, estilos inline preservados (negrita, cursiva, subrayado, tachado,
+  superíndice/subíndice, tracking `Tc`), justificado real (incl. `Type0/CID`),
+  listas simples, brocha de formato, atajos `Ctrl+B/I/U`, diálogo de
+  confirmación al cerrar con cambios pendientes y edición sin pérdida de
+  imágenes existentes (`TransformImage` vía matriz `cm`: mover, redimensionar,
+  rotar 90°, voltear H/V y reemplazar en el sitio sin alterar texto solapado).
 
 ### Privacidad, diagnóstico y accesibilidad
 - Asociación opt-in de `.pdf` en Windows (sin modificar `UserChoice`).
@@ -62,7 +62,7 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 
 ## Guía rápida
 
-1. **Instalar:** ejecuta `WofficesDocs-0.9.0-x64.msi` (instalación por usuario,
+1. **Instalar:** ejecuta `WofficesDocs-0.10.0-x64.msi` (instalación por usuario,
    sin privilegios de administrador) o abre `woffices.exe` en modo portable.
 2. **Importar:** añade una o varias carpetas desde el recorrido inicial,
    **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.

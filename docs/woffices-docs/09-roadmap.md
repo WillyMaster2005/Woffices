@@ -21,7 +21,7 @@
 | **M5** | Beta y distribución | 3 | M3, M4 | Beta instalable y firmada |
 | **M6** | 1.0 | 2–3 | M5 | Release estable |
 
-### Estado actual (`0.9.0` + `main` al 2026-12-26)
+### Estado actual (`0.10.0` al 2026-12-26)
 
 | Hito | Estado | Notas verificadas |
 | :--- | :--- | :--- |

@@ -5,6 +5,22 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.10.0] - 2026-12-26
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+
+### Añadido
+- **7 familias OFL embebidas** en el selector de fuentes del editor (`Open Sans`, `Montserrat`, `Lora`, `Roboto`, `Poppins`, `Merriweather`, `JetBrains Mono`) y estilos inline por selección (`302cc92`)
+- **ribbon editorial fija de 2 filas** y **menú contextual compacto de 2 filas** para cuadros de texto, con subrayado, tachado, justificado real (`Tw` y `word-by-word` para `Type0/CID`), superíndice/subíndice, tracking (`Tc`), listas simples, brocha de formato, limpiar formato y atajos `Ctrl+B/I/U` (`05a7d99`, `26c6277`)
+- **edición sin pérdida de imágenes existentes (`TransformImage`)**: reescritura de matriz `cm` (incl. `Form XObjects` anidados), rotación 90°, espejo horizontal/vertical (`FLIP_HORIZONTAL`/`FLIP_VERTICAL`) y **Reemplazar imagen…** en el sitio (`WofImgN`) sin afectar texto solapado; el aviso de solapamiento queda solo para el borrado definitivo (`05a7d99`, `bbc3dbe`)
+- **limpieza y reubicación de archivos faltantes** en biblioteca: **Quitar de la biblioteca**, **Quitar faltantes (N)** (sin borrar archivos en disco) y **Reubicar archivo…** conservando etiquetas y progreso de lectura (`05a7d99`, `bbc3dbe`)
+- **`.gitattributes`** para normalizar fin de línea (`eol=lf` por defecto, `eol=crlf` en scripts Windows) y sincronización de `README.md` y `09-roadmap.md` (`d59d86a`)
+
+### Corregido y mejorado
+- preservación de estilos inline (negrita, cursiva, decoración, script, `font_hint`) al cerrar/guardar cuadros de texto, métricas reales en pantalla y resaltado inclusivo (`142fae9`, `05a7d99`)
+- selector compacto **`A`** de color de texto (8 colores rápidos + **Otro** RGB), filas equilibradas y atajos alineados al ancho real del menú contextual (`26c6277`)
+- refactorización modular: `editor_ui.rs` dividido en 6 submódulos, `app/mod.rs` reducido de `8 956` a `5 840` líneas, deduplicación de toggles de formato y eliminación de los 5 `#[allow(clippy::too_many_arguments)]` en `woffices-ui/src/reader` (`16 → 11` en el workspace) (`26c6277`)
+
 ## [0.9.0] - 2026-12-25
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
