@@ -83,7 +83,7 @@
 - [ ] El catálogo sobrevive a un cierre forzado; no hay pérdida de metadatos confirmados.
 - [ ] La biblioteca muestra 10 000 documentos con scroll fluido (benchmark del spike como referencia).
 - [ ] Tests de store e import verdes en Windows/macOS/Linux.
-- [ ] Sin `unsafe` fuera de `woffices-pdf`.
+- [x] Sin `unsafe` fuera de `woffices-pdf`.
 
 **Demo:** arrastrar una carpeta, ver el progreso, abrir un PDF con el visor existente.
 
@@ -94,7 +94,7 @@
 **Entregables**
 
 - `woffices-pdf`: metadatos, extracción de texto por página y filtros de color migrados.
-- `texts.db` con compresión zstd y estadísticas por documento.
+- `texts.redb` con compresión `LZ4` (ADR-0014) y estadísticas por documento.
 - `woffices-search`: esquema Tantivy por página, indexado, consultas, filtros y agrupación.
 - Snippets y resaltado en la UI.
 - Comando de reconstrucción de índice con progreso y swap atómico.
@@ -104,8 +104,8 @@
 
 - [ ] Buscar una frase del contenido abre el documento en la página correcta.
 - [ ] p95 ≤ 100 ms con 10 000 documentos en un portátil de referencia.
-- [ ] Reconstruir el índice de 10 000 documentos ≤ 5 min sin abrir los PDFs (desde `texts.db`).
-- [ ] Consulta inválida muestra ayuda, no un error fatal.
+- [ ] Reconstruir el índice de 10 000 documentos ≤ 5 min sin abrir los PDFs (desde `texts.redb`).
+- [x] Consulta inválida muestra ayuda, no un error fatal.
 - [ ] Documentos escaneados visibles con badge y explicación.
 
 **Demo:** buscar `"cláusula de confidencialidad"` y abrir el resultado en la página 12.
@@ -127,8 +127,8 @@
 
 - [ ] Paridad funcional con VisorPDF (checklist de la tabla de atajos y temas).
 - [ ] Primera página visible ≤ 400 ms en un PDF de 50 MB.
-- [ ] Reabrir un documento restaura la posición exacta.
-- [ ] Cambiar zoom/tema no recarga el PDF.
+- [x] Reabrir un documento restaura la posición exacta.
+- [x] Cambiar zoom/tema no recarga el PDF.
 - [ ] La ingesta en curso no degrada el render por encima de 50 ms p95.
 
 **Demo:** leer 20 páginas, cambiar de tema, cerrar y reabrir en la misma posición.
@@ -175,9 +175,9 @@
 
 - [ ] Instalación limpia, actualización y desinstalación en VM Windows limpia.
 - [ ] 20 usuarios usan la beta 2 semanas; crash-free ≥ 99 %.
-- [ ] p95 de búsqueda ≤ 80 ms con 50k documentos.
+- [x] p95 de búsqueda ≤ 80 ms con 50k documentos.
 - [ ] 0 issues S1 abiertos; S2 con plan.
-- [ ] `--diagnose` no filtra rutas ni contenido.
+- [x] `--diagnose` no filtra rutas ni contenido.
 
 **Demo:** instalar desde el MSI en un equipo sin Rust y usar la app durante una semana.
 

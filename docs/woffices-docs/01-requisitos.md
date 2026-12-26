@@ -112,7 +112,7 @@
 | RNF-CAP-02 | Tamaño de PDF individual | Hasta 2 GB / 10 000 páginas |
 | RNF-CAP-03 | Corpus total | 500 GB |
 | RNF-CAP-04 | Tamaño del índice | ≤ 10 % del corpus |
-| RNF-CAP-05 | Catálogo SQLite | ≤ 150 MB con 100 000 docs |
+| RNF-CAP-05 | Catálogo `redb` (`catalog.redb`, ADR-0011) | ≤ 150 MB con 100 000 docs |
 
 ### 2.3 Fiabilidad (`REL`)
 
@@ -120,7 +120,7 @@
 | :--- | :--- | :--- |
 | RNF-REL-01 | Sesiones sin fallo | ≥ 99.5 % |
 | RNF-REL-02 | Un PDF corrupto no tumba la app | Se marca `failed` y se continúa |
-| RNF-REL-03 | Cierre inesperado | WAL de SQLite; sin pérdida de metadatos confirmados |
+| RNF-REL-03 | Cierre inesperado | Transacciones ACID de `redb` (ADR-0011); sin pérdida de metadatos confirmados |
 | RNF-REL-04 | Recuperación de índice corrupto | Detección al abrir y reconstrucción guiada |
 
 ### 2.4 Seguridad (`SEC`)
@@ -226,10 +226,10 @@
 ## 5. Restricciones y dependencias
 
 - **Sistema:** Windows 10 1809+ / Windows 11, x64.
-- **Toolchain:** Rust estable, MSRV 1.80; `windows-gnu` o `msvc` (se prefiere `msvc` para distribución).
+- **Toolchain:** Rust estable, MSRV 1.100 (edición 2024); `windows-gnu` o `msvc`.
 - **PDFium:** binario x64 versionado y con checksum; no se compila en cada build.
-- **SQLite:** `rusqlite` con feature `bundled` (sin dependencia del sistema).
-- **Licencias:** PDFium BSD-3; Tantivy MIT; SQLite dominio público; egui MIT/Apache-2.0.
+- **Almacén local:** `redb` (`catalog.redb` y `texts.redb` con compresión `LZ4`, ADR-0011/0014; Rust puro sin C/SQLite).
+- **Licencias:** código propio MIT; PDFium BSD-3; Tantivy MIT; `redb` MIT/Apache-2.0; `egui` MIT/Apache-2.0; 7 familias tipográficas SIL OFL 1.1. Ver [THIRD_PARTY_LICENSES.md](../../THIRD_PARTY_LICENSES.md).
 - **Sin servicios externos** en el MVP.
 
 ## 6. Requisitos descartados y su motivo

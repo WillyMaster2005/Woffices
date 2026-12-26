@@ -7,18 +7,15 @@ Se usa `directories::ProjectDirs` con organización `Woffices` y aplicación `Wo
 | Tipo | Windows (por defecto) | Contenido |
 | :--- | :--- | :--- |
 | Configuración | `%APPDATA%\Woffices\Docs\config.toml` | Preferencias del usuario |
-| Datos | `%LOCALAPPDATA%\Woffices\Docs\` | `catalog.db`, `texts.db`, `index/`, `crash/` |
+| Datos | `%LOCALAPPDATA%\Woffices\Docs\` | `catalog.redb`, `texts.redb`, `index/`, `runtime/`, `crashes/` |
 | Caché | `%LOCALAPPDATA%\Woffices\Docs\cache\` | Miniaturas y temporales |
 | Logs | `%LOCALAPPDATA%\Woffices\Docs\logs\` | Rotación diaria, 7 días |
 | Bloqueo | `%LOCALAPPDATA%\Woffices\Docs\instance.lock` | Instancia única |
 
 ```text
 %LOCALAPPDATA%\Woffices\Docs\
-├── catalog.db          # metadatos (SQLite, WAL)
-├── catalog.db-wal
-├── catalog.db-shm
-├── texts.db            # texto extraído comprimido (SQLite, WAL)
-├── texts.db-wal
+├── catalog.redb        # metadatos (redb, ADR-0011)
+├── texts.redb          # texto extraído comprimido con LZ4 (redb, ADR-0014)
 ├── index\              # índice Tantivy
 │   ├── meta.json
 │   └── ...
@@ -38,7 +35,9 @@ Se usa `directories::ProjectDirs` con organización `Woffices` y aplicación `Wo
 
 **Instancia única:** un mutex con nombre en Windows. Si ya hay una instancia, la nueva envía `OpenPath` por pipe local y termina. En macOS/Linux se usará un *lock file* con `flock` y un socket Unix.
 
-## 2. Catálogo SQLite (`catalog.db`)
+## 2. Catálogo (`catalog.redb`, diseño original SQLite)
+
+> Nota: El esquema lógico de entidades se mantiene, pero el motor de persistencia pasó de SQLite (`catalog.db`) a **`redb` (`catalog.redb`)** y `texts.redb` con **LZ4** (ver [ADR-0011](adr/0011-redb-en-lugar-de-sqlite.md) y [ADR-0014](adr/0014-lz4-para-textos.md)). Los bloques SQL siguientes se conservan como referencia histórica del modelo relacional.
 
 ### 2.1 PRAGMAs de apertura
 
@@ -177,9 +176,9 @@ canonicalización, que ya resolvió enlaces y `..` antes de guardar
 
 Nunca se hace `LIKE '%…%'` sobre el título: la búsqueda de texto vive en Tantivy.
 
-## 3. Texto extraído (`texts.db`)
+## 3. Texto extraído (`texts.redb`, compresión LZ4)
 
-Se guarda el texto normalizado por página, comprimido con **zstd** (nivel 3), para:
+Se guarda el texto normalizado por página, comprimido con **LZ4** (`lz4_flex`, Rust puro; originalmente se evaluó zstd), para:
 
 - generar snippets sin depender del índice;
 - reconstruir Tantivy sin volver a abrir los PDFs;
@@ -304,6 +303,13 @@ default_zoom = "fit-width"  # fit-width | fit-page | numeric
 restore_position = true
 open_tabs = []             # rutas de las pestañas abiertas, máximo 20
 active_tab = 0             # índice de la pestaña activa
+
+[print]
+last_printer = ""          # última impresora elegida (vacío = predeterminada)
+orientation = "portrait"   # portrait | landscape
+scale = "fit"              # fit | actual
+duplex = "simplex"         # simplex | long-edge | short-edge
+as_image = false           # true = rasterizar a 300 DPI vía StretchDIBits
 
 [privacy]
 # No hay telemetría. La clave se conserva por compatibilidad y siempre es false.

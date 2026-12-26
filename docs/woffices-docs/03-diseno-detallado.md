@@ -62,11 +62,11 @@ pub struct Tag {
 
 **Decisiones de representación**
 
-- **UUID v7** como `TEXT` en SQLite: ordenable, sin coordinación y estable ante movimientos.
-- **Tiempo** con `time` + `serde` + `formatting`; en SQLite se guarda RFC 3339 UTC (`2026-12-06T10:15:30Z`).
+- **UUID v7** como `TEXT` en `redb`: ordenable, sin coordinación y estable ante movimientos.
+- **Tiempo** con `time` + `serde` + `formatting`; en `redb` se guarda RFC 3339 UTC (`2026-12-06T10:15:30Z`).
 - **Rutas** canónicas (`std::fs::canonicalize`) en `path`; la ruta original se conserva solo para mostrar.
 - **`ContentHash`** se serializa como hex de 64 caracteres.
-- Ningún tipo de `core` depende de egui, SQLite ni PDFium.
+- Ningún tipo de `core` depende de egui, `redb` ni PDFium.
 
 ## 2. Máquina de estados del documento
 
@@ -239,7 +239,7 @@ stateDiagram-v2
     Cancelled --> [*]
 ```
 
-Cada transición persiste el estado en SQLite antes de continuar, de modo que un cierre inesperado no pierde el trabajo ya hecho.
+Cada transición persiste el estado en `redb` (ADR-0011) antes de continuar, de modo que un cierre inesperado no pierde el trabajo ya hecho.
 
 ### 5.2 Render del lector
 

@@ -2,8 +2,8 @@
 
 ## 1. Principios
 
-1. **Núcleo puro y aislado.** `woffices-core` no conoce egui, SQLite, Tantivy ni PDFium. Define tipos, puertos y reglas.
-2. **Un escritor por recurso.** SQLite tiene un hilo escritor; Tantivy un `IndexWriter`; PDFium un worker propietario.
+1. **Núcleo puro y aislado.** `woffices-core` no conoce egui, `redb`, Tantivy ni PDFium. Define tipos, puertos y reglas.
+2. **Un escritor por recurso.** `redb` garantiza un único escritor transaccional; Tantivy un `IndexWriter`; PDFium un worker propietario.
 3. **La UI nunca bloquea.** Toda operación potencialmente lenta se ejecuta fuera del hilo de egui y se entrega por eventos.
 4. **Fallo contenido.** Un PDF corrupto, un índice dañado o un pánico del worker no deben tumbar la aplicación.
 5. **Presupuestos medibles.** Cada capa tiene latencia y memoria objetivo ([01 — Requisitos](01-requisitos.md#21-rendimiento-perf)).
@@ -15,7 +15,7 @@
 flowchart LR
     U[Usuario] -->|importa, busca, lee| W[Woffices Docs]
     W -->|lee y referencia| FS[(Sistema de archivos<br/>PDFs del usuario)]
-    W -->|persiste catálogo e índice| DATA[(Datos locales<br/>SQLite + Tantivy)]
+    W -->|persiste catálogo e índice| DATA[(Datos locales<br/>redb + Tantivy)]
     W -.->|solo opt-in| UPD[Servidor de actualizaciones]
     W -.->|solo opt-in| TEL[Telemetría de fallos]
 ```
@@ -32,7 +32,7 @@ flowchart TB
         CORE[woffices-core<br/>tipos + puertos]
         IMP[ImportCoordinator<br/>descubrir + hash]
         PDF[PdfWorker<br/>PDFium]
-        STORE[StoreWorker<br/>SQLite writer]
+        STORE[StoreWorker<br/>redb writer]
         SEARCH[SearchWorker<br/>Tantivy reader]
         IDX[IndexWriter<br/>Tantivy writer]
         WATCH[Watcher<br/>notify]
@@ -43,7 +43,7 @@ flowchart TB
     IMP -->|upsert| STORE
     IMP -->|indexar| IDX
     WATCH -->|eventos| IMP
-    STORE --- DB[(catalog.db + texts.db)]
+    STORE --- DB[(catalog.redb + texts.redb)]
     IDX --- IX[(index/)]
     SEARCH --- IX
     UI <-->|Command/Event| APP
@@ -65,7 +65,8 @@ woffices/
 ├── crates/
 │   ├── woffices-core/         # dominio, puertos, comandos, errores
 │   ├── woffices-pdf/          # PDFium: render, texto, metadatos (unsafe)
-│   ├── woffices-store/        # SQLite: catálogo + migraciones
+│   ├── woffices-pdf-edit/     # edición/anotaciones/páginas PDF (lopdf, Rust puro)
+│   ├── woffices-store/        # redb: catálogo y textos LZ4 (ADR-0011/0014)
 │   ├── woffices-search/       # Tantivy: esquema, indexado, consultas
 │   ├── woffices-import/       # descubrimiento, hash, dedup, reconciliación
 │   ├── woffices-ui/           # egui: tema, componentes, vistas biblioteca/lector
@@ -80,7 +81,7 @@ woffices/
 | :--- | :--- | :--- |
 | `woffices-core` | Entidades, value objects, puertos, comandos/eventos, errores de dominio | `serde`, `uuid`, `time`, `thiserror` |
 | `woffices-pdf` | Envolver PDFium, rasterizar, extraer texto/metadatos, filtros de color | `woffices-core`, `pdfium-render`, `image` |
-| `woffices-store` | Esquema SQLite, migraciones, consultas de catálogo | `woffices-core`, `rusqlite` |
+| `woffices-store` | Catálogo y textos locales con `redb` + `LZ4`, migraciones (ADR-0011/0014) | `woffices-core`, `redb`, `lz4_flex` |
 | `woffices-search` | Esquema Tantivy, indexado, parser de consultas, snippets | `woffices-core`, `tantivy` |
 | `woffices-import` | Walk, hash BLAKE3, dedup, cola de ingesta, reconciliación | `woffices-core`, `blake3`, `walkdir`, `notify`, `globset` |
 | `woffices-ui` | Vistas, widgets, tema, lector, virtualización | `woffices-core`, `egui`, `eframe` |
@@ -119,10 +120,10 @@ woffices/
 2. ImportCoordinator deja de aceptar trabajos y termina el documento en curso.
 3. PdfWorker cierra el documento y libera PDFium.
 4. IndexWriter hace `commit()` final.
-5. StoreWriter cierra SQLite (WAL checkpoint).
+5. StoreWriter confirma y cierra `redb` (`catalog.redb` / `texts.redb`).
 6. Se vacía el logger.
 
-Si el cierre supera 3 s, se escribe un checkpoint y se fuerza la salida sin corromper datos (SQLite WAL + Tantivy commit atómico).
+Si el cierre supera 3 s, se confirma la transacción pendiente y se fuerza la salida sin corromper datos (transacciones copy-on-write de `redb` + commit atómico de Tantivy).
 
 ### 5.2 Recuperación de workers
 
@@ -153,7 +154,7 @@ sequenceDiagram
         IMP->>DB: update metadata (extracting)
         IMP->>PDF: Extract(doc_id, path)
         PDF-->>IMP: PageText (stream)
-        IMP->>TXT: put_page (zstd)
+        IMP->>TXT: put_page (LZ4)
         IMP->>IDX: index_document(páginas) [si no es duplicado]
         IMP->>DB: update (ready)
         IMP-->>UI: ImportProgress
