@@ -124,6 +124,14 @@ pub enum RenderRequest {
     CloseDocument {
         reply_id: u64,
     },
+    /// Imprime el documento mediante GDI (`FPDF_RenderPage`) en el hilo propietario de PDFium.
+    PrintDocument {
+        path: PathBuf,
+        pdf_bytes: Option<Vec<u8>>,
+        job: woffices_core::PrintJob,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        job_id: u64,
+    },
     /// Busca un texto en el documento abierto en el lector.
     Find {
         query: String,
@@ -249,6 +257,26 @@ pub enum RenderResponse {
     DocumentClosed {
         reply_id: u64,
     },
+    /// Avance de páginas enviadas al spooler de impresión.
+    PrintProgress {
+        job_id: u64,
+        done: usize,
+        total: usize,
+    },
+    /// Trabajo de impresión finalizado correctamente.
+    PrintFinished {
+        job_id: u64,
+        pages_printed: usize,
+    },
+    /// Trabajo de impresión cancelado por el usuario.
+    PrintCancelled {
+        job_id: u64,
+    },
+    /// Error al imprimir el documento.
+    PrintFailed {
+        job_id: u64,
+        message: String,
+    },
     /// Resultado de una búsqueda dentro del documento.
     Found {
         generation: u64,
@@ -314,17 +342,31 @@ pub struct PdfEngine {
 
 // Una sola inicialización de PDFium por proceso, incluso con tests en paralelo.
 static SHARED_PDFIUM: OnceLock<Result<&'static Pdfium, String>> = OnceLock::new();
+// Ruta o nombre exacto de la DLL de PDFium que cargó el proceso (para `GetModuleHandleW`).
+static LOADED_PDFIUM_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn loaded_pdfium_path() -> Option<&'static Path> {
+    LOADED_PDFIUM_PATH.get().map(PathBuf::as_path)
+}
+
+fn try_bind_pdfium(path: &Path) -> Result<Box<dyn PdfiumLibraryBindings>, PdfiumError> {
+    let bindings = Pdfium::bind_to_library(path)?;
+    let _ = LOADED_PDFIUM_PATH.set(path.to_path_buf());
+    Ok(bindings)
+}
 
 fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
-    let mut bindings = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("./"))
-        .or_else(|_| Pdfium::bind_to_library("pdfium.dll"))
+    let local_name = Pdfium::pdfium_platform_library_name_at_path("./");
+    let mut bindings = try_bind_pdfium(Path::new(&local_name))
+        .or_else(|_| try_bind_pdfium(Path::new("pdfium.dll")))
         .or_else(|_| {
             if let Ok(exe_path) = std::env::current_exe()
                 && let Some(parent) = exe_path.parent()
             {
                 let dll = parent.join("pdfium.dll");
                 if dll.exists() {
-                    return Pdfium::bind_to_library(dll);
+                    return try_bind_pdfium(&dll);
                 }
             }
             Pdfium::bind_to_system_library()
@@ -332,7 +374,7 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
 
     if bindings.is_err() {
         let temp_dll = ensure_embedded_dll()?;
-        bindings = Pdfium::bind_to_library(&temp_dll);
+        bindings = try_bind_pdfium(&temp_dll);
     }
 
     bindings.map_err(|error| PdfError::Init(error.to_string()))
@@ -1254,6 +1296,51 @@ pub fn spawn_render_worker(
                             engine.close_document();
                         }
                         let _ = responses.send(RenderResponse::DocumentClosed { reply_id });
+                    }
+                    RenderRequest::PrintDocument {
+                        path,
+                        pdf_bytes,
+                        job,
+                        cancel,
+                        job_id,
+                    } => {
+                        let loaded_dll = LOADED_PDFIUM_PATH.get().map(PathBuf::as_path);
+                        let source_bytes = match pdf_bytes {
+                            Some(bytes) => Ok(bytes),
+                            None => std::fs::read(&path).map_err(|err| {
+                                PdfError::Print(format!("no se pudo leer el PDF: {err}"))
+                            }),
+                        };
+                        let result = source_bytes.and_then(|bytes| {
+                            let mut on_progress = |done: usize, total: usize| {
+                                let _ = responses.send(RenderResponse::PrintProgress {
+                                    job_id,
+                                    done,
+                                    total,
+                                });
+                            };
+                            crate::print_pdf_bytes(
+                                loaded_dll,
+                                &bytes,
+                                &job,
+                                &cancel,
+                                &mut on_progress,
+                            )
+                        });
+                        let response = match result {
+                            Ok(pages_printed) => RenderResponse::PrintFinished {
+                                job_id,
+                                pages_printed,
+                            },
+                            Err(PdfError::PrintCancelled) => {
+                                RenderResponse::PrintCancelled { job_id }
+                            }
+                            Err(err) => RenderResponse::PrintFailed {
+                                job_id,
+                                message: err.to_string(),
+                            },
+                        };
+                        let _ = responses.send(response);
                     }
                     RenderRequest::Open {
                         path,

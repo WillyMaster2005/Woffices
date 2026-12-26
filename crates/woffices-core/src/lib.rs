@@ -10,6 +10,7 @@ pub mod fonts;
 pub mod metadata;
 pub mod page;
 pub mod paths;
+pub mod print;
 pub mod query;
 pub mod text;
 pub mod theme;
@@ -35,6 +36,10 @@ pub use page::{
     TextChar, TextHit, TextPoint, TextSelection, TextStyle,
 };
 pub use paths::strip_verbatim_prefix;
+pub use print::{
+    MAX_PRINT_PAGES, PrintJob, PrintOrientation, PrintRangeMode, PrintScale, PrinterInfo,
+    parse_page_ranges,
+};
 pub use query::{
     DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey, folder_contains_document,
     normalize_folder_key,

@@ -9,7 +9,58 @@
 pub mod engine;
 pub mod error;
 pub mod filters;
+#[cfg(target_os = "windows")]
+// Excepción documentada en AGENTS.md §4 y ADR-0020: FFI mínimo GDI + FPDF_RenderPage.
+#[allow(unsafe_code)]
+mod print_win32;
 
 pub use engine::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 pub use error::PdfError;
 pub use filters::apply_page_theme;
+
+/// Lista las impresoras disponibles en el sistema operativo.
+///
+/// # Errors
+/// Devuelve [`PdfError::Print`] si Windows no puede enumerar las impresoras o en
+/// plataformas sin implementación nativa.
+pub fn list_printers() -> Result<Vec<woffices_core::PrinterInfo>, PdfError> {
+    #[cfg(target_os = "windows")]
+    {
+        print_win32::list_printers()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(PdfError::Print(
+            "impresión nativa solo disponible en Windows".to_owned(),
+        ))
+    }
+}
+
+/// Imprime los bytes de un PDF en la impresora indicada desde el hilo de PDFium.
+///
+/// # Errors
+/// Devuelve [`PdfError::Print`] ante fallos de spooler/GDI o [`PdfError::PrintCancelled`]
+/// si `cancel` se activa entre páginas.
+#[cfg(target_os = "windows")]
+pub(crate) fn print_pdf_bytes(
+    loaded_dll: Option<&std::path::Path>,
+    pdf_bytes: &[u8],
+    job: &woffices_core::PrintJob,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<usize, PdfError> {
+    print_win32::print_pdf_bytes(loaded_dll, pdf_bytes, job, cancel, on_progress)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn print_pdf_bytes(
+    _loaded_dll: Option<&std::path::Path>,
+    _pdf_bytes: &[u8],
+    _job: &woffices_core::PrintJob,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<usize, PdfError> {
+    Err(PdfError::Print(
+        "impresión nativa solo disponible en Windows".to_owned(),
+    ))
+}

@@ -677,6 +677,8 @@ impl WofficesApp {
         self.render_text_box_context_menu(ctx);
         self.render_image_context_menu(ctx);
         self.render_image_overlap_confirm(ctx);
+        self.poll_print_preparation();
+        self.render_print_dialog(ctx);
         self.render_minimap(ctx);
 
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).

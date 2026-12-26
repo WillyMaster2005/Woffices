@@ -23,6 +23,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0017](0017-seleccion-objetos-y-extraccion-imagenes.md) | Selección visual de objetos/imágenes y extracción de imágenes | Propuesta |
 | [0018](0018-asociacion-pdf-opt-in.md) | Asociación opt-in de `.pdf` en Windows sin robar el predeterminado | Aceptada |
 | [0019](0019-notificaciones-nativas-windows.md) | Notificaciones nativas de Windows (`AUMID` `Woffices.Docs` y `woffices-docs://`) | Aceptada |
+| [0020](0020-impresion-nativa-gdi-pdfium.md) | Impresión nativa Windows GDI mediante `FPDF_RenderPage` en `woffices-pdf` | Aceptada |
 
 ---
 

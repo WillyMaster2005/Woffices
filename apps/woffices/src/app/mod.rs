@@ -2,6 +2,7 @@ mod editor_ui;
 mod export;
 mod folder_tree;
 mod library_helpers;
+mod print_ui;
 mod screens;
 
 use folder_tree::build_folder_tree;
@@ -502,6 +503,10 @@ pub struct WofficesApp {
     library_error: Option<String>,
     /// Confirmación pendiente para quitar del catálogo varios documentos faltantes.
     pending_clear_missing: Option<Vec<String>>,
+    /// Estado del diálogo de impresión nativa GDI y del trabajo activo (ADR-0020).
+    print_dialog: print_ui::PrintDialogState,
+    /// Identificador incremental de trabajos de impresión.
+    next_print_job_id: u64,
     records: Vec<DocumentRecord>,
     /// Página guardada por documento, para «Continuar en la página n».
     reading_pages: HashMap<String, u32>,
@@ -780,6 +785,8 @@ impl WofficesApp {
             config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
             library_error: None,
             pending_clear_missing: None,
+            print_dialog: print_ui::PrintDialogState::default(),
+            next_print_job_id: 0,
             records: Vec::new(),
             reading_pages: HashMap::new(),
             visible: Vec::new(),
@@ -1651,6 +1658,7 @@ impl WofficesApp {
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
+            PaletteAction::Print => self.open_print_dialog(),
             PaletteAction::ExtractPages => self.open_extract_pages_dialog(),
             PaletteAction::MergePdfs => self.start_merge_pdfs_dialog(),
             PaletteAction::ToggleRead => {
@@ -3472,6 +3480,48 @@ impl WofficesApp {
                         && let Some(pending) = self.pending_overwrite.take()
                     {
                         self.start_pending_overwrite(pending);
+                    }
+                }
+                RenderResponse::PrintProgress {
+                    job_id,
+                    done,
+                    total,
+                } => {
+                    if self.print_dialog.active_job_id == Some(job_id) {
+                        self.print_dialog.progress = (done, total);
+                    }
+                }
+                RenderResponse::PrintFinished {
+                    job_id,
+                    pages_printed,
+                } => {
+                    if self.print_dialog.active_job_id == Some(job_id) {
+                        self.print_dialog.clear_job();
+                        self.print_dialog.open = false;
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("Sent {pages_printed} page(s) to printer.")
+                        } else {
+                            format!("{pages_printed} página(s) enviada(s) a la impresora.")
+                        });
+                    }
+                }
+                RenderResponse::PrintCancelled { job_id } => {
+                    if self.print_dialog.active_job_id == Some(job_id) {
+                        self.print_dialog.clear_job();
+                        self.show_toast(woffices_ui::tr(
+                            "Impresión cancelada.",
+                            "Printing cancelled.",
+                        ));
+                    }
+                }
+                RenderResponse::PrintFailed { job_id, message } => {
+                    if self.print_dialog.active_job_id == Some(job_id) {
+                        self.print_dialog.clear_job();
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("Could not print: {message}")
+                        } else {
+                            format!("No se pudo imprimir: {message}")
+                        });
                     }
                 }
                 RenderResponse::Found {
@@ -5335,6 +5385,7 @@ impl WofficesApp {
         let mut redo_edit = false;
 
         let mut toggle_two_page = false;
+        let mut open_print = false;
 
         ctx.input(|input| {
             if self.total_pages == 0 {
@@ -5381,6 +5432,9 @@ impl WofficesApp {
             if input.modifiers.ctrl && input.key_pressed(egui::Key::F) {
                 self.find.open = true;
                 self.find.focus = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::P) && !editing_text {
+                open_print = true;
             }
 
             // `Ctrl+C` llega como `Event::Copy`, no como tecla: lo traduce así
@@ -5499,6 +5553,9 @@ impl WofficesApp {
 
         if toggle_two_page {
             self.toggle_two_page();
+        }
+        if open_print {
+            self.open_print_dialog();
         }
         if consume_wheel {
             // Evita que la rueda con Ctrl también desplace el ScrollArea.
@@ -5701,6 +5758,7 @@ impl WofficesApp {
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
+            ToolbarAction::Print => self.open_print_dialog(),
             ToolbarAction::ToggleEditMode => {
                 self.edit_mode = !self.edit_mode;
                 if !self.edit_mode {

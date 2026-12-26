@@ -25,4 +25,8 @@ pub enum PdfError {
     InstallDll,
     #[error("no se pudo lanzar el hilo de render: {0}")]
     Thread(String),
+    #[error("no se pudo imprimir el documento: {0}")]
+    Print(String),
+    #[error("impresión cancelada")]
+    PrintCancelled,
 }

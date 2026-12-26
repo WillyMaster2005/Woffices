@@ -47,6 +47,8 @@ pub enum ToolbarAction {
     ToggleTwoPage,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Abre el diálogo nativo de impresión (`Ctrl + P`, ADR-0020).
+    Print,
     /// Activa o desactiva la barra flotante de edición sobre la hoja.
     ToggleEditMode,
 }
@@ -148,6 +150,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
 
             if let Some(next_theme) = paper_theme_popover(ui, current_theme, narrow) {
                 action = Some(ToolbarAction::ChangeTheme(next_theme));
+            }
+
+            let print_label = tr("Imprimir documento (Ctrl P)", "Print document (Ctrl P)");
+            let print_resp = ghost_button(ui, icons::PRINTER, false).on_hover_text(print_label);
+            print_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, print_label)
+            });
+            if print_resp.clicked() {
+                action = Some(ToolbarAction::Print);
             }
 
             let export_label = tr(

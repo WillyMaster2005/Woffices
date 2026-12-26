@@ -11,4 +11,6 @@ pub enum CoreError {
     InvalidQuery(String),
     #[error("«{value}» no es un estado de documento válido")]
     InvalidStatus { value: String },
+    #[error("rango de impresión no válido: {0}")]
+    InvalidPrintRange(String),
 }

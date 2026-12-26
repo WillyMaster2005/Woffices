@@ -75,6 +75,8 @@ pub enum PaletteAction {
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Abre el diálogo de impresión (`Ctrl + P`, ADR-0020).
+    Print,
     /// Abre el diálogo para extraer un rango de páginas a un PDF nuevo.
     ExtractPages,
     /// Abre los selectores para unir varios PDFs en un único archivo.
@@ -302,6 +304,22 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             },
         );
         if context.total_pages > 0 {
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::Print,
+                    icon: icons::PRINTER,
+                    label: tr("Imprimir documento…", "Print document…").to_owned(),
+                    subtitle: tr(
+                        "Envía el PDF directo a una impresora local o Microsoft Print to PDF",
+                        "Sends the PDF straight to a local printer or Microsoft Print to PDF",
+                    )
+                    .to_owned(),
+                    keys: "Ctrl P",
+                },
+            );
             push_if_matches(
                 &mut items,
                 &needle,
@@ -810,6 +828,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Página siguiente / anterior", "→ / ←"),
             ("Desplazar", "Espacio / Mayús Espacio"),
             ("Índice del documento", "I"),
+            ("Imprimir documento", "Ctrl P"),
             ("Zoom", "Ctrl + / − / 0"),
             ("Volver a la biblioteca", "Esc"),
         ],
@@ -846,6 +865,7 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Página siguiente / anterior" => tr("Página siguiente / anterior", "Next / previous page"),
         "Desplazar" => tr("Desplazar", "Scroll"),
         "Índice del documento" => tr("Índice del documento", "Document outline"),
+        "Imprimir documento" => tr("Imprimir documento", "Print document"),
         "Volver a la biblioteca" => tr("Volver a la biblioteca", "Back to library"),
         other => other,
     }
