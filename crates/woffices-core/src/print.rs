@@ -36,6 +36,18 @@ pub enum PrintRangeMode {
     Custom,
 }
 
+/// Modo de impresión a doble cara (si el controlador de la impresora lo admite).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintDuplex {
+    /// Una sola cara (por defecto).
+    #[default]
+    Simplex,
+    /// Doble cara, volteo por el borde largo (libro).
+    LongEdge,
+    /// Doble cara, volteo por el borde corto (bloc).
+    ShortEdge,
+}
+
 /// Información resumida de una impresora disponible en el sistema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterInfo {
@@ -58,6 +70,10 @@ pub struct PrintJob {
     pub orientation: PrintOrientation,
     /// Modo de escalado.
     pub scale: PrintScale,
+    /// Modo de doble cara solicitado al controlador.
+    pub duplex: PrintDuplex,
+    /// Si es `true`, rasteriza cada página a 300 DPI como respaldo para controladores antiguos.
+    pub as_image: bool,
     /// Título legible enviado a la cola de impresión.
     pub document_title: String,
 }

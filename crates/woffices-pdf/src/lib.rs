@@ -36,6 +36,25 @@ pub fn list_printers() -> Result<Vec<woffices_core::PrinterInfo>, PdfError> {
     }
 }
 
+/// Abre el diálogo nativo de propiedades del controlador de la impresora elegida.
+///
+/// # Errors
+/// Devuelve [`PdfError::Print`] si la impresora no está disponible o en plataformas
+/// sin implementación nativa.
+pub fn open_printer_properties(printer_name: &str) -> Result<(), PdfError> {
+    #[cfg(target_os = "windows")]
+    {
+        print_win32::open_printer_properties(printer_name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = printer_name;
+        Err(PdfError::Print(
+            "impresión nativa solo disponible en Windows".to_owned(),
+        ))
+    }
+}
+
 /// Imprime los bytes de un PDF en la impresora indicada desde el hilo de PDFium.
 ///
 /// # Errors

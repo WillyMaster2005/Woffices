@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 
 use woffices_core::{
-    PrintJob, PrintOrientation, PrintRangeMode, PrintScale, PrinterInfo, parse_page_ranges,
+    PrintDuplex, PrintJob, PrintOrientation, PrintRangeMode, PrintScale, PrinterInfo,
+    parse_page_ranges,
 };
 
 use super::*;
@@ -22,6 +23,8 @@ pub(super) struct PrintDialogState {
     copies: u16,
     orientation: PrintOrientation,
     scale: PrintScale,
+    duplex: PrintDuplex,
+    as_image: bool,
     include_edits: bool,
     validation_error: Option<String>,
     pub(super) active_job_id: Option<u64>,
@@ -45,6 +48,8 @@ impl Default for PrintDialogState {
             copies: 1,
             orientation: PrintOrientation::Auto,
             scale: PrintScale::FitToPage,
+            duplex: PrintDuplex::Simplex,
+            as_image: false,
             include_edits: false,
             validation_error: None,
             active_job_id: None,
@@ -210,6 +215,8 @@ impl WofficesApp {
             copies,
             orientation: self.print_dialog.orientation,
             scale: self.print_dialog.scale,
+            duplex: self.print_dialog.duplex,
+            as_image: self.print_dialog.as_image,
             document_title,
         };
         self.next_print_job_id = self.next_print_job_id.wrapping_add(1).max(1);
@@ -291,6 +298,7 @@ impl WofficesApp {
         let mut do_print = false;
         let mut do_cancel_job = false;
         let mut refresh_printers = false;
+        let mut open_props = false;
         let dirty_edits = self.edit_draft.is_dirty();
         let dirty_count = self.edit_draft.operations().len();
 
@@ -322,7 +330,7 @@ impl WofficesApp {
                         .as_deref()
                         .unwrap_or_else(|| woffices_ui::tr("Sin impresoras", "No printers found"));
                     egui::ComboBox::from_id_salt("print_printer_combo")
-                        .width(230.0)
+                        .width(210.0)
                         .selected_text(selected_label)
                         .show_ui(ui, |ui| {
                             for printer in &self.print_dialog.printers {
@@ -352,6 +360,31 @@ impl WofficesApp {
                     });
                     if reload_resp.clicked() {
                         refresh_printers = true;
+                    }
+                    let props_tip =
+                        woffices_ui::tr("Propiedades de la impresora…", "Printer properties…");
+                    let props_enabled = self.print_dialog.selected_printer.is_some();
+                    let props_resp = ui
+                        .add_enabled(
+                            props_enabled,
+                            egui::Button::new(
+                                egui::RichText::new(woffices_ui::icons::GEAR)
+                                    .size(13.0)
+                                    .color(Theme::text_secondary()),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                        )
+                        .on_hover_text(props_tip);
+                    props_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            props_enabled,
+                            props_tip,
+                        )
+                    });
+                    if props_resp.clicked() {
+                        open_props = true;
                     }
                 });
                 if let Some(err) = &self.print_dialog.load_error {
@@ -479,6 +512,51 @@ impl WofficesApp {
                     );
                 });
 
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(woffices_ui::tr("Doble cara", "Duplex"))
+                            .size(12.0)
+                            .color(Theme::text_primary()),
+                    );
+                    egui::ComboBox::from_id_salt("print_duplex_combo")
+                        .width(175.0)
+                        .selected_text(match self.print_dialog.duplex {
+                            PrintDuplex::Simplex => woffices_ui::tr("Una cara", "One-sided"),
+                            PrintDuplex::LongEdge => {
+                                woffices_ui::tr("Borde largo (libro)", "Long edge")
+                            }
+                            PrintDuplex::ShortEdge => {
+                                woffices_ui::tr("Borde corto (bloc)", "Short edge")
+                            }
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.print_dialog.duplex,
+                                PrintDuplex::Simplex,
+                                woffices_ui::tr("Una cara", "One-sided"),
+                            );
+                            ui.selectable_value(
+                                &mut self.print_dialog.duplex,
+                                PrintDuplex::LongEdge,
+                                woffices_ui::tr("Borde largo (libro)", "Long edge"),
+                            );
+                            ui.selectable_value(
+                                &mut self.print_dialog.duplex,
+                                PrintDuplex::ShortEdge,
+                                woffices_ui::tr("Borde corto (bloc)", "Short edge"),
+                            );
+                        });
+                });
+
+                ui.checkbox(
+                    &mut self.print_dialog.as_image,
+                    woffices_ui::tr("Imprimir como imagen (300 DPI)", "Print as image (300 DPI)"),
+                )
+                .on_hover_text(woffices_ui::tr(
+                    "Respaldo útil si un controlador antiguo imprime mal transparencias o fuentes.",
+                    "Fallback useful when an older driver misprints transparencies or fonts.",
+                ));
+
                 if dirty_edits {
                     ui.checkbox(
                         &mut self.print_dialog.include_edits,
@@ -555,6 +633,13 @@ impl WofficesApp {
 
         if refresh_printers {
             self.open_print_dialog();
+        }
+        if open_props && let Some(name) = self.print_dialog.selected_printer.clone() {
+            let _ = std::thread::Builder::new()
+                .name("woffices-printer-props".to_owned())
+                .spawn(move || {
+                    let _ = woffices_pdf::open_printer_properties(&name);
+                });
         }
         if do_print {
             self.start_print_job();

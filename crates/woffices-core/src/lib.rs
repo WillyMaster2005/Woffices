@@ -37,8 +37,8 @@ pub use page::{
 };
 pub use paths::strip_verbatim_prefix;
 pub use print::{
-    MAX_PRINT_PAGES, PrintJob, PrintOrientation, PrintRangeMode, PrintScale, PrinterInfo,
-    parse_page_ranges,
+    MAX_PRINT_PAGES, PrintDuplex, PrintJob, PrintOrientation, PrintRangeMode, PrintScale,
+    PrinterInfo, parse_page_ranges,
 };
 pub use query::{
     DocumentFilter, DocumentScope, QueryDocument, SearchField, SortKey, folder_contains_document,

@@ -8,17 +8,29 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use woffices_core::{PrintJob, PrintOrientation, PrintScale, PrinterInfo};
+use woffices_core::{PrintDuplex, PrintJob, PrintOrientation, PrintScale, PrinterInfo};
 
 use crate::error::PdfError;
 
 const PRINTER_ENUM_LOCAL: u32 = 0x0000_0002;
 const PRINTER_ENUM_CONNECTIONS: u32 = 0x0000_0004;
 const DM_OUT_BUFFER: u32 = 2;
+const DM_IN_PROMPT: u32 = 4;
 const DM_IN_BUFFER: u32 = 8;
 const DM_ORIENTATION: u32 = 0x0000_0001;
+const DM_DUPLEX: u32 = 0x0000_1000;
 const DMORIENT_PORTRAIT: i16 = 1;
 const DMORIENT_LANDSCAPE: i16 = 2;
+const DMDUP_SIMPLEX: i16 = 1;
+const DMDUP_VERTICAL: i16 = 2;
+const DMDUP_HORIZONTAL: i16 = 3;
+const DIB_RGB_COLORS: u32 = 0;
+const SRCCOPY: u32 = 0x00CC_0020;
+const BI_RGB: u32 = 0;
+/// Resolución objetivo del modo respaldo «Imprimir como imagen».
+const IMAGE_PRINT_DPI: f64 = 300.0;
+/// Tope de dimensión por lado al rasterizar para impresión como imagen.
+const MAX_PRINT_BITMAP_DIM: f64 = 4096.0;
 
 const HORZRES: c_int = 8;
 const VERTRES: c_int = 10;
@@ -40,6 +52,22 @@ type Hdc = *mut c_void;
 type Hmodule = *mut c_void;
 type FpdfDocument = *mut c_void;
 type FpdfPage = *mut c_void;
+type FpdfBitmap = *mut c_void;
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
 
 #[repr(C)]
 struct PrinterInfo4W {
@@ -96,6 +124,21 @@ unsafe extern "system" {
     fn AbortDoc(hdc: Hdc) -> c_int;
     fn StartPage(hdc: Hdc) -> c_int;
     fn EndPage(hdc: Hdc) -> c_int;
+    fn StretchDIBits(
+        hdc: Hdc,
+        x_dest: c_int,
+        y_dest: c_int,
+        dest_width: c_int,
+        dest_height: c_int,
+        x_src: c_int,
+        y_src: c_int,
+        src_width: c_int,
+        src_height: c_int,
+        lp_bits: *const c_void,
+        lpbmi: *const BitmapInfoHeader,
+        i_usage: u32,
+        rop: u32,
+    ) -> c_int;
 }
 
 #[link(name = "kernel32")]
@@ -112,6 +155,13 @@ struct PdfiumPrintApi {
     get_page_width: unsafe extern "C" fn(FpdfPage) -> c_double,
     get_page_height: unsafe extern "C" fn(FpdfPage) -> c_double,
     render_page: unsafe extern "C" fn(Hdc, FpdfPage, c_int, c_int, c_int, c_int, c_int, c_int),
+    bitmap_create: unsafe extern "C" fn(c_int, c_int, c_int) -> FpdfBitmap,
+    bitmap_fill_rect: unsafe extern "C" fn(FpdfBitmap, c_int, c_int, c_int, c_int, u32),
+    bitmap_get_buffer: unsafe extern "C" fn(FpdfBitmap) -> *mut c_void,
+    bitmap_get_stride: unsafe extern "C" fn(FpdfBitmap) -> c_int,
+    bitmap_destroy: unsafe extern "C" fn(FpdfBitmap),
+    render_page_bitmap:
+        unsafe extern "C" fn(FpdfBitmap, FpdfPage, c_int, c_int, c_int, c_int, c_int, c_int),
 }
 
 struct PrinterGuard(Handle);
@@ -178,6 +228,21 @@ impl Drop for PdfPageGuard<'_> {
             // SAFETY: `self.page` proviene de `FPDF_LoadPage` del documento padre aún vivo.
             unsafe {
                 (self.api.close_page)(self.page);
+            }
+        }
+    }
+}
+
+struct PdfBitmapGuard<'a> {
+    api: &'a PdfiumPrintApi,
+    bitmap: FpdfBitmap,
+}
+impl Drop for PdfBitmapGuard<'_> {
+    fn drop(&mut self) {
+        if !self.bitmap.is_null() {
+            // SAFETY: `self.bitmap` fue creado por `FPDFBitmap_Create` y se destruye una sola vez.
+            unsafe {
+                (self.api.bitmap_destroy)(self.bitmap);
             }
         }
     }
@@ -255,6 +320,12 @@ fn resolve_pdfium_api(loaded_dll: Option<&Path>) -> Result<PdfiumPrintApi, PdfEr
         get_page_width: load_symbol(module, b"FPDF_GetPageWidth\0")?,
         get_page_height: load_symbol(module, b"FPDF_GetPageHeight\0")?,
         render_page: load_symbol(module, b"FPDF_RenderPage\0")?,
+        bitmap_create: load_symbol(module, b"FPDFBitmap_Create\0")?,
+        bitmap_fill_rect: load_symbol(module, b"FPDFBitmap_FillRect\0")?,
+        bitmap_get_buffer: load_symbol(module, b"FPDFBitmap_GetBuffer\0")?,
+        bitmap_get_stride: load_symbol(module, b"FPDFBitmap_GetStride\0")?,
+        bitmap_destroy: load_symbol(module, b"FPDFBitmap_Destroy\0")?,
+        render_page_bitmap: load_symbol(module, b"FPDF_RenderPageBitmap\0")?,
     })
 }
 
@@ -345,8 +416,64 @@ fn get_default_printer() -> Option<String> {
     Some(String::from_utf16_lossy(trimmed))
 }
 
-fn build_devmode(printer_wide: &[u16], orientation: PrintOrientation) -> Option<Vec<u8>> {
-    if orientation == PrintOrientation::Auto {
+/// Abre el diálogo nativo de propiedades del controlador de `printer_name`.
+pub fn open_printer_properties(printer_name: &str) -> Result<(), PdfError> {
+    if printer_name.trim().is_empty() {
+        return Err(PdfError::Print("no se seleccionó una impresora".to_owned()));
+    }
+    let printer_wide = wide_null(printer_name);
+    let mut h_printer: Handle = null_mut();
+    // SAFETY: `printer_wide` termina en `\0` y `h_printer` recibe el handle si tiene éxito.
+    if unsafe { OpenPrinterW(printer_wide.as_ptr(), &mut h_printer, null_mut()) } == 0
+        || h_printer.is_null()
+    {
+        return Err(PdfError::Print(format!(
+            "no se pudo abrir la impresora «{printer_name}»"
+        )));
+    }
+    let _printer_guard = PrinterGuard(h_printer);
+    // SAFETY: consulta del tamaño de `DEVMODEW`.
+    let needed = unsafe {
+        DocumentPropertiesW(
+            null_mut(),
+            h_printer,
+            printer_wide.as_ptr(),
+            null_mut(),
+            null(),
+            0,
+        )
+    };
+    if needed < 80 {
+        return Err(PdfError::Print(
+            "la impresora no devolvió propiedades configurables".to_owned(),
+        ));
+    }
+    let mut buf = vec![0_u8; needed as usize];
+    // SAFETY: `buf` tiene `needed` bytes y `DM_IN_PROMPT | DM_OUT_BUFFER` muestra el diálogo nativo.
+    let res = unsafe {
+        DocumentPropertiesW(
+            null_mut(),
+            h_printer,
+            printer_wide.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.as_ptr(),
+            DM_IN_PROMPT | DM_OUT_BUFFER,
+        )
+    };
+    if res < 0 {
+        return Err(PdfError::Print(
+            "no se pudieron abrir las propiedades de la impresora".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn build_devmode(
+    printer_wide: &[u16],
+    orientation: PrintOrientation,
+    duplex: PrintDuplex,
+) -> Option<Vec<u8>> {
+    if orientation == PrintOrientation::Auto && duplex == PrintDuplex::Simplex {
         return None;
     }
     let mut h_printer: Handle = null_mut();
@@ -387,20 +514,32 @@ fn build_devmode(printer_wide: &[u16], orientation: PrintOrientation) -> Option<
     if res < 0 || buf.len() < 80 {
         return None;
     }
-    // Offsets estándar de `DEVMODEW` en `wingdi.h`: dmSize=68, dmFields=72, dmOrientation=76.
+    // Offsets estándar de `DEVMODEW` en `wingdi.h`:
+    // dmSize=68, dmFields=72, dmOrientation=76, dmDuplex=94.
     let dm_size = u16::from_ne_bytes([buf[68], buf[69]]);
     if dm_size < 78 {
         return None;
     }
     let mut dm_fields = u32::from_ne_bytes([buf[72], buf[73], buf[74], buf[75]]);
-    dm_fields |= DM_ORIENTATION;
+    if orientation != PrintOrientation::Auto {
+        dm_fields |= DM_ORIENTATION;
+        let orient = match orientation {
+            PrintOrientation::Portrait => DMORIENT_PORTRAIT,
+            PrintOrientation::Landscape => DMORIENT_LANDSCAPE,
+            PrintOrientation::Auto => DMORIENT_PORTRAIT,
+        };
+        buf[76..78].copy_from_slice(&orient.to_ne_bytes());
+    }
+    if duplex != PrintDuplex::Simplex && dm_size >= 96 && buf.len() >= 96 {
+        dm_fields |= DM_DUPLEX;
+        let mode = match duplex {
+            PrintDuplex::Simplex => DMDUP_SIMPLEX,
+            PrintDuplex::LongEdge => DMDUP_VERTICAL,
+            PrintDuplex::ShortEdge => DMDUP_HORIZONTAL,
+        };
+        buf[94..96].copy_from_slice(&mode.to_ne_bytes());
+    }
     buf[72..76].copy_from_slice(&dm_fields.to_ne_bytes());
-    let orient = match orientation {
-        PrintOrientation::Portrait => DMORIENT_PORTRAIT,
-        PrintOrientation::Landscape => DMORIENT_LANDSCAPE,
-        PrintOrientation::Auto => return None,
-    };
-    buf[76..78].copy_from_slice(&orient.to_ne_bytes());
     // SAFETY: se pasa el mismo búfer válido para que el controlador valide/normalice `DEVMODEW`.
     let validated = unsafe {
         DocumentPropertiesW(
@@ -550,7 +689,7 @@ fn print_pdf_bytes_with_output(
 
     let driver = wide_null("WINSPOOL");
     let device = wide_null(&job.printer_name);
-    let devmode = build_devmode(&device, job.orientation);
+    let devmode = build_devmode(&device, job.orientation, job.duplex);
     let devmode_ptr = devmode.as_deref().map_or(null(), <[u8]>::as_ptr);
 
     // SAFETY: las cadenas UTF-16 terminan en `\0` y `devmode_ptr` es nulo o apunta a un `DEVMODEW` válido.
@@ -635,17 +774,21 @@ fn print_pdf_bytes_with_output(
                 )));
             }
             // SAFETY: `hdc` y `page` son válidos dentro del par `StartPage`/`EndPage`.
-            unsafe {
-                (api.render_page)(
-                    hdc,
-                    page,
-                    placement.start_x,
-                    placement.start_y,
-                    placement.size_x,
-                    placement.size_y,
-                    placement.rotate,
-                    FPDF_PRINTING | FPDF_ANNOT,
-                );
+            if job.as_image {
+                render_page_as_bitmap_to_dc(&api, hdc, page, pw, ph, placement)?;
+            } else {
+                unsafe {
+                    (api.render_page)(
+                        hdc,
+                        page,
+                        placement.start_x,
+                        placement.start_y,
+                        placement.size_x,
+                        placement.size_y,
+                        placement.rotate,
+                        FPDF_PRINTING | FPDF_ANNOT,
+                    );
+                }
             }
             // SAFETY: cierra la página abierta por `StartPage`.
             if unsafe { EndPage(hdc) } <= 0 {
@@ -670,10 +813,107 @@ fn print_pdf_bytes_with_output(
     Ok(done)
 }
 
+/// Renderiza una página como bitmap BGRx (hasta 300 DPI) y la vuelca en `hdc` mediante `StretchDIBits`.
+fn render_page_as_bitmap_to_dc(
+    api: &PdfiumPrintApi,
+    hdc: Hdc,
+    page: FpdfPage,
+    page_w_pt: f64,
+    page_h_pt: f64,
+    placement: PrintPlacement,
+) -> Result<(), PdfError> {
+    let (eff_w_pt, eff_h_pt) = if placement.rotate == 1 {
+        (page_h_pt, page_w_pt)
+    } else {
+        (page_w_pt, page_h_pt)
+    };
+    let raw_w = (eff_w_pt / 72.0) * IMAGE_PRINT_DPI;
+    let raw_h = (eff_h_pt / 72.0) * IMAGE_PRINT_DPI;
+    let clamp_scale = (MAX_PRINT_BITMAP_DIM / raw_w.max(1.0))
+        .min(MAX_PRINT_BITMAP_DIM / raw_h.max(1.0))
+        .min(1.0);
+    let bmp_w = (raw_w * clamp_scale).round().max(1.0) as c_int;
+    let bmp_h = (raw_h * clamp_scale).round().max(1.0) as c_int;
+
+    // SAFETY: `bmp_w` y `bmp_h` son positivos y acotados por `MAX_PRINT_BITMAP_DIM`.
+    let bitmap = unsafe { (api.bitmap_create)(bmp_w, bmp_h, 0) };
+    if bitmap.is_null() {
+        return Err(PdfError::Print(
+            "no se pudo crear el bitmap temporal de impresión".to_owned(),
+        ));
+    }
+    let _bmp_guard = PdfBitmapGuard { api, bitmap };
+
+    // SAFETY: `bitmap` y `page` son válidos; el relleno blanco evita transparencias oscuras.
+    unsafe {
+        (api.bitmap_fill_rect)(bitmap, 0, 0, bmp_w, bmp_h, 0xFFFF_FFFF);
+        (api.render_page_bitmap)(
+            bitmap,
+            page,
+            0,
+            0,
+            bmp_w,
+            bmp_h,
+            placement.rotate,
+            FPDF_PRINTING | FPDF_ANNOT,
+        );
+    }
+    // SAFETY: `bitmap` sigue vivo y su búfer tiene al menos `stride * bmp_h` bytes.
+    let (buffer, stride) = unsafe {
+        (
+            (api.bitmap_get_buffer)(bitmap),
+            (api.bitmap_get_stride)(bitmap),
+        )
+    };
+    if buffer.is_null() || stride != bmp_w.saturating_mul(4) {
+        return Err(PdfError::Print(
+            "el formato del bitmap temporal de impresión no es compatible".to_owned(),
+        ));
+    }
+    let bmi = BitmapInfoHeader {
+        bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+        bi_width: bmp_w,
+        // Altura negativa = DIB de arriba hacia abajo, igual que PDFium.
+        bi_height: -bmp_h,
+        bi_planes: 1,
+        bi_bit_count: 32,
+        bi_compression: BI_RGB,
+        bi_size_image: 0,
+        bi_x_pels_per_meter: 0,
+        bi_y_pels_per_meter: 0,
+        bi_clr_used: 0,
+        bi_clr_important: 0,
+    };
+    // SAFETY: `hdc`, `buffer` y `bmi` permanecen válidos durante `StretchDIBits`.
+    let copied = unsafe {
+        StretchDIBits(
+            hdc,
+            placement.start_x,
+            placement.start_y,
+            placement.size_x,
+            placement.size_y,
+            0,
+            0,
+            bmp_w,
+            bmp_h,
+            buffer,
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        )
+    };
+    if copied <= 0 {
+        return Err(PdfError::Print(
+            "Windows no pudo enviar la página rasterizada a la impresora".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DeviceMetrics, compute_print_placement};
-    use woffices_core::{PrintOrientation, PrintScale};
+    use woffices_core::{PrintDuplex, PrintOrientation, PrintScale};
 
     fn letter_300dpi() -> DeviceMetrics {
         DeviceMetrics {
@@ -750,6 +990,8 @@ trailer << /Root 1 0 R >>\n%%EOF\n";
             copies: 1,
             orientation: PrintOrientation::Portrait,
             scale: PrintScale::FitToPage,
+            duplex: PrintDuplex::Simplex,
+            as_image: false,
             document_title: "Woffices Smoke Test".to_owned(),
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -781,6 +1023,37 @@ trailer << /Root 1 0 R >>\n%%EOF\n";
             "OK GDI real -> «{}»: {} bytes generados y reabiertos en PDFium",
             pdf_printer.name,
             out_bytes.len()
+        );
+
+        // Verifica también el modo respaldo «Imprimir como imagen (300 DPI)».
+        let img_out_path =
+            std::env::temp_dir().join(format!("woffices_gdi_img_smoke_{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&img_out_path);
+        let img_job = woffices_core::PrintJob {
+            as_image: true,
+            ..job
+        };
+        let img_printed = super::print_pdf_bytes_with_output(
+            crate::engine::loaded_pdfium_path(),
+            pdf_bytes,
+            &img_job,
+            Some(&img_out_path),
+            &cancel,
+            &mut |_, _| {},
+        )
+        .expect("impresión como imagen 300 DPI a Microsoft Print to PDF");
+        assert_eq!(img_printed, 1);
+        let img_bytes = std::fs::read(&img_out_path).expect("PDF imagen debe existir");
+        assert!(img_bytes.starts_with(b"%PDF-"));
+        let img_info = engine
+            .open_file(&img_out_path)
+            .expect("PDFium debe abrir el PDF rasterizado");
+        assert_eq!(img_info.total_pages, 1);
+        let _ = std::fs::remove_file(&img_out_path);
+        eprintln!(
+            "OK GDI imagen 300 DPI -> «{}»: {} bytes generados y reabiertos en PDFium",
+            pdf_printer.name,
+            img_bytes.len()
         );
     }
 }
