@@ -7,6 +7,9 @@ verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.tom
 
 ## [Unreleased]
 
+### Añadido
+- aviso discreto en la cinta del editor cuando la página actual usa fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o fuentes `Type0` sin `/ToUnicode` (`woffices-pdf-edit::page_edit_risks`)
+
 ### Pruebas y benchmarks
 - test automatizado de reconciliación M4 (`reconciliation_reattaches_one_hundred_moved_files_preserving_tags_and_progress`): mueve 100 PDFs y verifica que se conservan `id`, `content_hash`, etiquetas y estado de lectura (`apps/woffices/src/app/tests.rs`)
 - benchmark M6 en release con **100 000 documentos** (`bench.exe --full --docs 100000`): `search_index = 30 806 docs/s`, `search_query_p95 = 32.49 ms` (objetivo `<= 80.00 ms`, PASS)

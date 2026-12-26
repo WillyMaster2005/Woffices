@@ -440,6 +440,7 @@ pub struct WofficesApp {
     preview_last_ppp: f32,
     preview_debounce_at: Option<Instant>,
     preview_page_textures: HashMap<usize, egui::TextureHandle>,
+    page_risk_cache: HashMap<(PathBuf, usize), woffices_pdf_edit::EditRisks>,
     preview_page_ready: HashSet<usize>,
     /// Rectángulos de pantalla de las hojas visibles.
     edit_page_rects: Vec<(usize, egui::Rect)>,
@@ -744,6 +745,7 @@ impl WofficesApp {
             preview_last_ppp: 1.0,
             preview_debounce_at: None,
             preview_page_textures: HashMap::new(),
+            page_risk_cache: HashMap::new(),
             preview_page_ready: HashSet::new(),
             edit_page_rects: Vec::new(),
             pending_copy: None,

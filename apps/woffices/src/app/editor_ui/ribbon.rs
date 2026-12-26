@@ -138,6 +138,48 @@ impl WofficesApp {
                                 "Edición en desarrollo (WIP): puede variar o fallar en algunos PDFs. Revisa el resultado antes de sobrescribir el original; por defecto se guarda una copia segura.",
                                 "Editing is work in progress (WIP): results may vary or fail on some PDFs. Review the output before overwriting the original; saving a safe copy is the default.",
                             ));
+                            let risks = self.current_page_edit_risks();
+                            if risks.any() {
+                                let mut details = Vec::new();
+                                if risks.type3_fonts {
+                                    details.push(woffices_ui::tr(
+                                        "• Fuentes Type3 personalizadas",
+                                        "• Custom Type3 fonts",
+                                    ));
+                                }
+                                if risks.inline_images {
+                                    details.push(woffices_ui::tr(
+                                        "• Imágenes inline (BI/ID/EI)",
+                                        "• Inline images (BI/ID/EI)",
+                                    ));
+                                }
+                                if risks.fonts_without_tounicode {
+                                    details.push(woffices_ui::tr(
+                                        "• Fuentes Type0 sin tabla /ToUnicode",
+                                        "• Type0 fonts without /ToUnicode table",
+                                    ));
+                                }
+                                let tooltip = format!(
+                                    "{}\n{}",
+                                    woffices_ui::tr(
+                                        "Riesgos detectados en esta página:",
+                                        "Risks detected on this page:"
+                                    ),
+                                    details.join("\n")
+                                );
+                                ribbon_status_pill(
+                                    ui,
+                                    woffices_ui::icons::WARNING,
+                                    woffices_ui::tr(
+                                        "Esta página usa fuentes/imágenes que la edición puede no conservar",
+                                        "This page uses fonts/images editing may not preserve",
+                                    ),
+                                    Theme::warning(),
+                                    0.14,
+                                    0.55,
+                                )
+                                .on_hover_text(tooltip);
+                            }
                             ribbon_divider(ui);
 
                             let add_active = self.edit_tool == EditorTool::AddText;
@@ -914,4 +956,20 @@ pub(super) fn ribbon_status_pill(
             });
         })
         .response
+}
+
+impl super::super::WofficesApp {
+    /// Devuelve los riesgos de edición de la página actual, cacheados por ruta y página.
+    pub(in crate::app) fn current_page_edit_risks(&mut self) -> woffices_pdf_edit::EditRisks {
+        let Some(path) = self.current_path.as_ref() else {
+            return woffices_pdf_edit::EditRisks::default();
+        };
+        let key = (path.clone(), self.current_page);
+        if let Some(&cached) = self.page_risk_cache.get(&key) {
+            return cached;
+        }
+        let risks = woffices_pdf_edit::page_edit_risks(path, self.current_page).unwrap_or_default();
+        self.page_risk_cache.insert(key, risks);
+        risks
+    }
 }

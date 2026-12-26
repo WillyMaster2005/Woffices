@@ -10,6 +10,7 @@ mod encoding;
 mod error;
 mod pages;
 mod redact;
+mod risks;
 
 pub use annot::{
     AnnotationOperation, apply_annotation_operation, apply_annotation_operation_overwrite,
@@ -19,6 +20,7 @@ pub use pages::{
     PageOperation, apply_page_operations, apply_page_operations_overwrite, extract_pages,
     merge_pdfs, parse_page_range,
 };
+pub use risks::{EditRisks, page_edit_risks, page_edit_risks_in_doc};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
