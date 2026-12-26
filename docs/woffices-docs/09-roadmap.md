@@ -21,14 +21,14 @@
 | **M5** | Beta y distribución | 3 | M3, M4 | Beta instalable y firmada |
 | **M6** | 1.0 | 2–3 | M5 | Release estable |
 
-### Estado actual (`0.10.0` al 2026-12-26)
+### Estado actual (`0.11.0` al 2026-12-26)
 
 | Hito | Estado | Notas verificadas |
 | :--- | :--- | :--- |
-| **M0** | Base completada | Paquete documental y ADR-0001..0019 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`). |
+| **M0** | Base completada | Paquete documental y ADR-0001..0020 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`). |
 | **M1** | Completado | Workspace hexagonal, `unsafe_code = "deny"` (excepción solo en `woffices-pdf`), catálogo `redb`, `woffices-import` con `BLAKE3` y grid virtualizado. |
 | **M2** | Completado | Extracción de texto, `texts.redb` comprimido con `LZ4`, índice `Tantivy` por página y snippets resaltados. |
-| **M3** | Completado | Worker PDFium único, scroll continuo, pestañas, doble página, temas de hoja, miniaturas, índice, panel de notas y búsqueda interna. |
+| **M3** | Completado | Worker PDFium único, scroll continuo, pestañas, doble página, temas de hoja, miniaturas con arrastrar y soltar, índice, panel de notas, búsqueda interna e impresión nativa GDI (ADR-0020, validada con `Microsoft Print to PDF`). |
 | **M4** | Completado | Etiquetas con acciones masivas, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
 | **M5** | En progreso | **Listo:** benchmark 50k (p95 `16.14 ms`), `AccessKit` + foco visible, i18n `es/en`, onboarding, MSI por usuario, asociación `.pdf` opt-in, notificaciones nativas (`AUMID`), `--diagnose` sin fugas y crash reports redactados. **Pendiente:** firma Authenticode, ZIP portable, actualización opt-in con manifiesto firmado y beta cerrada (10–20 usuarios). |
 | **M6** | Pendiente | Depende del cierre de beta, validación a 100 000 documentos, firma y checklist final de `1.0`. |

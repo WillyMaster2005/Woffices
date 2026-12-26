@@ -5,6 +5,22 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.11.0] - 2026-12-26
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **impresión nativa Windows GDI con PDFium (`ADR-0020`, `Ctrl + P`)**: diálogo de impresión en el lector (incl. **Incluir cambios sin guardar (WIP)**), soporte de rango de páginas, orientación, escala, copias, **doble cara** (`Simplex` / borde largo / borde corto), **modo imagen 300 DPI** (`StretchDIBits`) y **Propiedades del controlador** (`DocumentPropertiesW`), sin dependencias nuevas (`7751057`, `35c8d3b`)
+- **impresión desde la biblioteca (`Imprimir…`)** en el panel de detalles y menú contextual para documentos `Ready` con páginas disponibles, y **persistencia de `[print]`** en `config.toml` (`last_printer`, `orientation`, `scale`, `duplex`, `as_image`) (`8a775ca`)
+- **reordenar páginas con arrastrar y soltar** en la pestaña **Páginas** del panel lateral del lector, con línea indicadora de acento, tooltip flotante y cancelación con `Esc` (`8ce3041`)
+- **cumplimiento legal y visor de licencias embebido**: `LICENSE` raíz corregido a MIT de Woffices (`Copyright (c) 2026 Woffices`), `licenses/pdfium-binaries.txt`, inventario `THIRD_PARTY_LICENSES.md` (19 nativos, 7 fuentes SIL OFL 1.1 y 323 crates de Rust en Windows x64), `deny.toml`, `installer/license-es.rtf` actualizado, empaquetado de `licenses\` y `licenses\fonts\` en el MSI, checksums `.sha256` en GitHub Release y modal **Ajustes → Acerca de → Ver licencias de terceros** (`3ca4bb7`)
+
+### Corregido y mejorado
+- eliminados los 9 `#[allow(clippy::too_many_arguments)]` restantes en `woffices-core`, `woffices-pdf-edit` y `woffices-ui` (`0` en todo el workspace) (`8a775ca`)
+- sincronización de `README.md` y `docs/woffices-docs/07-distribucion.md` con la licencia `MIT`, el stack actual y las 7 fuentes OFL 1.1 embebidas (`3ca4bb7`)
+
 ## [0.10.0] - 2026-12-26
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.

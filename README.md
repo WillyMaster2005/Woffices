@@ -5,11 +5,11 @@ Woffices Docs referencia tus PDFs en su sitio: no los copia, no los sube y no
 requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 **español e inglés** en vivo.
 
-> **Estado (`0.10.0`):** Beta funcional con hitos M1–M4 completados y base de
-> M5 verificada (MSI, benchmarks a 50k docs, diagnóstico redactado y
-> `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP** (en
-> desarrollo): usa **Guardar copia…** por defecto antes de sustituir un archivo
-> original.
+> **Estado (`0.11.0`):** Beta funcional con hitos M1–M4 completados y base de
+> M5 verificada (MSI, benchmarks a 50k docs, impresión nativa GDI, diagnóstico
+> redactado y `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP**
+> (en desarrollo): usa **Guardar copia…** por defecto antes de sustituir un
+> archivo original.
 
 ## Qué incluye
 
@@ -37,9 +37,13 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
   pestañas múltiples, doble página y temas de hoja (original, oscuro suave,
   oscuro invertido y sepia).
 - Panel lateral (`I`) con tres pestañas: **Índ./Capítulos**, **Páginas**
-  (miniaturas y acciones de página) y **Notas** (notas adhesivas `/Text` y
-  resaltados/marcados guardados con filtros, salto a página, edición y borrado
-  seguro).
+  (miniaturas, acciones y reordenamiento con arrastrar y soltar) y **Notas**
+  (notas adhesivas `/Text` y resaltados/marcados guardados con filtros, salto a
+  página, edición y borrado seguro).
+- Impresión nativa Windows GDI (`Ctrl + P` en el lector o **Imprimir…** en la
+  biblioteca, ADR-0020): rango de páginas, orientación, escala, doble cara,
+  modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en
+  `config.toml` (validada con `Microsoft Print to PDF`).
 - Exportar página actual como PNG, extraer rango de páginas y unir varios PDFs.
 - **Edición de PDF (WIP):** cuadros de texto, imágenes PNG/JPEG, resaltado,
   notas adhesivas, operaciones de página y redacción acotada (incluye fuentes
@@ -62,7 +66,7 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 
 ## Guía rápida
 
-1. **Instalar:** ejecuta `WofficesDocs-0.10.0-x64.msi` (instalación por usuario,
+1. **Instalar:** ejecuta `WofficesDocs-0.11.0-x64.msi` (instalación por usuario,
    sin privilegios de administrador) o abre `woffices.exe` en modo portable.
 2. **Importar:** añade una o varias carpetas desde el recorrido inicial,
    **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
@@ -81,6 +85,7 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 | `Ctrl + K` | Paleta de comandos |
 | `F1` | Diálogo de atajos |
 | `I` | Abrir/cerrar panel lateral (Capítulos / Páginas / Notas) |
+| `Ctrl + P` | Imprimir documento (lector) |
 | `Ctrl + F` | Buscar dentro del documento |
 | `Esc` | Cerrar diálogo/panel o volver a la biblioteca |
 | `Ctrl + O` | Importar carpeta (biblioteca) / abrir PDF (lector) |
