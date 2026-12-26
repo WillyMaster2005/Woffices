@@ -31,7 +31,7 @@
 | **M3** | Completado | Worker PDFium único, scroll continuo, pestañas, doble página, temas de hoja, miniaturas con arrastrar y soltar, índice, panel de notas, búsqueda interna e impresión nativa GDI (ADR-0020, validada con `Microsoft Print to PDF`). |
 | **M4** | Completado | Etiquetas con acciones masivas, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
 | **M5** | En progreso | **Listo:** benchmark 50k (p95 `16.14 ms`), `AccessKit` + foco visible, i18n `es/en`, onboarding, MSI por usuario, asociación `.pdf` opt-in, notificaciones nativas (`AUMID`), `--diagnose` sin fugas y crash reports redactados. **Pendiente:** firma Authenticode, ZIP portable, actualización opt-in con manifiesto firmado y beta cerrada (10–20 usuarios). |
-| **M6** | Pendiente | Depende del cierre de beta, validación a 100 000 documentos, firma y checklist final de `1.0`. |
+| **M6** | Pendiente | **Listo:** benchmark a 100 000 documentos (`search_query_p95 = 32.49 ms` <= 80 ms, `30 806 docs/s`). **Pendiente:** cierre de beta, firma y checklist final de `1.0`. |
 | **Transversal** | WIP | Edición de PDF integrada en `woffices-pdf-edit` (ADR-0016): fuentes OFL embebidas, ribbon de 2 filas, estilos inline, justificado, `TransformImage` (`cm`) y redacción acotada; sigue marcada como **WIP** con **Guardar copia…** por defecto. |
 
 > Las casillas `[ ]` de las secciones §3–§9 conservan el listado original de criterios de salida de cada gate (incluidos los que aún requieren validación formal en VM limpia, macOS/Linux o beta cerrada).
@@ -149,8 +149,8 @@
 **Criterios de salida**
 
 - [ ] UC-05 y UC-06 pasan en pruebas manuales y automatizadas.
-- [ ] Mover 100 archivos fuera de la app y reconciliar conserva etiquetas y progreso.
-- [ ] Borrar un archivo lo marca faltante sin eliminarlo del catálogo.
+- [x] Mover 100 archivos fuera de la app y reconciliar conserva etiquetas y progreso.
+- [x] Borrar un archivo lo marca faltante sin eliminarlo del catálogo.
 - [ ] Unidades de red no provocan tormentas de I/O.
 - [ ] La etiqueta aplicada de forma optimista se confirma o revierte correctamente.
 

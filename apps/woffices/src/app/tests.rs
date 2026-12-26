@@ -220,6 +220,82 @@ fn reconciliation_marks_missing_and_reattaches_a_moved_file() {
 }
 
 #[test]
+fn reconciliation_reattaches_one_hundred_moved_files_preserving_tags_and_progress() {
+    use woffices_store::ReadingStateRecord;
+
+    let temp = TempDir::new("woffices-app-reconcile-100");
+    let source = temp.path().join("source");
+    std::fs::create_dir_all(&source).expect("Should create source dir");
+
+    for idx in 0..100_usize {
+        let content = format!("%PDF-1.4\n% doc-{idx:03}\n");
+        std::fs::write(source.join(format!("doc-{idx:03}.pdf")), content.as_bytes())
+            .expect("Should write pdf");
+    }
+
+    let catalog =
+        CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+    import_into(&catalog, &source).expect("Import should succeed");
+
+    let initial = catalog.list_documents().expect("Should list initial");
+    assert_eq!(initial.len(), 100);
+
+    let mut expected = std::collections::HashMap::new();
+    for (idx, record) in initial.iter().enumerate() {
+        let tags = vec![format!("lote-{}", idx % 5), "m4".to_owned()];
+        assert!(
+            catalog
+                .set_tags(&record.id, &tags, "2026-12-26T14:00:00Z")
+                .expect("Should set tags")
+        );
+        let page = u32::try_from((idx % 20) + 1).expect("page fits u32");
+        catalog
+            .save_reading_state(&ReadingStateRecord {
+                document_id: record.id.clone(),
+                page,
+                scroll_offset: (idx as f32) * 1.5,
+                zoom: 1.25,
+                updated_at: "2026-12-26T14:00:00Z".to_owned(),
+            })
+            .expect("Should save reading state");
+        expected.insert(record.id.clone(), (record.content_hash.clone(), tags, page));
+    }
+
+    let moved_dir = source.join("archivados");
+    std::fs::create_dir_all(&moved_dir).expect("Should create archivados dir");
+    for idx in 0..100_usize {
+        let name = format!("doc-{idx:03}.pdf");
+        std::fs::rename(source.join(&name), moved_dir.join(&name)).expect("Should move pdf");
+    }
+
+    let roots = [source];
+    let summary = reconcile_into(&catalog, &roots, &ScanOptions::default())
+        .expect("Reconcile should succeed");
+    assert_eq!(summary.moved, 100);
+    assert_eq!(summary.missing, 0);
+    assert_eq!(summary.added, 0);
+
+    let after = catalog.list_documents().expect("Should list after");
+    assert_eq!(after.len(), 100);
+    for record in &after {
+        assert_ne!(record.status, DocumentStatus::Missing);
+        assert!(
+            record.path.contains("archivados"),
+            "ruta no actualizada: {}",
+            record.path
+        );
+        let (hash, tags, page) = expected.get(&record.id).expect("id must be preserved");
+        assert_eq!(&record.content_hash, hash);
+        assert_eq!(&record.tags, tags);
+        let state = catalog
+            .get_reading_state(&record.id)
+            .expect("Should read state")
+            .expect("Reading state must be preserved");
+        assert_eq!(state.page, *page);
+    }
+}
+
+#[test]
 fn reconciliation_imports_new_files_and_content_changes() {
     let temp = TempDir::new("woffices-app-reconcile-import");
     let source = temp.path().join("source");
