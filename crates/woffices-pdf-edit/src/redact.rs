@@ -108,6 +108,22 @@ impl Matrix {
         Self::new(1.0, 0.0, 0.0, 1.0, tx, ty)
     }
 
+    fn inverse(self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() < 1e-9 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        Some(Self {
+            a: self.d * inv,
+            b: -self.b * inv,
+            c: -self.c * inv,
+            d: self.a * inv,
+            e: (self.c * self.f - self.d * self.e) * inv,
+            f: (self.b * self.e - self.a * self.f) * inv,
+        })
+    }
+
     fn apply(self, x: f32, y: f32) -> (f32, f32) {
         (
             self.a * x + self.c * y + self.e,
@@ -1045,6 +1061,229 @@ fn strip_glyphs_by_center(
         true,
         pen,
     )
+}
+
+/// Transformación geométrica sin pérdida para una imagen `XObject` existente.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImageTransform {
+    pub(crate) original: UserRect,
+    pub(crate) target: UserRect,
+    /// Giros de 90° en sentido horario (`0..=3`) respecto a pantalla.
+    pub(crate) quarter_turns: u8,
+    pub(crate) matched: bool,
+}
+
+impl ImageTransform {
+    fn user_matrix(self) -> Option<Matrix> {
+        let orig_w = self.original.x1 - self.original.x0;
+        let orig_h = self.original.y1 - self.original.y0;
+        let new_w = self.target.x1 - self.target.x0;
+        let new_h = self.target.y1 - self.target.y0;
+        if orig_w <= 0.01 || orig_h <= 0.01 || new_w <= 0.01 || new_h <= 0.01 {
+            return None;
+        }
+        let orig_cx = (self.original.x0 + self.original.x1) * 0.5;
+        let orig_cy = (self.original.y0 + self.original.y1) * 0.5;
+        let new_cx = (self.target.x0 + self.target.x1) * 0.5;
+        let new_cy = (self.target.y0 + self.target.y1) * 0.5;
+        let turns = self.quarter_turns % 4;
+        let (pre_w, pre_h, rot) = match turns {
+            0 => (new_w, new_h, Matrix::IDENTITY),
+            1 => (new_h, new_w, Matrix::new(0.0, -1.0, 1.0, 0.0, 0.0, 0.0)),
+            2 => (new_w, new_h, Matrix::new(-1.0, 0.0, 0.0, -1.0, 0.0, 0.0)),
+            _ => (new_h, new_w, Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0)),
+        };
+        let scale = Matrix::new(pre_w / orig_w, 0.0, 0.0, pre_h / orig_h, 0.0, 0.0);
+        Some(
+            Matrix::translate(new_cx, new_cy)
+                .mul(rot)
+                .mul(scale)
+                .mul(Matrix::translate(-orig_cx, -orig_cy)),
+        )
+    }
+
+    fn matches(self, drawn: UserRect) -> bool {
+        let tol = 3.5_f32;
+        (drawn.x0 - self.original.x0).abs() <= tol
+            && (drawn.y0 - self.original.y0).abs() <= tol
+            && (drawn.x1 - self.original.x1).abs() <= tol
+            && (drawn.y1 - self.original.y1).abs() <= tol
+    }
+}
+
+/// Mueve, redimensiona o rota sin pérdida imágenes `XObject` envolviendo su `Do` en `q [L] cm Do Q`.
+/// No borra texto ni vectores solapados y conserva los bytes JPEG/SMask originales.
+pub(crate) fn transform_page_images(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page: usize,
+    transforms: &mut [ImageTransform],
+    target: &Path,
+) -> Result<usize, PdfEditError> {
+    if transforms.is_empty() {
+        return Ok(0);
+    }
+    let raw = doc
+        .get_page_content(page_id)
+        .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    let mut visited = vec![page_id];
+    let owners = vec![page_id];
+    let (encoded, changed) = transform_images_stream(
+        doc,
+        &owners,
+        &raw,
+        Matrix::IDENTITY,
+        page,
+        transforms,
+        target,
+        0,
+        &mut visited,
+    )?;
+    if changed {
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
+        replace_page_contents(doc, page_id, content_id, target)?;
+    }
+    Ok(transforms.iter().filter(|t| t.matched).count())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_images_stream(
+    doc: &mut Document,
+    owners: &[ObjectId],
+    raw: &[u8],
+    initial_ctm: Matrix,
+    page: usize,
+    transforms: &mut [ImageTransform],
+    target: &Path,
+    depth: usize,
+    visited: &mut Vec<ObjectId>,
+) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let mut content =
+        Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+    let mut output = Vec::with_capacity(content.operations.len());
+    let mut xobjects: HashMap<Vec<u8>, XObjectInfo> = HashMap::new();
+    let mut graphics_stack: Vec<Matrix> = Vec::new();
+    let mut ctm = initial_ctm;
+    let mut changed = false;
+
+    for operation in std::mem::take(&mut content.operations) {
+        match operation.operator.as_str() {
+            "q" => {
+                graphics_stack.push(ctm);
+                output.push(operation);
+            }
+            "Q" => {
+                if let Some(prev) = graphics_stack.pop() {
+                    ctm = prev;
+                }
+                output.push(operation);
+            }
+            "cm" => {
+                if let Some(matrix) = matrix_operands(&operation.operands, 6) {
+                    ctm = ctm.mul(matrix);
+                }
+                output.push(operation);
+            }
+            "Do" => {
+                let Some(name) = operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                    .map(<[u8]>::to_vec)
+                else {
+                    output.push(operation);
+                    continue;
+                };
+                if !xobjects.contains_key(&name) {
+                    let info = resolve_resource_stack(doc, owners, b"XObject", &name)
+                        .map_or_else(XObjectInfo::other, |(dict, id)| {
+                            XObjectInfo::from_dict(&dict, id)
+                        });
+                    xobjects.insert(name.clone(), info);
+                }
+                match &xobjects[&name] {
+                    XObjectInfo::Image { .. } => {
+                        let drawn = ctm.bounds(0.0, 0.0, 1.0, 1.0);
+                        let hit = transforms
+                            .iter_mut()
+                            .find(|t| !t.matched && t.matches(drawn));
+                        if let Some(transform) = hit
+                            && let Some(user_m) = transform.user_matrix()
+                            && let Some(ctm_inv) = ctm.inverse()
+                        {
+                            let local = ctm_inv.mul(user_m).mul(ctm);
+                            transform.matched = true;
+                            changed = true;
+                            output.push(Operation::new("q", vec![]));
+                            output.push(Operation::new(
+                                "cm",
+                                vec![
+                                    local.a.into(),
+                                    local.b.into(),
+                                    local.c.into(),
+                                    local.d.into(),
+                                    local.e.into(),
+                                    local.f.into(),
+                                ],
+                            ));
+                            output.push(operation);
+                            output.push(Operation::new("Q", vec![]));
+                        } else {
+                            output.push(operation);
+                        }
+                    }
+                    XObjectInfo::Form { id, bbox, matrix } => {
+                        let form_ctm = ctm.mul(*matrix);
+                        let drawn = form_ctm.bounds(bbox.x0, bbox.y0, bbox.x1, bbox.y1);
+                        let relevant = transforms
+                            .iter()
+                            .any(|t| !t.matched && t.original.intersects(drawn));
+                        if relevant
+                            && depth < MAX_FORM_DEPTH
+                            && let Some(form_id) = *id
+                            && !visited.contains(&form_id)
+                            && let Ok(stream) = doc.get_object(form_id).and_then(Object::as_stream)
+                            && let Ok(form_raw) = stream.decompressed_content()
+                        {
+                            let mut child_owners = owners.to_vec();
+                            child_owners.push(form_id);
+                            visited.push(form_id);
+                            let (next_raw, form_changed) = transform_images_stream(
+                                doc,
+                                &child_owners,
+                                &form_raw,
+                                form_ctm,
+                                page,
+                                transforms,
+                                target,
+                                depth + 1,
+                                visited,
+                            )?;
+                            visited.pop();
+                            if form_changed
+                                && let Ok(stream_mut) =
+                                    doc.get_object_mut(form_id).and_then(Object::as_stream_mut)
+                            {
+                                stream_mut.set_plain_content(next_raw);
+                                let _ = stream_mut.compress();
+                            }
+                        }
+                        output.push(operation);
+                    }
+                    XObjectInfo::Other(_) => output.push(operation),
+                }
+            }
+            _ => output.push(operation),
+        }
+    }
+
+    let encoded = Content { operations: output }
+        .encode()
+        .map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+    Ok((encoded, changed))
 }
 
 /// Reescribe el contenido de `page_id` (y de sus `Form XObjects` afectados)
@@ -2987,5 +3226,84 @@ mod tests {
             items.last(),
             Some(Object::String(b, StringFormat::Hexadecimal)) if b == &[0x00, 0x02]
         ));
+    }
+
+    #[test]
+    fn transform_page_images_moves_and_rotates_without_touching_overlapping_text() {
+        let mut doc = Document::with_version("1.5");
+        let img_id = doc.add_object(Stream::new(
+            Dictionary::from_iter([
+                ("Type", Object::Name(b"XObject".to_vec())),
+                ("Subtype", Object::Name(b"Image".to_vec())),
+                ("Width", Object::Integer(2)),
+                ("Height", Object::Integer(2)),
+                ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+                ("BitsPerComponent", Object::Integer(8)),
+            ]),
+            vec![255; 12],
+        ));
+        let xobj = Dictionary::from_iter([("Im0", Object::Reference(img_id))]);
+        let res = Dictionary::from_iter([("XObject", Object::Dictionary(xobj))]);
+        let raw = b"q 100 0 0 50 40 600 cm /Im0 Do Q BT /F1 12 Tf 50 620 Td (Texto) Tj ET";
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), raw.to_vec()));
+        let page_id = doc.add_object(Dictionary::from_iter([
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Resources", Object::Dictionary(res)),
+            ("Contents", Object::Reference(content_id)),
+        ]));
+        let mut transforms = [ImageTransform {
+            original: UserRect {
+                x0: 40.0,
+                y0: 600.0,
+                x1: 140.0,
+                y1: 650.0,
+            },
+            target: UserRect {
+                x0: 200.0,
+                y0: 500.0,
+                x1: 300.0,
+                y1: 700.0,
+            },
+            quarter_turns: 1,
+            matched: false,
+        }];
+        let count =
+            transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
+                .expect("transform ok");
+        assert_eq!(count, 1);
+        assert!(transforms[0].matched);
+
+        let decoded =
+            Content::decode(&doc.get_page_content(page_id).expect("content")).expect("decode");
+        assert!(
+            decoded.operations.iter().any(|op| op.operator == "Tj"),
+            "el texto superpuesto debe permanecer intacto"
+        );
+        // Comprueba que la matriz efectiva mueve el centro de (90,625) a (250,600).
+        let mut stack = Vec::new();
+        let mut ctm = Matrix::IDENTITY;
+        let mut image_ctm = None;
+        for op in &decoded.operations {
+            match op.operator.as_str() {
+                "q" => stack.push(ctm),
+                "Q" => {
+                    if let Some(prev) = stack.pop() {
+                        ctm = prev;
+                    }
+                }
+                "cm" => {
+                    if let Some(m) = matrix_operands(&op.operands, 6) {
+                        ctm = ctm.mul(m);
+                    }
+                }
+                "Do" => image_ctm = Some(ctm),
+                _ => {}
+            }
+        }
+        let b = image_ctm
+            .expect("imagen presente")
+            .bounds(0.0, 0.0, 1.0, 1.0);
+        assert!((b.x0 - 200.0).abs() < 0.1 && (b.x1 - 300.0).abs() < 0.1);
+        assert!((b.y0 - 500.0).abs() < 0.1 && (b.y1 - 700.0).abs() < 0.1);
     }
 }

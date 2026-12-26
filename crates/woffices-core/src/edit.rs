@@ -215,6 +215,7 @@ pub enum PdfTextAlign {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 impl PdfTextAlign {
@@ -225,6 +226,44 @@ impl PdfTextAlign {
             Self::Left => "Izq.",
             Self::Center => "Centro",
             Self::Right => "Der.",
+            Self::Justify => "Just.",
+        }
+    }
+}
+
+/// Estilo de lista simple (prefijo textual) aplicable a líneas de un cuadro editable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PdfListKind {
+    Bullets,
+    Numbers,
+}
+
+/// Posición vertical de un tramo de texto (normal, superíndice o subíndice).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PdfTextScript {
+    #[default]
+    Normal,
+    Superscript,
+    Subscript,
+}
+
+impl PdfTextScript {
+    /// Factor de escala del tamaño de fuente respecto al texto base.
+    #[must_use]
+    pub const fn size_scale(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Superscript | Self::Subscript => 0.62,
+        }
+    }
+
+    /// Desplazamiento vertical de la línea base en múltiplos de `font_size` (positivo hacia abajo).
+    #[must_use]
+    pub const fn baseline_offset_em(self) -> f32 {
+        match self {
+            Self::Normal => 0.0,
+            Self::Superscript => -0.34,
+            Self::Subscript => 0.16,
         }
     }
 }
@@ -235,6 +274,9 @@ pub struct TextSpanStyle {
     pub family: PdfFontFamily,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub script: PdfTextScript,
     pub color: PdfColor,
 }
 
@@ -245,8 +287,26 @@ impl TextSpanStyle {
             family,
             bold,
             italic,
+            underline: false,
+            strikethrough: false,
+            script: PdfTextScript::Normal,
             color,
         }
+    }
+
+    /// Devuelve una copia con los indicadores de subrayado y tachado indicados.
+    #[must_use]
+    pub const fn with_decoration(mut self, underline: bool, strikethrough: bool) -> Self {
+        self.underline = underline;
+        self.strikethrough = strikethrough;
+        self
+    }
+
+    /// Devuelve una copia con la posición vertical (`Normal`, `Superscript`, `Subscript`).
+    #[must_use]
+    pub const fn with_script(mut self, script: PdfTextScript) -> Self {
+        self.script = script;
+        self
     }
 
     fn from_char_style(style: crate::TextStyle) -> Self {
@@ -267,6 +327,9 @@ impl TextSpanStyle {
             family,
             bold: style.is_bold,
             italic: style.is_italic,
+            underline: false,
+            strikethrough: false,
+            script: PdfTextScript::Normal,
             color,
         }
     }
@@ -326,6 +389,12 @@ pub struct TextBoxEdit {
     pub family: PdfFontFamily,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    /// Posición vertical cuando todo el cuadro comparte superíndice/subíndice.
+    pub script: PdfTextScript,
+    /// Espaciado extra entre caracteres (tracking `Tc`) en puntos PDF.
+    pub letter_spacing: f32,
     /// Fuente del sistema usada en el editor mientras `preserve_original_font` esté activo.
     pub font_hint: Option<crate::SystemFontHint>,
     /// Intenta reutilizar la fuente original exacta del PDF al reemplazar glifos
@@ -397,6 +466,17 @@ pub enum EditOperation {
         pixel_width: u32,
         /// Alto de la imagen en píxeles.
         pixel_height: u32,
+    },
+    /// Mueve, redimensiona o rota sin pérdida una imagen `XObject` existente mediante su matriz `cm`.
+    TransformImage {
+        /// Índice de página, base 0.
+        page: usize,
+        /// Caja original de la imagen en puntos PDF (origen arriba-izquierda).
+        original_rect: PdfRect,
+        /// Caja destino deseada en puntos PDF (origen arriba-izquierda).
+        rect: PdfRect,
+        /// Giros de 90° en sentido horario (`0..=3`).
+        quarter_turns: u8,
     },
     /// Resaltado estándar PDF (`/Annot /Subtype /Highlight`).
     Highlight {
@@ -1393,6 +1473,23 @@ pub fn estimate_text_width(text: &str, font_size: f32, family: PdfFontFamily, bo
     total_em * font_size
 }
 
+/// Estima el ancho de `text` en puntos PDF incluyendo espaciado extra entre caracteres (`Tc`).
+#[must_use]
+pub fn estimate_text_width_with_tracking(
+    text: &str,
+    font_size: f32,
+    family: PdfFontFamily,
+    bold: bool,
+    letter_spacing: f32,
+) -> f32 {
+    let base = estimate_text_width(text, font_size, family, bold);
+    if !letter_spacing.is_finite() || letter_spacing.abs() < 0.001 {
+        return base;
+    }
+    let chars = text.chars().count();
+    (base + (chars as f32) * letter_spacing).max(0.0)
+}
+
 /// Divide una palabra en fragmentos tras guiones internos (`"UNEFA-GUACARA"` →
 /// `[("UNEFA-", false), ("GUACARA", true)]`) para emular el salto de línea de `egui`.
 fn split_hyphen_word(word: &str) -> Vec<(&str, bool)> {
@@ -1446,6 +1543,60 @@ fn split_styled_hyphen_word(
     parts
 }
 
+/// Alterna prefijos simples de viñetas (`• `) o numeración (`1. `) en las líneas no vacías.
+#[must_use]
+pub fn toggle_list_prefix(text: &str, kind: PdfListKind) -> String {
+    fn strip_number_prefix(line: &str) -> Option<&str> {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && line.as_bytes().get(digits..digits + 2) == Some(b". ") {
+            Some(&line[digits + 2..])
+        } else {
+            None
+        }
+    }
+
+    fn strip_any_list_prefix(line: &str) -> &str {
+        if let Some(rest) = line.strip_prefix("• ") {
+            rest
+        } else if let Some(rest) = strip_number_prefix(line) {
+            rest
+        } else {
+            line
+        }
+    }
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let non_empty: Vec<&&str> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+    let all_have_target = !non_empty.is_empty()
+        && non_empty.iter().all(|l| match kind {
+            PdfListKind::Bullets => l.starts_with("• "),
+            PdfListKind::Numbers => strip_number_prefix(l).is_some(),
+        });
+
+    let mut index = 0_usize;
+    let out: Vec<String> = lines
+        .into_iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                return line.to_owned();
+            }
+            if all_have_target {
+                return match kind {
+                    PdfListKind::Bullets => line.strip_prefix("• ").unwrap_or(line).to_owned(),
+                    PdfListKind::Numbers => strip_number_prefix(line).unwrap_or(line).to_owned(),
+                };
+            }
+            index += 1;
+            let body = strip_any_list_prefix(line);
+            match kind {
+                PdfListKind::Bullets => format!("• {body}"),
+                PdfListKind::Numbers => format!("{index}. {body}"),
+            }
+        })
+        .collect();
+    out.join("\n")
+}
+
 /// Ajusta `text` en líneas visuales para que quepa en `max_width` puntos PDF.
 #[must_use]
 pub fn wrap_text_lines(
@@ -1456,9 +1607,33 @@ pub fn wrap_text_lines(
     bold: bool,
     first_line_indent: f32,
 ) -> Vec<String> {
+    wrap_text_lines_with_tracking(
+        text,
+        max_width,
+        font_size,
+        family,
+        bold,
+        first_line_indent,
+        0.0,
+    )
+}
+
+/// Ajusta `text` en líneas visuales teniendo en cuenta `letter_spacing` (`Tc`).
+#[must_use]
+pub fn wrap_text_lines_with_tracking(
+    text: &str,
+    max_width: f32,
+    font_size: f32,
+    family: PdfFontFamily,
+    bold: bool,
+    first_line_indent: f32,
+    letter_spacing: f32,
+) -> Vec<String> {
     let font_size = finite_clamp(font_size, 11.0, 1.0, 200.0);
     let first_line_indent = finite_clamp(first_line_indent, 0.0, 0.0, 500.0);
+    let tracking = finite_clamp(letter_spacing, 0.0, -1.0, 10.0);
     let width_limit = finite_clamp(max_width, font_size * 1.5, font_size * 1.5, 20_000.0);
+    let measure = |s: &str| estimate_text_width_with_tracking(s, font_size, family, bold, tracking);
     let mut result = Vec::new();
     let mut is_first_line = true;
 
@@ -1484,20 +1659,15 @@ pub fn wrap_text_lines(
                 } else {
                     format!("{line} {part}")
                 };
-                if line.is_empty()
-                    || estimate_text_width(&candidate, font_size, family, bold) <= avail
-                {
-                    if line.is_empty() && estimate_text_width(part, font_size, family, bold) > avail
-                    {
+                if line.is_empty() || measure(&candidate) <= avail {
+                    if line.is_empty() && measure(part) > avail {
                         // Si un solo fragmento excede el ancho del cuadro (p. ej. "AGUAFUERTENosé"),
                         // se parte por carácter igual que `egui` para no salirse del borde.
                         let mut chunk = String::new();
                         for ch in part.chars() {
                             let mut probe = chunk.clone();
                             probe.push(ch);
-                            if !chunk.is_empty()
-                                && estimate_text_width(&probe, font_size, family, bold) > avail
-                            {
+                            if !chunk.is_empty() && measure(&probe) > avail {
                                 result.push(std::mem::take(&mut chunk));
                                 is_first_line = false;
                             }
@@ -1511,14 +1681,12 @@ pub fn wrap_text_lines(
                     result.push(std::mem::take(&mut line));
                     is_first_line = false;
                     let next_avail = width_limit;
-                    if estimate_text_width(part, font_size, family, bold) > next_avail {
+                    if measure(part) > next_avail {
                         let mut chunk = String::new();
                         for ch in part.chars() {
                             let mut probe = chunk.clone();
                             probe.push(ch);
-                            if !chunk.is_empty()
-                                && estimate_text_width(&probe, font_size, family, bold) > next_avail
-                            {
+                            if !chunk.is_empty() && measure(&probe) > next_avail {
                                 result.push(std::mem::take(&mut chunk));
                             }
                             chunk.push(ch);
@@ -1739,6 +1907,29 @@ pub fn wrap_styled_lines(
     default_style: TextSpanStyle,
     first_line_indent: f32,
 ) -> Vec<Vec<TextSpan>> {
+    wrap_styled_lines_with_tracking(
+        text,
+        spans,
+        max_width,
+        font_size,
+        default_style,
+        first_line_indent,
+        0.0,
+    )
+}
+
+/// Ajusta `text` en líneas visuales con estilo inline, escala de super/subíndice y `letter_spacing` (`Tc`).
+#[must_use]
+pub fn wrap_styled_lines_with_tracking(
+    text: &str,
+    spans: &[TextSpan],
+    max_width: f32,
+    font_size: f32,
+    default_style: TextSpanStyle,
+    first_line_indent: f32,
+    letter_spacing: f32,
+) -> Vec<Vec<TextSpan>> {
+    let tracking = finite_clamp(letter_spacing, 0.0, -1.0, 10.0);
     let mut char_styles: Vec<TextSpanStyle> = Vec::with_capacity(text.chars().count());
     for span in spans {
         for _ in span.text.chars() {
@@ -1747,13 +1938,14 @@ pub fn wrap_styled_lines(
     }
     let total_chars = text.chars().count();
     if char_styles.len() != total_chars {
-        return wrap_text_lines(
+        return wrap_text_lines_with_tracking(
             text,
             max_width,
-            font_size,
+            font_size * default_style.script.size_scale(),
             default_style.family,
             default_style.bold,
             first_line_indent,
+            tracking,
         )
         .into_iter()
         .map(|line| {
@@ -1812,7 +2004,15 @@ pub fn wrap_styled_lines(
         let measure_spans = |items: &[TextSpan]| -> f32 {
             items
                 .iter()
-                .map(|s| estimate_text_width(&s.text, font_size, s.style.family, s.style.bold))
+                .map(|s| {
+                    estimate_text_width_with_tracking(
+                        &s.text,
+                        font_size * s.style.script.size_scale(),
+                        s.style.family,
+                        s.style.bold,
+                        tracking,
+                    )
+                })
                 .sum()
         };
 
@@ -2635,5 +2835,81 @@ mod tests {
         });
         assert_eq!(collapsed.map(|s| s.family), Some(PdfFontFamily::Poppins));
         assert!(spans.is_empty());
+    }
+
+    #[test]
+    fn toggle_list_prefix_switches_and_removes_bullets_and_numbers() {
+        let raw = "Uno\n\nDos\nTres";
+        let bulleted = toggle_list_prefix(raw, PdfListKind::Bullets);
+        assert_eq!(bulleted, "• Uno\n\n• Dos\n• Tres");
+        assert_eq!(toggle_list_prefix(&bulleted, PdfListKind::Bullets), raw);
+
+        let numbered = toggle_list_prefix(&bulleted, PdfListKind::Numbers);
+        assert_eq!(numbered, "1. Uno\n\n2. Dos\n3. Tres");
+        assert_eq!(toggle_list_prefix(&numbered, PdfListKind::Numbers), raw);
+    }
+
+    #[test]
+    fn apply_style_to_char_range_handles_underline_and_strikethrough() {
+        let base = TextSpanStyle::new(PdfFontFamily::Helvetica, false, false, PdfColor::black());
+        let text = "Texto subrayado y tachado";
+        let mut spans = Vec::new();
+        assert!(
+            apply_style_to_char_range(&mut spans, text, base, 6, 15, |st| st.underline = true)
+                .is_none()
+        );
+        assert!(
+            apply_style_to_char_range(&mut spans, text, base, 18, 25, |st| {
+                st.strikethrough = true;
+            })
+            .is_none()
+        );
+        assert!(style_at_char_range(&spans, text, base, 6, 15).underline);
+        assert!(!style_at_char_range(&spans, text, base, 6, 15).strikethrough);
+        assert!(style_at_char_range(&spans, text, base, 18, 25).strikethrough);
+    }
+
+    #[test]
+    fn script_scaling_and_tracking_affect_widths_and_wrapping() {
+        let normal_w = estimate_text_width("H2O", 12.0, PdfFontFamily::Helvetica, false);
+        let tracked_w =
+            estimate_text_width_with_tracking("H2O", 12.0, PdfFontFamily::Helvetica, false, 2.0);
+        assert!((tracked_w - (normal_w + 6.0)).abs() < 0.01);
+
+        let wrapped = wrap_text_lines_with_tracking(
+            "AAAA BBBB",
+            60.0,
+            12.0,
+            PdfFontFamily::Helvetica,
+            false,
+            0.0,
+            3.0,
+        );
+        assert!(wrapped.len() >= 2, "tracking debe forzar salto de línea");
+
+        let base = TextSpanStyle::new(PdfFontFamily::Helvetica, false, false, PdfColor::black());
+        let text = "x2 + y2";
+        let mut spans = Vec::new();
+        assert!(
+            apply_style_to_char_range(&mut spans, text, base, 1, 2, |st| {
+                st.script = PdfTextScript::Superscript;
+            })
+            .is_none()
+        );
+        assert!(
+            apply_style_to_char_range(&mut spans, text, base, 6, 7, |st| {
+                st.script = PdfTextScript::Subscript;
+            })
+            .is_none()
+        );
+        assert_eq!(
+            style_at_char_range(&spans, text, base, 1, 2).script,
+            PdfTextScript::Superscript
+        );
+        assert_eq!(
+            style_at_char_range(&spans, text, base, 6, 7).script,
+            PdfTextScript::Subscript
+        );
+        assert!((PdfTextScript::Superscript.size_scale() - 0.62).abs() < 0.001);
     }
 }

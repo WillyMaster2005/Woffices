@@ -223,6 +223,10 @@ pub enum LibraryAction {
     OpenExternal(String),
     /// Reintenta analizar un documento fallido o desactualizado (`RF-BIB-08`).
     Retry(String),
+    /// Quita del catálogo la referencia de un documento faltante (no borra archivos).
+    RemoveMissing(String),
+    /// Solicita confirmación para quitar del catálogo todos los documentos faltantes.
+    ClearMissing,
     /// Guarda título y autor editados manualmente (`RF-CAT-02`).
     UpdateMetadata {
         id: String,
@@ -605,7 +609,7 @@ pub fn render_library(
                 }),
         )
         .show(ctx, |ui| {
-            render_header(ui, view, documents, &counts.folders);
+            render_header(ui, view, documents, &counts.folders, &mut action);
 
             ui.add_space(16.0);
 
@@ -1946,6 +1950,7 @@ fn render_header(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     folders: &[FolderNode],
+    action: &mut Option<LibraryAction>,
 ) {
     // Buscamos la cabecera; cuando hay una carpeta seleccionada se muestran
     // migas de pan clicables arriba del título.
@@ -1999,6 +2004,13 @@ fn render_header(
         count_label(pages, tr("página", "page"), tr("páginas", "pages"))
     );
     let stacked = ui.available_width() < 560.0;
+    let show_clear_missing = view.status == Some(DocumentStatus::Missing) && !documents.is_empty();
+    let clear_missing_label = format!(
+        "{} {} ({})",
+        icons::TRASH,
+        tr("Quitar faltantes", "Remove missing"),
+        documents.len()
+    );
 
     if stacked {
         header_title_block(
@@ -2010,10 +2022,13 @@ fn render_header(
             view,
         );
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             sort_dropdown(ui, &mut view.sort);
             segmented_view_toggle(ui, &mut view.mode);
+            if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
+                *action = Some(LibraryAction::ClearMissing);
+            }
         });
     } else {
         // Anclar la altura evita que `Layout::right_to_left(Align::Center)` consuma
@@ -2030,6 +2045,9 @@ fn render_header(
                 ui.spacing_mut().item_spacing.x = 10.0;
                 segmented_view_toggle(ui, &mut view.mode);
                 sort_dropdown(ui, &mut view.sort);
+                if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
+                    *action = Some(LibraryAction::ClearMissing);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     header_title_block(
                         ui,
@@ -2043,6 +2061,22 @@ fn render_header(
             },
         );
     }
+}
+
+fn clear_missing_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let danger = Theme::danger();
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.0).color(danger))
+            .fill(danger.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0_f32, danger.gamma_multiply(0.45)))
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(tr(
+        "Quita del catálogo las referencias faltantes; no borra archivos del disco",
+        "Removes missing references from the catalog; does not delete files from disk",
+    ))
+    .clicked()
 }
 
 /// Construye la cadena de migas de pan desde la raíz hasta `active_path`.
@@ -3182,6 +3216,20 @@ fn render_details(
                             *action = Some(LibraryAction::Retry(selected.id.clone()));
                         }
                     }
+                    if selected.status == DocumentStatus::Missing
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::TRASH,
+                                tr("Quitar de la biblioteca", "Remove from library")
+                            ),
+                            Theme::danger(),
+                        )
+                    {
+                        *action = Some(LibraryAction::RemoveMissing(selected.id.clone()));
+                    }
                     let editing_this = view.editing_doc_id.as_deref() == Some(selected.id.as_str());
                     if !editing_this
                         && crate::theme::panel_action_row(
@@ -4013,6 +4061,18 @@ fn document_context_menu(
         *action = Some(LibraryAction::Retry(doc.id.clone()));
         close = true;
     }
+    if doc.status == DocumentStatus::Missing
+        && crate::theme::context_menu_item(
+            ui,
+            icons::TRASH,
+            tr("Quitar de la biblioteca", "Remove from library"),
+            None,
+            true,
+        )
+    {
+        *action = Some(LibraryAction::RemoveMissing(doc.id.clone()));
+        close = true;
+    }
     if close {
         ui.close_menu();
     }
@@ -4680,7 +4740,10 @@ mod tests {
         let texts = drawn_texts(|ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
-                .show(ctx, |ui| render_header(ui, &mut view, &documents, &[]));
+                .show(ctx, |ui| {
+                    let mut action = None;
+                    render_header(ui, &mut view, &documents, &[], &mut action);
+                });
         });
 
         assert!(
@@ -4707,7 +4770,10 @@ mod tests {
         let mut draw = |ctx: &egui::Context| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
-                .show(ctx, |ui| render_header(ui, &mut view, &documents, &[]));
+                .show(ctx, |ui| {
+                    let mut action = None;
+                    render_header(ui, &mut view, &documents, &[], &mut action);
+                });
         };
         let _ = ctx.run(input(), &mut draw);
         let output = ctx.run(input(), &mut draw);
@@ -5041,6 +5107,44 @@ mod tests {
             format!("{}  Abrir con otra app…", icons::ARROW_SQUARE_OUT),
             format!("{}  Editar título y autor", icons::PENCIL_SIMPLE),
             format!("{}  Reintentar análisis", icons::ARROWS_CLOCKWISE),
+        ] {
+            assert!(
+                texts.iter().any(|text| text == &expected),
+                "faltó «{expected}»: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_document_details_and_header_offer_removal() {
+        let mut view = LibraryView {
+            status: Some(DocumentStatus::Missing),
+            selection: vec!["doc-1".to_owned()],
+            ..LibraryView::default()
+        };
+        let mut document = sample_document();
+        document.status = DocumentStatus::Missing;
+        let documents = [document];
+        let counts = LibraryCounts {
+            all: 1,
+            missing: 1,
+            ..LibraryCounts::default()
+        };
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 1000.0), |ctx| {
+            let _ = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+                None,
+            );
+        });
+
+        for expected in [
+            format!("{} Quitar faltantes (1)", icons::TRASH),
+            format!("{}  Quitar de la biblioteca", icons::TRASH),
         ] {
             assert!(
                 texts.iter().any(|text| text == &expected),
@@ -5416,7 +5520,7 @@ mod tests {
         let output = ctx.run(input, |ctx| {
             render_sidebar(ctx, &mut view, &counts, &mut action);
             egui::CentralPanel::default().show(ctx, |ui| {
-                render_header(ui, &mut view, &[], &folders);
+                render_header(ui, &mut view, &[], &folders, &mut action);
             });
         });
 

@@ -846,6 +846,7 @@ pub fn edit_operation_screen_rect(
         | EditOperation::RedactRect { rect, .. }
         | EditOperation::ReplaceText { rect, .. }
         | EditOperation::InsertImage { rect, .. }
+        | EditOperation::TransformImage { rect, .. }
         | EditOperation::StickyNote { rect, .. } => Some(pdf_rect_to_screen(origin, *rect, zoom)),
         EditOperation::Highlight { rects, .. } => {
             let mut union = egui::Rect::NOTHING;
@@ -972,7 +973,7 @@ fn is_sane_screen_rect(rect: egui::Rect) -> bool {
         && rect.height() <= MAX_SCREEN_EXTENT
 }
 
-fn draw_dashed_rect(
+pub fn draw_dashed_rect(
     painter: &egui::Painter,
     rect: egui::Rect,
     stroke: Stroke,
@@ -1323,13 +1324,17 @@ fn paint_edit_overlays(
                         let mut job = egui::text::LayoutJob::default();
                         job.wrap.max_width = box_w;
                         job.halign = egui::Align::LEFT;
+                        job.justify = tb.align == woffices_core::PdfTextAlign::Justify;
+                        let dec_stroke_w = (px_size * 0.065).max(0.8);
+                        let tracking_px = finite_clamp(tb.letter_spacing, 0.0, -1.0, 10.0) * zoom;
                         if spans_match {
                             for (idx, span) in tb.spans.iter().enumerate() {
+                                let span_px = px_size * span.style.script.size_scale();
                                 let span_font = Theme::pdf_editor_font(
                                     span.style.family,
                                     span.style.bold,
                                     span.style.italic,
-                                    px_size,
+                                    span_px,
                                 );
                                 let span_syn_italic = span.style.italic
                                     && !Theme::has_pdf_editor_font(
@@ -1337,27 +1342,64 @@ fn paint_edit_overlays(
                                         span.style.bold,
                                         true,
                                     );
+                                let span_fg = pdf_color(span.style.color);
+                                let span_dec_w = (span_px * 0.065).max(0.7);
+                                let valign = match span.style.script {
+                                    woffices_core::PdfTextScript::Normal => egui::Align::BOTTOM,
+                                    woffices_core::PdfTextScript::Superscript => egui::Align::TOP,
+                                    woffices_core::PdfTextScript::Subscript => egui::Align::BOTTOM,
+                                };
                                 job.append(
                                     &span.text,
                                     if idx == 0 { leading_space } else { 0.0 },
                                     egui::TextFormat {
                                         font_id: span_font,
-                                        color: pdf_color(span.style.color),
+                                        extra_letter_spacing: tracking_px,
+                                        color: span_fg,
                                         italics: span_syn_italic,
+                                        underline: if span.style.underline {
+                                            egui::Stroke::new(span_dec_w, span_fg)
+                                        } else {
+                                            egui::Stroke::NONE
+                                        },
+                                        strikethrough: if span.style.strikethrough {
+                                            egui::Stroke::new(span_dec_w, span_fg)
+                                        } else {
+                                            egui::Stroke::NONE
+                                        },
                                         line_height: Some(step),
+                                        valign,
                                         ..Default::default()
                                     },
                                 );
                             }
                         } else {
+                            let scaled_px = px_size * tb.script.size_scale();
+                            let scaled_font = egui::FontId::new(scaled_px, font_id.family.clone());
+                            let valign = match tb.script {
+                                woffices_core::PdfTextScript::Superscript => egui::Align::TOP,
+                                _ => egui::Align::BOTTOM,
+                            };
                             job.append(
                                 &tb.text,
                                 leading_space,
                                 egui::TextFormat {
-                                    font_id,
+                                    font_id: scaled_font,
+                                    extra_letter_spacing: tracking_px,
                                     color: fg,
                                     italics: synthetic_italic,
+                                    underline: if tb.underline {
+                                        egui::Stroke::new(dec_stroke_w, fg)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    },
+                                    strikethrough: if tb.strikethrough {
+                                        egui::Stroke::new(dec_stroke_w, fg)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    },
                                     line_height: Some(step),
+                                    valign,
                                     ..Default::default()
                                 },
                             );
@@ -1399,6 +1441,51 @@ fn paint_edit_overlays(
                     );
                 }
                 drawn_rect = None;
+            }
+            EditOperation::TransformImage {
+                page: p,
+                original_rect,
+                rect,
+                quarter_turns,
+            } if *p == page => {
+                let r = pdf_rect_to_screen(origin, *rect, zoom);
+                if !is_sane_screen_rect(r) {
+                    continue;
+                }
+                if !synced_preview
+                    && clip.intersects(r.union(pdf_rect_to_screen(origin, *original_rect, zoom)))
+                {
+                    let orig_r = pdf_rect_to_screen(origin, *original_rect, zoom);
+                    if is_sane_screen_rect(orig_r) {
+                        painter.rect_filled(orig_r, Rounding::ZERO, paper_bg);
+                    }
+                    if let Some(id) = op_id
+                        && let Some(&tex_id) = edit_image_textures.get(&id)
+                    {
+                        paint_rotated_image(painter, tex_id, r, *quarter_turns);
+                    } else {
+                        painter.rect_filled(
+                            r,
+                            Rounding::same(crate::theme::RADIUS_XS),
+                            Theme::accent().gamma_multiply(0.12),
+                        );
+                    }
+                }
+                if is_selected {
+                    painter.rect_stroke(
+                        r.expand(2.0),
+                        Rounding::ZERO,
+                        Stroke::new(1.5_f32, Theme::accent()),
+                    );
+                    let handle = edit_resize_handle_rect(r.expand(2.0));
+                    painter.rect_filled(handle, Rounding::same(2.0), Theme::accent());
+                } else if !synced_preview && clip.intersects(r) {
+                    painter.rect_stroke(
+                        r,
+                        Rounding::ZERO,
+                        Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
+                    );
+                }
             }
             EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
@@ -1553,7 +1640,12 @@ pub fn align_galley_rows(
     box_w: f32,
     align: woffices_core::PdfTextAlign,
 ) {
-    if align == woffices_core::PdfTextAlign::Left || !box_w.is_finite() || box_w <= 0.0 {
+    if matches!(
+        align,
+        woffices_core::PdfTextAlign::Left | woffices_core::PdfTextAlign::Justify
+    ) || !box_w.is_finite()
+        || box_w <= 0.0
+    {
         return;
     }
     let g = std::sync::Arc::make_mut(galley);
@@ -1562,7 +1654,7 @@ pub fn align_galley_rows(
     for row in &mut g.rows {
         let row_w = row.rect.width().max(0.0);
         let dx = match align {
-            woffices_core::PdfTextAlign::Left => 0.0,
+            woffices_core::PdfTextAlign::Left | woffices_core::PdfTextAlign::Justify => 0.0,
             woffices_core::PdfTextAlign::Center => ((box_w - row_w) * 0.5).max(0.0),
             woffices_core::PdfTextAlign::Right => (box_w - row_w).max(0.0),
         };
@@ -1590,6 +1682,56 @@ pub fn align_galley_rows(
     if union_mesh.is_positive() {
         g.mesh_bounds = union_mesh;
     }
+}
+
+fn paint_rotated_image(
+    painter: &egui::Painter,
+    tex_id: egui::TextureId,
+    rect: egui::Rect,
+    quarter_turns: u8,
+) {
+    let uvs = match quarter_turns % 4 {
+        0 => [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(0.0, 1.0),
+        ],
+        1 => [
+            egui::pos2(0.0, 1.0),
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+            egui::pos2(1.0, 1.0),
+        ],
+        2 => [
+            egui::pos2(1.0, 1.0),
+            egui::pos2(0.0, 1.0),
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+        ],
+        _ => [
+            egui::pos2(1.0, 0.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(0.0, 1.0),
+            egui::pos2(0.0, 0.0),
+        ],
+    };
+    let mut mesh = egui::Mesh::with_texture(tex_id);
+    for (pos, uv) in [
+        (rect.left_top(), uvs[0]),
+        (rect.right_top(), uvs[1]),
+        (rect.right_bottom(), uvs[2]),
+        (rect.left_bottom(), uvs[3]),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn pdf_rect_to_screen(origin: egui::Pos2, rect: PdfRect, zoom: f32) -> egui::Rect {
@@ -1779,6 +1921,10 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: true,
         };

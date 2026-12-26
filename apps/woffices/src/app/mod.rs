@@ -33,8 +33,9 @@ use crate::editor::{
     HIGHLIGHT_PRESETS, OverlayDrag, PageColorSample, PendingFileOp, PendingOverwrite,
     PendingPageOpDialog, PreviewEvent, PreviewIssueKind, PreviewStatus, PreviewWorker, ReplaceMode,
     StickyNoteDraft, TextBoxDefaults, align_galley_rows, duplicate_edit_operation, edit_op_page,
-    edit_operation_summary, spawn_annotation_operation, spawn_extract_pages, spawn_merge_pdfs,
-    spawn_page_operation, spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
+    edit_operation_summary, rect_overlaps_any, rects_match_approx, rotate_rgba_90_cw,
+    spawn_annotation_operation, spawn_extract_pages, spawn_merge_pdfs, spawn_page_operation,
+    spawn_save_copy, spawn_save_overwrite, textbox_from_detected_block,
     textbox_only_height_changed, transform_edit_operation_with_handle,
 };
 use crate::paths::Paths;
@@ -190,6 +191,20 @@ struct PendingImageSave {
     path: std::path::PathBuf,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PendingImageEdit {
+    page: usize,
+    object_index: usize,
+    rect: PdfRect,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingImageDelete {
+    transform_id: u64,
+    page: usize,
+    rect: PdfRect,
+}
+
 #[derive(Clone, Debug)]
 struct RedactionFallback {
     source: PathBuf,
@@ -321,6 +336,12 @@ pub struct WofficesApp {
     object_marquee: Option<(usize, PdfRect)>,
     /// Extracciones de imagen pendientes de guardar al recibir el bitmap.
     pending_image_saves: Vec<PendingImageSave>,
+    /// Extracciones de imagen existentes pendientes de convertir en `RedactRect + InsertImage`.
+    pending_image_edits: Vec<PendingImageEdit>,
+    /// Aviso pendiente antes de eliminar definitivamente una imagen con texto solapado encima.
+    pending_image_overlap_confirm: Option<PendingImageDelete>,
+    /// Menú contextual para ajustar una imagen editable (`InsertImage`).
+    image_context_menu: Option<(u64, egui::Pos2)>,
     /// Exportación raster pendiente (ruta destino).
     pending_region_export: Option<std::path::PathBuf>,
     /// Borrador de edición overlay (no guardado) del documento activo.
@@ -383,6 +404,10 @@ pub struct WofficesApp {
     /// `true` durante el fotograma en que un desplegable de la cinta de edición está abierto
     /// o acaba de consumir un clic (evita cerrar o pisar el cuadro detrás del popup).
     editor_popup_blocking_canvas: bool,
+    /// Estilo copiado temporalmente por la herramienta «Copiar formato» (brocha).
+    format_painter_style: Option<woffices_core::TextSpanStyle>,
+    /// Menú contextual de formato compacto (estilo cap 3) abierto sobre un cuadro de texto.
+    text_box_context_menu: Option<(u64, egui::Pos2)>,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
     edit_image_textures: HashMap<u64, egui::TextureHandle>,
     /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
@@ -457,6 +482,8 @@ pub struct WofficesApp {
     config_warnings: Option<String>,
     /// Fallo de una acción pedida desde la biblioteca.
     library_error: Option<String>,
+    /// Confirmación pendiente para quitar del catálogo varios documentos faltantes.
+    pending_clear_missing: Option<Vec<String>>,
     records: Vec<DocumentRecord>,
     /// Página guardada por documento, para «Continuar en la página n».
     reading_pages: HashMap<String, u32>,
@@ -645,6 +672,9 @@ impl WofficesApp {
             object_selection: None,
             object_marquee: None,
             pending_image_saves: Vec::new(),
+            pending_image_edits: Vec::new(),
+            pending_image_overlap_confirm: None,
+            image_context_menu: None,
             pending_region_export: None,
             edit_draft: EditDraft::new(),
             edit_drafts: DraftStore::default(),
@@ -677,6 +707,8 @@ impl WofficesApp {
             text_box_defaults: TextBoxDefaults::default(),
             highlight_color: HIGHLIGHT_PRESETS[0].0,
             editor_popup_blocking_canvas: false,
+            format_painter_style: None,
+            text_box_context_menu: None,
             edit_image_textures: HashMap::new(),
             preview_worker,
             preview_receiver,
@@ -729,6 +761,7 @@ impl WofficesApp {
             catalog_error,
             config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
             library_error: None,
+            pending_clear_missing: None,
             records: Vec::new(),
             reading_pages: HashMap::new(),
             visible: Vec::new(),
@@ -1645,6 +1678,10 @@ impl WofficesApp {
         self.edit_image_textures.clear();
         self.reset_edit_preview_state();
         self.edit_page_rects.clear();
+        self.pending_image_saves.clear();
+        self.pending_image_edits.clear();
+        self.pending_image_overlap_confirm = None;
+        self.image_context_menu = None;
         self.pending_copy = None;
         self.pending_region_export = None;
         self.auto_read_suppressed = false;
@@ -1838,6 +1875,9 @@ impl WofficesApp {
             self.edit_image_textures.clear();
             self.reset_edit_preview_state();
             self.edit_page_rects.clear();
+            self.pending_image_edits.clear();
+            self.pending_image_overlap_confirm = None;
+            self.image_context_menu = None;
             self.refresh_library();
             self.persist_tabs();
             return;
@@ -2577,6 +2617,145 @@ impl WofficesApp {
             return;
         }
         self.refresh_library();
+    }
+
+    /// Quita del catálogo los documentos faltantes indicados (sin borrar archivos).
+    fn remove_missing_documents(&mut self, ids: &[String]) {
+        let missing_ids: Vec<String> = self
+            .records
+            .iter()
+            .filter(|record| {
+                record.status == DocumentStatus::Missing
+                    && ids.iter().any(|target| target == &record.id)
+            })
+            .map(|record| record.id.clone())
+            .collect();
+        if missing_ids.is_empty() {
+            return;
+        }
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let removed = match catalog.remove_documents(&missing_ids) {
+            Ok(count) => count,
+            Err(error) => {
+                self.library_error = Some(error.to_string());
+                return;
+            }
+        };
+        for id in &missing_ids {
+            if let Some(texts) = self.texts.as_ref() {
+                let _ = texts.remove_document(id);
+            }
+            if let Some(index) = self.search_index.as_ref() {
+                let _ = index.remove_document(id);
+            }
+            self.indexed_docs.remove(id);
+        }
+        self.library_view
+            .selection
+            .retain(|sel| !missing_ids.iter().any(|id| id == sel));
+        self.library_error = None;
+        self.refresh_library();
+        let text = if removed == 1 {
+            woffices_ui::tr(
+                "1 referencia faltante quitada de la biblioteca.",
+                "1 missing reference removed from library.",
+            )
+            .to_owned()
+        } else if woffices_ui::is_english() {
+            format!("{removed} missing references removed from library.")
+        } else {
+            format!("{removed} referencias faltantes quitadas de la biblioteca.")
+        };
+        self.toast = Some(Toast {
+            text,
+            since: Instant::now(),
+        });
+    }
+
+    fn render_clear_missing_confirm(&mut self, ctx: &egui::Context) {
+        let Some(ids) = self.pending_clear_missing.clone() else {
+            return;
+        };
+        let count = ids.len();
+        let mut cancel = false;
+        let mut confirm = false;
+        egui::Window::new(woffices_ui::tr(
+            "Quitar archivos faltantes",
+            "Remove missing files",
+        ))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(woffices_ui::icons::WARNING)
+                        .size(18.0)
+                        .color(Theme::danger()),
+                );
+                let headline = if count == 1 {
+                    woffices_ui::tr(
+                        "¿Quitar 1 archivo faltante de la biblioteca?",
+                        "Remove 1 missing file from library?",
+                    )
+                    .to_owned()
+                } else if woffices_ui::is_english() {
+                    format!("Remove {count} missing files from library?")
+                } else {
+                    format!("¿Quitar {count} archivos faltantes de la biblioteca?")
+                };
+                ui.label(
+                    egui::RichText::new(headline)
+                        .strong()
+                        .color(Theme::text_primary()),
+                );
+            });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(woffices_ui::tr(
+                    "Solo se eliminan las referencias del catálogo y sus textos indexados; no se borra ningún archivo del disco. Si una unidad externa está desconectada, espera a reconectarla.",
+                    "Only catalog references and indexed text are removed; no files are deleted from disk. If an external drive is unplugged, reconnect it first.",
+                ))
+                .size(12.0)
+                .color(Theme::text_secondary()),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if woffices_ui::ghost_button(ui, woffices_ui::tr("Cancelar", "Cancel"), false)
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                let danger = Theme::danger();
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(woffices_ui::tr(
+                                "Quitar faltantes",
+                                "Remove missing",
+                            ))
+                            .strong()
+                            .color(danger),
+                        )
+                        .fill(danger.gamma_multiply(0.14))
+                        .stroke(egui::Stroke::new(1.0_f32, danger.gamma_multiply(0.6)))
+                        .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL)),
+                    )
+                    .clicked()
+                {
+                    confirm = true;
+                }
+            });
+        });
+        if cancel {
+            self.pending_clear_missing = None;
+        } else if confirm {
+            self.pending_clear_missing = None;
+            self.remove_missing_documents(&ids);
+        }
     }
 
     /// Reencola un documento fallido o desactualizado para volver a sondearlo (`RF-BIB-08`).
@@ -3762,27 +3941,32 @@ impl WofficesApp {
                     if generation != self.generation {
                         continue;
                     }
-                    let Some(pos) = self.pending_image_saves.iter().position(|pending| {
+                    if let Some(pos) = self.pending_image_saves.iter().position(|pending| {
                         pending.page == page && pending.object_index == object_index
-                    }) else {
-                        continue;
-                    };
-                    let pending = self.pending_image_saves.remove(pos);
-                    match Self::save_rgba_png(&pending.path, &image) {
-                        Ok(()) => {
-                            self.toast = Some(Toast {
-                                text: format!("Imagen guardada: {}", pending.path.display()),
-                                since: Instant::now(),
-                            });
+                    }) {
+                        let pending = self.pending_image_saves.remove(pos);
+                        match Self::save_rgba_png(&pending.path, &image) {
+                            Ok(()) => {
+                                self.toast = Some(Toast {
+                                    text: format!("Imagen guardada: {}", pending.path.display()),
+                                    since: Instant::now(),
+                                });
+                            }
+                            Err(message) => {
+                                self.toast = Some(Toast {
+                                    text: format!("No se pudo guardar la imagen: {message}"),
+                                    since: Instant::now(),
+                                });
+                            }
                         }
-                        Err(message) => {
-                            self.toast = Some(Toast {
-                                text: format!("No se pudo guardar la imagen: {message}"),
-                                since: Instant::now(),
-                            });
-                        }
+                        ctx.request_repaint();
+                    } else if let Some(pos) = self.pending_image_edits.iter().position(|pending| {
+                        pending.page == page && pending.object_index == object_index
+                    }) {
+                        let pending = self.pending_image_edits.remove(pos);
+                        self.finish_edit_existing_image(ctx, pending, image);
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
                 RenderResponse::ExtractImageFailed {
                     generation,
@@ -3794,6 +3978,9 @@ impl WofficesApp {
                         continue;
                     }
                     self.pending_image_saves.retain(|pending| {
+                        !(pending.page == page && pending.object_index == object_index)
+                    });
+                    self.pending_image_edits.retain(|pending| {
                         !(pending.page == page && pending.object_index == object_index)
                     });
                     self.toast = Some(Toast {
@@ -4686,6 +4873,10 @@ impl WofficesApp {
             family: d.family,
             bold: d.bold,
             italic: d.italic,
+            underline: d.underline,
+            strikethrough: d.strikethrough,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: d.letter_spacing,
             font_hint: None,
             preserve_original_font: false,
         });
@@ -5431,6 +5622,31 @@ impl WofficesApp {
                         // Para texto no se ofrecen «Tapar» ni «Eliminar»: se edita directamente en el sitio.
                     } else if has_object_selection {
                         ui.separator();
+                        if has_image_selection
+                            && woffices_ui::context_menu_item_tipped(
+                                ui,
+                                woffices_ui::icons::CORNERS_OUT,
+                                woffices_ui::tr(
+                                    "Mover / redimensionar imagen",
+                                    "Move / resize image",
+                                ),
+                                None,
+                                true,
+                                Some(woffices_ui::tr(
+                                    "Convierte la imagen en editable (extrae píxeles y elimina el área original al guardar).",
+                                    "Makes the image editable (extracts pixels and removes the original area on save).",
+                                )),
+                            )
+                            && let Some(img) = self.object_selection.as_ref().and_then(|sel| {
+                                sel.objects
+                                    .iter()
+                                    .find(|o| o.kind == woffices_core::PageObjectKind::Image)
+                                    .map(|o| (sel.page, o.index, o.bounds))
+                            })
+                        {
+                            self.begin_edit_existing_image(img.0, img.1, img.2);
+                            close = true;
+                        }
                         if has_image_selection
                             && woffices_ui::context_menu_item(
                                 ui,
@@ -7014,7 +7230,34 @@ impl WofficesApp {
                         }
                     }
                     if let Some(pos) = output.context_menu {
-                        self.context_menu = Some(pos);
+                        if self.edit_mode
+                            && let Some((id, op)) = self.hit_test_edit_overlay(pos)
+                        {
+                            match op {
+                                EditOperation::TextBox(_) => {
+                                    self.selected_edit_id = Some(id);
+                                    self.text_box_context_menu = Some((id, pos));
+                                    self.image_context_menu = None;
+                                    self.context_menu = None;
+                                }
+                                EditOperation::InsertImage { .. }
+                                | EditOperation::TransformImage { .. } => {
+                                    self.selected_edit_id = Some(id);
+                                    self.image_context_menu = Some((id, pos));
+                                    self.text_box_context_menu = None;
+                                    self.context_menu = None;
+                                }
+                                _ => {
+                                    self.text_box_context_menu = None;
+                                    self.image_context_menu = None;
+                                    self.context_menu = Some(pos);
+                                }
+                            }
+                        } else {
+                            self.text_box_context_menu = None;
+                            self.image_context_menu = None;
+                            self.context_menu = Some(pos);
+                        }
                     }
                     // Con el puntero en el borde, el documento se desplaza solo
                     // mientras se arrastra: así se selecciona más texto sin
@@ -7085,6 +7328,9 @@ impl WofficesApp {
         self.render_close_tab_confirm(ctx);
         self.render_redaction_fallback_dialog(ctx);
         self.render_context_menu(ctx);
+        self.render_text_box_context_menu(ctx);
+        self.render_image_context_menu(ctx);
+        self.render_image_overlap_confirm(ctx);
         self.render_minimap(ctx);
 
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).
@@ -7133,6 +7379,18 @@ impl WofficesApp {
             Some(LibraryAction::RevealFolder(path)) => self.reveal_folder(&path),
             Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
             Some(LibraryAction::Retry(id)) => self.retry_document(&id),
+            Some(LibraryAction::RemoveMissing(id)) => self.remove_missing_documents(&[id]),
+            Some(LibraryAction::ClearMissing) => {
+                let ids: Vec<String> = self
+                    .records
+                    .iter()
+                    .filter(|record| record.status == DocumentStatus::Missing)
+                    .map(|record| record.id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    self.pending_clear_missing = Some(ids);
+                }
+            }
             Some(LibraryAction::UpdateMetadata { id, title, author }) => {
                 self.update_document_metadata(&id, &title, author);
             }
@@ -7162,6 +7420,7 @@ impl WofficesApp {
             Some(LibraryAction::ContinueReading) => self.continue_reading(),
             None => {}
         }
+        self.render_clear_missing_confirm(ctx);
 
         self.render_library_notice(ctx);
     }

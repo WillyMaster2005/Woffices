@@ -73,6 +73,9 @@ pub struct TextBoxDefaults {
     pub font_size: f32,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub letter_spacing: f32,
     pub color: PdfColor,
     pub align: PdfTextAlign,
     pub line_height: f32,
@@ -86,6 +89,9 @@ impl Default for TextBoxDefaults {
             font_size: 11.0,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            letter_spacing: 0.0,
             color: PdfColor::black(),
             align: PdfTextAlign::Left,
             line_height: 1.3,
@@ -410,6 +416,9 @@ pub fn edit_operation_summary(op: &EditOperation) -> String {
             woffices_ui::tr("Eliminar del PDF", "Remove from PDF").to_owned()
         }
         EditOperation::InsertImage { .. } => woffices_ui::tr("Imagen", "Image").to_owned(),
+        EditOperation::TransformImage { .. } => {
+            woffices_ui::tr("Imagen ajustada", "Adjusted image").to_owned()
+        }
         EditOperation::Highlight { .. } => woffices_ui::tr("Resaltado", "Highlight").to_owned(),
         EditOperation::StickyNote { contents, .. } => {
             with_snippet(woffices_ui::tr("Nota", "Note"), contents)
@@ -442,6 +451,7 @@ pub fn edit_op_page(op: &EditOperation) -> Option<usize> {
         | EditOperation::ReplaceText { page, .. }
         | EditOperation::AddText { page, .. }
         | EditOperation::InsertImage { page, .. }
+        | EditOperation::TransformImage { page, .. }
         | EditOperation::Highlight { page, .. }
         | EditOperation::StickyNote { page, .. } => Some(*page),
         EditOperation::TextBox(tb) => Some(tb.page),
@@ -510,6 +520,17 @@ pub fn transform_edit_operation_with_handle(
             pixels,
             pixel_width,
             pixel_height,
+        },
+        EditOperation::TransformImage {
+            page,
+            original_rect,
+            rect,
+            quarter_turns,
+        } => EditOperation::TransformImage {
+            page,
+            original_rect,
+            rect: transform_rect(rect, delta_pdf, resize, aspect_ratio),
+            quarter_turns,
         },
         EditOperation::StickyNote {
             page,
@@ -757,6 +778,10 @@ pub fn textbox_from_detected_block(
         family: block.family,
         bold: block.bold,
         italic: block.italic,
+        underline: false,
+        strikethrough: false,
+        script: woffices_core::PdfTextScript::Normal,
+        letter_spacing: 0.0,
         font_hint: block.font_hint,
         preserve_original_font: true,
     })
@@ -775,6 +800,7 @@ pub fn textbox_only_height_changed(initial: &EditOperation, current: &EditOperat
         && (a.rect.y - b.rect.y).abs() < 0.01
         && (a.rect.width - b.rect.width).abs() < 0.01
         && a.text == b.text
+        && a.spans == b.spans
         && (a.font_size - b.font_size).abs() < 0.01
         && (a.line_height - b.line_height).abs() < 0.001
         && (a.first_line_indent - b.first_line_indent).abs() < 0.01
@@ -783,6 +809,11 @@ pub fn textbox_only_height_changed(initial: &EditOperation, current: &EditOperat
         && a.family == b.family
         && a.bold == b.bold
         && a.italic == b.italic
+        && a.underline == b.underline
+        && a.strikethrough == b.strikethrough
+        && a.script == b.script
+        && (a.letter_spacing - b.letter_spacing).abs() < 0.01
+        && a.font_hint == b.font_hint
         && a.preserve_original_font == b.preserve_original_font
 }
 
@@ -809,6 +840,67 @@ fn transform_rect(
         (rect.height + delta.y).max(10.0)
     };
     PdfRect::new(rect.x, rect.y, width, height)
+}
+
+/// Indica si dos rectángulos PDF coinciden aproximadamente (tolerancia en puntos).
+#[must_use]
+pub fn rects_match_approx(a: PdfRect, b: PdfRect, tol: f32) -> bool {
+    (a.x - b.x).abs() <= tol
+        && (a.y - b.y).abs() <= tol
+        && (a.width - b.width).abs() <= tol
+        && (a.height - b.height).abs() <= tol
+}
+
+/// Indica si `target` (encogido en `margin` puntos por lado) se solapa con alguno de `others`.
+#[must_use]
+pub fn rect_overlaps_any(target: PdfRect, others: &[PdfRect], margin: f32) -> bool {
+    let m = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let shrink_x = m.min((target.width * 0.25).max(0.0));
+    let shrink_y = m.min((target.height * 0.25).max(0.0));
+    let x0 = target.x + shrink_x;
+    let y0 = target.y + shrink_y;
+    let x1 = target.x + target.width - shrink_x;
+    let y1 = target.y + target.height - shrink_y;
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    others.iter().any(|r| {
+        r.width > 0.0
+            && r.height > 0.0
+            && x0 < r.x + r.width
+            && x1 > r.x
+            && y0 < r.y + r.height
+            && y1 > r.y
+    })
+}
+
+/// Rota un búfer RGBA8 90° en sentido horario y devuelve `(pixels, new_width, new_height)`.
+#[must_use]
+pub fn rotate_rgba_90_cw(pixels: &[u8], width: u32, height: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if pixels.len() < expected {
+        return None;
+    }
+    let mut out = vec![0_u8; expected];
+    for y in 0..h {
+        for x in 0..w {
+            let src = (y * w + x) * 4;
+            let nx = h - 1 - y;
+            let ny = x;
+            let dst = (ny * h + nx) * 4;
+            out[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
+        }
+    }
+    Some((out, height, width))
 }
 
 /// Lanza `woffices_pdf_edit::apply_edits` en un hilo de fondo sin bloquear la UI.
@@ -1409,6 +1501,38 @@ mod tests {
             &op,
             &EditOperation::TextBox(tb.clone())
         ));
+        let mut with_span = tb.clone();
+        with_span.spans.push(woffices_core::TextSpan {
+            text: "Miguel".to_owned(),
+            style: woffices_core::TextSpanStyle::new(
+                PdfFontFamily::Helvetica,
+                true,
+                false,
+                PdfColor::black(),
+            ),
+        });
+        assert!(!textbox_only_height_changed(
+            &op,
+            &EditOperation::TextBox(with_span)
+        ));
+        let mut with_hint = tb.clone();
+        with_hint.font_hint = Some(woffices_core::SystemFontHint::Calibri);
+        assert!(!textbox_only_height_changed(
+            &op,
+            &EditOperation::TextBox(with_hint)
+        ));
+        let mut with_script = tb.clone();
+        with_script.script = woffices_core::PdfTextScript::Superscript;
+        assert!(!textbox_only_height_changed(
+            &op,
+            &EditOperation::TextBox(with_script)
+        ));
+        let mut with_tracking = tb.clone();
+        with_tracking.letter_spacing = 1.5;
+        assert!(!textbox_only_height_changed(
+            &op,
+            &EditOperation::TextBox(with_tracking)
+        ));
         tb.text.push('s');
         assert!(!textbox_only_height_changed(
             &op,
@@ -1629,6 +1753,10 @@ mod tests {
             family: PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
         });
@@ -1722,5 +1850,34 @@ mod tests {
             .as_bytes(),
         );
         out
+    }
+
+    #[test]
+    fn rect_overlap_and_rotate_rgba_work_accurately() {
+        let img = PdfRect::new(100.0, 100.0, 80.0, 60.0);
+        // Un carácter pegado fuera del borde no se considera solapado.
+        let adjacent = PdfRect::new(180.0, 100.0, 10.0, 12.0);
+        assert!(!rect_overlaps_any(img, &[adjacent], 1.5));
+        // Un carácter dentro del área sí dispara aviso de solapamiento.
+        let inside = PdfRect::new(120.0, 115.0, 8.0, 12.0);
+        assert!(rect_overlaps_any(img, &[inside], 1.5));
+
+        assert!(rects_match_approx(
+            img,
+            PdfRect::new(100.8, 100.5, 79.4, 60.2),
+            1.0
+        ));
+        assert!(!rects_match_approx(
+            img,
+            PdfRect::new(110.0, 100.0, 80.0, 60.0),
+            1.0
+        ));
+
+        // 2×1: [R, G] -> 1×2: [R; G] rotado 90° horario.
+        let src = [255, 0, 0, 255, 0, 255, 0, 255];
+        let (rot, nw, nh) = rotate_rgba_90_cw(&src, 2, 1).expect("rotación válida");
+        assert_eq!((nw, nh), (1, 2));
+        assert_eq!(&rot[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rot[4..8], &[0, 255, 0, 255]);
     }
 }

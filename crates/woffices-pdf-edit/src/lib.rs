@@ -413,6 +413,17 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             pixel_width,
             pixel_height,
         },
+        EditOperation::TransformImage {
+            original_rect,
+            rect,
+            quarter_turns,
+            ..
+        } => EditOperation::TransformImage {
+            page: new_page,
+            original_rect,
+            rect,
+            quarter_turns,
+        },
         EditOperation::Highlight { rects, color, .. } => EditOperation::Highlight {
             page: new_page,
             rects,
@@ -651,6 +662,7 @@ fn operation_page(op: &EditOperation) -> usize {
         | EditOperation::ReplaceText { page, .. }
         | EditOperation::AddText { page, .. }
         | EditOperation::InsertImage { page, .. }
+        | EditOperation::TransformImage { page, .. }
         | EditOperation::Highlight { page, .. }
         | EditOperation::StickyNote { page, .. } => *page,
         EditOperation::TextBox(tb) => tb.page,
@@ -702,6 +714,35 @@ fn apply_page_ops(
         .collect();
     if !redactions.is_empty() {
         redact::redact_page(doc, page_id, page, &redactions, target)?;
+    }
+
+    let mut image_transforms: Vec<redact::ImageTransform> = operations
+        .iter()
+        .filter_map(|op| match op {
+            EditOperation::TransformImage {
+                original_rect,
+                rect,
+                quarter_turns,
+                ..
+            } => {
+                let original = page_box.rect_to_user(*original_rect);
+                let target_rect = page_box.rect_to_user(*rect);
+                (original.x1 > original.x0
+                    && original.y1 > original.y0
+                    && target_rect.x1 > target_rect.x0
+                    && target_rect.y1 > target_rect.y0)
+                    .then_some(redact::ImageTransform {
+                        original,
+                        target: target_rect,
+                        quarter_turns: *quarter_turns,
+                        matched: false,
+                    })
+            }
+            _ => None,
+        })
+        .collect();
+    if !image_transforms.is_empty() {
+        redact::transform_page_images(doc, page_id, page, &mut image_transforms, target)?;
     }
 
     // Elimina realmente los glifos originales bajo cada `TextBox` (incluyendo Type3/Type0 de Chrome/Skia).
@@ -820,6 +861,8 @@ fn apply_page_ops(
                         font_size: *font_size,
                         color: *color,
                         font_name: &fname,
+                        word_space: 0.0,
+                        letter_spacing: 0.0,
                     },
                     page_box,
                     gs_name.as_deref(),
@@ -882,14 +925,6 @@ fn apply_page_ops(
                 let has_mixed_spans = !tb.spans.is_empty()
                     && tb.spans.iter().map(|s| s.text.len()).sum::<usize>() == tb.text.len();
                 if has_mixed_spans {
-                    let styled_lines = woffices_core::wrap_styled_lines(
-                        &tb.text,
-                        &tb.spans,
-                        tb.rect.width,
-                        tb.font_size,
-                        default_style,
-                        tb.first_line_indent,
-                    );
                     let gs_name = if tb.spans.iter().any(|s| s.style.color.a < 1.0) {
                         let a = tb
                             .spans
@@ -914,76 +949,147 @@ fn apply_page_ops(
                         None
                     };
                     let step = tb.font_size * tb.line_height.clamp(1.0, 2.5);
-                    for (line_idx, line_spans) in styled_lines.iter().enumerate() {
-                        if line_spans.is_empty() {
-                            continue;
-                        }
-                        let line_w: f32 = line_spans
-                            .iter()
-                            .map(|s| {
-                                woffices_core::estimate_text_width(
-                                    &s.text,
-                                    tb.font_size,
-                                    s.style.family,
-                                    s.style.bold,
-                                )
-                            })
-                            .sum();
-                        let mut x = match tb.align {
-                            woffices_core::PdfTextAlign::Left => {
-                                tb.rect.x
-                                    + if line_idx == 0 {
-                                        tb.first_line_indent.max(0.0)
-                                    } else {
-                                        0.0
-                                    }
-                            }
-                            woffices_core::PdfTextAlign::Center => {
-                                tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
-                            }
-                            woffices_core::PdfTextAlign::Right => {
-                                tb.rect.x + (tb.rect.width - line_w).max(0.0)
-                            }
+                    let paragraphs = if tb.align == woffices_core::PdfTextAlign::Justify {
+                        split_styled_paragraphs(&tb.text, &tb.spans)
+                    } else {
+                        vec![(tb.text.clone(), tb.spans.clone())]
+                    };
+                    let tracking = if tb.letter_spacing.is_finite() {
+                        tb.letter_spacing.clamp(-1.0, 10.0)
+                    } else {
+                        0.0
+                    };
+                    let mut line_idx = 0_usize;
+                    for (para_idx, (para_text, para_spans)) in paragraphs.iter().enumerate() {
+                        let para_indent = if para_idx == 0 {
+                            tb.first_line_indent
+                        } else {
+                            0.0
                         };
-                        let top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
-                        for span in line_spans {
-                            let base_font = span
-                                .style
-                                .family
-                                .base_font_name(span.style.bold, span.style.italic);
-                            let fname = match font_map.get(base_font) {
-                                Some(name) => name.clone(),
-                                None => {
-                                    let name = pick_unique_resource_name(
-                                        doc,
-                                        page_id,
-                                        b"Font",
-                                        "WoffF",
-                                        &mut reserved_fonts,
-                                    );
-                                    font_map.insert(base_font, name.clone());
-                                    name
+                        let styled_lines = woffices_core::wrap_styled_lines_with_tracking(
+                            para_text,
+                            para_spans,
+                            tb.rect.width,
+                            tb.font_size,
+                            default_style,
+                            para_indent,
+                            tracking,
+                        );
+                        let para_len = styled_lines.len();
+                        for (local_idx, line_spans) in styled_lines.iter().enumerate() {
+                            if line_spans.is_empty() {
+                                line_idx += 1;
+                                continue;
+                            }
+                            let is_last_in_para = local_idx + 1 == para_len;
+                            let line_w: f32 = line_spans
+                                .iter()
+                                .map(|s| {
+                                    woffices_core::estimate_text_width_with_tracking(
+                                        &s.text,
+                                        tb.font_size * s.style.script.size_scale(),
+                                        s.style.family,
+                                        s.style.bold,
+                                        tracking,
+                                    )
+                                })
+                                .sum();
+                            let indent_here = if line_idx == 0 {
+                                tb.first_line_indent.max(0.0)
+                            } else {
+                                0.0
+                            };
+                            let spaces: usize = line_spans
+                                .iter()
+                                .map(|s| s.text.bytes().filter(|&b| b == b' ').count())
+                                .sum();
+                            let extra_w = (tb.rect.width - indent_here - line_w).max(0.0);
+                            let word_space = if tb.align == woffices_core::PdfTextAlign::Justify
+                                && !is_last_in_para
+                                && spaces > 0
+                                && extra_w > 0.01
+                                && extra_w <= tb.rect.width * 0.65
+                            {
+                                extra_w / spaces as f32
+                            } else {
+                                0.0
+                            };
+                            let mut x = match tb.align {
+                                woffices_core::PdfTextAlign::Left
+                                | woffices_core::PdfTextAlign::Justify => tb.rect.x + indent_here,
+                                woffices_core::PdfTextAlign::Center => {
+                                    tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
+                                }
+                                woffices_core::PdfTextAlign::Right => {
+                                    tb.rect.x + (tb.rect.width - line_w).max(0.0)
                                 }
                             };
-                            push_text(
-                                &mut content,
-                                TextOp {
-                                    x,
-                                    top_y,
-                                    text: &span.text,
-                                    font_size: tb.font_size,
-                                    color: span.style.color,
-                                    font_name: &fname,
-                                },
-                                page_box,
-                                gs_name.as_deref(),
-                            );
-                            x += woffices_core::estimate_text_width(
-                                &span.text,
-                                tb.font_size,
-                                span.style.family,
-                                span.style.bold,
-                            );
+                            let base_top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
+                            for span in line_spans {
+                                let span_font_size = tb.font_size * span.style.script.size_scale();
+                                let top_y = base_top_y
+                                    + tb.font_size * span.style.script.baseline_offset_em();
+                                let base_font = span
+                                    .style
+                                    .family
+                                    .base_font_name(span.style.bold, span.style.italic);
+                                let fname = match font_map.get(base_font) {
+                                    Some(name) => name.clone(),
+                                    None => {
+                                        let name = pick_unique_resource_name(
+                                            doc,
+                                            page_id,
+                                            b"Font",
+                                            "WoffF",
+                                            &mut reserved_fonts,
+                                        );
+                                        font_map.insert(base_font, name.clone());
+                                        name
+                                    }
+                                };
+                                push_text(
+                                    &mut content,
+                                    TextOp {
+                                        x,
+                                        top_y,
+                                        text: &span.text,
+                                        font_size: span_font_size,
+                                        color: span.style.color,
+                                        font_name: &fname,
+                                        word_space,
+                                        letter_spacing: tracking,
+                                    },
+                                    page_box,
+                                    gs_name.as_deref(),
+                                );
+                                let span_spaces =
+                                    span.text.bytes().filter(|&b| b == b' ').count() as f32;
+                                let drawn_w = woffices_core::estimate_text_width_with_tracking(
+                                    &span.text,
+                                    span_font_size,
+                                    span.style.family,
+                                    span.style.bold,
+                                    tracking,
+                                ) + span_spaces * word_space;
+                                if span.style.underline || span.style.strikethrough {
+                                    push_text_decoration(
+                                        &mut content,
+                                        TextDecorationOp {
+                                            x,
+                                            top_y,
+                                            width: drawn_w,
+                                            font_size: span_font_size,
+                                            color: span.style.color,
+                                            underline: span.style.underline,
+                                            strikethrough: span.style.strikethrough,
+                                        },
+                                        page_box,
+                                        gs_name.as_deref(),
+                                    );
+                                }
+                                x += drawn_w;
+                            }
+                            line_idx += 1;
                         }
                     }
                     continue;
@@ -994,14 +1100,51 @@ fn apply_page_ops(
                 let eff_italic = tb.italic
                     || (tb.preserve_original_font
                         && removed_meta.as_ref().is_some_and(|m| m.is_italic));
-                let lines = woffices_core::wrap_text_lines(
-                    &tb.text,
-                    tb.rect.width,
-                    tb.font_size,
-                    tb.family,
-                    eff_bold,
-                    tb.first_line_indent,
-                );
+                let tracking = if tb.letter_spacing.is_finite() {
+                    tb.letter_spacing.clamp(-1.0, 10.0)
+                } else {
+                    0.0
+                };
+                let eff_font_size = tb.font_size * tb.script.size_scale();
+                let (lines, is_last_flags): (Vec<String>, Vec<bool>) =
+                    if tb.align == woffices_core::PdfTextAlign::Justify {
+                        let mut out_lines = Vec::new();
+                        let mut out_last = Vec::new();
+                        for (para_idx, raw_para) in tb.text.split('\n').enumerate() {
+                            let indent = if para_idx == 0 {
+                                tb.first_line_indent
+                            } else {
+                                0.0
+                            };
+                            let wrapped = woffices_core::wrap_text_lines_with_tracking(
+                                raw_para,
+                                tb.rect.width,
+                                eff_font_size,
+                                tb.family,
+                                eff_bold,
+                                indent,
+                                tracking,
+                            );
+                            let len = wrapped.len();
+                            for (i, line) in wrapped.into_iter().enumerate() {
+                                out_lines.push(line);
+                                out_last.push(i + 1 == len);
+                            }
+                        }
+                        (out_lines, out_last)
+                    } else {
+                        let wrapped = woffices_core::wrap_text_lines_with_tracking(
+                            &tb.text,
+                            tb.rect.width,
+                            eff_font_size,
+                            tb.family,
+                            eff_bold,
+                            tb.first_line_indent,
+                            tracking,
+                        );
+                        let flags = vec![true; wrapped.len()];
+                        (wrapped, flags)
+                    };
                 // Reutiliza la fuente original exacta del PDF cuando el usuario no
                 // cambió familia/peso y todos los glifos existen en su codificación.
                 let reuse_original = tb
@@ -1042,13 +1185,29 @@ fn apply_page_ops(
                             .iter()
                             .map(|line| meta.encoding.encode_str(line))
                             .collect();
+                        let use_hex = meta.encoding.is_tounicode() || meta.encoding.code_len() > 1;
+                        let encoded_words =
+                            if use_hex && tb.align == woffices_core::PdfTextAlign::Justify {
+                                lines
+                                    .iter()
+                                    .map(|line| {
+                                        line.split(' ')
+                                            .map(|w| meta.encoding.encode_str(w))
+                                            .collect::<Result<Vec<_>, _>>()
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()
+                                    .ok()
+                            } else {
+                                None
+                            };
                         encoded_lines.ok().map(|encoded| {
                             (
                                 orig_name.clone(),
                                 meta.font_y_flipped,
-                                meta.encoding.is_tounicode() || meta.encoding.code_len() > 1,
+                                use_hex,
                                 encoded,
                                 meta.widths.clone(),
+                                encoded_words,
                             )
                         })
                     });
@@ -1096,30 +1255,51 @@ fn apply_page_ops(
                     if line.is_empty() {
                         continue;
                     }
+                    let is_last_in_para = is_last_flags.get(line_idx).copied().unwrap_or(true);
                     let line_w = match &reuse_original {
-                        Some((_, _, use_hex, encoded_lines, Some(widths))) if !*use_hex => {
-                            encoded_lines[line_idx]
+                        Some((_, _, use_hex, encoded_lines, Some(widths), _)) if !*use_hex => {
+                            let base_w = encoded_lines[line_idx]
                                 .iter()
                                 .map(|&b| widths.get(usize::from(b)).copied().unwrap_or(0.5))
                                 .sum::<f32>()
-                                * tb.font_size
+                                * eff_font_size;
+                            (base_w + (encoded_lines[line_idx].len() as f32) * tracking).max(0.0)
                         }
-                        _ => woffices_core::estimate_text_width(
+                        _ => woffices_core::estimate_text_width_with_tracking(
                             line,
-                            tb.font_size,
+                            eff_font_size,
                             tb.family,
                             eff_bold,
+                            tracking,
                         ),
                     };
-                    let x = match tb.align {
-                        woffices_core::PdfTextAlign::Left => {
-                            tb.rect.x
-                                + if line_idx == 0 {
-                                    tb.first_line_indent.max(0.0)
-                                } else {
-                                    0.0
-                                }
+                    let indent_here = if line_idx == 0 {
+                        tb.first_line_indent.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let can_justify = match &reuse_original {
+                        Some((_, _, use_hex, _, _, encoded_words)) => {
+                            !*use_hex || encoded_words.is_some()
                         }
+                        None => true,
+                    };
+                    let spaces = line.bytes().filter(|&b| b == b' ').count();
+                    let extra_w = (tb.rect.width - indent_here - line_w).max(0.0);
+                    let word_space = if tb.align == woffices_core::PdfTextAlign::Justify
+                        && !is_last_in_para
+                        && can_justify
+                        && spaces > 0
+                        && extra_w > 0.01
+                        && extra_w <= tb.rect.width * 0.65
+                    {
+                        extra_w / spaces as f32
+                    } else {
+                        0.0
+                    };
+                    let x = match tb.align {
+                        woffices_core::PdfTextAlign::Left
+                        | woffices_core::PdfTextAlign::Justify => tb.rect.x + indent_here,
                         woffices_core::PdfTextAlign::Center => {
                             tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
                         }
@@ -1127,29 +1307,86 @@ fn apply_page_ops(
                             tb.rect.x + (tb.rect.width - line_w).max(0.0)
                         }
                     };
-                    let top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
-                    if let Some((ref orig_name, y_flipped, use_hex, ref encoded_lines, _)) =
-                        reuse_original
+                    let top_y = tb.rect.y
+                        + tb.font_size
+                        + (line_idx as f32) * step
+                        + tb.font_size * tb.script.baseline_offset_em();
+                    if let Some((
+                        ref orig_name,
+                        y_flipped,
+                        use_hex,
+                        ref encoded_lines,
+                        _,
+                        ref encoded_words,
+                    )) = reuse_original
                     {
-                        let raw_bytes = encoded_lines[line_idx].clone();
-                        let fmt = if use_hex {
-                            lopdf::StringFormat::Hexadecimal
+                        if use_hex
+                            && word_space > 0.001
+                            && let Some(words_per_line) = encoded_words
+                            && let Some(word_bytes_list) = words_per_line.get(line_idx)
+                        {
+                            // Fuentes Type0/CID: `Tw` solo afecta a `0x20`, así que
+                            // colocamos cada palabra con su avance justificado exacto.
+                            let space_w = woffices_core::estimate_text_width_with_tracking(
+                                " ",
+                                eff_font_size,
+                                tb.family,
+                                eff_bold,
+                                tracking,
+                            );
+                            let mut cur_x = x;
+                            for (word_str, word_bytes) in
+                                line.split(' ').zip(word_bytes_list.iter())
+                            {
+                                if !word_str.is_empty() {
+                                    push_raw_text_line(
+                                        &mut content,
+                                        cur_x,
+                                        top_y,
+                                        word_bytes.clone(),
+                                        lopdf::StringFormat::Hexadecimal,
+                                        eff_font_size,
+                                        tb.color,
+                                        orig_name,
+                                        y_flipped,
+                                        page_box,
+                                        gs_name.as_deref(),
+                                        0.0,
+                                        0.0,
+                                    );
+                                }
+                                let word_w = woffices_core::estimate_text_width_with_tracking(
+                                    word_str,
+                                    eff_font_size,
+                                    tb.family,
+                                    eff_bold,
+                                    tracking,
+                                );
+                                cur_x += word_w + space_w + word_space;
+                            }
                         } else {
-                            lopdf::StringFormat::Literal
-                        };
-                        push_raw_text_line(
-                            &mut content,
-                            x,
-                            top_y,
-                            raw_bytes,
-                            fmt,
-                            tb.font_size,
-                            tb.color,
-                            orig_name,
-                            y_flipped,
-                            page_box,
-                            gs_name.as_deref(),
-                        );
+                            let raw_bytes = encoded_lines[line_idx].clone();
+                            let fmt = if use_hex {
+                                lopdf::StringFormat::Hexadecimal
+                            } else {
+                                lopdf::StringFormat::Literal
+                            };
+                            push_raw_text_line(
+                                &mut content,
+                                x,
+                                top_y,
+                                raw_bytes,
+                                fmt,
+                                eff_font_size,
+                                tb.color,
+                                orig_name,
+                                y_flipped,
+                                page_box,
+                                gs_name.as_deref(),
+                                if use_hex { 0.0 } else { word_space },
+                                if use_hex { 0.0 } else { tracking },
+                            );
+                        }
                     } else if let Some(ref fname) = fallback_fname {
                         push_text(
                             &mut content,
@@ -1157,9 +1394,28 @@ fn apply_page_ops(
                                 x,
                                 top_y,
                                 text: line,
-                                font_size: tb.font_size,
+                                font_size: eff_font_size,
                                 color: tb.color,
                                 font_name: fname,
+                                word_space,
+                                letter_spacing: tracking,
+                            },
+                            page_box,
+                            gs_name.as_deref(),
+                        );
+                    }
+                    if tb.underline || tb.strikethrough {
+                        let drawn_w = line_w + (spaces as f32) * word_space;
+                        push_text_decoration(
+                            &mut content,
+                            TextDecorationOp {
+                                x,
+                                top_y,
+                                width: drawn_w,
+                                font_size: eff_font_size,
+                                color: tb.color,
+                                underline: tb.underline,
+                                strikethrough: tb.strikethrough,
                             },
                             page_box,
                             gs_name.as_deref(),
@@ -1187,6 +1443,9 @@ fn apply_page_ops(
                 let object_id = add_image_xobject(doc, pixels, *pixel_width, *pixel_height)?;
                 push_image(&mut content, &name, *rect, page_box);
                 image_placements.push(ImagePlacement { name, object_id });
+            }
+            EditOperation::TransformImage { .. } => {
+                // Aplicado sin pérdida sobre el operador `Do` antes de añadir overlays.
             }
             EditOperation::Highlight { rects, color, .. } => {
                 annot::add_highlight_annot(doc, page_id, page_box, rects, *color);
@@ -1268,6 +1527,98 @@ struct TextOp<'a> {
     font_size: f32,
     color: PdfColor,
     font_name: &'a [u8],
+    word_space: f32,
+    letter_spacing: f32,
+}
+
+struct TextDecorationOp {
+    x: f32,
+    top_y: f32,
+    width: f32,
+    font_size: f32,
+    color: PdfColor,
+    underline: bool,
+    strikethrough: bool,
+}
+
+fn split_styled_paragraphs(
+    text: &str,
+    spans: &[woffices_core::TextSpan],
+) -> Vec<(String, Vec<woffices_core::TextSpan>)> {
+    let mut paragraphs = Vec::new();
+    let mut cur_text = String::new();
+    let mut cur_spans: Vec<woffices_core::TextSpan> = Vec::new();
+    let mut char_styles = Vec::with_capacity(text.chars().count());
+    for span in spans {
+        for _ in span.text.chars() {
+            char_styles.push(span.style);
+        }
+    }
+    for (ch, style) in text.chars().zip(char_styles) {
+        if ch == '\n' {
+            paragraphs.push((
+                std::mem::take(&mut cur_text),
+                std::mem::take(&mut cur_spans),
+            ));
+            continue;
+        }
+        cur_text.push(ch);
+        if let Some(last) = cur_spans.last_mut()
+            && last.style == style
+        {
+            last.text.push(ch);
+        } else {
+            cur_spans.push(woffices_core::TextSpan {
+                text: ch.to_string(),
+                style,
+            });
+        }
+    }
+    paragraphs.push((cur_text, cur_spans));
+    paragraphs
+}
+
+fn push_text_decoration(
+    content: &mut Content,
+    op: TextDecorationOp,
+    page_box: PageBox,
+    gs_name: Option<&[u8]>,
+) {
+    if op.width <= 0.0 || op.font_size <= 0.0 || (!op.underline && !op.strikethrough) {
+        return;
+    }
+    let stroke_w = (op.font_size * 0.065).max(0.5);
+    content.operations.push(Operation::new("q", vec![]));
+    if let Some(name) = gs_name {
+        content
+            .operations
+            .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
+    }
+    content.operations.push(Operation::new(
+        "RG",
+        vec![op.color.r.into(), op.color.g.into(), op.color.b.into()],
+    ));
+    content
+        .operations
+        .push(Operation::new("w", vec![stroke_w.into()]));
+    let mut draw_line = |y_screen: f32| {
+        let (x0, y0) = page_box.point_to_user(op.x, y_screen);
+        let (x1, y1) = page_box.point_to_user(op.x + op.width, y_screen);
+        content
+            .operations
+            .push(Operation::new("m", vec![x0.into(), y0.into()]));
+        content
+            .operations
+            .push(Operation::new("l", vec![x1.into(), y1.into()]));
+        content.operations.push(Operation::new("S", vec![]));
+    };
+    if op.underline {
+        draw_line(op.top_y + op.font_size * 0.14);
+    }
+    if op.strikethrough {
+        draw_line(op.top_y - op.font_size * 0.30);
+    }
+    content.operations.push(Operation::new("Q", vec![]));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1283,6 +1634,8 @@ fn push_raw_text_line(
     y_flipped: bool,
     page_box: PageBox,
     gs_name: Option<&[u8]>,
+    word_space: f32,
+    letter_spacing: f32,
 ) {
     if let Some(name) = gs_name {
         content
@@ -1311,10 +1664,30 @@ fn push_raw_text_line(
             ty.into(),
         ],
     ));
+    if word_space > 0.001 {
+        content
+            .operations
+            .push(Operation::new("Tw", vec![word_space.into()]));
+    }
+    if letter_spacing.abs() > 0.001 {
+        content
+            .operations
+            .push(Operation::new("Tc", vec![letter_spacing.into()]));
+    }
     content.operations.push(Operation::new(
         "Tj",
         vec![Object::String(encoded_bytes, format)],
     ));
+    if letter_spacing.abs() > 0.001 {
+        content
+            .operations
+            .push(Operation::new("Tc", vec![0_f32.into()]));
+    }
+    if word_space > 0.001 {
+        content
+            .operations
+            .push(Operation::new("Tw", vec![0_f32.into()]));
+    }
     content.operations.push(Operation::new("ET", vec![]));
 }
 
@@ -1344,10 +1717,30 @@ fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: 
             "Tm",
             vec![a.into(), b.into(), c.into(), d.into(), tx.into(), ty.into()],
         ));
+        if op.word_space > 0.001 {
+            content
+                .operations
+                .push(Operation::new("Tw", vec![op.word_space.into()]));
+        }
+        if op.letter_spacing.abs() > 0.001 {
+            content
+                .operations
+                .push(Operation::new("Tc", vec![op.letter_spacing.into()]));
+        }
         content.operations.push(Operation::new(
             "Tj",
             vec![Object::string_literal(encode_pdf_text(line))],
         ));
+        if op.letter_spacing.abs() > 0.001 {
+            content
+                .operations
+                .push(Operation::new("Tc", vec![0_f32.into()]));
+        }
+        if op.word_space > 0.001 {
+            content
+                .operations
+                .push(Operation::new("Tw", vec![0_f32.into()]));
+        }
         content.operations.push(Operation::new("ET", vec![]));
     }
 }
@@ -2829,6 +3222,10 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
         });
@@ -2884,6 +3281,10 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
         });
@@ -3004,6 +3405,10 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
         });
@@ -3193,6 +3598,10 @@ mod tests {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: true,
                 italic: false,
+                underline: false,
+                strikethrough: false,
+                script: woffices_core::PdfTextScript::Normal,
+                letter_spacing: 0.0,
                 font_hint: None,
                 preserve_original_font: true,
             })],
@@ -3280,6 +3689,10 @@ mod tests {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: true,
                 italic: false,
+                underline: false,
+                strikethrough: false,
+                script: woffices_core::PdfTextScript::Normal,
+                letter_spacing: 0.0,
                 font_hint: None,
                 preserve_original_font: true,
             })],
@@ -3467,6 +3880,10 @@ mod tests {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: false,
                 italic: false,
+                underline: false,
+                strikethrough: false,
+                script: woffices_core::PdfTextScript::Normal,
+                letter_spacing: 0.0,
                 font_hint: None,
                 preserve_original_font: false,
             })],
@@ -3708,6 +4125,130 @@ mod tests {
             found_fonts.iter().any(|n| n == "JetBrainsMono-Regular"),
             "falta JetBrainsMono-Regular: {found_fonts:?}"
         );
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn underline_strikethrough_and_justify_emit_vector_and_tw_ops() {
+        let dir =
+            std::env::temp_dir().join(format!("woffices-deco-justify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("base.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let ops = [EditOperation::TextBox(woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: None,
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(40.0, 60.0, 140.0, 80.0),
+            text: "Esta frase larga debe justificarse en varias lineas limpiamente.".to_owned(),
+            spans: Vec::new(),
+            font_size: 11.0,
+            line_height: 1.25,
+            first_line_indent: 0.0,
+            align: woffices_core::PdfTextAlign::Justify,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            underline: true,
+            strikethrough: true,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
+            font_hint: None,
+            preserve_original_font: false,
+        })];
+        apply_edits(&source, &out, &ops).expect("apply edits");
+        let saved = Document::load(&out).expect("load saved");
+        let page_id = *saved.get_pages().get(&1).expect("page 1");
+        let content_bytes = saved.get_page_content(page_id).expect("page content");
+        let content = Content::decode(&content_bytes).expect("decode content");
+        let has_tw = content.operations.iter().any(|op| op.operator == "Tw");
+        let stroke_count = content
+            .operations
+            .iter()
+            .filter(|op| op.operator == "S")
+            .count();
+        assert!(has_tw, "falta operador Tw para texto justificado");
+        assert!(
+            stroke_count >= 2,
+            "esperaba trazos vectoriales de subrayado y tachado, obtuve {stroke_count}"
+        );
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn script_and_letter_spacing_emit_tc_and_scaled_font_size() {
+        let dir = std::env::temp_dir().join(format!("woffices-script-tc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("base.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let base = woffices_core::TextSpanStyle::new(
+            woffices_core::PdfFontFamily::Helvetica,
+            false,
+            false,
+            PdfColor::black(),
+        );
+        let sup = base.with_script(woffices_core::PdfTextScript::Superscript);
+        let ops = [EditOperation::TextBox(woffices_core::TextBoxEdit {
+            page: 0,
+            original_rect: None,
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(40.0, 60.0, 180.0, 40.0),
+            text: "m2".to_owned(),
+            spans: vec![
+                woffices_core::TextSpan {
+                    text: "m".to_owned(),
+                    style: base,
+                },
+                woffices_core::TextSpan {
+                    text: "2".to_owned(),
+                    style: sup,
+                },
+            ],
+            font_size: 20.0,
+            line_height: 1.25,
+            first_line_indent: 0.0,
+            align: woffices_core::PdfTextAlign::Left,
+            color: PdfColor::black(),
+            family: woffices_core::PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 1.5,
+            font_hint: None,
+            preserve_original_font: false,
+        })];
+        apply_edits(&source, &out, &ops).expect("apply edits");
+        let saved = Document::load(&out).expect("load saved");
+        let page_id = *saved.get_pages().get(&1).expect("page 1");
+        let content_bytes = saved.get_page_content(page_id).expect("page content");
+        let content = Content::decode(&content_bytes).expect("decode content");
+        assert!(
+            content.operations.iter().any(|op| op.operator == "Tc"),
+            "falta operador Tc para tracking"
+        );
+        let has_scaled_tf = content.operations.iter().any(|op| {
+            op.operator == "Tf"
+                && op.operands.get(1).is_some_and(|o| match o {
+                    Object::Real(v) => (*v - 12.4).abs() < 0.2,
+                    _ => false,
+                })
+        });
+        assert!(has_scaled_tf, "falta Tf escalado para superíndice");
 
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&source);

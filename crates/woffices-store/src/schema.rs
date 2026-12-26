@@ -266,6 +266,51 @@ impl CatalogStore {
             .map_err(|error| StoreError::Commit(error.to_string()))
     }
 
+    /// Elimina uno o varios documentos del catálogo junto con su índice de ruta,
+    /// estado y estadísticas de lectura (no borra archivos del disco).
+    pub fn remove_documents(&self, ids: &[String]) -> Result<usize, StoreError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut removed = 0_usize;
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut docs = tx
+                .open_table(DOCUMENTS)
+                .map_err(|error| table_error(DOCUMENTS.name(), error))?;
+            let mut by_path = tx
+                .open_table(DOCUMENTS_BY_PATH)
+                .map_err(|error| table_error(DOCUMENTS_BY_PATH.name(), error))?;
+            let mut reading_state = tx
+                .open_table(READING_STATE)
+                .map_err(|error| table_error(READING_STATE.name(), error))?;
+            let mut reading_stats = tx
+                .open_table(READING_STATS)
+                .map_err(|error| table_error(READING_STATS.name(), error))?;
+
+            for id in ids {
+                let Some(existing) = docs
+                    .remove(id.as_str())
+                    .map_err(|error| table_error(DOCUMENTS.name(), error))?
+                else {
+                    continue;
+                };
+                let old: DocumentRecord = serde_json::from_slice(existing.value())
+                    .map_err(|error| StoreError::Decode(error.to_string()))?;
+                let _ = by_path.remove(old.path.as_str());
+                let _ = reading_state.remove(id.as_str());
+                let _ = reading_stats.remove(id.as_str());
+                removed += 1;
+            }
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(removed)
+    }
+
     /// Obtiene un documento por id.
     pub fn get_document(&self, id: &str) -> Result<Option<DocumentRecord>, StoreError> {
         let tx = self
@@ -947,5 +992,41 @@ mod tests {
                 .expect("new")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn remove_documents_cleans_all_tables_atomically() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let kept = sample_record("doc-keep", r"C:\docs\keep.pdf");
+        let gone = sample_record("doc-gone", r"C:\docs\gone.pdf");
+        store.upsert_document(&kept).expect("insert keep");
+        store.upsert_document(&gone).expect("insert gone");
+        store
+            .save_reading_stats(&ReadingStatsRecord {
+                document_id: "doc-gone".to_owned(),
+                seconds_read: 90,
+                pages_seen: vec![0b0000_0111],
+            })
+            .expect("insert stats");
+
+        let removed = store
+            .remove_documents(&["doc-gone".to_owned(), "doc-missing".to_owned()])
+            .expect("remove");
+        assert_eq!(removed, 1);
+        assert!(store.get_document("doc-gone").expect("get").is_none());
+        assert!(
+            store
+                .get_document_by_path(r"C:\docs\gone.pdf")
+                .expect("by_path")
+                .is_none()
+        );
+        assert!(
+            store
+                .get_reading_stats("doc-gone")
+                .expect("stats")
+                .is_none()
+        );
+        assert!(store.get_document("doc-keep").expect("keep").is_some());
     }
 }
