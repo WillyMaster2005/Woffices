@@ -6,6 +6,7 @@
 pub mod document;
 pub mod edit;
 pub mod error;
+pub mod fonts;
 pub mod metadata;
 pub mod page;
 pub mod paths;
@@ -16,10 +17,15 @@ pub mod theme;
 pub use document::{DocumentId, DocumentStatus};
 pub use edit::{
     EditDraft, EditOperation, EditableTextBlock, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign,
-    TextBoxEdit, TextSpan, TextSpanStyle, estimate_text_width, group_page_text_blocks,
-    sync_text_spans, wrap_styled_lines, wrap_text_lines,
+    TextBoxEdit, TextSpan, TextSpanStyle, apply_style_to_char_range, estimate_text_width,
+    group_page_text_blocks, style_at_char_range, sync_text_spans, wrap_styled_lines,
+    wrap_text_lines,
 };
 pub use error::CoreError;
+pub use fonts::{
+    EmbeddedFontRef, TtfMetrics, embedded_font_by_postscript_name, embedded_font_bytes,
+    embedded_font_metrics,
+};
 pub use metadata::DocumentMetadata;
 pub use page::{
     AnnotationKind, DocumentInfo, OutlineItem, PageAnnotation, PageObject, PageObjectKind,

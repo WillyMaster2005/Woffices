@@ -60,17 +60,73 @@ impl PdfColor {
     }
 }
 
-/// Familia tipográfica estándar PDF disponible para texto añadido (`AddText`).
+/// Familia tipográfica disponible para texto añadido y cuadros de texto.
+///
+/// Incluye las 3 familias Base-14 estándar del PDF y 7 familias libres (OFL)
+/// embebidas íntegramente en el archivo PDF mediante `/FontFile2`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PdfFontFamily {
     #[default]
     Helvetica,
     Times,
     Courier,
+    OpenSans,
+    Montserrat,
+    Lora,
+    Roboto,
+    Poppins,
+    Merriweather,
+    JetBrainsMono,
 }
 
 impl PdfFontFamily {
-    /// Nombre `BaseFont` estándar PDF-1.4 para la combinación de peso y cursiva.
+    /// Familias Base-14 estándar (no requieren incrustar `.ttf`).
+    pub const STANDARD: [Self; 3] = [Self::Helvetica, Self::Times, Self::Courier];
+
+    /// Familias libres (OFL) integradas que se incrustan en el PDF al guardar.
+    pub const EMBEDDED: [Self; 7] = [
+        Self::OpenSans,
+        Self::Montserrat,
+        Self::Lora,
+        Self::Roboto,
+        Self::Poppins,
+        Self::Merriweather,
+        Self::JetBrainsMono,
+    ];
+
+    /// Todas las familias disponibles en orden de presentación.
+    pub const ALL: [Self; 10] = [
+        Self::Helvetica,
+        Self::Times,
+        Self::Courier,
+        Self::OpenSans,
+        Self::Montserrat,
+        Self::Lora,
+        Self::Roboto,
+        Self::Poppins,
+        Self::Merriweather,
+        Self::JetBrainsMono,
+    ];
+
+    /// `true` cuando la familia se incrusta como TrueType `/FontFile2` desde `assets/fonts/`.
+    #[must_use]
+    pub const fn is_embedded(self) -> bool {
+        !matches!(self, Self::Helvetica | Self::Times | Self::Courier)
+    }
+
+    /// `true` cuando la familia es serif.
+    #[must_use]
+    pub const fn is_serif(self) -> bool {
+        matches!(self, Self::Times | Self::Lora | Self::Merriweather)
+    }
+
+    /// `true` cuando la familia es monoespaciada.
+    #[must_use]
+    pub const fn is_monospace(self) -> bool {
+        matches!(self, Self::Courier | Self::JetBrainsMono)
+    }
+
+    /// Nombre `BaseFont` PDF (estándar Base-14 o PostScript para las OFL integradas).
     #[must_use]
     pub const fn base_font_name(self, bold: bool, italic: bool) -> &'static str {
         match (self, bold, italic) {
@@ -86,6 +142,34 @@ impl PdfFontFamily {
             (Self::Courier, true, false) => "Courier-Bold",
             (Self::Courier, false, true) => "Courier-Oblique",
             (Self::Courier, true, true) => "Courier-BoldOblique",
+            (Self::OpenSans, false, false) => "OpenSans-Regular",
+            (Self::OpenSans, true, false) => "OpenSans-Bold",
+            (Self::OpenSans, false, true) => "OpenSans-Italic",
+            (Self::OpenSans, true, true) => "OpenSans-BoldItalic",
+            (Self::Montserrat, false, false) => "Montserrat-Regular",
+            (Self::Montserrat, true, false) => "Montserrat-Bold",
+            (Self::Montserrat, false, true) => "Montserrat-Italic",
+            (Self::Montserrat, true, true) => "Montserrat-BoldItalic",
+            (Self::Lora, false, false) => "Lora-Regular",
+            (Self::Lora, true, false) => "Lora-Bold",
+            (Self::Lora, false, true) => "Lora-Italic",
+            (Self::Lora, true, true) => "Lora-BoldItalic",
+            (Self::Roboto, false, false) => "Roboto-Regular",
+            (Self::Roboto, true, false) => "Roboto-Bold",
+            (Self::Roboto, false, true) => "Roboto-Italic",
+            (Self::Roboto, true, true) => "Roboto-BoldItalic",
+            (Self::Poppins, false, false) => "Poppins-Regular",
+            (Self::Poppins, true, false) => "Poppins-Bold",
+            (Self::Poppins, false, true) => "Poppins-Italic",
+            (Self::Poppins, true, true) => "Poppins-BoldItalic",
+            (Self::Merriweather, false, false) => "Merriweather-Regular",
+            (Self::Merriweather, true, false) => "Merriweather-Bold",
+            (Self::Merriweather, false, true) => "Merriweather-Italic",
+            (Self::Merriweather, true, true) => "Merriweather-BoldItalic",
+            (Self::JetBrainsMono, false, false) => "JetBrainsMono-Regular",
+            (Self::JetBrainsMono, true, false) => "JetBrainsMono-Bold",
+            (Self::JetBrainsMono, false, true) => "JetBrainsMono-Italic",
+            (Self::JetBrainsMono, true, true) => "JetBrainsMono-BoldItalic",
         }
     }
 
@@ -96,6 +180,13 @@ impl PdfFontFamily {
             Self::Helvetica => "Helvetica",
             Self::Times => "Times",
             Self::Courier => "Courier",
+            Self::OpenSans => "Open Sans",
+            Self::Montserrat => "Montserrat",
+            Self::Lora => "Lora",
+            Self::Roboto => "Roboto",
+            Self::Poppins => "Poppins",
+            Self::Merriweather => "Merriweather",
+            Self::JetBrainsMono => "JetBrains Mono",
         }
     }
 
@@ -105,7 +196,14 @@ impl PdfFontFamily {
         match self {
             Self::Helvetica => Self::Times,
             Self::Times => Self::Courier,
-            Self::Courier => Self::Helvetica,
+            Self::Courier => Self::OpenSans,
+            Self::OpenSans => Self::Montserrat,
+            Self::Montserrat => Self::Lora,
+            Self::Lora => Self::Roboto,
+            Self::Roboto => Self::Poppins,
+            Self::Poppins => Self::Merriweather,
+            Self::Merriweather => Self::JetBrainsMono,
+            Self::JetBrainsMono => Self::Helvetica,
         }
     }
 }
@@ -1210,6 +1308,14 @@ const TIMES_BOLD_W: [u16; 95] = [
 ];
 
 fn char_width_em(ch: char, family: PdfFontFamily, bold: bool) -> f32 {
+    if family.is_embedded()
+        && let (Some(bytes), Some(metrics)) = (
+            crate::fonts::embedded_font_bytes(family, bold, false),
+            crate::fonts::embedded_font_metrics(family, bold, false),
+        )
+    {
+        return metrics.char_width_em(ch, bytes);
+    }
     if matches!(family, PdfFontFamily::Courier) {
         return 0.600;
     }
@@ -1221,7 +1327,7 @@ fn char_width_em(ch: char, family: PdfFontFamily, bold: bool) -> f32 {
             (PdfFontFamily::Helvetica, true) => &HELVETICA_BOLD_W,
             (PdfFontFamily::Times, false) => &TIMES_W,
             (PdfFontFamily::Times, true) => &TIMES_BOLD_W,
-            (PdfFontFamily::Courier, _) => &HELVETICA_W,
+            _ => &HELVETICA_W,
         };
         return f32::from(table[idx]) * 0.001;
     }
@@ -1543,6 +1649,84 @@ pub fn sync_text_spans(
         push_styled_char(&mut updated, ch, old_styles[old_tail_start + offset]);
     }
     *spans = updated;
+}
+
+/// Devuelve el estilo efectivo del primer carácter no-espacio en `[char_start, char_end)`.
+#[must_use]
+pub fn style_at_char_range(
+    spans: &[TextSpan],
+    text: &str,
+    default_style: TextSpanStyle,
+    char_start: usize,
+    char_end: usize,
+) -> TextSpanStyle {
+    let total = text.chars().count();
+    let start = char_start.min(total);
+    let end = char_end.min(total);
+    if spans.is_empty() || start >= end {
+        return default_style;
+    }
+    let mut char_styles: Vec<TextSpanStyle> = Vec::with_capacity(total);
+    for span in spans {
+        for _ in span.text.chars() {
+            char_styles.push(span.style);
+        }
+    }
+    if char_styles.len() != total {
+        return default_style;
+    }
+    text.chars()
+        .zip(char_styles.iter())
+        .skip(start)
+        .take(end - start)
+        .find_map(|(ch, &st)| (!ch.is_whitespace()).then_some(st))
+        .unwrap_or(char_styles[start])
+}
+
+/// Aplica `mutate` únicamente a los caracteres `[char_start, char_end)` de `text`.
+///
+/// Devuelve `Some(uniform_style)` si tras el cambio todos los caracteres visibles
+/// comparten el mismo estilo (y `spans` queda vacío), o `None` si persisten tramos mixtos.
+pub fn apply_style_to_char_range(
+    spans: &mut Vec<TextSpan>,
+    text: &str,
+    default_style: TextSpanStyle,
+    char_start: usize,
+    char_end: usize,
+    mut mutate: impl FnMut(&mut TextSpanStyle),
+) -> Option<TextSpanStyle> {
+    let total = text.chars().count();
+    let start = char_start.min(total);
+    let end = char_end.min(total);
+    if start >= end {
+        return None;
+    }
+    let mut char_styles: Vec<TextSpanStyle> = Vec::with_capacity(total);
+    if !spans.is_empty() && spans.iter().map(|s| s.text.chars().count()).sum::<usize>() == total {
+        for span in spans.iter() {
+            for _ in span.text.chars() {
+                char_styles.push(span.style);
+            }
+        }
+    } else {
+        char_styles.resize(total, default_style);
+    }
+    for st in &mut char_styles[start..end] {
+        mutate(st);
+    }
+    let mixed = build_mixed_spans(text, &char_styles);
+    if mixed.is_empty() {
+        let uniform = text
+            .chars()
+            .zip(char_styles.iter())
+            .find_map(|(ch, &st)| (!ch.is_whitespace()).then_some(st))
+            .unwrap_or(char_styles[start]);
+        spans.clear();
+        Some(uniform)
+    } else {
+        *spans = mixed;
+        None
+    }
 }
 
 /// Ajusta `text` en líneas visuales conservando el estilo inline de cada carácter.
@@ -2418,5 +2602,38 @@ mod tests {
             flat.iter()
                 .any(|s| s.style == bold_italic && s.text.contains("Letter"))
         );
+    }
+
+    #[test]
+    fn apply_style_to_char_range_styles_single_word_and_collapses_when_uniform() {
+        let base = TextSpanStyle::new(PdfFontFamily::Helvetica, false, false, PdfColor::black());
+        let text = "Hola AGONIA adiós";
+        let mut spans = Vec::new();
+
+        // Cambia solo "AGONIA" (índices 5..11) a Lora + negrita.
+        let uniform = apply_style_to_char_range(&mut spans, text, base, 5, 11, |st| {
+            st.family = PdfFontFamily::Lora;
+            st.bold = true;
+        });
+        assert!(uniform.is_none());
+        assert_eq!(
+            spans.iter().map(|s| s.text.as_str()).collect::<String>(),
+            text
+        );
+        let word_style = style_at_char_range(&spans, text, base, 5, 11);
+        assert_eq!(word_style.family, PdfFontFamily::Lora);
+        assert!(word_style.bold);
+        assert_eq!(
+            style_at_char_range(&spans, text, base, 0, 4).family,
+            PdfFontFamily::Helvetica
+        );
+
+        // Si se selecciona todo el párrafo con el mismo estilo, colapsa a spans vacío.
+        let collapsed = apply_style_to_char_range(&mut spans, text, base, 0, 17, |st| {
+            st.family = PdfFontFamily::Poppins;
+            st.bold = false;
+        });
+        assert_eq!(collapsed.map(|s| s.family), Some(PdfFontFamily::Poppins));
+        assert!(spans.is_empty());
     }
 }

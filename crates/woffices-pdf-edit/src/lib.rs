@@ -1552,6 +1552,9 @@ fn ensure_subdict(
 }
 
 fn find_or_create_standard_font(doc: &mut Document, base_font: &str) -> ObjectId {
+    if let Some(embedded) = woffices_core::embedded_font_by_postscript_name(base_font) {
+        return find_or_create_embedded_truetype_font(doc, embedded);
+    }
     let target_name = base_font.as_bytes();
     for (id, obj) in &doc.objects {
         if let Ok(dict) = obj.as_dict() {
@@ -1578,6 +1581,106 @@ fn find_or_create_standard_font(doc: &mut Document, base_font: &str) -> ObjectId
     font.set("Subtype", Object::Name(b"Type1".to_vec()));
     font.set("BaseFont", Object::Name(target_name.to_vec()));
     font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+    doc.add_object(Object::Dictionary(font))
+}
+
+fn find_or_create_embedded_truetype_font(
+    doc: &mut Document,
+    embedded: woffices_core::EmbeddedFontRef,
+) -> ObjectId {
+    let target_name = embedded.postscript_name.as_bytes();
+    for (id, obj) in &doc.objects {
+        if let Ok(dict) = obj.as_dict() {
+            let is_font = dict
+                .get(b"Type")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"Font");
+            let is_truetype = dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == b"TrueType");
+            let matches_name = dict
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .is_ok_and(|n| n == target_name);
+            if is_font && is_truetype && matches_name {
+                return *id;
+            }
+        }
+    }
+
+    let Some(metrics) =
+        woffices_core::embedded_font_metrics(embedded.family, embedded.bold, embedded.italic)
+    else {
+        return find_or_create_standard_font(
+            doc,
+            if embedded.family.is_serif() {
+                woffices_core::PdfFontFamily::Times.base_font_name(embedded.bold, embedded.italic)
+            } else {
+                woffices_core::PdfFontFamily::Helvetica
+                    .base_font_name(embedded.bold, embedded.italic)
+            },
+        );
+    };
+
+    let mut font_file_dict = Dictionary::new();
+    font_file_dict.set("Length1", Object::Integer(embedded.ttf_bytes.len() as i64));
+    let mut font_file = Stream::new(font_file_dict, embedded.ttf_bytes.to_vec());
+    let _ = font_file.compress();
+    let font_file_id = doc.add_object(font_file);
+
+    let mut flags: i64 = 32; // Nonsymbolic
+    if embedded.family.is_serif() {
+        flags |= 2;
+    }
+    if embedded.italic {
+        flags |= 64;
+    }
+    if embedded.bold {
+        flags |= 262_144; // ForceBold
+    }
+    let bbox = metrics
+        .bbox
+        .map(|v| Object::Integer(metrics.to_pdf_units(v)));
+    let mut desc = Dictionary::new();
+    desc.set("Type", Object::Name(b"FontDescriptor".to_vec()));
+    desc.set("FontName", Object::Name(target_name.to_vec()));
+    desc.set("Flags", Object::Integer(flags));
+    desc.set("FontBBox", Object::Array(bbox.to_vec()));
+    desc.set("ItalicAngle", Object::Real(metrics.italic_angle));
+    desc.set(
+        "Ascent",
+        Object::Integer(metrics.to_pdf_units(metrics.ascender)),
+    );
+    desc.set(
+        "Descent",
+        Object::Integer(metrics.to_pdf_units(metrics.descender)),
+    );
+    desc.set(
+        "CapHeight",
+        Object::Integer(metrics.to_pdf_units(metrics.cap_height)),
+    );
+    desc.set(
+        "StemV",
+        Object::Integer(if embedded.bold { 120 } else { 80 }),
+    );
+    desc.set("FontFile2", Object::Reference(font_file_id));
+    let desc_id = doc.add_object(Object::Dictionary(desc));
+
+    let widths: Vec<Object> = metrics
+        .pdf_widths_256(embedded.ttf_bytes, encoding::decode_winansi_byte)
+        .into_iter()
+        .map(Object::Integer)
+        .collect();
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"TrueType".to_vec()));
+    font.set("BaseFont", Object::Name(target_name.to_vec()));
+    font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+    font.set("FirstChar", Object::Integer(0));
+    font.set("LastChar", Object::Integer(255));
+    font.set("Widths", Object::Array(widths));
+    font.set("FontDescriptor", Object::Reference(desc_id));
     doc.add_object(Object::Dictionary(font))
 }
 
@@ -3430,6 +3533,180 @@ mod tests {
         assert!(
             tj_runs.iter().any(|t| t.contains("texto de edicion")),
             "falta texto de edicion en Tj: {tj_runs:?}"
+        );
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
+        let dir = std::env::temp_dir().join(format!("woffices_ofl_embed_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let ops = vec![
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 40.0,
+                text: "Open Sans Español €".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::OpenSans,
+                bold: false,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 60.0,
+                text: "Segunda línea Open Sans".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::OpenSans,
+                bold: false,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 80.0,
+                text: "TÍTULO MONTSERRAT".to_owned(),
+                font_size: 14.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Montserrat,
+                bold: true,
+                italic: true,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 100.0,
+                text: "Cuerpo editorial Lora — prueba".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Lora,
+                bold: false,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 120.0,
+                text: "Roboto Español €".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Roboto,
+                bold: false,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 140.0,
+                text: "Poppins Título".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Poppins,
+                bold: true,
+                italic: false,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 160.0,
+                text: "Merriweather libro".to_owned(),
+                font_size: 12.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Merriweather,
+                bold: false,
+                italic: true,
+            },
+            EditOperation::AddText {
+                page: 0,
+                x: 30.0,
+                y: 180.0,
+                text: "let x = 42; // JetBrains".to_owned(),
+                font_size: 10.0,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::JetBrainsMono,
+                bold: false,
+                italic: false,
+            },
+        ];
+
+        apply_edits(&source, &out, &ops).expect("apply embedded OFL edits");
+        let saved = Document::load(&out).expect("load saved");
+
+        let mut found_fonts: Vec<String> = Vec::new();
+        for obj in saved.objects.values() {
+            let Ok(dict) = obj.as_dict() else { continue };
+            if dict.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"TrueType") {
+                continue;
+            }
+            let base = dict
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .unwrap_or_default();
+            let widths = dict
+                .get(b"Widths")
+                .and_then(Object::as_array)
+                .expect("Widths array");
+            assert_eq!(widths.len(), 256, "Widths de {base}");
+            let desc_id = dict
+                .get(b"FontDescriptor")
+                .and_then(Object::as_reference)
+                .expect("FontDescriptor ref");
+            let desc = saved.get_dictionary(desc_id).expect("FontDescriptor dict");
+            let ff2_id = desc
+                .get(b"FontFile2")
+                .and_then(Object::as_reference)
+                .expect("FontFile2 ref");
+            let ff2 = saved
+                .get_object(ff2_id)
+                .and_then(Object::as_stream)
+                .expect("FontFile2 stream");
+            assert!(!ff2.content.is_empty(), "FontFile2 vacío para {base}");
+            found_fonts.push(base);
+        }
+
+        // OpenSans-Regular debe aparecer una sola vez (deduplicada).
+        assert_eq!(
+            found_fonts
+                .iter()
+                .filter(|n| n.as_str() == "OpenSans-Regular")
+                .count(),
+            1,
+            "deduplicación falló: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "Montserrat-BoldItalic"),
+            "falta Montserrat-BoldItalic: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "Lora-Regular"),
+            "falta Lora-Regular: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "Roboto-Regular"),
+            "falta Roboto-Regular: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "Poppins-Bold"),
+            "falta Poppins-Bold: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "Merriweather-Italic"),
+            "falta Merriweather-Italic: {found_fonts:?}"
+        );
+        assert!(
+            found_fonts.iter().any(|n| n == "JetBrainsMono-Regular"),
+            "falta JetBrainsMono-Regular: {found_fonts:?}"
         );
 
         let _ = std::fs::remove_file(&out);

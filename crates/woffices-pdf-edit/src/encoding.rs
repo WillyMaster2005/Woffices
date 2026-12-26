@@ -97,7 +97,7 @@ fn encode_winansi_char(ch: char) -> Option<u8> {
     }
 }
 
-fn decode_winansi_byte(byte: u8) -> Option<char> {
+pub(crate) fn decode_winansi_byte(byte: u8) -> Option<char> {
     if (0x80..=0x9F).contains(&byte) {
         WINANSI_80_9F[usize::from(byte - 0x80)]
     } else {

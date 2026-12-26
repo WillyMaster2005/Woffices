@@ -61,6 +61,9 @@ pub struct ActiveTextBox {
     /// `true` tras editar texto hasta que la altura de la caja coincide con el `galley` actual
     /// (permite encoger la caja al borrar saltos de línea con `Retroceso`).
     pub pending_height_sync: bool,
+    /// Rango de caracteres `(inicio, fin)` sombreado dentro del `TextEdit` activo,
+    /// conservado mientras se abre el selector de fuente o se pulsa **B**/*I*/color.
+    pub selected_chars: Option<(usize, usize)>,
 }
 
 /// Estilo por defecto de la cinta de edición para nuevos cuadros de texto.

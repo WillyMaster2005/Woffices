@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use egui::{Color32, FontDefinitions, FontFamily, FontId, RichText};
 use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme, SystemFontHint};
@@ -6,15 +6,22 @@ use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme, SystemFontHint};
 /// Familia serif editorial que registra el anfitrión (Georgia en Windows).
 pub const SERIF_FAMILY: &str = "serif";
 
-/// Índice de bit (0..12) para las variantes tipográficas del editor PDF.
-const fn pdf_font_bit(family: PdfFontFamily, bold: bool, italic: bool) -> u16 {
+/// Índice de bit (0..40) para las variantes tipográficas del editor PDF.
+const fn pdf_font_bit(family: PdfFontFamily, bold: bool, italic: bool) -> u64 {
     let base = match family {
         PdfFontFamily::Helvetica => 0,
         PdfFontFamily::Times => 4,
         PdfFontFamily::Courier => 8,
+        PdfFontFamily::OpenSans => 12,
+        PdfFontFamily::Montserrat => 16,
+        PdfFontFamily::Lora => 20,
+        PdfFontFamily::Roboto => 24,
+        PdfFontFamily::Poppins => 28,
+        PdfFontFamily::Merriweather => 32,
+        PdfFontFamily::JetBrainsMono => 36,
     };
     let style = (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 });
-    1_u16 << (base + style)
+    1_u64 << (base + style)
 }
 
 /// Nombre interno de la familia tipográfica registrada para el editor PDF.
@@ -37,6 +44,34 @@ pub const fn pdf_editor_font_family_name(
         (PdfFontFamily::Courier, true, false) => "pdf-courier-bold",
         (PdfFontFamily::Courier, false, true) => "pdf-courier-italic",
         (PdfFontFamily::Courier, true, true) => "pdf-courier-bi",
+        (PdfFontFamily::OpenSans, false, false) => "pdf-opensans",
+        (PdfFontFamily::OpenSans, true, false) => "pdf-opensans-bold",
+        (PdfFontFamily::OpenSans, false, true) => "pdf-opensans-italic",
+        (PdfFontFamily::OpenSans, true, true) => "pdf-opensans-bi",
+        (PdfFontFamily::Montserrat, false, false) => "pdf-montserrat",
+        (PdfFontFamily::Montserrat, true, false) => "pdf-montserrat-bold",
+        (PdfFontFamily::Montserrat, false, true) => "pdf-montserrat-italic",
+        (PdfFontFamily::Montserrat, true, true) => "pdf-montserrat-bi",
+        (PdfFontFamily::Lora, false, false) => "pdf-lora",
+        (PdfFontFamily::Lora, true, false) => "pdf-lora-bold",
+        (PdfFontFamily::Lora, false, true) => "pdf-lora-italic",
+        (PdfFontFamily::Lora, true, true) => "pdf-lora-bi",
+        (PdfFontFamily::Roboto, false, false) => "pdf-roboto",
+        (PdfFontFamily::Roboto, true, false) => "pdf-roboto-bold",
+        (PdfFontFamily::Roboto, false, true) => "pdf-roboto-italic",
+        (PdfFontFamily::Roboto, true, true) => "pdf-roboto-bi",
+        (PdfFontFamily::Poppins, false, false) => "pdf-poppins",
+        (PdfFontFamily::Poppins, true, false) => "pdf-poppins-bold",
+        (PdfFontFamily::Poppins, false, true) => "pdf-poppins-italic",
+        (PdfFontFamily::Poppins, true, true) => "pdf-poppins-bi",
+        (PdfFontFamily::Merriweather, false, false) => "pdf-merriweather",
+        (PdfFontFamily::Merriweather, true, false) => "pdf-merriweather-bold",
+        (PdfFontFamily::Merriweather, false, true) => "pdf-merriweather-italic",
+        (PdfFontFamily::Merriweather, true, true) => "pdf-merriweather-bi",
+        (PdfFontFamily::JetBrainsMono, false, false) => "pdf-jetbrains",
+        (PdfFontFamily::JetBrainsMono, true, false) => "pdf-jetbrains-bold",
+        (PdfFontFamily::JetBrainsMono, false, true) => "pdf-jetbrains-italic",
+        (PdfFontFamily::JetBrainsMono, true, true) => "pdf-jetbrains-bi",
     }
 }
 
@@ -85,7 +120,7 @@ pub const fn system_editor_font_family_name(
 /// usan la sans por defecto; pedir una familia no registrada hace paniquear a
 /// epaint, así que la comprobación es obligatoria.
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
-static PDF_FONT_MASK: AtomicU16 = AtomicU16::new(0);
+static PDF_FONT_MASK: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_FONT_MASK: AtomicU32 = AtomicU32::new(0);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
@@ -306,12 +341,8 @@ impl Theme {
                 .contains_key(&FontFamily::Name(SERIF_FAMILY.into())),
             Ordering::Relaxed,
         );
-        let mut mask = 0_u16;
-        for family in [
-            PdfFontFamily::Helvetica,
-            PdfFontFamily::Times,
-            PdfFontFamily::Courier,
-        ] {
+        let mut mask = 0_u64;
+        for family in PdfFontFamily::ALL {
             for bold in [false, true] {
                 for italic in [false, true] {
                     let name = pdf_editor_font_family_name(family, bold, italic);
@@ -410,10 +441,10 @@ impl Theme {
             );
         }
         match family {
-            PdfFontFamily::Times if SERIF_READY.load(Ordering::Relaxed) => {
+            f if f.is_serif() && SERIF_READY.load(Ordering::Relaxed) => {
                 FontId::new(size, FontFamily::Name(SERIF_FAMILY.into()))
             }
-            PdfFontFamily::Courier => FontId::monospace(size),
+            f if f.is_monospace() => FontId::monospace(size),
             _ => FontId::proportional(size),
         }
     }

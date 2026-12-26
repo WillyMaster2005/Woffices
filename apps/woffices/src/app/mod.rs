@@ -380,6 +380,9 @@ pub struct WofficesApp {
     text_box_defaults: TextBoxDefaults,
     /// Color activo para nuevas anotaciones de resaltado (`/Annot /Highlight`).
     highlight_color: PdfColor,
+    /// `true` durante el fotograma en que un desplegable de la cinta de edición está abierto
+    /// o acaba de consumir un clic (evita cerrar o pisar el cuadro detrás del popup).
+    editor_popup_blocking_canvas: bool,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
     edit_image_textures: HashMap<u64, egui::TextureHandle>,
     /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
@@ -673,6 +676,7 @@ impl WofficesApp {
             hovered_block: None,
             text_box_defaults: TextBoxDefaults::default(),
             highlight_color: HIGHLIGHT_PRESETS[0].0,
+            editor_popup_blocking_canvas: false,
             edit_image_textures: HashMap::new(),
             preview_worker,
             preview_receiver,
@@ -4693,6 +4697,7 @@ impl WofficesApp {
             created_on_open: true,
             focus_requested: true,
             pending_height_sync: false,
+            selected_chars: None,
         });
         self.context_menu = None;
     }
@@ -4768,7 +4773,7 @@ impl WofficesApp {
         );
 
         let font_px = (draft.font_size * self.zoom).clamp(11.0, 40.0);
-        let text_font = if matches!(draft.font_family, PdfFontFamily::Courier) {
+        let text_font = if draft.font_family.is_monospace() {
             egui::FontId::monospace(font_px)
         } else {
             egui::FontId::proportional(font_px)

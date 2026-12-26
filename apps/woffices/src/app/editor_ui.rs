@@ -218,20 +218,36 @@ impl WofficesApp {
             self.edit_tool = EditorTool::Select;
         }
 
+        let inline_range = self
+            .active_text_box
+            .as_ref()
+            .filter(|a| Some(a.id) == self.selected_edit_id)
+            .and_then(|a| a.selected_chars);
         let active_style = self
             .selected_edit_id
             .and_then(|id| self.edit_draft.find(id))
             .and_then(|(_, op)| match op {
-                EditOperation::TextBox(tb) => Some((
-                    tb.family,
-                    tb.font_size,
-                    tb.bold,
-                    tb.italic,
-                    tb.color,
-                    tb.align,
-                    tb.line_height,
-                    tb.first_line_indent,
-                )),
+                EditOperation::TextBox(tb) => {
+                    let (family, bold, italic, color) = if let Some((s, e)) = inline_range {
+                        let def = woffices_core::TextSpanStyle::new(
+                            tb.family, tb.bold, tb.italic, tb.color,
+                        );
+                        let st = woffices_core::style_at_char_range(&tb.spans, &tb.text, def, s, e);
+                        (st.family, st.bold, st.italic, st.color)
+                    } else {
+                        (tb.family, tb.bold, tb.italic, tb.color)
+                    };
+                    Some((
+                        family,
+                        tb.font_size,
+                        bold,
+                        italic,
+                        color,
+                        tb.align,
+                        tb.line_height,
+                        tb.first_line_indent,
+                    ))
+                }
                 _ => None,
             })
             .unwrap_or((
@@ -265,6 +281,7 @@ impl WofficesApp {
         let mut jump_to_change: Option<(u64, Option<usize>)> = None;
         let mut remove_change_id: Option<u64> = None;
         let count = self.edit_draft.operations().len();
+        let popup_was_open = ctx.memory(egui::Memory::any_popup_open);
 
         egui::TopBottomPanel::top("reader_edit_ribbon")
             .frame(
@@ -390,15 +407,7 @@ impl WofficesApp {
                     ui.separator();
 
                     // Controles tipográficos (se aplican en vivo al cuadro seleccionado).
-                    if woffices_ui::ghost_button(ui, active_style.0.label(), false)
-                        .on_hover_text(woffices_ui::tr(
-                            "Cambiar familia tipográfica",
-                            "Cycle font family",
-                        ))
-                        .clicked()
-                    {
-                        next_family = Some(active_style.0.next());
-                    }
+                    self.render_font_family_picker(ui, active_style.0, &mut next_family);
                     if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false).clicked() {
                         next_size = Some((active_style.1 - 1.0).max(6.0));
                     }
@@ -654,21 +663,39 @@ impl WofficesApp {
                 });
             });
 
+        // Si un popup de la cinta estaba abierto al empezar el fotograma (p. ej. al hacer
+        // clic en una fuente) o sigue abierto, bloqueamos los clics al lienzo detrás de él.
+        let popup_still_open = ctx.memory(egui::Memory::any_popup_open);
+        self.editor_popup_blocking_canvas = popup_was_open || popup_still_open;
+
         // No contamina `text_box_defaults` cuando el usuario solo ajusta un bloque existente.
         let editing_existing_textbox = self
             .selected_edit_id
             .and_then(|id| self.edit_draft.find(id))
             .is_some_and(|(_, op)| matches!(op, EditOperation::TextBox(_)));
+        let has_inline_sel = self
+            .active_text_box
+            .as_ref()
+            .filter(|a| Some(a.id) == self.selected_edit_id)
+            .and_then(|a| a.selected_chars)
+            .is_some_and(|(s, e)| s < e);
         if let Some(fam) = next_family {
-            if !editing_existing_textbox {
+            if !editing_existing_textbox && !has_inline_sel {
                 self.text_box_defaults.family = fam;
             }
-            self.apply_style_to_active_textbox(|tb| {
-                tb.family = fam;
-                tb.spans.clear();
-                tb.font_hint = None;
-                tb.preserve_original_font = false;
-            });
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.family = fam);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.family = fam;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
         }
         if let Some(sz) = next_size {
             if !editing_existing_textbox {
@@ -678,36 +705,57 @@ impl WofficesApp {
         }
         if toggle_bold {
             let v = !active_style.2;
-            if !editing_existing_textbox {
+            if !editing_existing_textbox && !has_inline_sel {
                 self.text_box_defaults.bold = v;
             }
-            self.apply_style_to_active_textbox(|tb| {
-                tb.bold = v;
-                tb.spans.clear();
-                tb.font_hint = None;
-                tb.preserve_original_font = false;
-            });
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.bold = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.bold = v;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
         }
         if toggle_italic {
             let v = !active_style.3;
-            if !editing_existing_textbox {
+            if !editing_existing_textbox && !has_inline_sel {
                 self.text_box_defaults.italic = v;
             }
-            self.apply_style_to_active_textbox(|tb| {
-                tb.italic = v;
-                tb.spans.clear();
-                tb.font_hint = None;
-                tb.preserve_original_font = false;
-            });
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.italic = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.italic = v;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
         }
         if let Some(c) = next_color {
-            if !editing_existing_textbox {
+            if !editing_existing_textbox && !has_inline_sel {
                 self.text_box_defaults.color = c;
             }
-            self.apply_style_to_active_textbox(|tb| {
-                tb.color = c;
-                tb.spans.clear();
-            });
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.color = c);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.color = c;
+                    tb.spans.clear();
+                });
+                if let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
         }
         if let Some(a) = next_align {
             if !editing_existing_textbox {
@@ -1161,6 +1209,42 @@ impl WofficesApp {
         None
     }
 
+    pub(super) fn apply_inline_or_block_style(
+        &mut self,
+        mutate: impl FnMut(&mut woffices_core::TextSpanStyle),
+    ) {
+        let Some((active_id, Some((start, end)))) = self
+            .active_text_box
+            .as_ref()
+            .map(|a| (a.id, a.selected_chars))
+        else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        self.apply_style_to_active_textbox(|tb| {
+            let def = woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color);
+            let collapsed = woffices_core::apply_style_to_char_range(
+                &mut tb.spans,
+                &tb.text,
+                def,
+                start,
+                end,
+                mutate,
+            );
+            if let Some(uniform) = collapsed {
+                tb.family = uniform.family;
+                tb.bold = uniform.bold;
+                tb.italic = uniform.italic;
+                tb.color = uniform.color;
+                tb.font_hint = None;
+                tb.preserve_original_font = false;
+            }
+        });
+        let _ = active_id;
+    }
+
     pub(super) fn apply_style_to_active_textbox(&mut self, mutate: impl FnOnce(&mut TextBoxEdit)) {
         let Some(sel_id) = self.selected_edit_id else {
             return;
@@ -1342,6 +1426,7 @@ impl WofficesApp {
         let default_span_style =
             woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color);
         let mut text_changed = false;
+        let mut updated_selection: Option<Option<(usize, usize)>> = None;
         let mut galley_h_px = 0.0_f32;
         let mut galley_rows_count = 0_usize;
         let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
@@ -1416,14 +1501,31 @@ impl WofficesApp {
                     .margin(egui::Margin::ZERO)
                     .desired_width(box_w)
                     .layouter(&mut layouter);
-                let resp = ui.add(edit);
+                let output = edit.show(ui);
+                let resp = output.response;
                 if need_focus {
                     resp.request_focus();
                 }
                 if resp.changed() {
                     text_changed = true;
                 }
+                // Solo actualizamos el rango guardado mientras el TextEdit conserva el foco;
+                // así abrir el selector de fuentes o pulsar B/I no borra la palabra sombreada.
+                if resp.has_focus() {
+                    let sel = output.cursor_range.and_then(|cr| {
+                        let [a, b] = cr.sorted_cursors();
+                        (a.ccursor.index < b.ccursor.index)
+                            .then_some((a.ccursor.index, b.ccursor.index))
+                    });
+                    updated_selection = Some(sel);
+                }
             });
+
+        if let Some(sel) = updated_selection
+            && let Some(active) = &mut self.active_text_box
+        {
+            active.selected_chars = sel;
+        }
 
         if text_changed && !tb.spans.is_empty() {
             woffices_core::sync_text_spans(&mut tb.spans, &old_text, &tb.text, default_span_style);
@@ -1542,6 +1644,21 @@ impl WofficesApp {
             || self.edit_tool != EditorTool::Select
             || self.edit_text.is_some()
             || self.context_menu.is_some()
+        {
+            self.hovered_block = None;
+            return;
+        }
+
+        // No permitir que clics sobre desplegables/popups de la cinta (p. ej. el selector
+        // de fuentes) atraviesen hacia el lienzo y cierren o pisen el cuadro detrás.
+        let over_foreground = ctx.pointer_hover_pos().is_some_and(|pos| {
+            ctx.layer_id_at(pos)
+                .is_some_and(|layer| layer.order >= egui::Order::Foreground)
+        });
+        if self.overlay_drag.is_none()
+            && (self.editor_popup_blocking_canvas
+                || ctx.memory(egui::Memory::any_popup_open)
+                || over_foreground)
         {
             self.hovered_block = None;
             return;
@@ -1730,6 +1847,7 @@ impl WofficesApp {
                         created_on_open: false,
                         focus_requested: true,
                         pending_height_sync: false,
+                        selected_chars: None,
                     });
                 } else {
                     self.overlay_drag = Some(OverlayDrag {
@@ -1758,6 +1876,7 @@ impl WofficesApp {
                     created_on_open: true,
                     focus_requested: true,
                     pending_height_sync: false,
+                    selected_chars: None,
                 });
                 return;
             }
@@ -2938,6 +3057,112 @@ impl WofficesApp {
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
+            },
+        );
+    }
+
+    fn render_font_family_picker(
+        &self,
+        ui: &mut egui::Ui,
+        current: PdfFontFamily,
+        next_family: &mut Option<PdfFontFamily>,
+    ) {
+        let popup_id = ui.make_persistent_id("edit_font_family_popup");
+        let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+        let label = format!("{} {}", current.label(), woffices_ui::icons::CARET_DOWN);
+        let resp = woffices_ui::ghost_button(ui, label, is_open).on_hover_text(woffices_ui::tr(
+            "Elegir familia tipográfica (Base-14 o OFL integrada)",
+            "Choose font family (Base-14 or embedded OFL)",
+        ));
+        if resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+
+        egui::popup_below_widget(
+            ui,
+            popup_id,
+            &resp,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(196.0);
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (heading, families) in [
+                            (
+                                woffices_ui::tr("ESTÁNDAR PDF (BASE-14)", "PDF STANDARD (BASE-14)"),
+                                PdfFontFamily::STANDARD.as_slice(),
+                            ),
+                            (
+                                woffices_ui::tr("INTEGRADAS (OFL)", "EMBEDDED (OFL)"),
+                                PdfFontFamily::EMBEDDED.as_slice(),
+                            ),
+                        ] {
+                            ui.label(
+                                egui::RichText::new(heading)
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                            for &fam in families {
+                                let active = fam == current;
+                                let (row_rect, row_resp) = ui.allocate_exact_size(
+                                    egui::vec2(188.0, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                let row_resp =
+                                    row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if ui.is_rect_visible(row_rect) {
+                                    let p = ui.painter();
+                                    if active || row_resp.hovered() {
+                                        p.rect_filled(
+                                            row_rect,
+                                            egui::Rounding::same(woffices_ui::theme::RADIUS_SM),
+                                            if active {
+                                                Theme::accent_subtle()
+                                            } else {
+                                                Theme::bg_hover()
+                                            },
+                                        );
+                                    }
+                                    if row_resp.has_focus() {
+                                        woffices_ui::theme::paint_focus_ring(
+                                            p,
+                                            row_rect,
+                                            egui::Rounding::same(woffices_ui::theme::RADIUS_SM),
+                                        );
+                                    }
+                                    let preview_font =
+                                        Theme::pdf_editor_font(fam, false, false, 12.5);
+                                    p.text(
+                                        egui::pos2(row_rect.left() + 10.0, row_rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        fam.label(),
+                                        preview_font,
+                                        Theme::text_primary(),
+                                    );
+                                    if active {
+                                        p.text(
+                                            egui::pos2(
+                                                row_rect.right() - 10.0,
+                                                row_rect.center().y,
+                                            ),
+                                            egui::Align2::CENTER_CENTER,
+                                            woffices_ui::icons::CHECK,
+                                            egui::FontId::proportional(11.0),
+                                            Theme::accent(),
+                                        );
+                                    }
+                                }
+                                if row_resp.clicked() {
+                                    *next_family = Some(fam);
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                            ui.add_space(3.0);
+                        }
+                    });
             },
         );
     }

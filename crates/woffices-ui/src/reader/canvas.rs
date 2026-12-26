@@ -870,11 +870,7 @@ pub fn edit_operation_screen_rect(
                 .max()
                 .unwrap_or(1)
                 .max(1);
-            let glyph_ratio = if matches!(family, woffices_core::PdfFontFamily::Courier) {
-                0.62
-            } else {
-                0.56
-            };
+            let glyph_ratio = if family.is_monospace() { 0.62 } else { 0.56 };
             let w_pdf = (max_chars as f32 * font_size * glyph_ratio).max(28.0);
             let h_pdf = (line_count as f32 * font_size * 1.2).max(*font_size);
             Some(egui::Rect::from_min_size(

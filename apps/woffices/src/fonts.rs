@@ -129,6 +129,34 @@ pub fn load() -> Option<FontDefinitions> {
         loaded = true;
     }
 
+    // Fuentes OFL embebidas en `assets/fonts/`: siempre disponibles en el editor
+    // e idénticas bit a bit a las que se escriben en el PDF (`/FontFile2`).
+    for family in PdfFontFamily::EMBEDDED {
+        for bold in [false, true] {
+            for italic in [false, true] {
+                let Some(bytes) = woffices_core::embedded_font_bytes(family, bold, italic) else {
+                    continue;
+                };
+                let key = pdf_editor_font_family_name(family, bold, italic);
+                fonts
+                    .font_data
+                    .insert(key.to_owned(), FontData::from_static(bytes));
+                let mut chain = vec![key.to_owned()];
+                chain.extend(
+                    if family.is_monospace() {
+                        &mono_fallback
+                    } else {
+                        &prop_fallback
+                    }
+                    .iter()
+                    .cloned(),
+                );
+                fonts.families.insert(FontFamily::Name(key.into()), chain);
+                loaded = true;
+            }
+        }
+    }
+
     // Fuentes frecuentes de Windows para reducir el salto visual al editar
     // párrafos cuya fuente original se intenta conservar (`preserve_original_font`).
     let sys_specs: [(SystemFontHint, bool, bool, &str, bool); 22] = [
