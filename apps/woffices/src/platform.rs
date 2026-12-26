@@ -476,50 +476,256 @@ pub(crate) fn system_prefers_english() -> bool {
         .is_ok_and(|name| name.to_ascii_lowercase().starts_with("en"))
 }
 
+/// Identificador de aplicación (`AUMID`) registrado por el instalador MSI.
+pub(crate) const APP_USER_MODEL_ID: &str = "Woffices.Docs";
+/// Esquema de protocolo propio usado por las acciones de los toasts nativos.
+pub(crate) const PROTOCOL_SCHEME: &str = "woffices-docs";
+/// URI que abre o enfoca la biblioteca desde un toast.
+const PROTOCOL_LIBRARY_URI: &str = "woffices-docs://library";
+/// Límite prudente para la URI de activación embebida en el XML del toast.
+const MAX_PROTOCOL_URI_LEN: usize = 1024;
+/// `AppId` de respaldo cuando no hay `AUMID` instalado (ejecución portátil/debug).
+#[cfg(target_os = "windows")]
+const POWERSHELL_APP_ID: &str =
+    r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+
+/// Destino validado de un enlace `woffices-docs://`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProtocolTarget {
+    /// Abre o trae al frente la biblioteca.
+    Library,
+    /// Abre un archivo `.pdf` local existente.
+    OpenPdf(std::path::PathBuf),
+}
+
+/// Acción interactiva de un toast nativo de Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToastAction {
+    label: &'static str,
+    protocol_uri: String,
+}
+
+/// Si `raw` usa el esquema `woffices-docs:`, lo valida y devuelve su destino.
+/// Devuelve `None` cuando el argumento no es un enlace de protocolo.
+pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, String>> {
+    let prefix_len = PROTOCOL_SCHEME.len() + 1;
+    let scheme = raw.get(..prefix_len)?;
+    if !scheme.eq_ignore_ascii_case("woffices-docs:") {
+        return None;
+    }
+
+    let Some(rest) = raw
+        .get(prefix_len..)
+        .and_then(|tail| tail.strip_prefix("//"))
+    else {
+        return Some(Err("enlace woffices-docs inválido".to_owned()));
+    };
+
+    let (route, query) = match rest.split_once('?') {
+        Some((route, query)) => (route.trim_end_matches('/'), Some(query)),
+        None => (rest.trim_end_matches('/'), None),
+    };
+
+    if route.is_empty()
+        || route.eq_ignore_ascii_case("library")
+        || route.eq_ignore_ascii_case("focus")
+    {
+        return Some(Ok(ProtocolTarget::Library));
+    }
+
+    if !route.eq_ignore_ascii_case("open") {
+        return Some(Err(format!("acción woffices-docs desconocida: {route}")));
+    }
+
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return Some(Ok(ProtocolTarget::Library));
+    };
+
+    let Some(raw_path) = query.split('&').find_map(|pair| pair.strip_prefix("path=")) else {
+        return Some(Err(
+            "falta el parámetro path en woffices-docs://open".to_owned()
+        ));
+    };
+
+    Some(validate_protocol_pdf_path(raw_path).map(ProtocolTarget::OpenPdf))
+}
+
+fn validate_protocol_pdf_path(encoded: &str) -> Result<std::path::PathBuf, String> {
+    let decoded = percent_decode_utf8(encoded)?;
+    if decoded.is_empty() {
+        return Err("la ruta del enlace woffices-docs está vacía".to_owned());
+    }
+    if decoded.chars().any(char::is_control) {
+        return Err("la ruta del enlace woffices-docs contiene caracteres de control".to_owned());
+    }
+
+    let candidate = decoded.strip_prefix(r"\\?\").unwrap_or(&decoded);
+    if is_unc_or_network_path(&decoded, candidate) {
+        return Err("el enlace woffices-docs no permite rutas de red".to_owned());
+    }
+    if !is_local_absolute_path(candidate) {
+        return Err("el enlace woffices-docs requiere una ruta local absoluta".to_owned());
+    }
+
+    let path = std::path::PathBuf::from(candidate);
+    let is_pdf = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return Err("el enlace woffices-docs solo permite archivos .pdf".to_owned());
+    }
+
+    Ok(path)
+}
+
+fn is_unc_or_network_path(raw: &str, stripped: &str) -> bool {
+    if raw.starts_with(r"\\") && stripped == raw {
+        return true;
+    }
+    if stripped
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
+    {
+        return true;
+    }
+    raw.starts_with("//") || stripped.starts_with("//")
+}
+
+fn is_local_absolute_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let is_windows_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    is_windows_drive || (!cfg!(target_os = "windows") && path.starts_with('/'))
+}
+
+fn build_open_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(PROTOCOL_SCHEME.len() + 14 + raw.len() * 2);
+    out.push_str(PROTOCOL_SCHEME);
+    out.push_str("://open?path=");
+    percent_encode_utf8(&raw, &mut out);
+    if out.len() > MAX_PROTOCOL_URI_LEN {
+        return PROTOCOL_LIBRARY_URI.to_owned();
+    }
+    out
+}
+
+fn percent_encode_utf8(input: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &byte in input.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return Err("codificación porcentual incompleta en enlace woffices-docs".to_owned());
+            };
+            let (Some(hi), Some(lo)) = (hex_value(hi), hex_value(lo)) else {
+                return Err("codificación porcentual inválida en enlace woffices-docs".to_owned());
+            };
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| "la ruta del enlace woffices-docs no es UTF-8 válido".to_owned())
+}
+
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Envía una notificación nativa de Windows cuando se detectan nuevos PDFs en
-/// carpetas vigiladas. Usa WinRT `ToastNotificationManager` vía PowerShell oculto
-/// (`CREATE_NO_WINDOW`) sin añadir dependencias ni código `unsafe`.
+/// carpetas vigiladas. Si el instalador MSI registró el `AUMID` propio y el
+/// protocolo `woffices-docs://`, muestra la identidad de Woffices Docs y el
+/// botón «Abrir archivo»; si no, usa el `AppId` de respaldo de PowerShell.
 #[cfg(target_os = "windows")]
 pub(crate) fn notify_new_pdfs(paths: &[std::path::PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
     let is_en = woffices_ui::is_english();
-    let (title, body) = build_pdf_notification_payload(paths, is_en);
-    show_windows_toast(&title, &body)
+    let native_identity = has_registered_toast_identity();
+    let (title, body, action) = build_pdf_notification_payload(paths, is_en, native_identity);
+    show_windows_toast(&title, &body, action.as_ref(), native_identity)
 }
 
 /// Envía una notificación nativa de prueba para confirmar que Windows las muestra.
 #[cfg(target_os = "windows")]
 pub(crate) fn notify_test_pdf() -> Result<(), String> {
-    let (title, body) = if woffices_ui::is_english() {
-        (
-            "Woffices Docs · Test notification",
-            "Native Windows notifications for new PDFs are active.",
+    let is_en = woffices_ui::is_english();
+    let native_identity = has_registered_toast_identity();
+    let (title, body, action) = build_test_notification_payload(is_en, native_identity);
+    show_windows_toast(&title, &body, Some(&action), native_identity)
+}
+
+/// Devuelve `true` cuando el `AUMID` propio y el protocolo `woffices-docs://`
+/// están registrados en `HKCU\Software\Classes`.
+#[cfg(target_os = "windows")]
+fn has_registered_toast_identity() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let aumid_ok = hkcu
+        .open_subkey_with_flags(
+            format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"),
+            KEY_READ,
         )
-    } else {
-        (
-            "Woffices Docs · Notificación de prueba",
-            "Las notificaciones nativas de Windows para PDFs nuevos están activas.",
+        .is_ok();
+    let proto_ok = hkcu
+        .open_subkey_with_flags(
+            format!(r"Software\Classes\{PROTOCOL_SCHEME}\shell\open\command"),
+            KEY_READ,
         )
-    };
-    show_windows_toast(title, body)
+        .is_ok();
+    aumid_ok && proto_ok
 }
 
 #[cfg(target_os = "windows")]
-fn show_windows_toast(title: &str, body: &str) -> Result<(), String> {
+fn show_windows_toast(
+    title: &str,
+    body: &str,
+    action: Option<&ToastAction>,
+    native_identity: bool,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let xml = format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
-        xml_escape(title),
-        xml_escape(body),
-    );
+    let xml = build_toast_xml(title, body, action, native_identity);
+    let app_id = if native_identity {
+        APP_USER_MODEL_ID
+    } else {
+        POWERSHELL_APP_ID
+    };
 
     // Nota: Windows PowerShell 5.1 no admite `Register-ObjectEvent` sobre eventos
-    // WinRT (`INVALID_REGISTRATION`), así que evitamos suscripciones para que
-    // `Show($toast)` se ejecute siempre sin error y sin ventana de consola.
+    // WinRT (`INVALID_REGISTRATION`), así que usamos activación por protocolo y
+    // enviamos el toast directamente sin suscripciones ni ventana de consola.
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
@@ -527,8 +733,7 @@ $ErrorActionPreference = 'Stop'
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml($env:WOFFICES_TOAST_XML)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:WOFFICES_TOAST_APP_ID).Show($toast)
 "#;
 
     std::process::Command::new("powershell.exe")
@@ -542,6 +747,7 @@ $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershe
             SCRIPT,
         ])
         .env("WOFFICES_TOAST_XML", xml)
+        .env("WOFFICES_TOAST_APP_ID", app_id)
         .spawn()
         .map(|_child| ())
         .map_err(|error| format!("No se pudo lanzar la notificación de Windows: {error}"))
@@ -559,7 +765,63 @@ pub(crate) fn notify_test_pdf() -> Result<(), String> {
     Err("Las notificaciones nativas solo están disponibles en Windows.".to_owned())
 }
 
-fn build_pdf_notification_payload(paths: &[std::path::PathBuf], is_en: bool) -> (String, String) {
+fn build_toast_xml(
+    title: &str,
+    body: &str,
+    action: Option<&ToastAction>,
+    native_identity: bool,
+) -> String {
+    let visual = format!(
+        "<visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>",
+        xml_escape(title),
+        xml_escape(body),
+    );
+    if native_identity && let Some(act) = action {
+        let uri = xml_escape(&act.protocol_uri);
+        format!(
+            "<toast launch=\"{uri}\" activationType=\"protocol\">{visual}<actions><action content=\"{}\" arguments=\"{uri}\" activationType=\"protocol\"/></actions></toast>",
+            xml_escape(act.label),
+        )
+    } else {
+        format!("<toast>{visual}</toast>")
+    }
+}
+
+fn build_test_notification_payload(
+    is_en: bool,
+    native_identity: bool,
+) -> (String, String, ToastAction) {
+    let title = match (is_en, native_identity) {
+        (true, true) => "Test notification",
+        (true, false) => "Woffices Docs · Test notification",
+        (false, true) => "Notificación de prueba",
+        (false, false) => "Woffices Docs · Notificación de prueba",
+    };
+    let body = if is_en {
+        "Native Windows notifications for new PDFs are active."
+    } else {
+        "Las notificaciones nativas de Windows para PDFs nuevos están activas."
+    };
+    let label = if is_en {
+        "Open Woffices Docs"
+    } else {
+        "Abrir Woffices Docs"
+    };
+    (
+        title.to_owned(),
+        body.to_owned(),
+        ToastAction {
+            label,
+            protocol_uri: PROTOCOL_LIBRARY_URI.to_owned(),
+        },
+    )
+}
+
+fn build_pdf_notification_payload(
+    paths: &[std::path::PathBuf],
+    is_en: bool,
+    native_identity: bool,
+) -> (String, String, Option<ToastAction>) {
     let file_name = |p: &Path| {
         p.file_name()
             .and_then(|n| n.to_str())
@@ -577,12 +839,32 @@ fn build_pdf_notification_payload(paths: &[std::path::PathBuf], is_en: bool) -> 
             Some(dir) if !dir.is_empty() => format!("{name} ({dir})"),
             _ => name,
         };
-        let title = if is_en {
-            "Woffices Docs · New PDF detected"
-        } else {
-            "Woffices Docs · Nuevo PDF detectado"
+        let title = match (is_en, native_identity) {
+            (true, true) => "New PDF detected",
+            (true, false) => "Woffices Docs · New PDF detected",
+            (false, true) => "Nuevo PDF detectado",
+            (false, false) => "Woffices Docs · Nuevo PDF detectado",
         };
-        (title.to_owned(), body)
+        let protocol_uri = build_open_file_uri(path);
+        let label = if protocol_uri == PROTOCOL_LIBRARY_URI {
+            if is_en {
+                "Open library"
+            } else {
+                "Abrir biblioteca"
+            }
+        } else if is_en {
+            "Open file"
+        } else {
+            "Abrir archivo"
+        };
+        (
+            title.to_owned(),
+            body,
+            Some(ToastAction {
+                label,
+                protocol_uri,
+            }),
+        )
     } else {
         let count = paths.len();
         let preview: Vec<String> = paths.iter().take(2).map(|p| file_name(p)).collect();
@@ -590,12 +872,25 @@ fn build_pdf_notification_payload(paths: &[std::path::PathBuf], is_en: bool) -> 
         if count > 2 {
             body.push('…');
         }
-        let title = if is_en {
-            format!("Woffices Docs · {count} new PDFs detected")
-        } else {
-            format!("Woffices Docs · {count} PDFs nuevos detectados")
+        let title = match (is_en, native_identity) {
+            (true, true) => format!("{count} new PDFs detected"),
+            (true, false) => format!("Woffices Docs · {count} new PDFs detected"),
+            (false, true) => format!("{count} PDFs nuevos detectados"),
+            (false, false) => format!("Woffices Docs · {count} PDFs nuevos detectados"),
         };
-        (title, body)
+        let label = if is_en {
+            "Open library"
+        } else {
+            "Abrir biblioteca"
+        };
+        (
+            title,
+            body,
+            Some(ToastAction {
+                label,
+                protocol_uri: PROTOCOL_LIBRARY_URI.to_owned(),
+            }),
+        )
     }
 }
 
@@ -656,17 +951,75 @@ mod tests {
     #[test]
     fn pdf_notification_payload_handles_single_and_multiple_files() {
         let single = [std::path::PathBuf::from(r"C:\Users\Ana\Desktop\tesis.pdf")];
-        let (title, body) = build_pdf_notification_payload(&single, false);
+        let (title, body, action) = build_pdf_notification_payload(&single, false, false);
         assert_eq!(title, "Woffices Docs · Nuevo PDF detectado");
         assert_eq!(body, "tesis.pdf (Desktop)");
+        let action = action.expect("debe incluir acción para abrir");
+        assert_eq!(action.label, "Abrir archivo");
+        assert_eq!(
+            parse_protocol_arg(&action.protocol_uri),
+            Some(Ok(ProtocolTarget::OpenPdf(single[0].clone())))
+        );
+
+        let (native_title, _, native_action) = build_pdf_notification_payload(&single, false, true);
+        assert_eq!(native_title, "Nuevo PDF detectado");
+        let native_xml = build_toast_xml(&native_title, &body, native_action.as_ref(), true);
+        assert!(native_xml.contains("activationType=\"protocol\""));
+        assert!(native_xml.contains("content=\"Abrir archivo\""));
+
+        let fallback_xml = build_toast_xml(&title, &body, Some(&action), false);
+        assert!(!fallback_xml.contains("<actions>"));
 
         let many = [
             std::path::PathBuf::from(r"C:\Docs\uno.pdf"),
             std::path::PathBuf::from(r"C:\Docs\dos.pdf"),
             std::path::PathBuf::from(r"C:\Docs\tres.pdf"),
         ];
-        let (title_en, body_en) = build_pdf_notification_payload(&many, true);
-        assert_eq!(title_en, "Woffices Docs · 3 new PDFs detected");
+        let (title_en, body_en, action_en) = build_pdf_notification_payload(&many, true, true);
+        assert_eq!(title_en, "3 new PDFs detected");
         assert_eq!(body_en, "uno.pdf, dos.pdf…");
+        assert_eq!(
+            action_en.expect("acción de biblioteca").protocol_uri,
+            PROTOCOL_LIBRARY_URI
+        );
+    }
+
+    #[test]
+    fn protocol_uri_round_trips_unicode_and_rejects_unsafe_paths() {
+        let pdf = std::path::PathBuf::from(r"C:\Users\Ana\Diseño + 100%\guía ñ.pdf");
+        let uri = build_open_file_uri(&pdf);
+        assert!(uri.starts_with("woffices-docs://open?path="));
+        assert_eq!(
+            parse_protocol_arg(&uri),
+            Some(Ok(ProtocolTarget::OpenPdf(pdf)))
+        );
+
+        assert_eq!(
+            parse_protocol_arg("woffices-docs://library"),
+            Some(Ok(ProtocolTarget::Library))
+        );
+        assert_eq!(
+            parse_protocol_arg("WOFFICES-DOCS://open/"),
+            Some(Ok(ProtocolTarget::Library))
+        );
+        assert_eq!(parse_protocol_arg(r"C:\docs\normal.pdf"), None);
+
+        for invalid in [
+            "woffices-docs:open",
+            "woffices-docs://unknown",
+            "woffices-docs://open?foo=bar",
+            "woffices-docs://open?path=C%3A%5Cevil.exe",
+            "woffices-docs://open?path=%5C%5Cserver%5Cshare%5Cdoc.pdf",
+            "woffices-docs://open?path=%2F%2Fserver%2Fshare%2Fdoc.pdf",
+            "woffices-docs://open?path=%5C%5C%3F%5CUNC%5Cserver%5Cshare%5Cdoc.pdf",
+            "woffices-docs://open?path=relative%5Cdoc.pdf",
+            "woffices-docs://open?path=C%3A%5Cdoc.pdf%00",
+            "woffices-docs://open?path=C%3A%5C%ZZ.pdf",
+        ] {
+            assert!(
+                matches!(parse_protocol_arg(invalid), Some(Err(_))),
+                "debe rechazar {invalid}"
+            );
+        }
     }
 }

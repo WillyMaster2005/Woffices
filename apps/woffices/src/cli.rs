@@ -108,8 +108,17 @@ where
             other if other.starts_with("--") => {
                 return Err(CliError::Usage(format!("opción desconocida: {other}")));
             }
-            other => Command::OpenGui {
-                path: Some(PathBuf::from(other)),
+            other => match crate::platform::parse_protocol_arg(other) {
+                Some(Ok(crate::platform::ProtocolTarget::Library)) => {
+                    Command::OpenGui { path: None }
+                }
+                Some(Ok(crate::platform::ProtocolTarget::OpenPdf(path))) => {
+                    Command::OpenGui { path: Some(path) }
+                }
+                Some(Err(message)) => return Err(CliError::Usage(message)),
+                None => Command::OpenGui {
+                    path: Some(PathBuf::from(other)),
+                },
             },
         };
 
@@ -369,6 +378,17 @@ mod tests {
                 path: Some(PathBuf::from("C:/docs/uno.pdf"))
             })
         );
+        assert_eq!(
+            parsed(&["woffices-docs://library"]),
+            Some(Command::OpenGui { path: None })
+        );
+        assert_eq!(
+            parsed(&["woffices-docs://open?path=C%3A%5Cdocs%5Cuno.pdf"]),
+            Some(Command::OpenGui {
+                path: Some(PathBuf::from(r"C:\docs\uno.pdf"))
+            })
+        );
+        assert!(parse_args(&["woffices-docs://open?path=C%3A%5Cmal.exe"]).is_err());
     }
 
     #[test]

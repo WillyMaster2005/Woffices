@@ -50,8 +50,10 @@
     <Feature Id="MainFeature" Title="Woffices Docs" Level="1" AllowAbsent="no">
       <ComponentRef Id="MainExecutable" />
       <ComponentRef Id="PdfDocumentIcon" />
+      <ComponentRef Id="AppLogoPng" />
       <ComponentRef Id="AppDocs" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="ToastIdentityRegistry" />
     </Feature>
 
     <Feature Id="PdfOpenWithFeature"
@@ -78,6 +80,32 @@
               Source="..\assets\pdf-document.ico"
               KeyPath="yes" />
       </Component>
+      <Component Id="AppLogoPng" Guid="C5B2D481-7F39-4E1A-8B6C-9D42E1A75C08">
+        <File Id="AppLogoPngFile"
+              Source="..\assets\logo-woffices.png"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="ToastIdentityRegistry" Guid="A3C7E912-4B61-4F88-9D2A-7E51C3B84F07">
+        <!-- AppUserModelId propio para que Windows muestre nombre e icono en las notificaciones -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\AppUserModelId\Woffices.Docs" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="DisplayName" Type="string" Value="Woffices Docs" KeyPath="yes" />
+          <RegistryValue Name="IconUri" Type="string" Value="[INSTALLFOLDER]logo-woffices.png" />
+          <RegistryValue Name="IconBackgroundColor" Type="string" Value="0" />
+          <RegistryValue Name="ShowInSettings" Type="integer" Value="1" />
+        </RegistryKey>
+
+        <!-- Protocolo woffices-docs:// para «Abrir archivo» / «Abrir biblioteca» desde los toasts -->
+        <RegistryKey Root="HKCU" Key="Software\Classes\woffices-docs" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="URL:Woffices Docs Protocol" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]woffices.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]woffices.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
       <Component Id="AppDocs" Guid="C8A3E1F5-3B94-4C2F-8F3D-6D4B9A2E5C02">
         <File Id="LicenseFile" Source="..\LICENSE" KeyPath="yes" />
         <File Id="ReadmeFile" Source="..\README.md" />
@@ -91,7 +119,9 @@
                   Description="Biblioteca y lector local-first de documentos PDF"
                   Target="[INSTALLFOLDER]woffices.exe"
                   WorkingDirectory="INSTALLFOLDER"
-                  Icon="WofficesIcon" />
+                  Icon="WofficesIcon">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="Woffices.Docs" />
+        </Shortcut>
         <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
         <RegistryValue Root="HKCU"
                        Key="Software\Woffices\Docs"
