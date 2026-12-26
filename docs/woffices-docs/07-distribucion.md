@@ -83,7 +83,7 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 - El MSI instala `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licenses/` y `licenses/fonts/`; además la app embebe `LICENSE` y `THIRD_PARTY_LICENSES.md` en **Ajustes → Acerca de → Ver licencias de terceros** (disponible también en modo portable).
 - `deny.toml` fija la allowlist de licencias permisivas y se ejecuta automáticamente en [ci.yml](../../.github/workflows/ci.yml) (`cargo-deny-action`, `check licenses`).
 - PDFium se distribuye embebido en `woffices.exe`; se incluyen su `licenses/pdfium.txt`, `licenses/pdfium-binaries.txt` y los textos de las 17 librerías nativas asociadas.
-- `THIRD_PARTY_LICENSES.md` se regenera desde `cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu` (o con `cargo-about` cuando se integre en CI).
+- `THIRD_PARTY_LICENSES.md` se regenera con `.\scripts\generate-third-party-licenses.ps1` (desde `cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu`, `licenses/` y `assets/fonts/*-OFL.txt`).
 - Revisión legal antes de 1.0 si se añade OCR (Tesseract, Apache-2.0) o cualquier dependencia copyleft (GPL/LGPL/MPL sin alternativa permisiva).
 
 ## 8. Primera ejecución y onboarding
