@@ -21,6 +21,21 @@
 | **M5** | Beta y distribución | 3 | M3, M4 | Beta instalable y firmada |
 | **M6** | 1.0 | 2–3 | M5 | Release estable |
 
+### Estado actual (`0.9.0` + `main` al 2026-12-26)
+
+| Hito | Estado | Notas verificadas |
+| :--- | :--- | :--- |
+| **M0** | Base completada | Paquete documental y ADR-0001..0019 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`). |
+| **M1** | Completado | Workspace hexagonal, `unsafe_code = "deny"` (excepción solo en `woffices-pdf`), catálogo `redb`, `woffices-import` con `BLAKE3` y grid virtualizado. |
+| **M2** | Completado | Extracción de texto, `texts.redb` comprimido con `LZ4`, índice `Tantivy` por página y snippets resaltados. |
+| **M3** | Completado | Worker PDFium único, scroll continuo, pestañas, doble página, temas de hoja, miniaturas, índice, panel de notas y búsqueda interna. |
+| **M4** | Completado | Etiquetas con acciones masivas, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
+| **M5** | En progreso | **Listo:** benchmark 50k (p95 `16.14 ms`), `AccessKit` + foco visible, i18n `es/en`, onboarding, MSI por usuario, asociación `.pdf` opt-in, notificaciones nativas (`AUMID`), `--diagnose` sin fugas y crash reports redactados. **Pendiente:** firma Authenticode, ZIP portable, actualización opt-in con manifiesto firmado y beta cerrada (10–20 usuarios). |
+| **M6** | Pendiente | Depende del cierre de beta, validación a 100 000 documentos, firma y checklist final de `1.0`. |
+| **Transversal** | WIP | Edición de PDF integrada en `woffices-pdf-edit` (ADR-0016): fuentes OFL embebidas, ribbon de 2 filas, estilos inline, justificado, `TransformImage` (`cm`) y redacción acotada; sigue marcada como **WIP** con **Guardar copia…** por defecto. |
+
+> Las casillas `[ ]` de las secciones §3–§9 conservan el listado original de criterios de salida de cada gate (incluidos los que aún requieren validación formal en VM limpia, macOS/Linux o beta cerrada).
+
 ## 3. M0 — Diseño y spikes (2–3 semanas)
 
 **Objetivo:** reducir la incertidumbre técnica antes de comprometer el plan.
@@ -232,7 +247,7 @@ Si el equipo se reduce a 1 FTE, el orden se mantiene y M4 se pospone al final; s
 
 - OCR: depende de licencias, tamaño del binario y CPU.
 - Sincronización: cambia el modelo de datos y de confianza.
-- Edición de PDF: producto distinto.
+- Edición de PDF: incorporada posteriormente como alcance **WIP** por decisión de producto (ver [ADR-0016](adr/0016-edicion-overlay-pdf.md)); sigue sin bloquear los criterios de `1.0` de la biblioteca/lector.
 - Aplicación web/móvil: fuera de la visión.
 
 Estos elementos no entran en 1.0 y no deben influir en el diseño de datos más allá de las extensiones ya previstas (campos opcionales, migraciones).
