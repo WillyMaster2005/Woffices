@@ -219,6 +219,8 @@ pub enum LibraryAction {
     Reveal(String),
     /// Abre una carpeta importada en el Explorador del sistema.
     RevealFolder(String),
+    /// Abre el diálogo nativo de impresión para un documento de la biblioteca (ADR-0020).
+    Print(String),
     /// Abre el documento en el visor externo del sistema (`RF-LEC-05`).
     OpenExternal(String),
     /// Reintenta analizar un documento fallido o desactualizado (`RF-BIB-08`).
@@ -2451,10 +2453,12 @@ fn render_grid(
                         let response = document_card(
                             ui,
                             doc,
-                            cell_width,
-                            cover_height,
-                            card_height,
-                            card_pad,
+                            CardMetrics {
+                                width: cell_width,
+                                cover_height,
+                                height: card_height,
+                                card_pad,
+                            },
                             selected,
                             thumbnails.get(&doc.id).copied(),
                         );
@@ -2471,17 +2475,27 @@ fn render_grid(
         });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn document_card(
-    ui: &mut egui::Ui,
-    doc: &LibraryDocument,
+#[derive(Clone, Copy)]
+struct CardMetrics {
     width: f32,
     cover_height: f32,
     height: f32,
     card_pad: f32,
+}
+
+fn document_card(
+    ui: &mut egui::Ui,
+    doc: &LibraryDocument,
+    metrics: CardMetrics,
     selected: bool,
     thumbnail: Option<egui::TextureId>,
 ) -> egui::Response {
+    let CardMetrics {
+        width,
+        cover_height,
+        height,
+        card_pad,
+    } = metrics;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
@@ -2868,10 +2882,12 @@ fn render_list(
                     doc,
                     selected,
                     thumbnails.get(&doc.id).copied(),
-                    compact,
-                    row_height,
-                    thumb_w,
-                    thumb_h,
+                    ListRowMetrics {
+                        compact,
+                        row_height,
+                        thumb_w,
+                        thumb_h,
+                    },
                 );
                 handle_document_response(&response, ui, view, doc, action);
                 response.context_menu(|ui| {
@@ -3217,6 +3233,17 @@ fn render_details(
                         ) {
                             *action = Some(LibraryAction::Retry(selected.id.clone()));
                         }
+                    }
+                    if selected.status == DocumentStatus::Ready
+                        && selected.page_count > 0
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!("{}  {}", icons::PRINTER, tr("Imprimir…", "Print…")),
+                            Theme::text_secondary(),
+                        )
+                    {
+                        *action = Some(LibraryAction::Print(selected.id.clone()));
                     }
                     if selected.status == DocumentStatus::Missing
                         && crate::theme::panel_action_row(
@@ -4042,6 +4069,19 @@ fn document_context_menu(
         *action = Some(LibraryAction::Reveal(doc.id.clone()));
         close = true;
     }
+    if doc.status == DocumentStatus::Ready
+        && doc.page_count > 0
+        && crate::theme::context_menu_item(
+            ui,
+            icons::PRINTER,
+            tr("Imprimir…", "Print…"),
+            None,
+            true,
+        )
+    {
+        *action = Some(LibraryAction::Print(doc.id.clone()));
+        close = true;
+    }
     if crate::theme::context_menu_item(
         ui,
         icons::ARROW_SQUARE_OUT,
@@ -4295,17 +4335,27 @@ fn date_only(stamp: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct ListRowMetrics {
+    compact: bool,
+    row_height: f32,
+    thumb_w: f32,
+    thumb_h: f32,
+}
+
 fn list_row(
     ui: &mut egui::Ui,
     doc: &LibraryDocument,
     selected: bool,
     thumbnail: Option<egui::TextureId>,
-    compact: bool,
-    row_height: f32,
-    thumb_w: f32,
-    thumb_h: f32,
+    metrics: ListRowMetrics,
 ) -> egui::Response {
+    let ListRowMetrics {
+        compact,
+        row_height,
+        thumb_w,
+        thumb_h,
+    } = metrics;
     let width = ui.available_width();
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::click());
@@ -4894,7 +4944,7 @@ mod tests {
         };
         // Ventana alta: las etiquetas van tras las acciones y en una ventana
         // baja se alcanzan con el scroll.
-        let texts = drawn_texts_sized(Vec2::new(1200.0, 1000.0), |ctx| {
+        let texts = drawn_texts_sized(Vec2::new(1200.0, 1080.0), |ctx| {
             let _ = render_library(
                 ctx,
                 &mut view,
@@ -4917,6 +4967,7 @@ mod tests {
             format!("{}  Abrir documento", icons::FILE_PDF),
             format!("{}  Copiar ruta", icons::CLIPBOARD),
             format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+            format!("{}  Imprimir…", icons::PRINTER),
             format!("{}  Añadir a favoritos", icons::STAR),
             "ETIQUETAS".to_owned(),
             "Impuestos  ×".to_owned(),

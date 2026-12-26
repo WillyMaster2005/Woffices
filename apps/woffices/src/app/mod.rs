@@ -785,7 +785,7 @@ impl WofficesApp {
             config_warnings: (!warnings.is_empty()).then(|| warnings.join(" · ")),
             library_error: None,
             pending_clear_missing: None,
-            print_dialog: print_ui::PrintDialogState::default(),
+            print_dialog: print_ui::PrintDialogState::from_config(&config.print),
             next_print_job_id: 0,
             records: Vec::new(),
             reading_pages: HashMap::new(),

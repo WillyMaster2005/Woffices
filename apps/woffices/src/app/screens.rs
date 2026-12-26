@@ -726,6 +726,7 @@ impl WofficesApp {
             Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
             Some(LibraryAction::RevealFolder(path)) => self.reveal_folder(&path),
             Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
+            Some(LibraryAction::Print(id)) => self.open_print_dialog_for_document(&id),
             Some(LibraryAction::Retry(id)) => self.retry_document(&id),
             Some(LibraryAction::RelocateMissing(id)) => self.relocate_missing_document(&id),
             Some(LibraryAction::RemoveMissing(id)) => self.remove_missing_documents(&[id]),
@@ -770,6 +771,7 @@ impl WofficesApp {
             None => {}
         }
         self.render_clear_missing_confirm(ctx);
+        self.render_print_dialog(ctx);
 
         self.render_library_notice(ctx);
     }

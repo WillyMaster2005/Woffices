@@ -1353,18 +1353,20 @@ fn apply_page_ops(
                                 if !word_str.is_empty() {
                                     push_raw_text_line(
                                         &mut content,
-                                        cur_x,
-                                        top_y,
-                                        word_bytes.clone(),
-                                        lopdf::StringFormat::Hexadecimal,
-                                        eff_font_size,
-                                        tb.color,
-                                        orig_name,
-                                        y_flipped,
-                                        page_box,
-                                        gs_name.as_deref(),
-                                        0.0,
-                                        0.0,
+                                        RawTextLine {
+                                            x: cur_x,
+                                            top_y,
+                                            encoded_bytes: word_bytes.clone(),
+                                            format: lopdf::StringFormat::Hexadecimal,
+                                            font_size: eff_font_size,
+                                            color: tb.color,
+                                            font_name: orig_name,
+                                            y_flipped,
+                                            page_box,
+                                            gs_name: gs_name.as_deref(),
+                                            word_space: 0.0,
+                                            letter_spacing: 0.0,
+                                        },
                                     );
                                 }
                                 let word_w = woffices_core::estimate_text_width_with_tracking(
@@ -1385,18 +1387,20 @@ fn apply_page_ops(
                             };
                             push_raw_text_line(
                                 &mut content,
-                                x,
-                                top_y,
-                                raw_bytes,
-                                fmt,
-                                eff_font_size,
-                                tb.color,
-                                orig_name,
-                                y_flipped,
-                                page_box,
-                                gs_name.as_deref(),
-                                if use_hex { 0.0 } else { word_space },
-                                if use_hex { 0.0 } else { tracking },
+                                RawTextLine {
+                                    x,
+                                    top_y,
+                                    encoded_bytes: raw_bytes,
+                                    format: fmt,
+                                    font_size: eff_font_size,
+                                    color: tb.color,
+                                    font_name: orig_name,
+                                    y_flipped,
+                                    page_box,
+                                    gs_name: gs_name.as_deref(),
+                                    word_space: if use_hex { 0.0 } else { word_space },
+                                    letter_spacing: if use_hex { 0.0 } else { tracking },
+                                },
                             );
                         }
                     } else if let Some(ref fname) = fallback_fname {
@@ -1633,22 +1637,36 @@ fn push_text_decoration(
     content.operations.push(Operation::new("Q", vec![]));
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_raw_text_line(
-    content: &mut Content,
+struct RawTextLine<'a> {
     x: f32,
     top_y: f32,
     encoded_bytes: Vec<u8>,
     format: lopdf::StringFormat,
     font_size: f32,
     color: PdfColor,
-    font_name: &[u8],
+    font_name: &'a [u8],
     y_flipped: bool,
     page_box: PageBox,
-    gs_name: Option<&[u8]>,
+    gs_name: Option<&'a [u8]>,
     word_space: f32,
     letter_spacing: f32,
-) {
+}
+
+fn push_raw_text_line(content: &mut Content, spec: RawTextLine<'_>) {
+    let RawTextLine {
+        x,
+        top_y,
+        encoded_bytes,
+        format,
+        font_size,
+        color,
+        font_name,
+        y_flipped,
+        page_box,
+        gs_name,
+        word_space,
+        letter_spacing,
+    } = spec;
     if let Some(name) = gs_name {
         content
             .operations

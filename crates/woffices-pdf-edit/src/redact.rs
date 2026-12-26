@@ -668,15 +668,17 @@ pub(crate) fn remove_text_for_textbox(
     let owners = vec![page_id];
     let (encoded, changed) = strip_text_from_stream(
         doc,
-        &owners,
         &raw,
-        Matrix::IDENTITY,
-        page,
+        StreamPass {
+            owners: &owners,
+            initial_ctm: Matrix::IDENTITY,
+            page,
+            target,
+            depth: 0,
+            visited: &mut visited,
+        },
         rects,
         &mut candidates,
-        target,
-        0,
-        &mut visited,
     )?;
     if changed {
         let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
@@ -697,19 +699,39 @@ pub(crate) fn remove_text_for_textbox(
     Ok(removed_meta)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn strip_text_from_stream(
-    doc: &mut Document,
-    owners: &[ObjectId],
-    raw: &[u8],
+struct StreamPass<'a> {
+    owners: &'a [ObjectId],
     initial_ctm: Matrix,
     page: usize,
+    target: &'a Path,
+    depth: usize,
+    visited: &'a mut Vec<ObjectId>,
+}
+
+struct GlyphStripCtx<'a> {
+    text: &'a TextState,
+    ctm: Matrix,
+    font: &'a FontInfo,
+    rects: &'a [UserRect],
+    on_page_level: bool,
+    candidates: &'a mut TextBoxFontCandidates,
+}
+
+fn strip_text_from_stream(
+    doc: &mut Document,
+    raw: &[u8],
+    pass: StreamPass<'_>,
     rects: &[UserRect],
     candidates: &mut TextBoxFontCandidates,
-    target: &Path,
-    depth: usize,
-    visited: &mut Vec<ObjectId>,
 ) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let StreamPass {
+        owners,
+        initial_ctm,
+        page,
+        target,
+        depth,
+        visited,
+    } = pass;
     let Ok(mut content) = Content::decode(raw) else {
         return Ok((raw.to_vec(), false));
     };
@@ -848,12 +870,14 @@ fn strip_text_from_stream(
                 let (kept_op, op_changed, total_em) = strip_glyphs_by_center(
                     &operation,
                     &tokens,
-                    &text,
-                    ctm,
-                    font,
-                    rects,
-                    depth == 0,
-                    candidates,
+                    GlyphStripCtx {
+                        text: &text,
+                        ctm,
+                        font,
+                        rects,
+                        on_page_level: depth == 0,
+                        candidates,
+                    },
                 );
                 // Avanza `text.matrix` según PDF 1.7 §9.4.4 para el siguiente Tj/TJ en la misma línea.
                 let advance_x = total_em * text.size.abs() * text.h_scale;
@@ -902,15 +926,17 @@ fn strip_text_from_stream(
                         child_owners.extend_from_slice(owners);
                         let (updated, child_changed) = strip_text_from_stream(
                             doc,
-                            &child_owners,
                             &form_bytes,
-                            form_ctm,
-                            page,
+                            StreamPass {
+                                owners: &child_owners,
+                                initial_ctm: form_ctm,
+                                page,
+                                target,
+                                depth: depth + 1,
+                                visited,
+                            },
                             rects,
                             candidates,
-                            target,
-                            depth + 1,
-                            visited,
                         )?;
                         visited.pop();
                         if child_changed {
@@ -936,17 +962,19 @@ fn strip_text_from_stream(
     Ok((encoded, true))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn strip_glyphs_by_center(
     original: &Operation,
     tokens: &[Token],
-    text: &TextState,
-    ctm: Matrix,
-    font: &FontInfo,
-    rects: &[UserRect],
-    on_page_level: bool,
-    candidates: &mut TextBoxFontCandidates,
+    ctx: GlyphStripCtx<'_>,
 ) -> (Option<Operation>, bool, f32) {
+    let GlyphStripCtx {
+        text,
+        ctm,
+        font,
+        rects,
+        on_page_level,
+        candidates,
+    } = ctx;
     let size = text.size.abs();
     let scale = Matrix::new(size * text.h_scale, 0.0, 0.0, size, 0.0, text.rise);
     let render = ctm.mul(text.matrix.mul(scale));
@@ -1145,14 +1173,16 @@ pub(crate) fn transform_page_images(
     let owners = vec![page_id];
     let (encoded, changed) = transform_images_stream(
         doc,
-        &owners,
         &raw,
-        Matrix::IDENTITY,
-        page,
+        StreamPass {
+            owners: &owners,
+            initial_ctm: Matrix::IDENTITY,
+            page,
+            target,
+            depth: 0,
+            visited: &mut visited,
+        },
         transforms,
-        target,
-        0,
-        &mut visited,
     )?;
     if changed {
         let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
@@ -1161,18 +1191,20 @@ pub(crate) fn transform_page_images(
     Ok(transforms.iter().filter(|t| t.matched).count())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn transform_images_stream(
     doc: &mut Document,
-    owners: &[ObjectId],
     raw: &[u8],
-    initial_ctm: Matrix,
-    page: usize,
+    pass: StreamPass<'_>,
     transforms: &mut [ImageTransform<'_>],
-    target: &Path,
-    depth: usize,
-    visited: &mut Vec<ObjectId>,
 ) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let StreamPass {
+        owners,
+        initial_ctm,
+        page,
+        target,
+        depth,
+        visited,
+    } = pass;
     let mut content =
         Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
     let mut output = Vec::with_capacity(content.operations.len());
@@ -1278,14 +1310,16 @@ fn transform_images_stream(
                             visited.push(form_id);
                             let (next_raw, form_changed) = transform_images_stream(
                                 doc,
-                                &child_owners,
                                 &form_raw,
-                                form_ctm,
-                                page,
+                                StreamPass {
+                                    owners: &child_owners,
+                                    initial_ctm: form_ctm,
+                                    page,
+                                    target,
+                                    depth: depth + 1,
+                                    visited,
+                                },
                                 transforms,
-                                target,
-                                depth + 1,
-                                visited,
                             )?;
                             visited.pop();
                             if form_changed
@@ -1413,14 +1447,16 @@ pub(crate) fn redact_page(
     let mut images_to_blank = Vec::new();
     let encoded = redact_stream(
         doc,
-        &owners,
         &raw,
-        Matrix::IDENTITY,
-        page,
+        StreamPass {
+            owners: &owners,
+            initial_ctm: Matrix::IDENTITY,
+            page,
+            target,
+            depth: 0,
+            visited: &mut visited,
+        },
         rects,
-        target,
-        0,
-        &mut visited,
         &mut stats,
         &mut images_to_blank,
     )?;
@@ -1437,20 +1473,22 @@ pub(crate) fn redact_page(
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn redact_stream(
     doc: &mut Document,
-    owners: &[ObjectId],
     raw: &[u8],
-    initial_ctm: Matrix,
-    page: usize,
+    pass: StreamPass<'_>,
     rects: &[UserRect],
-    target: &Path,
-    depth: usize,
-    visited: &mut Vec<ObjectId>,
     stats: &mut RedactionStats,
     images_to_blank: &mut Vec<ObjectId>,
 ) -> Result<Vec<u8>, PdfEditError> {
+    let StreamPass {
+        owners,
+        initial_ctm,
+        page,
+        target,
+        depth,
+        visited,
+    } = pass;
     let mut content =
         Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
     let unknown_font = FontInfo::unknown();
@@ -1643,14 +1681,16 @@ fn redact_stream(
                         child_owners.extend_from_slice(owners);
                         let updated = redact_stream(
                             doc,
-                            &child_owners,
                             &form_bytes,
-                            form_ctm,
-                            page,
+                            StreamPass {
+                                owners: &child_owners,
+                                initial_ctm: form_ctm,
+                                page,
+                                target,
+                                depth: depth + 1,
+                                visited,
+                            },
                             rects,
-                            target,
-                            depth + 1,
-                            visited,
                             stats,
                             images_to_blank,
                         )?;
@@ -1710,15 +1750,17 @@ pub(crate) fn replace_page_text(
     let owners = vec![page_id];
     let (encoded, changed) = replace_stream_text(
         doc,
-        &owners,
         &raw,
-        Matrix::IDENTITY,
-        page,
+        StreamPass {
+            owners: &owners,
+            initial_ctm: Matrix::IDENTITY,
+            page,
+            target,
+            depth: 0,
+            visited: &mut visited,
+        },
         replacements,
         &mut applied,
-        target,
-        0,
-        &mut visited,
     )?;
 
     let applied_count = applied.iter().filter(|&&done| done).count();
@@ -1751,19 +1793,21 @@ struct TextOpRecord {
     modified: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn replace_stream_text(
     doc: &mut Document,
-    owners: &[ObjectId],
     raw: &[u8],
-    initial_ctm: Matrix,
-    page: usize,
+    pass: StreamPass<'_>,
     replacements: &[TextReplacement],
     applied: &mut [bool],
-    target: &Path,
-    depth: usize,
-    visited: &mut Vec<ObjectId>,
 ) -> Result<(Vec<u8>, bool), PdfEditError> {
+    let StreamPass {
+        owners,
+        initial_ctm,
+        page,
+        target,
+        depth,
+        visited,
+    } = pass;
     let mut content =
         Content::decode(raw).map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
     let unknown_font = FontInfo::unknown();
@@ -1931,15 +1975,17 @@ fn replace_stream_text(
                     child_owners.extend_from_slice(owners);
                     let (updated, child_changed) = replace_stream_text(
                         doc,
-                        &child_owners,
                         &form_bytes,
-                        form_ctm,
-                        page,
+                        StreamPass {
+                            owners: &child_owners,
+                            initial_ctm: form_ctm,
+                            page,
+                            target,
+                            depth: depth + 1,
+                            visited,
+                        },
                         replacements,
                         applied,
-                        target,
-                        depth + 1,
-                        visited,
                     )?;
                     visited.pop();
                     if child_changed && *applied != before_applied {
@@ -3307,20 +3353,23 @@ mod tests {
         let h_info =
             FontInfo::from_dict(&doc, doc.get_object(h_font_id).unwrap().as_dict().unwrap());
         let mut candidates = vec![Vec::new()];
+        let test_rects = [UserRect {
+            x0: 10.0,
+            y0: 45.0,
+            x1: 15.0,
+            y1: 60.0,
+        }];
         let (stripped, changed, _) = strip_glyphs_by_center(
             &op,
             &tokens,
-            &text,
-            Matrix::IDENTITY,
-            &h_info,
-            &[UserRect {
-                x0: 10.0,
-                y0: 45.0,
-                x1: 15.0,
-                y1: 60.0,
-            }],
-            true,
-            &mut candidates,
+            GlyphStripCtx {
+                text: &text,
+                ctm: Matrix::IDENTITY,
+                font: &h_info,
+                rects: &test_rects,
+                on_page_level: true,
+                candidates: &mut candidates,
+            },
         );
         assert!(changed);
         let stripped = stripped.expect("conserva segundo glifo de 2 bytes");

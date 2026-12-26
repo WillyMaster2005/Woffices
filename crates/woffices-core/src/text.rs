@@ -298,12 +298,14 @@ fn build_snippet_ascii_fast(
     Some(slice_snippet_window(
         &flat,
         &char_offsets,
-        total_chars,
-        match_start,
-        match_end,
-        max_chars,
-        has_prefix,
-        has_suffix,
+        SnippetWindow {
+            total_chars,
+            match_start,
+            match_end,
+            max_chars,
+            has_prefix,
+            has_suffix,
+        },
     ))
 }
 
@@ -412,26 +414,39 @@ fn build_snippet_full(text: &str, clean_terms: &[String], max_chars: usize) -> O
     Some(slice_snippet_window(
         &flat,
         &char_offsets,
-        total_chars,
-        match_start,
-        match_end,
-        max_chars,
-        false,
-        false,
+        SnippetWindow {
+            total_chars,
+            match_start,
+            match_end,
+            max_chars,
+            has_prefix: false,
+            has_suffix: false,
+        },
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn slice_snippet_window(
-    flat: &str,
-    char_offsets: &[usize],
+struct SnippetWindow {
     total_chars: usize,
     match_start: usize,
     match_end: usize,
     max_chars: usize,
     has_prefix: bool,
     has_suffix: bool,
+}
+
+fn slice_snippet_window(
+    flat: &str,
+    char_offsets: &[usize],
+    window_spec: SnippetWindow,
 ) -> TextSnippet {
+    let SnippetWindow {
+        total_chars,
+        match_start,
+        match_end,
+        max_chars,
+        has_prefix,
+        has_suffix,
+    } = window_spec;
     let match_len = match_end.saturating_sub(match_start);
     let window = max_chars.max(match_len);
     let half = window.saturating_sub(match_len) / 2;

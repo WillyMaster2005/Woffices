@@ -12,9 +12,17 @@ use super::*;
 
 type PreparedPrintResult = (u64, Result<Vec<u8>, String>);
 
+struct PrintTarget {
+    path: PathBuf,
+    total_pages: usize,
+    title: String,
+}
+
 /// Estado efímero del diálogo de impresión y del trabajo en curso.
 pub(super) struct PrintDialogState {
     pub(super) open: bool,
+    /// Documento explícito cuando se imprime desde la biblioteca sin salir al lector.
+    target_override: Option<PrintTarget>,
     printers: Vec<PrinterInfo>,
     selected_printer: Option<String>,
     load_error: Option<String>,
@@ -40,6 +48,7 @@ impl Default for PrintDialogState {
     fn default() -> Self {
         Self {
             open: false,
+            target_override: None,
             printers: Vec::new(),
             selected_printer: None,
             load_error: None,
@@ -64,6 +73,18 @@ impl Default for PrintDialogState {
 }
 
 impl PrintDialogState {
+    pub(super) fn from_config(settings: &crate::config::PrintSettings) -> Self {
+        Self {
+            selected_printer: (!settings.last_printer.trim().is_empty())
+                .then(|| settings.last_printer.clone()),
+            orientation: settings.orientation.to_core(),
+            scale: settings.scale.to_core(),
+            duplex: settings.duplex.to_core(),
+            as_image: settings.as_image,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_busy(&self) -> bool {
         self.active_job_id.is_some()
     }
@@ -80,35 +101,14 @@ impl PrintDialogState {
 }
 
 impl WofficesApp {
-    /// Abre el diálogo de impresión (`Ctrl + P`) y actualiza las impresoras disponibles.
+    /// Abre el diálogo de impresión (`Ctrl + P`) para el documento activo en el lector.
     pub(super) fn open_print_dialog(&mut self) {
         if self.total_pages == 0 || self.current_path.is_none() {
             return;
         }
         if !self.print_dialog.is_busy() {
-            match woffices_pdf::list_printers() {
-                Ok(printers) => {
-                    let keep = self
-                        .print_dialog
-                        .selected_printer
-                        .as_deref()
-                        .filter(|cur| printers.iter().any(|p| p.name == *cur))
-                        .map(str::to_owned);
-                    self.print_dialog.selected_printer = keep.or_else(|| {
-                        printers
-                            .iter()
-                            .find(|p| p.is_default)
-                            .or_else(|| printers.first())
-                            .map(|p| p.name.clone())
-                    });
-                    self.print_dialog.printers = printers;
-                    self.print_dialog.load_error = None;
-                }
-                Err(err) => {
-                    self.print_dialog.printers.clear();
-                    self.print_dialog.load_error = Some(err.to_string());
-                }
-            }
+            self.print_dialog.target_override = None;
+            self.refresh_print_dialog_printers();
             self.print_dialog.include_edits = self.edit_draft.is_dirty();
             self.print_dialog.validation_error = None;
             if self.print_dialog.custom_range.trim().is_empty() {
@@ -116,6 +116,75 @@ impl WofficesApp {
             }
         }
         self.print_dialog.open = true;
+    }
+
+    /// Abre el diálogo de impresión para un documento listo desde la biblioteca.
+    pub(super) fn open_print_dialog_for_document(&mut self, id: &str) {
+        if self.print_dialog.is_busy() {
+            self.print_dialog.open = true;
+            return;
+        }
+        let Some(record) = self
+            .records
+            .iter()
+            .find(|r| r.id == id && r.status == DocumentStatus::Ready)
+        else {
+            return;
+        };
+        let total_pages = record.page_count as usize;
+        if total_pages == 0 {
+            self.show_toast(woffices_ui::tr(
+                "El documento aún no tiene páginas disponibles para imprimir.",
+                "Document has no pages ready to print yet.",
+            ));
+            return;
+        }
+        let path = PathBuf::from(&record.path);
+        let title = if record.title.trim().is_empty() {
+            path.file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("Woffices Docs")
+                .to_owned()
+        } else {
+            record.title.clone()
+        };
+        self.print_dialog.target_override = Some(PrintTarget {
+            path,
+            total_pages,
+            title,
+        });
+        self.refresh_print_dialog_printers();
+        self.print_dialog.range_mode = PrintRangeMode::All;
+        self.print_dialog.include_edits = false;
+        self.print_dialog.validation_error = None;
+        self.print_dialog.custom_range = "1".to_owned();
+        self.print_dialog.open = true;
+    }
+
+    fn refresh_print_dialog_printers(&mut self) {
+        match woffices_pdf::list_printers() {
+            Ok(printers) => {
+                let keep = self
+                    .print_dialog
+                    .selected_printer
+                    .as_deref()
+                    .filter(|cur| printers.iter().any(|p| p.name == *cur))
+                    .map(str::to_owned);
+                self.print_dialog.selected_printer = keep.or_else(|| {
+                    printers
+                        .iter()
+                        .find(|p| p.is_default)
+                        .or_else(|| printers.first())
+                        .map(|p| p.name.clone())
+                });
+                self.print_dialog.printers = printers;
+                self.print_dialog.load_error = None;
+            }
+            Err(err) => {
+                self.print_dialog.printers.clear();
+                self.print_dialog.load_error = Some(err.to_string());
+            }
+        }
     }
 
     /// Comprueba si terminó la preparación en segundo plano de una copia con cambios sin guardar.
@@ -171,19 +240,38 @@ impl WofficesApp {
         if self.print_dialog.is_busy() {
             return;
         }
-        let Some(source) = self.current_path.clone() else {
-            return;
-        };
+        let is_override = self.print_dialog.target_override.is_some();
+        let (source, total_pages, document_title) =
+            if let Some(target) = self.print_dialog.target_override.as_ref() {
+                (
+                    target.path.clone(),
+                    target.total_pages,
+                    target.title.clone(),
+                )
+            } else {
+                let Some(path) = self.current_path.clone() else {
+                    return;
+                };
+                let title = path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("Woffices Docs")
+                    .to_owned();
+                (path, self.total_pages, title)
+            };
         let Some(printer_name) = self.print_dialog.selected_printer.clone() else {
             self.print_dialog.validation_error =
                 Some(woffices_ui::tr("Selecciona una impresora.", "Select a printer.").to_owned());
             return;
         };
         let pages = match self.print_dialog.range_mode {
-            PrintRangeMode::All => (0..self.total_pages).collect(),
-            PrintRangeMode::Current => vec![self.current_page.min(self.total_pages - 1)],
+            PrintRangeMode::All => (0..total_pages).collect(),
+            PrintRangeMode::Current => {
+                let idx = if is_override { 0 } else { self.current_page };
+                vec![idx.min(total_pages.saturating_sub(1))]
+            }
             PrintRangeMode::Custom => {
-                match parse_page_ranges(&self.print_dialog.custom_range, self.total_pages) {
+                match parse_page_ranges(&self.print_dialog.custom_range, total_pages) {
                     Ok(list) => list,
                     Err(err) => {
                         self.print_dialog.validation_error = Some(err.to_string());
@@ -202,13 +290,18 @@ impl WofficesApp {
             );
             return;
         }
-        let document_title = source
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("Woffices Docs")
-            .to_owned();
         let copies = self.print_dialog.copies.clamp(1, 99);
         let total = pages.len().saturating_mul(usize::from(copies));
+        self.config.print = crate::config::PrintSettings {
+            last_printer: printer_name.clone(),
+            orientation: crate::config::PrintOrientationSetting::from_core(
+                self.print_dialog.orientation,
+            ),
+            scale: crate::config::PrintScaleSetting::from_core(self.print_dialog.scale),
+            duplex: crate::config::PrintDuplexSetting::from_core(self.print_dialog.duplex),
+            as_image: self.print_dialog.as_image,
+        };
+        let _ = crate::config::save(&self.config_file, &self.config);
         let job = PrintJob {
             printer_name,
             pages,
@@ -228,7 +321,7 @@ impl WofficesApp {
         self.print_dialog.progress = (0, total);
         self.print_dialog.cancel_flag = Some(cancel.clone());
 
-        if self.print_dialog.include_edits && self.edit_draft.is_dirty() {
+        if !is_override && self.print_dialog.include_edits && self.edit_draft.is_dirty() {
             self.commit_active_text_box();
             let ops = self.edit_draft.operations().to_vec();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -299,7 +392,13 @@ impl WofficesApp {
         let mut do_cancel_job = false;
         let mut refresh_printers = false;
         let mut open_props = false;
-        let dirty_edits = self.edit_draft.is_dirty();
+        let is_override = self.print_dialog.target_override.is_some();
+        let effective_pages = self
+            .print_dialog
+            .target_override
+            .as_ref()
+            .map_or(self.total_pages, |t| t.total_pages);
+        let dirty_edits = !is_override && self.edit_draft.is_dirty();
         let dirty_count = self.edit_draft.operations().len();
 
         egui::Window::new(format!(
@@ -404,20 +503,22 @@ impl WofficesApp {
                         &mut self.print_dialog.range_mode,
                         PrintRangeMode::All,
                         if woffices_ui::is_english() {
-                            format!("All ({})", self.total_pages)
+                            format!("All ({effective_pages})")
                         } else {
-                            format!("Todas ({})", self.total_pages)
+                            format!("Todas ({effective_pages})")
                         },
                     );
-                    ui.radio_value(
-                        &mut self.print_dialog.range_mode,
-                        PrintRangeMode::Current,
-                        if woffices_ui::is_english() {
-                            format!("Current ({})", self.current_page + 1)
-                        } else {
-                            format!("Actual ({})", self.current_page + 1)
-                        },
-                    );
+                    if !is_override {
+                        ui.radio_value(
+                            &mut self.print_dialog.range_mode,
+                            PrintRangeMode::Current,
+                            if woffices_ui::is_english() {
+                                format!("Current ({})", self.current_page + 1)
+                            } else {
+                                format!("Actual ({})", self.current_page + 1)
+                            },
+                        );
+                    }
                     ui.radio_value(
                         &mut self.print_dialog.range_mode,
                         PrintRangeMode::Custom,
@@ -632,7 +733,7 @@ impl WofficesApp {
         });
 
         if refresh_printers {
-            self.open_print_dialog();
+            self.refresh_print_dialog_printers();
         }
         if open_props && let Some(name) = self.print_dialog.selected_printer.clone() {
             let _ = std::thread::Builder::new()

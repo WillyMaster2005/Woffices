@@ -318,6 +318,109 @@ impl Default for Reader {
     }
 }
 
+/// Sección `[print]` con la última configuración usada en el diálogo de impresión.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PrintSettings {
+    /// Última impresora seleccionada (vacío = predeterminada del sistema).
+    pub last_printer: String,
+    /// Orientación preferida (`auto`, `portrait`, `landscape`).
+    pub orientation: PrintOrientationSetting,
+    /// Escalado preferido (`fit-to-page`, `actual-size`).
+    pub scale: PrintScaleSetting,
+    /// Doble cara preferida (`simplex`, `long-edge`, `short-edge`).
+    pub duplex: PrintDuplexSetting,
+    /// Respaldo «Imprimir como imagen (300 DPI)».
+    pub as_image: bool,
+}
+
+/// Orientación serializable para `[print].orientation`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrintOrientationSetting {
+    #[default]
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+impl PrintOrientationSetting {
+    #[must_use]
+    pub const fn to_core(self) -> woffices_core::PrintOrientation {
+        match self {
+            Self::Auto => woffices_core::PrintOrientation::Auto,
+            Self::Portrait => woffices_core::PrintOrientation::Portrait,
+            Self::Landscape => woffices_core::PrintOrientation::Landscape,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_core(value: woffices_core::PrintOrientation) -> Self {
+        match value {
+            woffices_core::PrintOrientation::Auto => Self::Auto,
+            woffices_core::PrintOrientation::Portrait => Self::Portrait,
+            woffices_core::PrintOrientation::Landscape => Self::Landscape,
+        }
+    }
+}
+
+/// Escalado serializable para `[print].scale`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrintScaleSetting {
+    #[default]
+    FitToPage,
+    ActualSize,
+}
+
+impl PrintScaleSetting {
+    #[must_use]
+    pub const fn to_core(self) -> woffices_core::PrintScale {
+        match self {
+            Self::FitToPage => woffices_core::PrintScale::FitToPage,
+            Self::ActualSize => woffices_core::PrintScale::ActualSize,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_core(value: woffices_core::PrintScale) -> Self {
+        match value {
+            woffices_core::PrintScale::FitToPage => Self::FitToPage,
+            woffices_core::PrintScale::ActualSize => Self::ActualSize,
+        }
+    }
+}
+
+/// Modo de doble cara serializable para `[print].duplex`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrintDuplexSetting {
+    #[default]
+    Simplex,
+    LongEdge,
+    ShortEdge,
+}
+
+impl PrintDuplexSetting {
+    #[must_use]
+    pub const fn to_core(self) -> woffices_core::PrintDuplex {
+        match self {
+            Self::Simplex => woffices_core::PrintDuplex::Simplex,
+            Self::LongEdge => woffices_core::PrintDuplex::LongEdge,
+            Self::ShortEdge => woffices_core::PrintDuplex::ShortEdge,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_core(value: woffices_core::PrintDuplex) -> Self {
+        match value {
+            woffices_core::PrintDuplex::Simplex => Self::Simplex,
+            woffices_core::PrintDuplex::LongEdge => Self::LongEdge,
+            woffices_core::PrintDuplex::ShortEdge => Self::ShortEdge,
+        }
+    }
+}
+
 /// Sección `[privacy]`.
 ///
 /// Las dos claves se conservan por compatibilidad con el archivo documentado y
@@ -358,6 +461,8 @@ pub struct Config {
     pub ingest: Ingest,
     /// Lector.
     pub reader: Reader,
+    /// Última configuración de impresión.
+    pub print: PrintSettings,
     /// Privacidad.
     pub privacy: Privacy,
     /// Opciones avanzadas.
@@ -373,6 +478,7 @@ impl Default for Config {
             search: Search::default(),
             ingest: Ingest::default(),
             reader: Reader::default(),
+            print: PrintSettings::default(),
             privacy: Privacy::default(),
             advanced: Advanced::default(),
         }
@@ -523,16 +629,18 @@ pub fn load(path: &Path) -> LoadedConfig {
     config.search = section(&table, "search", &mut warnings);
     config.ingest = section(&table, "ingest", &mut warnings);
     config.reader = section(&table, "reader", &mut warnings);
+    config.print = section(&table, "print", &mut warnings);
     config.privacy = section(&table, "privacy", &mut warnings);
     config.advanced = section(&table, "advanced", &mut warnings);
 
-    let known: [(&str, &[&str]); 8] = [
+    let known: [(&str, &[&str]); 9] = [
         ("", TOP_LEVEL_KEYS.as_slice()),
         ("library", LIBRARY_KEYS.as_slice()),
         ("ui", UI_KEYS.as_slice()),
         ("search", SEARCH_KEYS.as_slice()),
         ("ingest", INGEST_KEYS.as_slice()),
         ("reader", READER_KEYS.as_slice()),
+        ("print", PRINT_KEYS.as_slice()),
         ("privacy", PRIVACY_KEYS.as_slice()),
         ("advanced", ADVANCED_KEYS.as_slice()),
     ];
@@ -582,9 +690,10 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     })
 }
 
-const TOP_LEVEL_KEYS: [&str; 8] = [
-    "version", "library", "ui", "search", "ingest", "reader", "privacy", "advanced",
+const TOP_LEVEL_KEYS: [&str; 9] = [
+    "version", "library", "ui", "search", "ingest", "reader", "print", "privacy", "advanced",
 ];
+const PRINT_KEYS: [&str; 5] = ["last_printer", "orientation", "scale", "duplex", "as_image"];
 const LIBRARY_KEYS: [&str; 6] = [
     "roots",
     "exclude",
