@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use woffices_core::{DocumentFilter, DocumentId, SortKey, build_snippet};
 use woffices_import::{ScanOptions, hash_file, plan_import, scan_pdf_files};
 use woffices_search::{SearchIndex, parse_query};
-use woffices_store::{CatalogStore, DocumentRecord};
+use woffices_store::{CatalogStore, DocumentRecord, TextStore};
 use woffices_testkit::{
     BenchStats, BudgetVerdict, FixtureCorpus, TempDir, format_duration, synthetic_docs,
     synthetic_extracted_document, synthetic_page_text,
@@ -250,6 +250,35 @@ fn bench_search(tmp: &TempDir, docs: usize, query_runs: usize) -> Result<(), Box
     Ok(())
 }
 
+fn bench_rebuild_from_texts(tmp: &TempDir, docs: usize) -> Result<(), Box<dyn Error>> {
+    let texts = TextStore::open(tmp.path().join("rebuild_texts.redb"))?;
+    for seed in 0..docs {
+        let extracted = synthetic_extracted_document(seed, 2);
+        let doc_id = format!("doc-{seed:06}");
+        texts.put_document(&doc_id, &extracted.pages, false, "2026-12-26T14:00:00Z")?;
+    }
+
+    let rebuild_index = SearchIndex::open(tmp.path().join("rebuild_index"))?;
+    let start = Instant::now();
+    let ids = texts.indexed_document_ids()?;
+    for doc_id in &ids {
+        let pages = texts.document_pages(doc_id)?;
+        let borrowed = pages.iter().map(|(page, text)| (*page, text.as_str()));
+        rebuild_index.index_document(doc_id, doc_id, &[], borrowed, false)?;
+    }
+    rebuild_index.commit()?;
+    let elapsed = start.elapsed();
+    let verdict =
+        BudgetVerdict::lower_is_better(elapsed, Duration::from_secs(300), Duration::from_secs(360));
+    print_row(
+        &format!("index_rebuild_texts ({docs})"),
+        &format_duration(elapsed),
+        "<= 5 min",
+        verdict,
+    );
+    Ok(())
+}
+
 fn bench_fixture_scan(tmp: &TempDir) -> Result<(), Box<dyn Error>> {
     let dir = tmp.path().join("fixtures");
     let _manifest = FixtureCorpus::write_to(&dir)?;
@@ -280,6 +309,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     bench_filter_10k();
     bench_catalog_insert(&tmp, cfg.insert_docs)?;
     bench_search(&tmp, cfg.docs, cfg.query_runs)?;
+    bench_rebuild_from_texts(&tmp, 10_000)?;
     bench_fixture_scan(&tmp)?;
     println!("---------------------------------------------------------------------");
     Ok(())

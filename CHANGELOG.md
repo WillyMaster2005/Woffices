@@ -13,6 +13,8 @@ verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.tom
 ### Pruebas y benchmarks
 - test automatizado de reconciliación M4 (`reconciliation_reattaches_one_hundred_moved_files_preserving_tags_and_progress`): mueve 100 PDFs y verifica que se conservan `id`, `content_hash`, etiquetas y estado de lectura (`apps/woffices/src/app/tests.rs`)
 - benchmark M6 en release con **100 000 documentos** (`bench.exe --full --docs 100000`): `search_index = 30 806 docs/s`, `search_query_p95 = 32.49 ms` (objetivo `<= 80.00 ms`, PASS)
+- benchmark M2 en release (`bench.exe --quick`): `index_rebuild_texts (10000)` desde `texts.redb` (documentos sintéticos de 2 páginas, sin abrir PDFs) = `229.05 ms` (objetivo `<= 5 min`, PASS)
+- tests unitarios añadidos para `render_licenses_dialog` (`overlays.rs`) y persistencia no por defecto de `[print]` (`config.rs`)
 
 ## [0.11.0] - 2026-12-26
 

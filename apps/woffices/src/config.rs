@@ -1032,6 +1032,30 @@ root = ["C:/docs"]
     }
 
     #[test]
+    fn print_settings_round_trip_non_default_values() {
+        let file = TempFile::with("");
+        let mut config = Config::default();
+        config.print.last_printer = "Microsoft Print to PDF".to_owned();
+        config.print.orientation = PrintOrientationSetting::Landscape;
+        config.print.scale = PrintScaleSetting::ActualSize;
+        config.print.duplex = PrintDuplexSetting::LongEdge;
+        config.print.as_image = true;
+
+        save(file.path(), &config).expect("Should save config");
+        let loaded = load(file.path());
+
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.print.last_printer, "Microsoft Print to PDF");
+        assert_eq!(
+            loaded.config.print.orientation,
+            PrintOrientationSetting::Landscape
+        );
+        assert_eq!(loaded.config.print.scale, PrintScaleSetting::ActualSize);
+        assert_eq!(loaded.config.print.duplex, PrintDuplexSetting::LongEdge);
+        assert!(loaded.config.print.as_image);
+    }
+
+    #[test]
     fn invalid_toml_warning_omits_source_line_with_user_paths() {
         let file = TempFile::with("roots = ['C:\\Users\\TopSecret\\Contratos'\n");
         let loaded = load(file.path());

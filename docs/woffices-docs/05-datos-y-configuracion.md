@@ -306,8 +306,8 @@ active_tab = 0             # índice de la pestaña activa
 
 [print]
 last_printer = ""          # última impresora elegida (vacío = predeterminada)
-orientation = "portrait"   # portrait | landscape
-scale = "fit"              # fit | actual
+orientation = "auto"       # auto | portrait | landscape
+scale = "fit-to-page"      # fit-to-page | actual-size
 duplex = "simplex"         # simplex | long-edge | short-edge
 as_image = false           # true = rasterizar a 300 DPI vía StretchDIBits
 

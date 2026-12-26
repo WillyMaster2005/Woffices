@@ -104,7 +104,7 @@
 
 - [ ] Buscar una frase del contenido abre el documento en la página correcta.
 - [ ] p95 ≤ 100 ms con 10 000 documentos en un portátil de referencia.
-- [ ] Reconstruir el índice de 10 000 documentos ≤ 5 min sin abrir los PDFs (desde `texts.redb`).
+- [x] Reconstruir el índice de 10 000 documentos ≤ 5 min sin abrir los PDFs (desde `texts.redb`).
 - [x] Consulta inválida muestra ayuda, no un error fatal.
 - [ ] Documentos escaneados visibles con badge y explicación.
 
@@ -151,7 +151,7 @@
 - [ ] UC-05 y UC-06 pasan en pruebas manuales y automatizadas.
 - [x] Mover 100 archivos fuera de la app y reconciliar conserva etiquetas y progreso.
 - [x] Borrar un archivo lo marca faltante sin eliminarlo del catálogo.
-- [ ] Unidades de red no provocan tormentas de I/O.
+- [x] Unidades de red no provocan tormentas de I/O.
 - [ ] La etiqueta aplicada de forma optimista se confirma o revierte correctamente.
 
 **Demo:** reorganizar una carpeta en el explorador y ver la biblioteca reencontrar todo.

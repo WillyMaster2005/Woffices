@@ -1230,4 +1230,39 @@ mod tests {
                 .any(|item| item.action == PaletteAction::MergePdfs)
         );
     }
+
+    #[test]
+    fn licenses_dialog_renders_texts_when_open_and_stays_silent_when_closed() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+
+        let mut closed = false;
+        let out_closed = ctx.run(input(), |ctx| {
+            render_licenses_dialog(ctx, &mut closed, "APP_LICENSE_SENTINEL", "TP_SENTINEL");
+        });
+        assert!(out_closed.shapes.is_empty());
+
+        let mut open = true;
+        let mut draw = |ctx: &egui::Context| {
+            render_licenses_dialog(ctx, &mut open, "APP_LICENSE_SENTINEL", "TP_SENTINEL");
+        };
+        let _ = ctx.run(input(), &mut draw);
+        let output = ctx.run(input(), &mut draw);
+        let mut texts = Vec::new();
+        for clipped in output.shapes {
+            if let egui::epaint::Shape::Text(text) = clipped.shape {
+                texts.push(text.galley.text().to_owned());
+            }
+        }
+        assert!(texts.iter().any(|t| t.contains("APP_LICENSE_SENTINEL")));
+        assert!(texts.iter().any(|t| t.contains("TP_SENTINEL")));
+        assert!(open);
+    }
 }
