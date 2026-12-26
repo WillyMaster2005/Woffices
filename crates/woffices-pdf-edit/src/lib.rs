@@ -877,12 +877,129 @@ fn apply_page_ops(
                 if tb.text.is_empty() || tb.font_size <= 0.0 || !tb.rect.is_visible() {
                     continue;
                 }
+                let default_style =
+                    woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color);
+                let has_mixed_spans = !tb.spans.is_empty()
+                    && tb.spans.iter().map(|s| s.text.len()).sum::<usize>() == tb.text.len();
+                if has_mixed_spans {
+                    let styled_lines = woffices_core::wrap_styled_lines(
+                        &tb.text,
+                        &tb.spans,
+                        tb.rect.width,
+                        tb.font_size,
+                        default_style,
+                        tb.first_line_indent,
+                    );
+                    let gs_name = if tb.spans.iter().any(|s| s.style.color.a < 1.0) {
+                        let a = tb
+                            .spans
+                            .iter()
+                            .map(|s| s.style.color.a.clamp(0.0, 1.0))
+                            .fold(1.0_f32, f32::min);
+                        Some(match &alpha_gs {
+                            Some((name, _)) => name.clone(),
+                            None => {
+                                let name = pick_unique_resource_name(
+                                    doc,
+                                    page_id,
+                                    b"ExtGState",
+                                    "WoffGs",
+                                    &mut reserved_gs,
+                                );
+                                alpha_gs = Some((name.clone(), a));
+                                name
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    let step = tb.font_size * tb.line_height.clamp(1.0, 2.5);
+                    for (line_idx, line_spans) in styled_lines.iter().enumerate() {
+                        if line_spans.is_empty() {
+                            continue;
+                        }
+                        let line_w: f32 = line_spans
+                            .iter()
+                            .map(|s| {
+                                woffices_core::estimate_text_width(
+                                    &s.text,
+                                    tb.font_size,
+                                    s.style.family,
+                                    s.style.bold,
+                                )
+                            })
+                            .sum();
+                        let mut x = match tb.align {
+                            woffices_core::PdfTextAlign::Left => {
+                                tb.rect.x
+                                    + if line_idx == 0 {
+                                        tb.first_line_indent.max(0.0)
+                                    } else {
+                                        0.0
+                                    }
+                            }
+                            woffices_core::PdfTextAlign::Center => {
+                                tb.rect.x + ((tb.rect.width - line_w) * 0.5).max(0.0)
+                            }
+                            woffices_core::PdfTextAlign::Right => {
+                                tb.rect.x + (tb.rect.width - line_w).max(0.0)
+                            }
+                        };
+                        let top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
+                        for span in line_spans {
+                            let base_font = span
+                                .style
+                                .family
+                                .base_font_name(span.style.bold, span.style.italic);
+                            let fname = match font_map.get(base_font) {
+                                Some(name) => name.clone(),
+                                None => {
+                                    let name = pick_unique_resource_name(
+                                        doc,
+                                        page_id,
+                                        b"Font",
+                                        "WoffF",
+                                        &mut reserved_fonts,
+                                    );
+                                    font_map.insert(base_font, name.clone());
+                                    name
+                                }
+                            };
+                            push_text(
+                                &mut content,
+                                TextOp {
+                                    x,
+                                    top_y,
+                                    text: &span.text,
+                                    font_size: tb.font_size,
+                                    color: span.style.color,
+                                    font_name: &fname,
+                                },
+                                page_box,
+                                gs_name.as_deref(),
+                            );
+                            x += woffices_core::estimate_text_width(
+                                &span.text,
+                                tb.font_size,
+                                span.style.family,
+                                span.style.bold,
+                            );
+                        }
+                    }
+                    continue;
+                }
+                let eff_bold = tb.bold
+                    || (tb.preserve_original_font
+                        && removed_meta.as_ref().is_some_and(|m| m.is_bold));
+                let eff_italic = tb.italic
+                    || (tb.preserve_original_font
+                        && removed_meta.as_ref().is_some_and(|m| m.is_italic));
                 let lines = woffices_core::wrap_text_lines(
                     &tb.text,
                     tb.rect.width,
                     tb.font_size,
                     tb.family,
-                    tb.bold,
+                    eff_bold,
                     tb.first_line_indent,
                 );
                 // Reutiliza la fuente original exacta del PDF cuando el usuario no
@@ -931,12 +1048,13 @@ fn apply_page_ops(
                                 meta.font_y_flipped,
                                 meta.encoding.is_tounicode() || meta.encoding.code_len() > 1,
                                 encoded,
+                                meta.widths.clone(),
                             )
                         })
                     });
 
                 let fallback_fname = if reuse_original.is_none() {
-                    let base_font = tb.family.base_font_name(tb.bold, tb.italic);
+                    let base_font = tb.family.base_font_name(eff_bold, eff_italic);
                     Some(match font_map.get(base_font) {
                         Some(name) => name.clone(),
                         None => {
@@ -978,8 +1096,21 @@ fn apply_page_ops(
                     if line.is_empty() {
                         continue;
                     }
-                    let line_w =
-                        woffices_core::estimate_text_width(line, tb.font_size, tb.family, tb.bold);
+                    let line_w = match &reuse_original {
+                        Some((_, _, use_hex, encoded_lines, Some(widths))) if !*use_hex => {
+                            encoded_lines[line_idx]
+                                .iter()
+                                .map(|&b| widths.get(usize::from(b)).copied().unwrap_or(0.5))
+                                .sum::<f32>()
+                                * tb.font_size
+                        }
+                        _ => woffices_core::estimate_text_width(
+                            line,
+                            tb.font_size,
+                            tb.family,
+                            eff_bold,
+                        ),
+                    };
                     let x = match tb.align {
                         woffices_core::PdfTextAlign::Left => {
                             tb.rect.x
@@ -997,7 +1128,7 @@ fn apply_page_ops(
                         }
                     };
                     let top_y = tb.rect.y + tb.font_size + (line_idx as f32) * step;
-                    if let Some((ref orig_name, y_flipped, use_hex, ref encoded_lines)) =
+                    if let Some((ref orig_name, y_flipped, use_hex, ref encoded_lines, _)) =
                         reuse_original
                     {
                         let raw_bytes = encoded_lines[line_idx].clone();
@@ -2586,6 +2717,7 @@ mod tests {
             bg_color: PdfColor::white(),
             rect: PdfRect::new(60.0, 40.0, 100.0, 60.0),
             text: "Una prueba de texto que se ajusta dentro del cuadro.".to_owned(),
+            spans: Vec::new(),
             font_size: 10.0,
             line_height: 1.5,
             first_line_indent: 8.0,
@@ -2594,6 +2726,7 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            font_hint: None,
             preserve_original_font: false,
         });
         let report = apply_edits(&source, &out, &[op]).expect("guardar textbox");
@@ -2639,6 +2772,7 @@ mod tests {
             bg_color: PdfColor::white(),
             rect: PdfRect::new(50.0, 90.0, 80.0, 16.0),
             text: "MIKASA".to_owned(),
+            spans: Vec::new(),
             font_size: 11.0,
             line_height: 1.25,
             first_line_indent: 0.0,
@@ -2647,6 +2781,7 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            font_hint: None,
             preserve_original_font: false,
         });
         apply_edits(&source, &out, &[op]).expect("aplicar overlay");
@@ -2757,6 +2892,7 @@ mod tests {
             bg_color: PdfColor::white(),
             rect: PdfRect::new(49.0, 138.0, 90.0, 18.0),
             text: "EDICION SI".to_owned(),
+            spans: Vec::new(),
             font_size: 11.0,
             line_height: 1.25,
             first_line_indent: 0.0,
@@ -2765,6 +2901,7 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            font_hint: None,
             preserve_original_font: false,
         });
         apply_edits(&source, &out, &[op]).expect("reemplazar glifos Type3");
@@ -2944,6 +3081,7 @@ mod tests {
                 bg_color: PdfColor::white(),
                 rect: PdfRect::new(35.0, 35.0, 120.0, 22.0),
                 text: "PRUEBA".to_owned(),
+                spans: Vec::new(),
                 font_size: 12.0,
                 line_height: 1.25,
                 first_line_indent: 0.0,
@@ -2952,6 +3090,7 @@ mod tests {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: true,
                 italic: false,
+                font_hint: None,
                 preserve_original_font: true,
             })],
         )
@@ -3029,6 +3168,7 @@ mod tests {
                 bg_color: PdfColor::white(),
                 rect: PdfRect::new(35.0, 30.0, 160.0, 28.0),
                 text: "InfoLibros.xd".to_owned(),
+                spans: Vec::new(),
                 font_size: 18.0,
                 line_height: 1.25,
                 first_line_indent: 0.0,
@@ -3037,6 +3177,7 @@ mod tests {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: true,
                 italic: false,
+                font_hint: None,
                 preserve_original_font: true,
             })],
         )
@@ -3158,5 +3299,141 @@ mod tests {
             !mini.objects.contains_key(&link_annot),
             "debe omitir /Annots en vista previa"
         );
+    }
+
+    #[test]
+    fn mixed_spans_emit_distinct_base_fonts_in_pdf() {
+        let dir = std::env::temp_dir().join(format!("woffices_mixed_spans_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("source.pdf");
+        let out = dir.join("out.pdf");
+        make_test_pdf(&source);
+
+        let regular = woffices_core::TextSpanStyle::new(
+            woffices_core::PdfFontFamily::Helvetica,
+            false,
+            false,
+            PdfColor::black(),
+        );
+        let bold = woffices_core::TextSpanStyle::new(
+            woffices_core::PdfFontFamily::Helvetica,
+            true,
+            false,
+            PdfColor::black(),
+        );
+        let bold_italic = woffices_core::TextSpanStyle::new(
+            woffices_core::PdfFontFamily::Helvetica,
+            true,
+            true,
+            PdfColor::black(),
+        );
+        let spans = vec![
+            woffices_core::TextSpan {
+                text: "La ".to_owned(),
+                style: regular,
+            },
+            woffices_core::TextSpan {
+                text: "Carta ".to_owned(),
+                style: bold,
+            },
+            woffices_core::TextSpan {
+                text: "(Letter)".to_owned(),
+                style: bold_italic,
+            },
+            woffices_core::TextSpan {
+                text: " texto de edicion".to_owned(),
+                style: regular,
+            },
+        ];
+
+        apply_edits(
+            &source,
+            &out,
+            &[EditOperation::TextBox(woffices_core::TextBoxEdit {
+                page: 0,
+                original_rect: None,
+                bg_color: PdfColor::white(),
+                rect: PdfRect::new(40.0, 40.0, 420.0, 30.0),
+                text: "La Carta (Letter) texto de edicion".to_owned(),
+                spans,
+                font_size: 11.0,
+                line_height: 1.25,
+                first_line_indent: 0.0,
+                align: woffices_core::PdfTextAlign::Left,
+                color: PdfColor::black(),
+                family: woffices_core::PdfFontFamily::Helvetica,
+                bold: false,
+                italic: false,
+                font_hint: None,
+                preserve_original_font: false,
+            })],
+        )
+        .expect("apply mixed spans textbox");
+
+        let saved = Document::load(&out).expect("load out");
+        let page_id = *saved.get_pages().get(&1).expect("page 1");
+        let res_obj = saved
+            .get_dictionary(page_id)
+            .expect("page dict")
+            .get(b"Resources")
+            .expect("Resources");
+        let res = saved
+            .dereference(res_obj)
+            .expect("deref Resources")
+            .1
+            .as_dict()
+            .expect("Resources dict");
+        let font_obj = res.get(b"Font").expect("Font");
+        let fonts = saved
+            .dereference(font_obj)
+            .expect("deref Font")
+            .1
+            .as_dict()
+            .expect("Font dict");
+        let base_fonts: Vec<String> = fonts
+            .iter()
+            .filter_map(|(_, obj)| saved.dereference(obj).ok())
+            .filter_map(|(_, obj)| obj.as_dict().ok())
+            .filter_map(|d| d.get(b"BaseFont").ok())
+            .filter_map(|bf| bf.as_name().ok())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        assert!(
+            base_fonts.iter().any(|f| f == "Helvetica"),
+            "falta Helvetica: {base_fonts:?}"
+        );
+        assert!(
+            base_fonts.iter().any(|f| f == "Helvetica-Bold"),
+            "falta Helvetica-Bold: {base_fonts:?}"
+        );
+        assert!(
+            base_fonts.iter().any(|f| f == "Helvetica-BoldOblique"),
+            "falta Helvetica-BoldOblique: {base_fonts:?}"
+        );
+        let decoded = saved.get_page_content(page_id).expect("page content");
+        let content = Content::decode(&decoded).expect("decode content");
+        let tj_runs: Vec<String> = content
+            .operations
+            .iter()
+            .filter(|op| op.operator == "Tj")
+            .filter_map(|op| op.operands.first()?.as_str().ok())
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect();
+        assert!(
+            tj_runs.iter().any(|t| t.contains("Carta")),
+            "falta Carta en Tj: {tj_runs:?}"
+        );
+        assert!(
+            tj_runs.iter().any(|t| t.trim() == "(Letter)"),
+            "falta (Letter) en Tj: {tj_runs:?}"
+        );
+        assert!(
+            tj_runs.iter().any(|t| t.contains("texto de edicion")),
+            "falta texto de edicion en Tj: {tj_runs:?}"
+        );
+
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

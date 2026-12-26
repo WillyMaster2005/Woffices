@@ -3847,7 +3847,7 @@ impl WofficesApp {
                     revision,
                     page,
                     data,
-                } if generation == self.open_generation && revision == self.preview_revision => {
+                } if generation == self.generation && revision == self.preview_revision => {
                     let size = [data.image.width, data.image.height];
                     let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
                     let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
@@ -3893,7 +3893,7 @@ impl WofficesApp {
                     revision,
                     page,
                     message,
-                } if generation == self.open_generation && revision == self.preview_revision => {
+                } if generation == self.generation && revision == self.preview_revision => {
                     self.preview_page_ready.remove(&page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
@@ -4371,79 +4371,10 @@ impl WofficesApp {
         let Some(selection) = self.selection else {
             return Vec::new();
         };
-        let (start, end) = selection.ordered();
-        let mut result = Vec::new();
-        for page in start.page..=end.page {
-            let Some(text) = self.page_texts.get(&page) else {
-                continue;
-            };
-            let Some((from, to)) = selection.range_in(page, text.chars.len()) else {
-                continue;
-            };
-            if from >= to || to > text.chars.len() {
-                continue;
-            }
-            let mut current: Option<PdfRect> = None;
-            let mut rects: Vec<PdfRect> = Vec::new();
-            for ch in &text.chars[from..to] {
-                let r = PdfRect::new(ch.x, ch.y, ch.width.max(1.0), ch.height.max(1.0));
-                current = Some(match current {
-                    None => r,
-                    Some(c)
-                        if (c.y - r.y).abs() < (r.height * 0.5)
-                            && r.x <= c.x + c.width + (r.height * 0.8) =>
-                    {
-                        let right = (c.x + c.width).max(r.x + r.width);
-                        let bottom = (c.y + c.height).max(r.y + r.height);
-                        let x = c.x.min(r.x);
-                        let y = c.y.min(r.y);
-                        PdfRect::new(x, y, right - x, bottom - y)
-                    }
-                    Some(c) => {
-                        rects.push(c);
-                        r
-                    }
-                });
-            }
-            if let Some(c) = current {
-                rects.push(c);
-            }
-            for rect in rects {
-                result.push((page, rect));
-            }
-        }
-        result
+        selection_rects_for_pages(selection, &self.page_texts)
     }
 
-    /// Cubre la selección con un overlay blanco (el contenido sigue en el PDF).
-    fn cover_selection(&mut self) {
-        let rects = self.selection_rects();
-        let added = rects.len();
-        for (page, rect) in rects {
-            self.edit_draft.push(EditOperation::CoverRect {
-                page,
-                rect,
-                color: PdfColor::white(),
-            });
-        }
-        if added > 0 {
-            self.selection = None;
-            self.object_selection = None;
-            self.object_marquee = None;
-            self.show_toast(if woffices_ui::is_english() {
-                format!("Visual cover queued ({added} area(s)). Original stays in PDF.")
-            } else {
-                format!("Tapado visual preparado ({added} bloque/s). El contenido sigue en el PDF.")
-            });
-        } else {
-            self.show_toast(woffices_ui::tr(
-                "No hay texto seleccionable para tapar.",
-                "Select text first to cover.",
-            ));
-        }
-    }
-
-    /// Elimina de verdad el contenido bajo la selección al guardar la copia.
+    /// Cubre visualmente los objetos seleccionados (el original sigue en el PDF).
     fn cover_selected_objects(&mut self) {
         let Some(selection) = self.object_selection.clone() else {
             return;
@@ -4742,6 +4673,7 @@ impl WofficesApp {
             bg_color: PdfColor::white(),
             rect: PdfRect::new(x, y, 190.0, (d.font_size * 1.8).max(24.0)),
             text: String::new(),
+            spans: Vec::new(),
             font_size: d.font_size,
             line_height: d.line_height,
             first_line_indent: d.first_line_indent,
@@ -4750,6 +4682,7 @@ impl WofficesApp {
             family: d.family,
             bold: d.bold,
             italic: d.italic,
+            font_hint: None,
             preserve_original_font: false,
         });
         let id = self.edit_draft.push_with_id(op.clone());
@@ -4759,6 +4692,7 @@ impl WofficesApp {
             initial: op,
             created_on_open: true,
             focus_requested: true,
+            pending_height_sync: false,
         });
         self.context_menu = None;
     }
@@ -4933,10 +4867,10 @@ impl WofficesApp {
                                     ),
                                     (
                                         ReplaceMode::Redact,
-                                        woffices_ui::tr("Redactar", "Redact"),
+                                        woffices_ui::tr("Eliminar", "Remove"),
                                         woffices_ui::tr(
-                                            "Elimina el texto original al guardar",
-                                            "Removes original text when saving",
+                                            "Elimina definitivamente el texto original al guardar",
+                                            "Permanently removes original text when saving",
                                         ),
                                     ),
                                 ] {
@@ -5488,36 +5422,18 @@ impl WofficesApp {
                         self.select_all_text();
                         close = true;
                     }
-                    ui.separator();
                     if has_selection {
-                        if woffices_ui::context_menu_item_tipped(
-                            ui,
-                            woffices_ui::icons::SQUARES_FOUR,
-                            "Tapar (solo visual)",
-                            None,
-                            true,
-                            Some("Cubre el área con un recuadro blanco; el texto sigue dentro del PDF."),
-                        ) {
-                            self.cover_selection();
-                            close = true;
-                        }
-                        if woffices_ui::context_menu_item_tipped(
-                            ui,
-                            woffices_ui::icons::ERASER,
-                            "Eliminar definitivamente",
-                            None,
-                            true,
-                            Some("Borra el texto del archivo al guardar la copia."),
-                        ) {
-                            self.redact_selection();
-                            close = true;
-                        }
+                        // Para texto no se ofrecen «Tapar» ni «Eliminar»: se edita directamente en el sitio.
                     } else if has_object_selection {
+                        ui.separator();
                         if has_image_selection
                             && woffices_ui::context_menu_item(
                                 ui,
                                 woffices_ui::icons::IMAGE,
-                                "Extraer imagen seleccionada...",
+                                woffices_ui::tr(
+                                    "Extraer imagen seleccionada...",
+                                    "Extract selected image...",
+                                ),
                                 None,
                                 true,
                             )
@@ -5528,38 +5444,50 @@ impl WofficesApp {
                         if woffices_ui::context_menu_item(
                             ui,
                             woffices_ui::icons::FILE_PDF,
-                            "Exportar selección como imagen...",
+                            woffices_ui::tr(
+                                "Exportar selección como imagen...",
+                                "Export selection as image...",
+                            ),
                             None,
                             true,
                         ) {
                             self.export_selected_object_as_image();
                             close = true;
                         }
-                        if woffices_ui::context_menu_item_tipped(
-                            ui,
-                            woffices_ui::icons::SQUARES_FOUR,
-                            "Tapar (solo visual)",
-                            None,
-                            true,
-                            Some("Cubre el objeto con un recuadro blanco; el original sigue dentro del PDF."),
-                        ) {
-                            self.cover_selected_objects();
-                            close = true;
-                        }
                         if has_image_selection
                             && woffices_ui::context_menu_item_tipped(
                                 ui,
                                 woffices_ui::icons::ERASER,
-                                "Eliminar definitivamente",
+                                woffices_ui::tr("Eliminar definitivamente", "Remove permanently"),
                                 None,
                                 true,
-                                Some("Borra la imagen del archivo al guardar la copia."),
+                                Some(woffices_ui::tr(
+                                    "Borra la imagen del archivo al guardar la copia.",
+                                    "Removes the image from the file when saving a copy.",
+                                )),
                             )
                         {
                             self.redact_selected_objects();
+                            self.edit_mode = true;
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item_tipped(
+                            ui,
+                            woffices_ui::icons::SQUARES_FOUR,
+                            woffices_ui::tr("Tapar (solo visual)", "Cover (visual only)"),
+                            None,
+                            true,
+                            Some(woffices_ui::tr(
+                                "Cubre el objeto con un recuadro blanco; el original sigue dentro del PDF.",
+                                "Covers the object with a white box; original stays inside the PDF.",
+                            )),
+                        ) {
+                            self.cover_selected_objects();
+                            self.edit_mode = true;
                             close = true;
                         }
                     } else {
+                        ui.separator();
                         if woffices_ui::context_menu_item(
                             ui,
                             woffices_ui::icons::FILE_TEXT,
@@ -8247,6 +8175,28 @@ const fn reached_last_page(current_page: usize, total_pages: usize, two_page: bo
     rightmost.saturating_add(1) >= total_pages
 }
 
+/// Convierte una selección en rectángulos por línea usando `selection_boxes`
+/// (rango inclusivo `from..=to`), coincidiendo con el sombreado en pantalla.
+fn selection_rects_for_pages(
+    selection: TextSelection,
+    page_texts: &HashMap<usize, PageText>,
+) -> Vec<(usize, PdfRect)> {
+    let (start, end) = selection.ordered();
+    let mut result = Vec::new();
+    for page in start.page..=end.page {
+        let Some(text) = page_texts.get(&page) else {
+            continue;
+        };
+        let Some((from, to)) = selection.range_in(page, text.chars.len()) else {
+            continue;
+        };
+        for (x, y, width, height) in text.selection_boxes(from, to) {
+            result.push((page, PdfRect::new(x, y, width, height)));
+        }
+    }
+    result
+}
+
 /// Nombre sugerido para exportar una página como imagen PNG (`RF-LEC-07`).
 fn page_export_filename(path: Option<&Path>, page: usize) -> String {
     let stem = path
@@ -8699,5 +8649,44 @@ mod tests {
         let mut untouched = vec!["Otra".to_owned()];
         assert!(!rename_tag_in_vec(&mut untouched, "Falta", "Nueva"));
         assert_eq!(untouched, vec!["Otra"]);
+    }
+
+    #[test]
+    fn selection_rects_include_last_and_single_chars() {
+        let chars: Vec<woffices_core::TextChar> = "MAL"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| woffices_core::TextChar {
+                ch,
+                x: 10.0 + (i as f32) * 8.0,
+                y: 20.0,
+                width: 8.0,
+                height: 12.0,
+                style: woffices_core::TextStyle::default(),
+            })
+            .collect();
+        let mut page_texts = HashMap::new();
+        page_texts.insert(0, PageText { chars });
+
+        // Selección completa: incluye la 'L' final (x=10..34, ancho=24).
+        let full = TextSelection {
+            anchor: TextPoint::new(0, 0),
+            focus: TextPoint::new(0, 2),
+        };
+        let rects = selection_rects_for_pages(full, &page_texts);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].0, 0);
+        assert_eq!(rects[0].1.x, 10.0);
+        assert_eq!(rects[0].1.width, 24.0);
+
+        // Selección de un solo carácter: no se descarta.
+        let single = TextSelection {
+            anchor: TextPoint::new(0, 2),
+            focus: TextPoint::new(0, 2),
+        };
+        let single_rects = selection_rects_for_pages(single, &page_texts);
+        assert_eq!(single_rects.len(), 1);
+        assert_eq!(single_rects[0].1.x, 26.0);
+        assert_eq!(single_rects[0].1.width, 8.0);
     }
 }

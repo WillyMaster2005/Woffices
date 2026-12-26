@@ -8,8 +8,10 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
-use woffices_core::PdfFontFamily;
-use woffices_ui::theme::{SERIF_FAMILY, pdf_editor_font_family_name};
+use woffices_core::{PdfFontFamily, SystemFontHint};
+use woffices_ui::theme::{
+    SERIF_FAMILY, pdf_editor_font_family_name, system_editor_font_family_name,
+};
 
 /// Construye las definiciones tipográficas con las fuentes del sistema.
 ///
@@ -123,6 +125,54 @@ pub fn load() -> Option<FontDefinitions> {
             &prop_fallback
         };
         chain.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(key.into()), chain);
+        loaded = true;
+    }
+
+    // Fuentes frecuentes de Windows para reducir el salto visual al editar
+    // párrafos cuya fuente original se intenta conservar (`preserve_original_font`).
+    let sys_specs: [(SystemFontHint, bool, bool, &str, bool); 22] = [
+        (SystemFontHint::Calibri, false, false, "calibri.ttf", false),
+        (SystemFontHint::Calibri, true, false, "calibrib.ttf", false),
+        (SystemFontHint::Calibri, false, true, "calibrii.ttf", false),
+        (SystemFontHint::Calibri, true, true, "calibriz.ttf", false),
+        (SystemFontHint::SegoeUi, false, false, "segoeui.ttf", false),
+        (SystemFontHint::SegoeUi, true, false, "segoeuib.ttf", false),
+        (SystemFontHint::SegoeUi, false, true, "segoeuii.ttf", false),
+        (SystemFontHint::SegoeUi, true, true, "segoeuiz.ttf", false),
+        (SystemFontHint::Georgia, false, false, "georgia.ttf", false),
+        (SystemFontHint::Georgia, true, false, "georgiab.ttf", false),
+        (SystemFontHint::Georgia, false, true, "georgiai.ttf", false),
+        (SystemFontHint::Georgia, true, true, "georgiaz.ttf", false),
+        (SystemFontHint::Verdana, false, false, "verdana.ttf", false),
+        (SystemFontHint::Verdana, true, false, "verdanab.ttf", false),
+        (SystemFontHint::Verdana, false, true, "verdanai.ttf", false),
+        (SystemFontHint::Verdana, true, true, "verdanaz.ttf", false),
+        (SystemFontHint::Tahoma, false, false, "tahoma.ttf", false),
+        (SystemFontHint::Tahoma, true, false, "tahomabd.ttf", false),
+        (SystemFontHint::Consolas, false, false, "consola.ttf", true),
+        (SystemFontHint::Consolas, true, false, "consolab.ttf", true),
+        (SystemFontHint::Consolas, false, true, "consolai.ttf", true),
+        (SystemFontHint::Consolas, true, true, "consolaz.ttf", true),
+    ];
+    for (hint, bold, italic, file, is_mono) in sys_specs {
+        let Some(bytes) = read(&dir, file) else {
+            continue;
+        };
+        let key = system_editor_font_family_name(hint, bold, italic);
+        fonts
+            .font_data
+            .insert(key.to_owned(), FontData::from_owned(bytes));
+        let mut chain = vec![key.to_owned()];
+        chain.extend(
+            if is_mono {
+                &mono_fallback
+            } else {
+                &prop_fallback
+            }
+            .iter()
+            .cloned(),
+        );
         fonts.families.insert(FontFamily::Name(key.into()), chain);
         loaded = true;
     }

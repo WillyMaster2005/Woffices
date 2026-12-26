@@ -62,6 +62,42 @@ pub struct TextHit {
     pub height: f32,
 }
 
+/// Sugerencia de fuente del sistema Windows para reducir el salto visual al
+/// editar párrafos PDF cuya fuente original se intenta conservar.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SystemFontHint {
+    Calibri,
+    SegoeUi,
+    Georgia,
+    Verdana,
+    Tahoma,
+    Consolas,
+}
+
+impl SystemFontHint {
+    /// Todas las sugerencias soportadas en orden estable (máx. 6 × 4 estilos = 24 bits).
+    pub const ALL: [Self; 6] = [
+        Self::Calibri,
+        Self::SegoeUi,
+        Self::Georgia,
+        Self::Verdana,
+        Self::Tahoma,
+        Self::Consolas,
+    ];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Calibri => 0,
+            Self::SegoeUi => 1,
+            Self::Georgia => 2,
+            Self::Verdana => 3,
+            Self::Tahoma => 4,
+            Self::Consolas => 5,
+        }
+    }
+}
+
 /// Estilo tipográfico extraído de la fuente del PDF para conservar tamaño, peso y color al editar.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TextStyle {
@@ -73,6 +109,8 @@ pub struct TextStyle {
     pub is_italic: bool,
     /// Color RGB (0..=255) del relleno del glifo.
     pub color: [u8; 3],
+    /// Fuente del sistema coincidente con el nombre de fuente del PDF, si aplica.
+    pub font_hint: Option<SystemFontHint>,
 }
 
 /// Carácter de una página con su caja en puntos PDF.

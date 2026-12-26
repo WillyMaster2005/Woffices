@@ -163,6 +163,69 @@ struct FontInfo {
     kind: FontKind,
     encoding: FontEncoding,
     is_subset: bool,
+    is_bold: bool,
+    is_italic: bool,
+}
+
+fn font_style_flags(doc: &Document, dict: &Dictionary) -> (bool, bool) {
+    let base_font = dict
+        .get(b"BaseFont")
+        .and_then(Object::as_name)
+        .map(|n| String::from_utf8_lossy(n).to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut bold = base_font.contains("bold")
+        || base_font.contains("black")
+        || base_font.contains("heavy")
+        || base_font.contains("semibold")
+        || base_font.contains("demi")
+        || base_font.contains("extrabold")
+        || base_font.contains("ultrabold")
+        || base_font.contains("-bd")
+        || base_font.contains("_bd")
+        || base_font.ends_with("-b")
+        || base_font.ends_with("_b")
+        || base_font.contains("-600")
+        || base_font.contains("-700")
+        || base_font.contains("-800")
+        || base_font.contains("-900");
+    let mut italic = base_font.contains("italic") || base_font.contains("oblique");
+
+    let desc_opt = dict
+        .get(b"FontDescriptor")
+        .ok()
+        .and_then(|o| dict_at(doc, o))
+        .or_else(|| {
+            array_at(doc, dict, b"DescendantFonts")
+                .and_then(|arr| arr.first())
+                .and_then(|obj| dict_at(doc, obj))
+                .and_then(|desc_font| {
+                    desc_font
+                        .get(b"FontDescriptor")
+                        .ok()
+                        .and_then(|o| dict_at(doc, o))
+                })
+        });
+    if let Some(desc) = desc_opt {
+        if let Ok(weight) = desc.get(b"FontWeight").and_then(Object::as_float)
+            && weight >= 600.0
+        {
+            bold = true;
+        }
+        if let Ok(flags) = desc.get(b"Flags").and_then(Object::as_i64) {
+            if (flags & 0x40000) != 0 {
+                bold = true;
+            }
+            if (flags & 0x40) != 0 {
+                italic = true;
+            }
+        }
+        if let Ok(angle) = desc.get(b"ItalicAngle").and_then(Object::as_float)
+            && angle.abs() > 1.0
+        {
+            italic = true;
+        }
+    }
+    (bold, italic)
 }
 
 impl FontInfo {
@@ -171,6 +234,8 @@ impl FontInfo {
             kind: FontKind::Approximate,
             encoding: FontEncoding::winansi(),
             is_subset: false,
+            is_bold: false,
+            is_italic: false,
         }
     }
 
@@ -184,6 +249,7 @@ impl FontInfo {
             .get(b"BaseFont")
             .and_then(Object::as_name)
             .is_ok_and(|bf| bf.get(6) == Some(&b'+'));
+        let (is_bold, is_italic) = font_style_flags(doc, dict);
 
         if subtype == b"Type3" {
             let (widths, y_flipped) = parse_type3_widths_and_flip(doc, dict);
@@ -191,6 +257,8 @@ impl FontInfo {
                 kind: FontKind::Type3 { widths, y_flipped },
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
         if subtype != b"Type1"
@@ -202,6 +270,8 @@ impl FontInfo {
                 kind: FontKind::Approximate,
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
         if subtype == b"Type0" {
@@ -224,6 +294,8 @@ impl FontInfo {
                 },
                 encoding,
                 is_subset: true,
+                is_bold,
+                is_italic,
             };
         }
 
@@ -240,6 +312,8 @@ impl FontInfo {
                 kind: FontKind::Simple { widths: table },
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
 
@@ -258,6 +332,8 @@ impl FontInfo {
                 },
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
         if name.starts_with(b"Courier") {
@@ -267,6 +343,8 @@ impl FontInfo {
                 },
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
         if name.starts_with(b"Times") {
@@ -275,6 +353,8 @@ impl FontInfo {
                 kind: FontKind::Simple { widths: scaled },
                 encoding,
                 is_subset,
+                is_bold,
+                is_italic,
             };
         }
 
@@ -282,6 +362,8 @@ impl FontInfo {
             kind: FontKind::Approximate,
             encoding,
             is_subset,
+            is_bold,
+            is_italic,
         }
     }
 
@@ -540,6 +622,8 @@ pub(crate) struct RemovedTextMeta {
     pub(crate) encoding: FontEncoding,
     pub(crate) widths: Option<Vec<f32>>,
     pub(crate) is_type0_or_subset: bool,
+    pub(crate) is_bold: bool,
+    pub(crate) is_italic: bool,
     pub(crate) original_chars: std::collections::HashSet<char>,
 }
 
@@ -898,6 +982,8 @@ fn strip_glyphs_by_center(
                                         is_type0_or_subset: font.is_type0()
                                             || font.is_subset
                                             || font.is_type3(),
+                                        is_bold: font.is_bold,
+                                        is_italic: font.is_italic,
                                         original_chars: std::collections::HashSet::new(),
                                     },
                                 ));
@@ -2622,6 +2708,8 @@ mod tests {
             },
             encoding: FontEncoding::winansi(),
             is_subset: false,
+            is_bold: false,
+            is_italic: false,
         };
         assert_eq!(font.advance(b'S'), Some(0.667));
         assert_eq!(font.advance(b'i'), Some(0.222));

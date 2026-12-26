@@ -680,12 +680,24 @@ impl PdfEngine {
             ];
             let is_serif = !is_monospace
                 && (ch.font_is_serif() || SERIF_HINTS.iter().any(|hint| font_name.contains(hint)));
+            let font_hint = if font_name.contains("calibri") {
+                Some(woffices_core::SystemFontHint::Calibri)
+            } else if font_name.contains("segoe") {
+                Some(woffices_core::SystemFontHint::SegoeUi)
+            } else if font_name.contains("georgia") {
+                Some(woffices_core::SystemFontHint::Georgia)
+            } else if font_name.contains("verdana") {
+                Some(woffices_core::SystemFontHint::Verdana)
+            } else if font_name.contains("tahoma") {
+                Some(woffices_core::SystemFontHint::Tahoma)
+            } else if font_name.contains("consola") {
+                Some(woffices_core::SystemFontHint::Consolas)
+            } else {
+                None
+            };
             let weight = ch.font_weight();
             let is_bold = ch.font_is_bold_reenforced()
-                || font_name.contains("bold")
-                || font_name.contains("black")
-                || font_name.contains("heavy")
-                || font_name.contains("semibold")
+                || font_name_looks_bold(&font_name)
                 || matches!(
                     weight,
                     Some(
@@ -723,6 +735,7 @@ impl PdfEngine {
                     is_bold,
                     is_italic,
                     color,
+                    font_hint,
                 },
             });
         }
@@ -1622,6 +1635,28 @@ fn extract_page_annotations(
         });
     }
     annotations
+}
+
+fn font_name_looks_bold(lower: &str) -> bool {
+    lower.contains("bold")
+        || lower.contains("black")
+        || lower.contains("heavy")
+        || lower.contains("semibold")
+        || lower.contains("demi")
+        || lower.contains("extrabold")
+        || lower.contains("ultrabold")
+        || lower.contains("-bd")
+        || lower.contains("_bd")
+        || lower.ends_with("-b")
+        || lower.ends_with("_b")
+        || lower.contains("-600")
+        || lower.contains("-700")
+        || lower.contains("-800")
+        || lower.contains("-900")
+        || lower.ends_with("w6")
+        || lower.ends_with("w7")
+        || lower.ends_with("w8")
+        || lower.ends_with("w9")
 }
 
 #[cfg(test)]

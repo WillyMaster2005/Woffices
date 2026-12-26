@@ -1,32 +1,6 @@
 use super::*;
 
 impl WofficesApp {
-    pub(super) fn redact_selection(&mut self) {
-        let rects = self.selection_rects();
-        let added = rects.len();
-        for (page, rect) in rects {
-            self.edit_draft
-                .push(EditOperation::RedactRect { page, rect });
-        }
-        if added > 0 {
-            self.selection = None;
-            self.object_selection = None;
-            self.object_marquee = None;
-            self.show_toast(if woffices_ui::is_english() {
-                format!("Redaction queued ({added} area(s)). Removed when saving copy.")
-            } else {
-                format!(
-                    "Eliminación preparada ({added} área/s). Se borrará del archivo al guardar la copia."
-                )
-            });
-        } else {
-            self.show_toast(woffices_ui::tr(
-                "No hay texto seleccionable para eliminar.",
-                "Select text first to redact.",
-            ));
-        }
-    }
-
     pub(super) fn save_edit_copy(&mut self) {
         if self.saving_edit_copy {
             self.show_toast("Ya hay un guardado en curso…");
@@ -104,7 +78,11 @@ impl WofficesApp {
                         self.edit_drafts.remove(&source);
                     }
                     let redaction_note = if report.redactions_applied > 0 {
-                        format!(" ({} redacción/es)", report.redactions_applied)
+                        if woffices_ui::is_english() {
+                            format!(" ({} removal(s))", report.redactions_applied)
+                        } else {
+                            format!(" ({} eliminación/es)", report.redactions_applied)
+                        }
                     } else {
                         String::new()
                     };
@@ -268,8 +246,6 @@ impl WofficesApp {
             ));
 
         let mut close_mode = false;
-        let mut do_cover = false;
-        let mut do_redact = false;
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_save = false;
@@ -522,21 +498,6 @@ impl WofficesApp {
                         "Mostrar borde punteado del contenido",
                         "Show dashed content borders",
                     ));
-                    if woffices_ui::ghost_button(ui, woffices_ui::icons::ERASER, false)
-                        .on_hover_text(woffices_ui::tr("Tapar selección", "Cover selection"))
-                        .clicked()
-                    {
-                        do_cover = true;
-                    }
-                    if woffices_ui::ghost_button(ui, woffices_ui::icons::X_CIRCLE, false)
-                        .on_hover_text(woffices_ui::tr(
-                            "Redactar selección (elimina del PDF)",
-                            "Redact selection (removes from PDF)",
-                        ))
-                        .clicked()
-                    {
-                        do_redact = true;
-                    }
                     if let Some(sel_id) = self.selected_edit_id
                         && woffices_ui::ghost_button(ui, woffices_ui::tr("Quitar", "Delete"), false)
                             .on_hover_text(woffices_ui::tr(
@@ -704,6 +665,8 @@ impl WofficesApp {
             }
             self.apply_style_to_active_textbox(|tb| {
                 tb.family = fam;
+                tb.spans.clear();
+                tb.font_hint = None;
                 tb.preserve_original_font = false;
             });
         }
@@ -720,6 +683,8 @@ impl WofficesApp {
             }
             self.apply_style_to_active_textbox(|tb| {
                 tb.bold = v;
+                tb.spans.clear();
+                tb.font_hint = None;
                 tb.preserve_original_font = false;
             });
         }
@@ -730,6 +695,8 @@ impl WofficesApp {
             }
             self.apply_style_to_active_textbox(|tb| {
                 tb.italic = v;
+                tb.spans.clear();
+                tb.font_hint = None;
                 tb.preserve_original_font = false;
             });
         }
@@ -737,7 +704,10 @@ impl WofficesApp {
             if !editing_existing_textbox {
                 self.text_box_defaults.color = c;
             }
-            self.apply_style_to_active_textbox(|tb| tb.color = c);
+            self.apply_style_to_active_textbox(|tb| {
+                tb.color = c;
+                tb.spans.clear();
+            });
         }
         if let Some(a) = next_align {
             if !editing_existing_textbox {
@@ -758,9 +728,6 @@ impl WofficesApp {
             self.apply_style_to_active_textbox(|tb| tb.first_line_indent = ind);
         }
 
-        if do_cover {
-            self.cover_selection();
-        }
         if do_insert_image {
             self.insert_image_dialog();
         }
@@ -806,9 +773,6 @@ impl WofficesApp {
                 self.goto_page(page);
             }
             self.selected_edit_id = Some(jump_id);
-        }
-        if do_redact {
-            self.redact_selection();
         }
         if do_undo {
             self.commit_active_text_box();
@@ -884,6 +848,9 @@ impl WofficesApp {
                     if generation != self.open_generation || revision != self.preview_revision {
                         continue;
                     }
+                    // `woffices-pdf` descarta peticiones cuya generación no coincide con
+                    // `current_generation` (`self.generation`), que avanza también al hacer
+                    // zoom, cambiar tema o alternar dos páginas.
                     let _ = self.requests.send(RenderRequest::RenderPreviewPage {
                         pdf_bytes,
                         page,
@@ -891,7 +858,7 @@ impl WofficesApp {
                         pixels_per_point: self.pixels_per_point,
                         theme: self.page_theme,
                         quality: RenderQuality::Sharp,
-                        generation,
+                        generation: self.generation,
                         revision,
                     });
                 }
@@ -1332,8 +1299,15 @@ impl WofficesApp {
         } else {
             0.0
         };
-        let font_id = Theme::pdf_editor_font(tb.family, tb.bold, tb.italic, px_size);
-        let synthetic_italic = tb.italic && !Theme::has_pdf_editor_font(tb.family, tb.bold, true);
+        let active_hint = if tb.preserve_original_font && tb.spans.is_empty() {
+            tb.font_hint
+        } else {
+            None
+        };
+        let font_id =
+            Theme::pdf_editor_font_hinted(tb.family, tb.bold, tb.italic, active_hint, px_size);
+        let synthetic_italic =
+            tb.italic && !Theme::has_pdf_editor_font_hinted(tb.family, tb.bold, true, active_hint);
         let align = tb.align;
         let leading_space = if align == PdfTextAlign::Left {
             safe_indent
@@ -1363,26 +1337,66 @@ impl WofficesApp {
             active.focus_requested = false;
         }
 
+        let old_text = tb.text.clone();
+        let active_spans = tb.spans.clone();
+        let default_span_style =
+            woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color);
         let mut text_changed = false;
         let mut galley_h_px = 0.0_f32;
+        let mut galley_rows_count = 0_usize;
         let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = box_w;
             job.halign = egui::Align::LEFT;
-            job.append(
-                string,
-                leading_space,
-                egui::TextFormat {
-                    font_id: font_id.clone(),
-                    color: fg,
-                    italics: synthetic_italic,
-                    line_height: Some(px_size * safe_lh),
-                    ..Default::default()
-                },
-            );
+            let spans_match = !active_spans.is_empty()
+                && active_spans.iter().map(|s| s.text.len()).sum::<usize>() == string.len();
+            if spans_match {
+                for (idx, span) in active_spans.iter().enumerate() {
+                    let span_font = Theme::pdf_editor_font(
+                        span.style.family,
+                        span.style.bold,
+                        span.style.italic,
+                        px_size,
+                    );
+                    let span_syn_italic = span.style.italic
+                        && !Theme::has_pdf_editor_font(span.style.family, span.style.bold, true);
+                    let span_fg = egui::Color32::from_rgba_unmultiplied(
+                        to_u8(span.style.color.r),
+                        to_u8(span.style.color.g),
+                        to_u8(span.style.color.b),
+                        255,
+                    );
+                    job.append(
+                        &span.text,
+                        if idx == 0 { leading_space } else { 0.0 },
+                        egui::TextFormat {
+                            font_id: span_font,
+                            color: span_fg,
+                            italics: span_syn_italic,
+                            line_height: Some(px_size * safe_lh),
+                            ..Default::default()
+                        },
+                    );
+                }
+            } else {
+                job.append(
+                    string,
+                    leading_space,
+                    egui::TextFormat {
+                        font_id: font_id.clone(),
+                        color: fg,
+                        italics: synthetic_italic,
+                        line_height: Some(px_size * safe_lh),
+                        ..Default::default()
+                    },
+                );
+            }
             let mut galley = ui.fonts(|f| f.layout_job(job));
             align_galley_rows(&mut galley, box_w, align);
-            galley_h_px = galley_h_px.max(galley.size().y);
+            // Usamos la última pasada de layout para que al borrar un `\n`
+            // no quede retenida la altura anterior.
+            galley_h_px = galley.size().y;
+            galley_rows_count = galley.rows.len();
             galley
         };
         // `.constrain(false)` evita que egui empuje el cuadro hacia arriba cuando
@@ -1411,14 +1425,95 @@ impl WofficesApp {
                 }
             });
 
+        if text_changed && !tb.spans.is_empty() {
+            woffices_core::sync_text_spans(&mut tb.spans, &old_text, &tb.text, default_span_style);
+        }
+
         let needed_h = (galley_h_px / self.zoom).max(tb.font_size * safe_lh);
+        let pending_h = self
+            .active_text_box
+            .as_ref()
+            .is_some_and(|a| a.pending_height_sync);
+        let sync_height = text_changed || pending_h;
         let height_grew = needed_h.is_finite() && needed_h > tb.rect.height + 0.5;
-        if text_changed || height_grew {
-            if needed_h.is_finite() && needed_h > tb.rect.height {
+        let height_differs = needed_h.is_finite() && (needed_h - tb.rect.height).abs() > 0.5;
+
+        // Si en el editor no hubo ajuste automático de línea, ampliamos el ancho
+        // mínimo según métricas AFM para que `wrap_text_lines` al salir/guardar
+        // no mueva la última palabra a una segunda línea.
+        let explicit_lines = tb.text.split('\n').count();
+        let mut width_grew = false;
+        if sync_height && galley_rows_count == explicit_lines {
+            let max_est_w = if !tb.spans.is_empty()
+                && tb.spans.iter().map(|s| s.text.len()).sum::<usize>() == tb.text.len()
+            {
+                let mut cur_w = if tb.align == PdfTextAlign::Left {
+                    tb.first_line_indent.max(0.0)
+                } else {
+                    0.0
+                };
+                let mut best_w = 0.0_f32;
+                for span in &tb.spans {
+                    for (idx, seg) in span.text.split('\n').enumerate() {
+                        if idx > 0 {
+                            best_w = best_w.max(cur_w);
+                            cur_w = 0.0;
+                        }
+                        cur_w += woffices_core::estimate_text_width(
+                            seg,
+                            tb.font_size,
+                            span.style.family,
+                            span.style.bold,
+                        );
+                    }
+                }
+                best_w.max(cur_w)
+            } else {
+                tb.text
+                    .split('\n')
+                    .enumerate()
+                    .map(|(idx, line)| {
+                        let indent = if idx == 0 && tb.align == PdfTextAlign::Left {
+                            tb.first_line_indent.max(0.0)
+                        } else {
+                            0.0
+                        };
+                        woffices_core::estimate_text_width(line, tb.font_size, tb.family, tb.bold)
+                            + indent
+                    })
+                    .fold(0.0_f32, f32::max)
+            };
+            if max_est_w.is_finite() {
+                let raw_target_w = max_est_w + 3.0;
+                let target_w = match self.page_sizes.get(tb.page) {
+                    Some(size) if size.x.is_finite() => {
+                        raw_target_w.min((size.x - tb.rect.x - 4.0).max(tb.rect.width))
+                    }
+                    _ => raw_target_w,
+                };
+                if target_w > tb.rect.width + 0.5 {
+                    tb.rect.width = target_w;
+                    width_grew = true;
+                }
+            }
+        }
+
+        if text_changed || height_grew || width_grew || (sync_height && height_differs) {
+            if needed_h.is_finite() && (sync_height || needed_h > tb.rect.height) {
                 tb.rect.height = needed_h;
             }
             self.edit_draft
                 .update_in_place(active_id, EditOperation::TextBox(tb));
+        }
+
+        if let Some(active) = &mut self.active_text_box {
+            if text_changed {
+                // Esperamos una pasada más de layout para reflejar el texto nuevo
+                // (p. ej. al borrar el último `\n` o ensanchar la última palabra).
+                active.pending_height_sync = true;
+            } else if active.pending_height_sync && !height_differs && !width_grew {
+                active.pending_height_sync = false;
+            }
         }
     }
 
@@ -1634,6 +1729,7 @@ impl WofficesApp {
                         initial: op,
                         created_on_open: false,
                         focus_requested: true,
+                        pending_height_sync: false,
                     });
                 } else {
                     self.overlay_drag = Some(OverlayDrag {
@@ -1661,6 +1757,7 @@ impl WofficesApp {
                     initial: op,
                     created_on_open: true,
                     focus_requested: true,
+                    pending_height_sync: false,
                 });
                 return;
             }

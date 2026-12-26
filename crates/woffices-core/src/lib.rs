@@ -16,14 +16,15 @@ pub mod theme;
 pub use document::{DocumentId, DocumentStatus};
 pub use edit::{
     EditDraft, EditOperation, EditableTextBlock, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign,
-    TextBoxEdit, estimate_text_width, group_page_text_blocks, wrap_text_lines,
+    TextBoxEdit, TextSpan, TextSpanStyle, estimate_text_width, group_page_text_blocks,
+    sync_text_spans, wrap_styled_lines, wrap_text_lines,
 };
 pub use error::CoreError;
 pub use metadata::DocumentMetadata;
 pub use page::{
     AnnotationKind, DocumentInfo, OutlineItem, PageAnnotation, PageObject, PageObjectKind,
-    PageObjects, PageSize, PageText, RasterImage, RenderedPage, TextBlock, TextChar, TextHit,
-    TextPoint, TextSelection, TextStyle,
+    PageObjects, PageSize, PageText, RasterImage, RenderedPage, SystemFontHint, TextBlock,
+    TextChar, TextHit, TextPoint, TextSelection, TextStyle,
 };
 pub use paths::strip_verbatim_prefix;
 pub use query::{

@@ -1156,7 +1156,7 @@ fn paint_edit_overlays(
                         painter.text(
                             r.min + egui::vec2(4.0, 2.0),
                             egui::Align2::LEFT_TOP,
-                            crate::i18n::tr("REDACCIÓN", "REDACTION"),
+                            crate::i18n::tr("ELIMINAR", "REMOVE"),
                             egui::FontId::proportional(9.0),
                             Theme::danger_fill(),
                         );
@@ -1289,12 +1289,35 @@ fn paint_edit_overlays(
                         let safe_lh = finite_clamp(tb.line_height, 1.3, 1.05, 2.5);
                         let step = px_size * safe_lh;
                         let box_w = r.width().clamp(24.0, 4096.0);
-                        let font_id =
-                            Theme::pdf_editor_font(tb.family, tb.bold, tb.italic, px_size);
-                        let synthetic_italic =
-                            tb.italic && !Theme::has_pdf_editor_font(tb.family, tb.bold, true);
-                        let synthetic_bold =
-                            tb.bold && !Theme::has_pdf_editor_font(tb.family, true, tb.italic);
+                        let spans_match = !tb.spans.is_empty()
+                            && tb.spans.iter().map(|s| s.text.len()).sum::<usize>()
+                                == tb.text.len();
+                        let active_hint = if tb.preserve_original_font && !spans_match {
+                            tb.font_hint
+                        } else {
+                            None
+                        };
+                        let font_id = Theme::pdf_editor_font_hinted(
+                            tb.family,
+                            tb.bold,
+                            tb.italic,
+                            active_hint,
+                            px_size,
+                        );
+                        let synthetic_italic = tb.italic
+                            && !Theme::has_pdf_editor_font_hinted(
+                                tb.family,
+                                tb.bold,
+                                true,
+                                active_hint,
+                            );
+                        let synthetic_bold = tb.bold
+                            && !Theme::has_pdf_editor_font_hinted(
+                                tb.family,
+                                true,
+                                tb.italic,
+                                active_hint,
+                            );
                         let fg = pdf_color(tb.color);
                         let leading_space = if tb.align == woffices_core::PdfTextAlign::Left {
                             finite_clamp(tb.first_line_indent, 0.0, 0.0, 48.0) * zoom
@@ -1304,20 +1327,48 @@ fn paint_edit_overlays(
                         let mut job = egui::text::LayoutJob::default();
                         job.wrap.max_width = box_w;
                         job.halign = egui::Align::LEFT;
-                        job.append(
-                            &tb.text,
-                            leading_space,
-                            egui::TextFormat {
-                                font_id,
-                                color: fg,
-                                italics: synthetic_italic,
-                                line_height: Some(step),
-                                ..Default::default()
-                            },
-                        );
+                        if spans_match {
+                            for (idx, span) in tb.spans.iter().enumerate() {
+                                let span_font = Theme::pdf_editor_font(
+                                    span.style.family,
+                                    span.style.bold,
+                                    span.style.italic,
+                                    px_size,
+                                );
+                                let span_syn_italic = span.style.italic
+                                    && !Theme::has_pdf_editor_font(
+                                        span.style.family,
+                                        span.style.bold,
+                                        true,
+                                    );
+                                job.append(
+                                    &span.text,
+                                    if idx == 0 { leading_space } else { 0.0 },
+                                    egui::TextFormat {
+                                        font_id: span_font,
+                                        color: pdf_color(span.style.color),
+                                        italics: span_syn_italic,
+                                        line_height: Some(step),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        } else {
+                            job.append(
+                                &tb.text,
+                                leading_space,
+                                egui::TextFormat {
+                                    font_id,
+                                    color: fg,
+                                    italics: synthetic_italic,
+                                    line_height: Some(step),
+                                    ..Default::default()
+                                },
+                            );
+                        }
                         let mut galley = painter.layout_job(job);
                         align_galley_rows(&mut galley, box_w, tb.align);
-                        if synthetic_bold {
+                        if synthetic_bold && !spans_match {
                             painter.galley(r.min, std::sync::Arc::clone(&galley), fg);
                             painter.galley(r.min + egui::vec2(0.45, 0.0), galley, fg);
                         } else {
@@ -1723,6 +1774,7 @@ mod tests {
             bg_color: super::PdfColor::white(),
             rect: super::PdfRect::new(10.0, 20.0, 140.0, 24.0),
             text: "Hola".to_owned(),
+            spans: Vec::new(),
             font_size: 14.0,
             line_height: 1.25,
             first_line_indent: 0.0,
@@ -1731,6 +1783,7 @@ mod tests {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            font_hint: None,
             preserve_original_font: true,
         };
         let ops = [

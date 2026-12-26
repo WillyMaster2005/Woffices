@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use egui::{Color32, FontDefinitions, FontFamily, FontId, RichText};
-use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme};
+use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme, SystemFontHint};
 
 /// Familia serif editorial que registra el anfitrión (Georgia en Windows).
 pub const SERIF_FAMILY: &str = "serif";
@@ -40,11 +40,53 @@ pub const fn pdf_editor_font_family_name(
     }
 }
 
+/// Índice de bit (0..24) para las variantes tipográficas de fuentes del sistema.
+const fn system_font_bit(hint: SystemFontHint, bold: bool, italic: bool) -> u32 {
+    let style = (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 });
+    1_u32 << (hint.index() * 4 + style)
+}
+
+/// Nombre interno de la familia registrada para una fuente del sistema Windows.
+#[must_use]
+pub const fn system_editor_font_family_name(
+    hint: SystemFontHint,
+    bold: bool,
+    italic: bool,
+) -> &'static str {
+    match (hint, bold, italic) {
+        (SystemFontHint::Calibri, false, false) => "sys-calibri",
+        (SystemFontHint::Calibri, true, false) => "sys-calibri-bold",
+        (SystemFontHint::Calibri, false, true) => "sys-calibri-italic",
+        (SystemFontHint::Calibri, true, true) => "sys-calibri-bi",
+        (SystemFontHint::SegoeUi, false, false) => "sys-segoe",
+        (SystemFontHint::SegoeUi, true, false) => "sys-segoe-bold",
+        (SystemFontHint::SegoeUi, false, true) => "sys-segoe-italic",
+        (SystemFontHint::SegoeUi, true, true) => "sys-segoe-bi",
+        (SystemFontHint::Georgia, false, false) => "sys-georgia",
+        (SystemFontHint::Georgia, true, false) => "sys-georgia-bold",
+        (SystemFontHint::Georgia, false, true) => "sys-georgia-italic",
+        (SystemFontHint::Georgia, true, true) => "sys-georgia-bi",
+        (SystemFontHint::Verdana, false, false) => "sys-verdana",
+        (SystemFontHint::Verdana, true, false) => "sys-verdana-bold",
+        (SystemFontHint::Verdana, false, true) => "sys-verdana-italic",
+        (SystemFontHint::Verdana, true, true) => "sys-verdana-bi",
+        (SystemFontHint::Tahoma, false, false) => "sys-tahoma",
+        (SystemFontHint::Tahoma, true, false) => "sys-tahoma-bold",
+        (SystemFontHint::Tahoma, false, true) => "sys-tahoma-italic",
+        (SystemFontHint::Tahoma, true, true) => "sys-tahoma-bi",
+        (SystemFontHint::Consolas, false, false) => "sys-consolas",
+        (SystemFontHint::Consolas, true, false) => "sys-consolas-bold",
+        (SystemFontHint::Consolas, false, true) => "sys-consolas-italic",
+        (SystemFontHint::Consolas, true, true) => "sys-consolas-bi",
+    }
+}
+
 /// `true` cuando el anfitrión instaló la familia serif. Sin ella, los títulos
 /// usan la sans por defecto; pedir una familia no registrada hace paniquear a
 /// epaint, así que la comprobación es obligatoria.
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static PDF_FONT_MASK: AtomicU16 = AtomicU16::new(0);
+static SYSTEM_FONT_MASK: AtomicU32 = AtomicU32::new(0);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static COMPACT_DENSITY: AtomicBool = AtomicBool::new(false);
@@ -280,7 +322,69 @@ impl Theme {
             }
         }
         PDF_FONT_MASK.store(mask, Ordering::Relaxed);
+        let mut sys_mask = 0_u32;
+        for hint in SystemFontHint::ALL {
+            for bold in [false, true] {
+                for italic in [false, true] {
+                    let name = system_editor_font_family_name(hint, bold, italic);
+                    if fonts.families.contains_key(&FontFamily::Name(name.into())) {
+                        sys_mask |= system_font_bit(hint, bold, italic);
+                    }
+                }
+            }
+        }
+        SYSTEM_FONT_MASK.store(sys_mask, Ordering::Relaxed);
         ctx.set_fonts(fonts);
+    }
+
+    /// Indica si el anfitrión registró la variante exacta (con sugerencia de fuente del sistema opcional).
+    #[must_use]
+    pub fn has_pdf_editor_font_hinted(
+        family: PdfFontFamily,
+        bold: bool,
+        italic: bool,
+        hint: Option<SystemFontHint>,
+    ) -> bool {
+        if let Some(h) = hint {
+            let sys_mask = SYSTEM_FONT_MASK.load(Ordering::Relaxed);
+            if (sys_mask & system_font_bit(h, bold, italic)) != 0 {
+                return true;
+            }
+        }
+        Self::has_pdf_editor_font(family, bold, italic)
+    }
+
+    /// Devuelve el `FontId` del editor PDF priorizando la fuente del sistema coincidente.
+    #[must_use]
+    pub fn pdf_editor_font_hinted(
+        family: PdfFontFamily,
+        bold: bool,
+        italic: bool,
+        hint: Option<SystemFontHint>,
+        size: f32,
+    ) -> FontId {
+        if let Some(h) = hint {
+            let sys_mask = SYSTEM_FONT_MASK.load(Ordering::Relaxed);
+            if (sys_mask & system_font_bit(h, bold, italic)) != 0 {
+                return FontId::new(
+                    size,
+                    FontFamily::Name(system_editor_font_family_name(h, bold, italic).into()),
+                );
+            }
+            if bold && italic && (sys_mask & system_font_bit(h, true, false)) != 0 {
+                return FontId::new(
+                    size,
+                    FontFamily::Name(system_editor_font_family_name(h, true, false).into()),
+                );
+            }
+            if (sys_mask & system_font_bit(h, false, false)) != 0 {
+                return FontId::new(
+                    size,
+                    FontFamily::Name(system_editor_font_family_name(h, false, false).into()),
+                );
+            }
+        }
+        Self::pdf_editor_font(family, bold, italic, size)
     }
 
     /// Indica si el anfitrión registró la variante exacta para el editor PDF.

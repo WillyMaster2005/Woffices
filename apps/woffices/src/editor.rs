@@ -58,6 +58,9 @@ pub struct ActiveTextBox {
     /// `true` cuando la entrada se creó al clicar un bloque PDF existente o texto nuevo.
     pub created_on_open: bool,
     pub focus_requested: bool,
+    /// `true` tras editar texto hasta que la altura de la caja coincide con el `galley` actual
+    /// (permite encoger la caja al borrar saltos de línea con `Retroceso`).
+    pub pending_height_sync: bool,
 }
 
 /// Estilo por defecto de la cinta de edición para nuevos cuadros de texto.
@@ -400,7 +403,9 @@ pub fn edit_operation_summary(op: &EditOperation) -> String {
             with_snippet(woffices_ui::tr("Reemplazo", "Replace"), replacement)
         }
         EditOperation::CoverRect { .. } => woffices_ui::tr("Tapado", "Cover").to_owned(),
-        EditOperation::RedactRect { .. } => woffices_ui::tr("Redacción", "Redaction").to_owned(),
+        EditOperation::RedactRect { .. } => {
+            woffices_ui::tr("Eliminar del PDF", "Remove from PDF").to_owned()
+        }
         EditOperation::InsertImage { .. } => woffices_ui::tr("Imagen", "Image").to_owned(),
         EditOperation::Highlight { .. } => woffices_ui::tr("Resaltado", "Highlight").to_owned(),
         EditOperation::StickyNote { contents, .. } => {
@@ -724,7 +729,9 @@ pub fn textbox_from_detected_block(
     max_page_width: Option<f32>,
     bg_color: PdfColor,
 ) -> EditOperation {
-    let extra_w = (block.rect.width * 0.10).clamp(12.0, 48.0);
+    // Margen mínimo de tolerancia para evitar que palabras de la línea siguiente
+    // salten hacia arriba inmediatamente al hacer clic en el cuadro.
+    let extra_w = 2.0_f32;
     let width = match max_page_width {
         Some(pw) if pw.is_finite() => {
             (block.rect.width + extra_w).min((pw - block.rect.x).max(block.rect.width))
@@ -738,6 +745,7 @@ pub fn textbox_from_detected_block(
         bg_color,
         rect,
         text: block.text.clone(),
+        spans: block.spans.clone(),
         font_size: block.font_size.clamp(6.0, 72.0),
         line_height: block.line_height.clamp(1.05, 2.2),
         first_line_indent: block.first_line_indent.clamp(0.0, 48.0),
@@ -746,6 +754,7 @@ pub fn textbox_from_detected_block(
         family: block.family,
         bold: block.bold,
         italic: block.italic,
+        font_hint: block.font_hint,
         preserve_original_font: true,
     })
 }
@@ -1371,6 +1380,7 @@ mod tests {
             page: 0,
             rect: PdfRect::new(50.0, 40.0, 200.0, 24.0),
             text: "Miguel de Cervanta".to_owned(),
+            spans: Vec::new(),
             font_size: 20.0,
             line_height: 1.25,
             first_line_indent: 0.0,
@@ -1379,13 +1389,18 @@ mod tests {
             bold: true,
             italic: false,
             color: PdfColor::black(),
+            font_hint: None,
         };
         let op = textbox_from_detected_block(&block, Some(260.0), PdfColor::white());
         let EditOperation::TextBox(mut tb) = op.clone() else {
             panic!("esperaba TextBox");
         };
         assert_eq!(tb.rect.x, 50.0);
-        assert_eq!(tb.rect.width, 210.0);
+        assert_eq!(tb.rect.width, 202.0);
+        let clamped = textbox_from_detected_block(&block, Some(251.0), PdfColor::white());
+        if let EditOperation::TextBox(ctb) = clamped {
+            assert_eq!(ctb.rect.width, 201.0);
+        }
         tb.rect.height = 48.0;
         assert!(textbox_only_height_changed(
             &op,
@@ -1602,6 +1617,7 @@ mod tests {
             bg_color: PdfColor::white(),
             rect: PdfRect::new(10.0, 20.0, 110.0, 24.0),
             text: "Hola".to_owned(),
+            spans: Vec::new(),
             font_size: 12.0,
             line_height: 1.2,
             first_line_indent: 0.0,
@@ -1610,6 +1626,7 @@ mod tests {
             family: PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            font_hint: None,
             preserve_original_font: false,
         });
         let dup = duplicate_edit_operation(&tb).expect("textbox duplicable");
