@@ -5,6 +5,28 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.9.0] - 2026-12-25
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+
+### Añadido
+- pestaña lateral **Notas** en el lector (`outline.rs`) con lectura de todo el documento (`/Text`, `/Highlight`, `/Underline`, `/StrikeOut`), filtros **Todas / Notas / Marcas**, salto a página, edición en popup y borrado seguro en copia nueva o `.bak` (`05434c1`)
+- handler local de informes de fallo redactados en `<data_dir>/crashes/crash-*.log` (máximo 10 archivos, sin red, `%USERPROFILE%`/`%HOME%` enmascarado como `<home>`) y recuento en `--diagnose` (`a31fcfe`)
+- etiquetas `AccessKit` (`widget_info`) en botones solo-icono, barra/HUD del lector, tarjetas de anotación y controles de ajustes (`toggle` bilingüe y `accent_picker`), además de anillos de foco visibles en acciones de página y anotaciones
+- documentación actualizada: `README.md` como guía breve de usuario, `AGENTS.md`, `ADR-0016` y nuevo `ADR-0019` (`05434c1`)
+
+### Corregido
+- orden de capas (`z-order`) y aislamiento de foco/`Escape` entre el cuadro de texto editable activo y las ventanas modales de nota/operación (`05434c1`)
+- endurecimiento de `woffices-pdf-edit`: comentarios y bytes no UTF-8 en `/ToUnicode`, rangos `bfrange` hasta `1 024`, `raw_two_byte` para `Type0` sin mapa, sub-arreglos `/W` indirectos y redacción glifo a glifo en fuentes `Type0/CID` horizontales con `DescendantFonts` (`05434c1`)
+- privacidad en `--diagnose`: `toml::de::Error::message()` evita filtrar líneas fuente con rutas personales, `redact()` quita prefijos `\\?\` y respeta límites de separador, `redact_text()` enmascara rutas en avisos y se añaden tamaños de `texts.redb` e `index/` (`9644791`)
+
+### Benchmarks M5 (release, `bench.exe`)
+- `blake3_hash (100 MB)`: `1 434–1 610 MB/s` (objetivo `>= 400 MB/s`)
+- `snippet_100kb (p95)`: `11.9–25.0 µs` (objetivo `<= 1.00 ms`)
+- `catalog_filter_10k (p95)`: `20.19–20.83 ms` (objetivo `<= 30.00 ms`)
+- `catalog_insert_batch (1000->10k)`: `173.62–178.34 ms` (objetivo `<= 2.00 s`)
+- `search_query_p95`: `3.51 ms` (`10k` docs) · `16.14 ms` (`50k` docs, objetivo `<= 80.00 ms`)
+
 ## [0.8.1] - 2026-12-25
 
 > **Nota (WIP):** La edición de PDF continúa **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos. Por defecto usa **Guardar copia…** antes de reemplazar el archivo original.
