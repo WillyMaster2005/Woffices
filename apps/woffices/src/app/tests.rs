@@ -1,0 +1,480 @@
+//! Pruebas unitarias de utilidades de pp.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::*;
+
+/// Directorio temporal con limpieza RAII, sin dependencias externas.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("Should create temp dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn evictions_never_drop_the_visible_range_or_its_neighbors() {
+    // Tres visibles nítidas de 16 Mpx superan el presupuesto de 32 Mpx: la
+    // vecina pedida no se expulsa aunque el total siga por encima.
+    let views = [(49, 4), (50, 16), (51, 16), (52, 16), (53, 4), (54, 16)];
+    let evicted = plan_evictions(&views, 49..=53, 50..=52, 32, 4);
+    assert_eq!(evicted, vec![54]);
+
+    // Si todas las hojas son visibles o vecinas, no se expulsa ninguna.
+    let views = [(50, 16), (51, 16), (52, 16)];
+    assert!(plan_evictions(&views, 49..=53, 50..=52, 32, 4).is_empty());
+}
+
+#[test]
+fn evictions_drop_the_farthest_pages_first() {
+    // Con el presupuesto al 300 %, salen primero las más lejanas al centro
+    // (135 y 105), no la más cercana (50), que se queda en caché.
+    let views = [(50, 5), (70, 5), (71, 5), (105, 5), (135, 5)];
+    let evicted = plan_evictions(&views, 70..=71, 70..=71, 15, 2);
+    assert_eq!(evicted, vec![135, 105]);
+}
+
+#[test]
+fn evictions_stop_at_the_minimum_cached_pages() {
+    let views = [(50, 100), (70, 100), (71, 100)];
+    let evicted = plan_evictions(&views, 70..=71, 70..=71, 10, 2);
+    assert_eq!(evicted, vec![50]);
+}
+
+#[test]
+fn wheel_scroll_starts_from_the_visible_offset() {
+    let current = egui::vec2(0.0, 100.0);
+    let target = accumulate_wheel_target(current, None, egui::vec2(0.0, 120.0));
+    assert_eq!(target, egui::vec2(0.0, -20.0));
+}
+
+#[test]
+fn wheel_scroll_accumulates_fast_spins_without_the_visual_offset() {
+    // La posición visible se queda en 100 mientras el objetivo ya va muy
+    // por delante: el evento nuevo parte del objetivo, no de la vista.
+    let current = egui::vec2(0.0, 100.0);
+    let pending = Some(egui::vec2(0.0, 1800.0));
+    let target = accumulate_wheel_target(current, pending, egui::vec2(0.0, 120.0));
+    assert_eq!(target, egui::vec2(0.0, 1680.0));
+}
+
+#[test]
+fn restores_a_saved_position_within_the_document() {
+    assert_eq!(clamp_position(5, 1.25, 900.0, 10), Some((5, 1.25, 900.0)));
+    // Página y zoom fuera de rango se recortan, no rompen el lector.
+    assert_eq!(clamp_position(42, 9.0, -3.0, 10), Some((9, 4.0, 0.0)));
+    // Un zoom no finito vuelve al 100 %.
+    assert_eq!(clamp_position(0, f32::NAN, 10.0, 10), Some((0, 1.0, 10.0)));
+    // Sin páginas no hay nada que restaurar.
+    assert_eq!(clamp_position(0, 1.0, 0.0, 0), None);
+}
+
+#[test]
+fn library_shortcuts_follow_the_prototype() {
+    let plain = egui::Modifiers::NONE;
+    assert_eq!(
+        library_shortcut(egui::Key::Enter, plain, false),
+        Some(LibraryShortcut::OpenSelected)
+    );
+    assert_eq!(
+        library_shortcut(egui::Key::Escape, plain, false),
+        Some(LibraryShortcut::CloseDetails)
+    );
+    assert_eq!(
+        library_shortcut(egui::Key::Space, plain, false),
+        Some(LibraryShortcut::ShowDetails)
+    );
+    assert_eq!(
+        library_shortcut(egui::Key::Num1, egui::Modifiers::CTRL, false),
+        Some(LibraryShortcut::Grid)
+    );
+    assert_eq!(
+        library_shortcut(egui::Key::Num2, egui::Modifiers::CTRL, false),
+        Some(LibraryShortcut::List)
+    );
+    // Mientras se escribe, «Enter» y «Esc» son del campo de texto.
+    assert_eq!(library_shortcut(egui::Key::Enter, plain, true), None);
+    assert_eq!(library_shortcut(egui::Key::Escape, plain, true), None);
+    // Las combinaciones con «Ctrl» siguen activas con el foco en el campo.
+    assert_eq!(
+        library_shortcut(egui::Key::O, egui::Modifiers::CTRL, true),
+        Some(LibraryShortcut::Import)
+    );
+    // «Ctrl+A» selecciona todo solo cuando no se está escribiendo.
+    assert_eq!(
+        library_shortcut(egui::Key::A, egui::Modifiers::CTRL, false),
+        Some(LibraryShortcut::SelectAll)
+    );
+    assert_eq!(
+        library_shortcut(egui::Key::A, egui::Modifiers::CTRL, true),
+        None
+    );
+}
+
+#[test]
+fn plans_and_applies_a_folder_import() {
+    let temp = TempDir::new("woffices-app-import");
+    let source = temp.path().join("source");
+    std::fs::create_dir_all(&source).expect("Should create source dir");
+
+    std::fs::write(source.join("a.pdf"), b"%PDF-1.4 first").expect("Should write a.pdf");
+    std::fs::write(source.join("b.pdf"), b"%PDF-1.4 first").expect("Should write b.pdf");
+    std::fs::write(source.join("notes.txt"), b"ignore me").expect("Should write notes.txt");
+
+    let catalog =
+        CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+
+    let first = import_into(&catalog, &source).expect("First import should succeed");
+    assert_eq!(first.added, 1);
+    assert_eq!(first.duplicates, 1);
+    assert_eq!(first.unchanged, 0);
+
+    let second = import_into(&catalog, &source).expect("Second import should succeed");
+    assert_eq!(second.added, 0);
+    assert_eq!(second.duplicates, 1);
+    assert_eq!(second.unchanged, 1);
+
+    // Se modifica el documento primario, sea cual sea el orden del escaneo.
+    let records = catalog.list_documents().expect("Should list documents");
+    assert_eq!(records.len(), 1);
+    let primary = PathBuf::from(&records[0].path);
+    std::fs::write(&primary, b"%PDF-1.4 second").expect("Should update primary");
+
+    let third = import_into(&catalog, &source).expect("Third import should succeed");
+    assert_eq!(third.updated, 1);
+    assert_eq!(third.duplicates, 1);
+    assert_eq!(third.unchanged, 0);
+
+    let records = catalog.list_documents().expect("Should list documents");
+    assert_eq!(records.len(), 1);
+}
+
+#[test]
+fn reconciliation_marks_missing_and_reattaches_a_moved_file() {
+    let temp = TempDir::new("woffices-app-reconcile");
+    let source = temp.path().join("source");
+    std::fs::create_dir_all(&source).expect("Should create source dir");
+    std::fs::write(source.join("a.pdf"), b"%PDF-1.4 a").expect("Should write a.pdf");
+    std::fs::write(source.join("b.pdf"), b"%PDF-1.4 b").expect("Should write b.pdf");
+
+    let catalog =
+        CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+    import_into(&catalog, &source).expect("Import should succeed");
+
+    let roots = [source.clone()];
+    let options = ScanOptions::default();
+    let quiet = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!((quiet.missing, quiet.moved, quiet.stale), (0, 0, 0));
+
+    // Un archivo se borra y el otro se mueve a una subcarpeta.
+    std::fs::remove_file(source.join("a.pdf")).expect("Should delete a.pdf");
+    let moved = source.join("sub");
+    std::fs::create_dir_all(&moved).expect("Should create sub dir");
+    std::fs::rename(source.join("b.pdf"), moved.join("b-renombrado.pdf"))
+        .expect("Should move b.pdf");
+
+    let summary = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!(summary.missing, 1);
+    assert_eq!(summary.moved, 1);
+
+    let records = catalog.list_documents().expect("Should list documents");
+    assert_eq!(records.len(), 2, "la reconciliación no crea fichas");
+    let missing = records
+        .iter()
+        .find(|record| record.title == "a")
+        .expect("Should keep a.pdf");
+    assert_eq!(missing.status, DocumentStatus::Missing);
+
+    let reattached = records
+        .iter()
+        .find(|record| record.title == "b")
+        .expect("Should keep b.pdf");
+    assert!(
+        reattached.path.ends_with("b-renombrado.pdf"),
+        "{}",
+        reattached.path
+    );
+    assert!(!reattached.path.contains(r"\\?\"), "{}", reattached.path);
+    assert_ne!(reattached.status, DocumentStatus::Missing);
+
+    // Una segunda pasada no repite avisos.
+    let again = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!((again.missing, again.moved, again.stale), (0, 0, 0));
+}
+
+#[test]
+fn reconciliation_imports_new_files_and_content_changes() {
+    let temp = TempDir::new("woffices-app-reconcile-import");
+    let source = temp.path().join("source");
+    std::fs::create_dir_all(&source).expect("Should create source dir");
+    let catalog =
+        CatalogStore::open(temp.path().join("catalog.redb")).expect("Should open catalog");
+    let roots = [source.clone()];
+    let options = ScanOptions::default();
+
+    // Una raíz configurada sobre un catálogo vacío debe indexar sus PDF.
+    std::fs::write(source.join("nuevo.pdf"), b"%PDF-1.4 nuevo").expect("Should write nuevo.pdf");
+    let first = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!(first.added, 1);
+    assert_eq!(first.updated, 0);
+    let records = catalog.list_documents().expect("Should list documents");
+    assert_eq!(records.len(), 1);
+
+    let quiet = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!((quiet.added, quiet.updated), (0, 0));
+
+    // Un cambio de contenido deja la ficha pendiente de releer.
+    std::fs::write(source.join("nuevo.pdf"), b"%PDF-1.4 cambiado").expect("Should update");
+    let changed = reconcile_into(&catalog, &roots, &options).expect("Reconcile should succeed");
+    assert_eq!(changed.updated, 1);
+    let records = catalog.list_documents().expect("Should list documents");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, DocumentStatus::Pending);
+}
+
+#[test]
+fn save_rgba_png_writes_valid_png_via_tmp_file() {
+    let temp = TempDir::new("woffices-save-rgba-png");
+    let target = temp.path().join("extract.png");
+    let image = woffices_core::RasterImage {
+        width: 2,
+        height: 2,
+        rgba: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+    };
+
+    WofficesApp::save_rgba_png(&target, &image).expect("Should write PNG via .png.tmp");
+
+    assert!(target.exists());
+    assert!(!target.with_extension("png.tmp").exists());
+    let bytes = std::fs::read(&target).expect("Should read output PNG");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
+fn page_export_filename_uses_stem_and_one_based_page() {
+    assert_eq!(
+        page_export_filename(Some(Path::new(r"C:\docs\informe.pdf")), 0),
+        "informe - p1.png"
+    );
+    assert_eq!(
+        page_export_filename(Some(Path::new("manual.v2.pdf")), 11),
+        "manual.v2 - p12.png"
+    );
+    assert_eq!(page_export_filename(None, 2), "documento - p3.png");
+}
+
+#[test]
+fn reached_last_page_handles_single_and_two_page_modes() {
+    assert!(!reached_last_page(0, 0, false));
+    assert!(!reached_last_page(0, 1, false));
+    assert!(!reached_last_page(0, 1, true));
+    assert!(!reached_last_page(8, 10, false));
+    assert!(reached_last_page(9, 10, false));
+    assert!(!reached_last_page(7, 10, true));
+    assert!(reached_last_page(8, 10, true));
+}
+
+#[test]
+fn backup_default_filename_uses_rfc3339_date_prefix() {
+    assert_eq!(
+        backup_default_filename("2026-12-25T16:30:00Z"),
+        "woffices-respaldo-2026-12-25.json"
+    );
+    assert_eq!(backup_default_filename(""), "woffices-respaldo.json");
+}
+
+#[test]
+fn matches_parsed_filters_handles_is_tag_date_and_path() {
+    let mut record = DocumentRecord::new_pending(
+        DocumentId::new("doc-1"),
+        PathBuf::from(r"C:\Libros\Rust\Arquitectura.pdf"),
+        "hash".to_owned(),
+        2048,
+        0,
+        "2026-06-15T10:00:00Z".to_owned(),
+    );
+    record.favorite = true;
+    record.read = true;
+    record.scanned = true;
+    record.status = DocumentStatus::Failed;
+    record.tags = vec!["Arquitectura".to_owned()];
+
+    let ok = parse_query(
+            "is:favorite is:read is:scanned is:failed tag:arquitectura after:2026-06-01 before:2026-06-30 path:rust",
+        )
+        .expect("parse");
+    assert!(matches_parsed_filters(&record, &ok));
+
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("is:unread").expect("parse")
+    ));
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("is:missing").expect("parse")
+    ));
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("after:2026-06-16").expect("parse")
+    ));
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("before:2026-06-14").expect("parse")
+    ));
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("tag:otro").expect("parse")
+    ));
+    assert!(!matches_parsed_filters(
+        &record,
+        &parse_query("path:novelas").expect("parse")
+    ));
+}
+
+#[test]
+fn build_folder_tree_compacts_chains_and_respects_nested_roots() {
+    let make_doc = |id: &str, path: &str| {
+        DocumentRecord::new_pending(
+            DocumentId::new(id),
+            PathBuf::from(path),
+            format!("hash-{id}"),
+            100,
+            0,
+            "2026-12-25T10:00:00Z".to_owned(),
+        )
+    };
+    let roots = vec![
+        PathBuf::from(r"C:\Users\Ana\Documents"),
+        PathBuf::from(r"C:\Users\Ana\Documents\Work"),
+        PathBuf::from(r"C:\Empty"),
+    ];
+    let records = vec![
+        make_doc(
+            "d1",
+            r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\MiniLab\guide.pdf",
+        ),
+        make_doc(
+            "d2",
+            r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\KeyLab\guide.pdf",
+        ),
+        make_doc("d3", r"C:\Users\Ana\Documents\Libros\novela.pdf"),
+        make_doc("d4", r"C:\Users\Ana\Documents\Work\report.pdf"),
+        make_doc("d5", r"D:\Outside\other.pdf"),
+    ];
+
+    let nodes = build_folder_tree(&roots, &records);
+    let summary: Vec<(&str, &str, usize, bool, usize)> = nodes
+        .iter()
+        .map(|n| {
+            (
+                n.label.as_str(),
+                n.path.as_str(),
+                n.depth,
+                n.has_children,
+                n.count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("Documents", r"C:\Users\Ana\Documents", 0, true, 3),
+            (
+                "Image-Line / FL Studio / Settings / Hardware",
+                r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware",
+                1,
+                true,
+                2,
+            ),
+            (
+                "KeyLab",
+                r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\KeyLab",
+                2,
+                false,
+                1,
+            ),
+            (
+                "MiniLab",
+                r"C:\Users\Ana\Documents\Image-Line\FL Studio\Settings\Hardware\MiniLab",
+                2,
+                false,
+                1,
+            ),
+            ("Libros", r"C:\Users\Ana\Documents\Libros", 1, false, 1),
+            ("Work", r"C:\Users\Ana\Documents\Work", 0, false, 1),
+        ]
+    );
+}
+
+#[test]
+fn rename_tag_in_vec_merges_duplicates_and_updates_case() {
+    let mut tags = vec!["rust".to_owned(), "Redes".to_owned()];
+    assert!(rename_tag_in_vec(&mut tags, "rust", "Rust"));
+    assert_eq!(tags, vec!["Rust", "Redes"]);
+
+    let mut dup = vec!["Vieja".to_owned(), "Nueva".to_owned()];
+    assert!(rename_tag_in_vec(&mut dup, "Vieja", "nueva"));
+    assert_eq!(dup, vec!["Nueva"]);
+
+    let mut untouched = vec!["Otra".to_owned()];
+    assert!(!rename_tag_in_vec(&mut untouched, "Falta", "Nueva"));
+    assert_eq!(untouched, vec!["Otra"]);
+}
+
+#[test]
+fn selection_rects_include_last_and_single_chars() {
+    let chars: Vec<woffices_core::TextChar> = "MAL"
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| woffices_core::TextChar {
+            ch,
+            x: 10.0 + (i as f32) * 8.0,
+            y: 20.0,
+            width: 8.0,
+            height: 12.0,
+            style: woffices_core::TextStyle::default(),
+        })
+        .collect();
+    let mut page_texts = HashMap::new();
+    page_texts.insert(0, PageText { chars });
+
+    // Selección completa: incluye la 'L' final (x=10..34, ancho=24).
+    let full = TextSelection {
+        anchor: TextPoint::new(0, 0),
+        focus: TextPoint::new(0, 2),
+    };
+    let rects = selection_rects_for_pages(full, &page_texts);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].0, 0);
+    assert_eq!(rects[0].1.x, 10.0);
+    assert_eq!(rects[0].1.width, 24.0);
+
+    // Selección de un solo carácter: no se descarta.
+    let single = TextSelection {
+        anchor: TextPoint::new(0, 2),
+        focus: TextPoint::new(0, 2),
+    };
+    let single_rects = selection_rects_for_pages(single, &page_texts);
+    assert_eq!(single_rects.len(), 1);
+    assert_eq!(single_rects[0].1.x, 26.0);
+    assert_eq!(single_rects[0].1.width, 8.0);
+}

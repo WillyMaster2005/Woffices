@@ -1,0 +1,1165 @@
+//! Interfaz y flujo de edición WIP del lector PDF.
+
+mod canvas_edit;
+mod dialogs;
+mod images;
+mod pickers;
+mod ribbon;
+
+use super::*;
+
+impl WofficesApp {
+    pub(in crate::app) fn save_edit_copy(&mut self) {
+        if self.saving_edit_copy {
+            self.show_toast("Ya hay un guardado en curso…");
+            return;
+        }
+        if !self.edit_draft.is_dirty() {
+            self.show_toast("No hay cambios de edición para guardar.");
+            return;
+        }
+        let Some(source) = self.current_path.clone() else {
+            self.show_toast("No hay documento abierto para guardar.");
+            return;
+        };
+        let default_name = source
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("documento");
+        let default_name = format!("{default_name} (editado).pdf");
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Guardar copia editada")
+            .set_file_name(default_name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+
+        let ops = self.edit_draft.operations().to_vec();
+        match spawn_save_copy(source, target, ops, self.edit_save_sender.clone()) {
+            Ok(()) => {
+                self.saving_edit_copy = true;
+                self.show_toast("Guardando copia editada…");
+            }
+            Err(err) => {
+                self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+            }
+        }
+    }
+
+    pub(in crate::app) fn drain_edit_save_events(&mut self) {
+        while let Ok(event) = self.edit_save_receiver.try_recv() {
+            self.saving_edit_copy = false;
+            match event {
+                EditSaveEvent::Saved {
+                    source,
+                    report,
+                    backup,
+                    reload,
+                } => {
+                    let was_current = self.current_path.as_ref() == Some(&source);
+                    if was_current && !reload {
+                        self.edit_draft.clear();
+                        self.selected_edit_id = None;
+                        self.overlay_drag = None;
+                        self.active_text_box = None;
+                        self.edit_image_textures.clear();
+                        self.reset_edit_preview_state();
+                    }
+                    if reload {
+                        self.edit_draft.clear();
+                        self.selected_edit_id = None;
+                        self.overlay_drag = None;
+                        self.active_text_box = None;
+                        self.edit_image_textures.clear();
+                        self.edit_drafts.remove(&source);
+                        if was_current {
+                            let restore = Some((
+                                self.current_page.min(self.total_pages.saturating_sub(1)),
+                                self.zoom,
+                                self.scroll_offset.y,
+                            ));
+                            self.load_active(&source, restore);
+                        }
+                    } else {
+                        self.edit_drafts.remove(&source);
+                    }
+                    let redaction_note = if report.redactions_applied > 0 {
+                        if woffices_ui::is_english() {
+                            format!(" ({} removal(s))", report.redactions_applied)
+                        } else {
+                            format!(" ({} eliminación/es)", report.redactions_applied)
+                        }
+                    } else {
+                        String::new()
+                    };
+                    if let Some(bak) = backup {
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!(
+                                "Saved ({} change(s){}). Backup: {}",
+                                report.operations_applied,
+                                redaction_note,
+                                bak.display()
+                            )
+                        } else {
+                            format!(
+                                "Original actualizado ({} cambio/s{}). Respaldo: {}",
+                                report.operations_applied,
+                                redaction_note,
+                                bak.display()
+                            )
+                        });
+                    } else {
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!(
+                                "Copy saved ({} change(s){}): {}",
+                                report.operations_applied,
+                                redaction_note,
+                                report.output.display()
+                            )
+                        } else {
+                            format!(
+                                "Copia guardada ({} cambio/s{}): {}",
+                                report.operations_applied,
+                                redaction_note,
+                                report.output.display()
+                            )
+                        });
+                    }
+                }
+                EditSaveEvent::UnsupportedRedaction {
+                    source,
+                    target,
+                    page,
+                    detail,
+                } => {
+                    if self.current_path.as_ref() == Some(&source) {
+                        self.pending_redaction_fallback = Some(RedactionFallback {
+                            source,
+                            target,
+                            page,
+                            detail,
+                            is_text_edit: false,
+                        });
+                    } else {
+                        self.show_toast(format!(
+                            "No se pudo eliminar definitivamente (página {}): {detail}",
+                            page + 1
+                        ));
+                    }
+                }
+                EditSaveEvent::UnsupportedTextEdit {
+                    source,
+                    target,
+                    page,
+                    detail,
+                } => {
+                    if self.current_path.as_ref() == Some(&source) {
+                        self.pending_redaction_fallback = Some(RedactionFallback {
+                            source,
+                            target,
+                            page,
+                            detail,
+                            is_text_edit: true,
+                        });
+                    } else {
+                        self.show_toast(format!(
+                            "No se pudo editar el texto nativo (página {}): {detail}",
+                            page + 1
+                        ));
+                    }
+                }
+                EditSaveEvent::Failed {
+                    source,
+                    message,
+                    reopen,
+                } => {
+                    if reopen
+                        && let Some(path) = source
+                        && self.current_path.as_ref() == Some(&path)
+                    {
+                        let restore = Some((self.current_page, self.zoom, self.scroll_offset.y));
+                        self.load_active(&path, restore);
+                    }
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("Could not save PDF: {message}")
+                    } else {
+                        format!("No se pudo guardar el PDF: {message}")
+                    });
+                }
+            }
+        }
+    }
+
+    /// Limpia la textura en vivo y la caché del worker de vista previa.
+    pub(in crate::app) fn reset_edit_preview_state(&mut self) {
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        self.preview_last_draft_rev = self.edit_draft.revision();
+        self.preview_last_theme = self.page_theme;
+        self.preview_last_zoom = self.zoom;
+        self.preview_last_ppp = self.pixels_per_point;
+        self.preview_debounce_at = None;
+        self.preview_page_ready.clear();
+        self.preview_page_textures.clear();
+        self.preview_status = PreviewStatus::Idle;
+        if let Some(worker) = self.preview_worker.as_ref() {
+            worker.clear_cache();
+        }
+    }
+
+    /// Reenvía a PDFium los bytes generados por `woffices-pdf-preview` o muestra avisos.
+    pub(in crate::app) fn drain_preview_events(&mut self) {
+        while let Ok(event) = self.preview_receiver.try_recv() {
+            match event {
+                PreviewEvent::Ready {
+                    generation,
+                    revision,
+                    page,
+                    pdf_bytes,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    // `woffices-pdf` descarta peticiones cuya generación no coincide con
+                    // `current_generation` (`self.generation`), que avanza también al hacer
+                    // zoom, cambiar tema o alternar dos páginas.
+                    let _ = self.requests.send(RenderRequest::RenderPreviewPage {
+                        pdf_bytes,
+                        page,
+                        zoom: self.zoom,
+                        pixels_per_point: self.pixels_per_point,
+                        theme: self.page_theme,
+                        quality: RenderQuality::Sharp,
+                        generation: self.generation,
+                        revision,
+                    });
+                }
+                PreviewEvent::UnsupportedRedaction {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_ready.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::UnsupportedRedaction,
+                    };
+                }
+                PreviewEvent::UnsupportedTextEdit {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_ready.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::UnsupportedTextEdit,
+                    };
+                }
+                PreviewEvent::Failed {
+                    generation,
+                    revision,
+                    page,
+                    detail,
+                } => {
+                    if generation != self.open_generation || revision != self.preview_revision {
+                        continue;
+                    }
+                    self.preview_page_ready.remove(&page);
+                    self.preview_status = PreviewStatus::Warning {
+                        page,
+                        detail,
+                        kind: PreviewIssueKind::Failed,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Programa la regeneración real con PDFium tras 180 ms sin cambios (debounce)
+    /// y mantiene el repintado despierto mientras el worker responde.
+    pub(in crate::app) fn pump_preview_sync(&mut self, ctx: &egui::Context) {
+        const DEBOUNCE: Duration = Duration::from_millis(180);
+        const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+        let draft_rev = self.edit_draft.revision();
+        let draft_changed = draft_rev != self.preview_last_draft_rev;
+        let zoom_changed = (self.zoom - self.preview_last_zoom).abs() > 0.01;
+        let ppp_changed = (self.pixels_per_point - self.preview_last_ppp).abs() > 0.01;
+        let theme_changed = self.page_theme != self.preview_last_theme;
+        if draft_changed || zoom_changed || ppp_changed || theme_changed {
+            self.preview_last_draft_rev = draft_rev;
+            self.preview_last_zoom = self.zoom;
+            self.preview_last_ppp = self.pixels_per_point;
+            self.preview_last_theme = self.page_theme;
+            if draft_changed {
+                self.preview_page_ready.clear();
+            }
+            self.preview_revision = self.preview_revision.wrapping_add(1);
+            if self.edit_draft.is_dirty() {
+                self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+                if self.overlay_drag.is_some() || self.active_text_box.is_some() {
+                    self.preview_status = PreviewStatus::Editing;
+                } else if draft_changed || !matches!(self.preview_status, PreviewStatus::Synced) {
+                    self.preview_status = PreviewStatus::Updating;
+                }
+            } else {
+                self.preview_debounce_at = None;
+                self.preview_status = PreviewStatus::Idle;
+                return;
+            }
+        }
+
+        if !self.edit_draft.is_dirty() {
+            return;
+        }
+        if self.overlay_drag.is_some() || self.active_text_box.is_some() {
+            self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+            if !matches!(self.preview_status, PreviewStatus::Editing) {
+                self.preview_status = PreviewStatus::Editing;
+            }
+            return;
+        }
+
+        let Some(due) = self.preview_debounce_at else {
+            // Mientras el hilo de vista previa o PDFium está procesando, pide
+            // repintados breves para vaciar el canal sin esperar movimiento del ratón.
+            if matches!(self.preview_status, PreviewStatus::Updating) {
+                ctx.request_repaint_after(POLL_INTERVAL);
+            }
+            return;
+        };
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+
+        self.preview_debounce_at = None;
+        let Some(source) = self.current_path.clone() else {
+            return;
+        };
+        let Some(worker) = self.preview_worker.as_ref() else {
+            self.preview_status = PreviewStatus::Idle;
+            return;
+        };
+
+        let target_page = self
+            .selected_edit_id
+            .and_then(|id| self.edit_draft.find(id))
+            .and_then(|(_, op)| edit_op_page(op))
+            .or_else(|| {
+                self.edit_draft
+                    .operations()
+                    .iter()
+                    .any(|op| edit_op_page(op) == Some(self.current_page))
+                    .then_some(self.current_page)
+            })
+            .or_else(|| self.edit_draft.operations().first().and_then(edit_op_page));
+
+        let Some(page) = target_page else {
+            self.preview_status = PreviewStatus::Idle;
+            return;
+        };
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        if !matches!(self.preview_status, PreviewStatus::Synced) {
+            self.preview_status = PreviewStatus::Updating;
+        }
+        ctx.request_repaint_after(POLL_INTERVAL);
+        worker.schedule(
+            source,
+            page,
+            self.edit_draft.operations().to_vec(),
+            self.open_generation,
+            self.preview_revision,
+        );
+    }
+
+    /// Mantiene subidas a GPU las texturas de los overlays `InsertImage` activos.
+    pub(in crate::app) fn sync_edit_image_textures(&mut self, ctx: &egui::Context) {
+        let active_ids: HashSet<u64> = self.edit_draft.ids().iter().copied().collect();
+        self.edit_image_textures
+            .retain(|id, _| active_ids.contains(id));
+
+        for (&id, op) in self
+            .edit_draft
+            .ids()
+            .iter()
+            .zip(self.edit_draft.operations())
+        {
+            if self.edit_image_textures.contains_key(&id) {
+                continue;
+            }
+            if let EditOperation::InsertImage {
+                pixels,
+                pixel_width,
+                pixel_height,
+                ..
+            } = op
+            {
+                let size = [*pixel_width as usize, *pixel_height as usize];
+                let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
+                let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
+                if size[0] > 0
+                    && size[1] > 0
+                    && size[0] <= max_tex
+                    && size[1] <= max_tex
+                    && expected_len == Some(pixels.len())
+                {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(size, pixels);
+                    let handle = ctx.load_texture(
+                        format!("edit_img_{id}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.edit_image_textures.insert(id, handle);
+                }
+            }
+        }
+    }
+
+    /// Agrupa y cachea los bloques de párrafo editables de cada hoja cargada.
+    pub(in crate::app) fn sync_detected_text_blocks(&mut self) {
+        if !self.edit_mode {
+            return;
+        }
+        for &(page, _) in &self.edit_page_rects {
+            if self.cached_text_blocks.contains_key(&page) {
+                continue;
+            }
+            if let Some(page_text) = self.page_texts.get(&page) {
+                let blocks = group_page_text_blocks(page, page_text);
+                self.cached_text_blocks.insert(page, blocks);
+            }
+        }
+    }
+
+    pub(in crate::app) fn hit_test_detected_block(
+        &self,
+        screen: egui::Pos2,
+    ) -> Option<EditableTextBlock> {
+        for &(page, page_rect) in &self.edit_page_rects {
+            if !page_rect.contains(screen) {
+                continue;
+            }
+            let Some(blocks) = self.cached_text_blocks.get(&page) else {
+                continue;
+            };
+            for block in blocks {
+                let already_replaced = self.edit_draft.operations().iter().any(|op| {
+                    matches!(
+                        op,
+                        EditOperation::TextBox(tb)
+                            if tb.page == page
+                                && tb.original_rect.is_some_and(|orig| {
+                                    (orig.x - block.rect.x).abs() < 1.5
+                                        && (orig.y - block.rect.y).abs() < 1.5
+                                        && (orig.width - block.rect.width).abs() < 1.5
+                                })
+                    )
+                });
+                if already_replaced {
+                    continue;
+                }
+                let r = egui::Rect::from_min_size(
+                    page_rect.min + egui::vec2(block.rect.x * self.zoom, block.rect.y * self.zoom),
+                    egui::vec2(block.rect.width * self.zoom, block.rect.height * self.zoom),
+                )
+                .expand(3.0);
+                if r.contains(screen) {
+                    return Some(block.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub(in crate::app) fn apply_inline_or_block_style(
+        &mut self,
+        mutate: impl FnMut(&mut woffices_core::TextSpanStyle),
+    ) {
+        let Some((active_id, Some((start, end)))) = self
+            .active_text_box
+            .as_ref()
+            .map(|a| (a.id, a.selected_chars))
+        else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        self.apply_style_to_active_textbox(|tb| {
+            let def = woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color)
+                .with_decoration(tb.underline, tb.strikethrough)
+                .with_script(tb.script);
+            let collapsed = woffices_core::apply_style_to_char_range(
+                &mut tb.spans,
+                &tb.text,
+                def,
+                start,
+                end,
+                mutate,
+            );
+            if let Some(uniform) = collapsed {
+                tb.family = uniform.family;
+                tb.bold = uniform.bold;
+                tb.italic = uniform.italic;
+                tb.underline = uniform.underline;
+                tb.strikethrough = uniform.strikethrough;
+                tb.script = uniform.script;
+                tb.color = uniform.color;
+                tb.font_hint = None;
+                tb.preserve_original_font = false;
+            }
+        });
+        let _ = active_id;
+    }
+
+    pub(in crate::app) fn apply_list_prefix_to_active_textbox(
+        &mut self,
+        kind: woffices_core::PdfListKind,
+    ) {
+        self.apply_style_to_active_textbox(|tb| {
+            let updated = woffices_core::toggle_list_prefix(&tb.text, kind);
+            if updated == tb.text {
+                return;
+            }
+            if !tb.spans.is_empty() {
+                let def =
+                    woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color)
+                        .with_decoration(tb.underline, tb.strikethrough)
+                        .with_script(tb.script);
+                woffices_core::sync_text_spans(&mut tb.spans, &tb.text, &updated, def);
+            }
+            tb.text = updated;
+        });
+        if let Some(active) = &mut self.active_text_box {
+            active.pending_height_sync = true;
+            active.focus_requested = true;
+        }
+    }
+
+    pub(super) fn clear_active_textbox_format(&mut self) {
+        let base = woffices_core::TextSpanStyle::new(
+            PdfFontFamily::Helvetica,
+            false,
+            false,
+            PdfColor::black(),
+        );
+        let has_inline_sel = self
+            .active_text_box
+            .as_ref()
+            .filter(|a| Some(a.id) == self.selected_edit_id)
+            .and_then(|a| a.selected_chars)
+            .is_some_and(|(s, e)| s < e);
+        if has_inline_sel {
+            self.apply_inline_or_block_style(|st| *st = base);
+        } else {
+            self.apply_style_to_active_textbox(|tb| {
+                tb.family = base.family;
+                tb.bold = false;
+                tb.italic = false;
+                tb.underline = false;
+                tb.strikethrough = false;
+                tb.script = woffices_core::PdfTextScript::Normal;
+                tb.letter_spacing = 0.0;
+                tb.color = base.color;
+                tb.spans.clear();
+                tb.font_hint = None;
+                tb.preserve_original_font = false;
+            });
+            if let Some(active) = &mut self.active_text_box {
+                active.pending_height_sync = true;
+                active.focus_requested = true;
+            }
+        }
+        self.show_toast(woffices_ui::tr("Formato restablecido.", "Format cleared."));
+    }
+
+    pub(super) fn trigger_format_painter(&mut self, active_style: ActiveTextStyle) {
+        if let Some(copied) = self.format_painter_style.take() {
+            let has_inline_sel = self
+                .active_text_box
+                .as_ref()
+                .filter(|a| Some(a.id) == self.selected_edit_id)
+                .and_then(|a| a.selected_chars)
+                .is_some_and(|(s, e)| s < e);
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| *st = copied);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.family = copied.family;
+                    tb.bold = copied.bold;
+                    tb.italic = copied.italic;
+                    tb.underline = copied.underline;
+                    tb.strikethrough = copied.strikethrough;
+                    tb.script = copied.script;
+                    tb.color = copied.color;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+            self.show_toast(woffices_ui::tr("Formato aplicado.", "Format applied."));
+        } else {
+            self.format_painter_style = Some(
+                woffices_core::TextSpanStyle::new(
+                    active_style.family,
+                    active_style.bold,
+                    active_style.italic,
+                    active_style.color,
+                )
+                .with_decoration(active_style.underline, active_style.strikethrough)
+                .with_script(active_style.script),
+            );
+            self.show_toast(woffices_ui::tr(
+                "Formato copiado. Vuelve a pulsar la brocha para aplicarlo.",
+                "Format copied. Click the broom again to apply it.",
+            ));
+        }
+    }
+
+    pub(in crate::app) fn apply_style_to_active_textbox(
+        &mut self,
+        mutate: impl FnOnce(&mut TextBoxEdit),
+    ) {
+        let Some(sel_id) = self.selected_edit_id else {
+            return;
+        };
+        let Some((_, EditOperation::TextBox(mut tb))) =
+            self.edit_draft.find(sel_id).map(|(i, o)| (i, o.clone()))
+        else {
+            return;
+        };
+        let before = EditOperation::TextBox(tb.clone());
+        mutate(&mut tb);
+        let after = EditOperation::TextBox(tb);
+        if self
+            .active_text_box
+            .as_ref()
+            .is_some_and(|a| a.id == sel_id)
+        {
+            self.edit_draft.update_in_place(sel_id, after);
+        } else {
+            self.edit_draft.commit_replace(sel_id, before, after);
+        }
+    }
+
+    pub(in crate::app) fn commit_active_text_box(&mut self) {
+        let Some(active) = self.active_text_box.take() else {
+            return;
+        };
+        let Some((_, current)) = self.edit_draft.find(active.id).map(|(i, o)| (i, o.clone()))
+        else {
+            return;
+        };
+        let is_empty_new = matches!(
+            &current,
+            EditOperation::TextBox(tb) if tb.original_rect.is_none() && tb.text.trim().is_empty()
+        );
+        let untouched_new = active.created_on_open
+            && (current == active.initial
+                || textbox_only_height_changed(&active.initial, &current));
+        if is_empty_new || untouched_new {
+            self.edit_draft.remove(active.id);
+            if self.selected_edit_id == Some(active.id) {
+                self.selected_edit_id = None;
+            }
+            return;
+        }
+        if !active.created_on_open
+            && current != active.initial
+            && !textbox_only_height_changed(&active.initial, &current)
+        {
+            self.edit_draft
+                .commit_replace(active.id, active.initial, current);
+        }
+    }
+
+    pub(in crate::app) fn cancel_active_text_box(&mut self) {
+        let Some(active) = self.active_text_box.take() else {
+            return;
+        };
+        if active.created_on_open {
+            self.edit_draft.remove(active.id);
+            if self.selected_edit_id == Some(active.id) {
+                self.selected_edit_id = None;
+            }
+        } else {
+            self.edit_draft.update_in_place(active.id, active.initial);
+        }
+    }
+
+    pub(super) fn apply_text_style_actions(
+        &mut self,
+        active_style: ActiveTextStyle,
+        actions: PendingTextStyleActions,
+        update_defaults: bool,
+        request_focus: bool,
+    ) {
+        let has_inline_sel = self
+            .active_text_box
+            .as_ref()
+            .filter(|a| Some(a.id) == self.selected_edit_id)
+            .and_then(|a| a.selected_chars)
+            .is_some_and(|(s, e)| s < e);
+        if let Some(fam) = actions.next_family {
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.family = fam;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.family = fam);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.family = fam;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if let Some(sz) = actions.next_size {
+            if update_defaults {
+                self.text_box_defaults.font_size = sz;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.font_size = sz);
+        }
+        if actions.toggle_bold {
+            let v = !active_style.bold;
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.bold = v;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.bold = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.bold = v;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if actions.toggle_italic {
+            let v = !active_style.italic;
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.italic = v;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.italic = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.italic = v;
+                    tb.spans.clear();
+                    tb.font_hint = None;
+                    tb.preserve_original_font = false;
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if actions.toggle_underline {
+            let v = !active_style.underline;
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.underline = v;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.underline = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.underline = v;
+                    tb.spans.clear();
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if actions.toggle_strikethrough {
+            let v = !active_style.strikethrough;
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.strikethrough = v;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.strikethrough = v);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.strikethrough = v;
+                    tb.spans.clear();
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if let Some(script) = actions.next_script {
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.script = script);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.script = script;
+                    tb.spans.clear();
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.pending_height_sync = true;
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if let Some(ls) = actions.next_letter_spacing {
+            if update_defaults {
+                self.text_box_defaults.letter_spacing = ls;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.letter_spacing = ls);
+            if request_focus && let Some(active) = &mut self.active_text_box {
+                active.pending_height_sync = true;
+                active.focus_requested = true;
+            }
+        }
+        if let Some(kind) = actions.toggle_list {
+            self.apply_list_prefix_to_active_textbox(kind);
+        }
+        if actions.do_format_painter {
+            self.trigger_format_painter(active_style);
+        }
+        if actions.do_clear_format {
+            self.clear_active_textbox_format();
+        }
+        if let Some(c) = actions.next_color {
+            if update_defaults && !has_inline_sel {
+                self.text_box_defaults.color = c;
+            }
+            if has_inline_sel {
+                self.apply_inline_or_block_style(|st| st.color = c);
+            } else {
+                self.apply_style_to_active_textbox(|tb| {
+                    tb.color = c;
+                    tb.spans.clear();
+                });
+                if request_focus && let Some(active) = &mut self.active_text_box {
+                    active.focus_requested = true;
+                }
+            }
+        }
+        if let Some(a) = actions.next_align {
+            if update_defaults {
+                self.text_box_defaults.align = a;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.align = a);
+        }
+        if let Some(lh) = actions.next_line_height {
+            if update_defaults {
+                self.text_box_defaults.line_height = lh;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.line_height = lh);
+        }
+        if let Some(ind) = actions.next_indent {
+            if update_defaults {
+                self.text_box_defaults.first_line_indent = ind;
+            }
+            self.apply_style_to_active_textbox(|tb| tb.first_line_indent = ind);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ActiveTextStyle {
+    pub(super) family: PdfFontFamily,
+    pub(super) font_size: f32,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) underline: bool,
+    pub(super) strikethrough: bool,
+    pub(super) script: woffices_core::PdfTextScript,
+    pub(super) letter_spacing: f32,
+    pub(super) color: PdfColor,
+    pub(super) align: PdfTextAlign,
+    pub(super) line_height: f32,
+    pub(super) first_line_indent: f32,
+}
+
+#[derive(Default)]
+pub(super) struct PendingTextStyleActions {
+    pub(super) next_family: Option<PdfFontFamily>,
+    pub(super) next_size: Option<f32>,
+    pub(super) toggle_bold: bool,
+    pub(super) toggle_italic: bool,
+    pub(super) toggle_underline: bool,
+    pub(super) toggle_strikethrough: bool,
+    pub(super) next_script: Option<woffices_core::PdfTextScript>,
+    pub(super) next_letter_spacing: Option<f32>,
+    pub(super) next_color: Option<PdfColor>,
+    pub(super) next_align: Option<PdfTextAlign>,
+    pub(super) next_line_height: Option<f32>,
+    pub(super) next_indent: Option<f32>,
+    pub(super) toggle_list: Option<woffices_core::PdfListKind>,
+    pub(super) do_format_painter: bool,
+    pub(super) do_clear_format: bool,
+}
+
+pub(super) fn active_text_style_for(
+    tb: &TextBoxEdit,
+    inline_range: Option<(usize, usize)>,
+) -> ActiveTextStyle {
+    let def = woffices_core::TextSpanStyle::new(tb.family, tb.bold, tb.italic, tb.color)
+        .with_decoration(tb.underline, tb.strikethrough)
+        .with_script(tb.script);
+    let cur = if let Some((s, e)) = inline_range.filter(|(s, e)| s < e) {
+        woffices_core::style_at_char_range(&tb.spans, &tb.text, def, s, e)
+    } else {
+        def
+    };
+    ActiveTextStyle {
+        family: cur.family,
+        font_size: tb.font_size,
+        bold: cur.bold,
+        italic: cur.italic,
+        underline: cur.underline,
+        strikethrough: cur.strikethrough,
+        script: cur.script,
+        letter_spacing: tb.letter_spacing,
+        color: cur.color,
+        align: tb.align,
+        line_height: tb.line_height,
+        first_line_indent: tb.first_line_indent,
+    }
+}
+
+pub(super) fn render_inline_style_buttons(
+    ui: &mut egui::Ui,
+    active_style: ActiveTextStyle,
+    actions: &mut PendingTextStyleActions,
+) {
+    if woffices_ui::ghost_button(ui, woffices_ui::icons::TEXT_B, active_style.bold)
+        .on_hover_text(woffices_ui::tr("Negrita", "Bold"))
+        .clicked()
+    {
+        actions.toggle_bold = true;
+    }
+    if woffices_ui::ghost_button(ui, woffices_ui::icons::TEXT_ITALIC, active_style.italic)
+        .on_hover_text(woffices_ui::tr("Cursiva", "Italic"))
+        .clicked()
+    {
+        actions.toggle_italic = true;
+    }
+    if woffices_ui::ghost_button(
+        ui,
+        woffices_ui::icons::TEXT_UNDERLINE,
+        active_style.underline,
+    )
+    .on_hover_text(woffices_ui::tr("Subrayado", "Underline"))
+    .clicked()
+    {
+        actions.toggle_underline = true;
+    }
+    if woffices_ui::ghost_button(
+        ui,
+        woffices_ui::icons::TEXT_STRIKETHROUGH,
+        active_style.strikethrough,
+    )
+    .on_hover_text(woffices_ui::tr("Tachado", "Strikethrough"))
+    .clicked()
+    {
+        actions.toggle_strikethrough = true;
+    }
+    if woffices_ui::ghost_button(
+        ui,
+        woffices_ui::icons::TEXT_SUPERSCRIPT,
+        active_style.script == woffices_core::PdfTextScript::Superscript,
+    )
+    .on_hover_text(woffices_ui::tr("Superíndice", "Superscript"))
+    .clicked()
+    {
+        actions.next_script = Some(
+            if active_style.script == woffices_core::PdfTextScript::Superscript {
+                woffices_core::PdfTextScript::Normal
+            } else {
+                woffices_core::PdfTextScript::Superscript
+            },
+        );
+    }
+    if woffices_ui::ghost_button(
+        ui,
+        woffices_ui::icons::TEXT_SUBSCRIPT,
+        active_style.script == woffices_core::PdfTextScript::Subscript,
+    )
+    .on_hover_text(woffices_ui::tr("Subíndice", "Subscript"))
+    .clicked()
+    {
+        actions.next_script = Some(
+            if active_style.script == woffices_core::PdfTextScript::Subscript {
+                woffices_core::PdfTextScript::Normal
+            } else {
+                woffices_core::PdfTextScript::Subscript
+            },
+        );
+    }
+}
+
+const TEXT_COLOR_PRESETS: [(PdfColor, &str, &str); 8] = [
+    (PdfColor::rgba(0.0, 0.0, 0.0, 1.0), "Negro", "Black"),
+    (PdfColor::rgba(0.28, 0.33, 0.41, 1.0), "Pizarra", "Slate"),
+    (PdfColor::rgba(0.75, 0.16, 0.16, 1.0), "Rojo", "Red"),
+    (PdfColor::rgba(0.82, 0.39, 0.06, 1.0), "Naranja", "Orange"),
+    (PdfColor::rgba(0.09, 0.48, 0.25, 1.0), "Verde", "Green"),
+    (PdfColor::rgba(0.15, 0.39, 0.92, 1.0), "Azul", "Blue"),
+    (PdfColor::rgba(0.39, 0.23, 0.72, 1.0), "Índigo", "Indigo"),
+    (PdfColor::rgba(1.0, 1.0, 1.0, 1.0), "Blanco", "White"),
+];
+
+pub(super) fn render_text_color_picker(
+    ui: &mut egui::Ui,
+    color: PdfColor,
+    popup_salt: &str,
+    next_color: &mut Option<PdfColor>,
+) {
+    let popup_id = ui.make_persistent_id(popup_salt);
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 22.0), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(woffices_ui::tr("Color del texto", "Text color"));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if is_open || response.hovered() {
+            p.rect_filled(
+                rect,
+                egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL),
+                Theme::bg_hover(),
+            );
+        }
+        if response.has_focus() {
+            woffices_ui::theme::paint_focus_ring(
+                p,
+                rect,
+                egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL),
+            );
+        }
+        let cur = pdf_color_to_color32(color);
+        p.text(
+            egui::pos2(rect.left() + 10.5, rect.center().y - 1.5),
+            egui::Align2::CENTER_CENTER,
+            "A",
+            egui::FontId::proportional(12.0),
+            Theme::text_primary(),
+        );
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 4.5, rect.bottom() - 5.0),
+            egui::pos2(rect.left() + 16.5, rect.bottom() - 2.2),
+        );
+        p.rect_filled(bar, egui::Rounding::same(1.0), cur);
+        p.rect_stroke(
+            bar,
+            egui::Rounding::same(1.0),
+            egui::Stroke::new(0.75_f32, Theme::border_subtle()),
+        );
+        p.text(
+            egui::pos2(rect.right() - 6.5, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            woffices_ui::icons::CARET_DOWN,
+            egui::FontId::proportional(9.0),
+            Theme::text_muted(),
+        );
+    }
+    if response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &response,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(136.0);
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+            ui.label(
+                egui::RichText::new(woffices_ui::tr("COLOR DE TEXTO", "TEXT COLOR"))
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            for row in TEXT_COLOR_PRESETS.chunks(4) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for &(preset, es_name, en_name) in row {
+                        let active = (color.r - preset.r).abs() < 0.02
+                            && (color.g - preset.g).abs() < 0.02
+                            && (color.b - preset.b).abs() < 0.02;
+                        let (sw_rect, sw_resp) =
+                            ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::click());
+                        let sw_resp = sw_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(woffices_ui::tr(es_name, en_name));
+                        if ui.is_rect_visible(sw_rect) {
+                            let p = ui.painter();
+                            let rounding = egui::Rounding::same(woffices_ui::theme::RADIUS_SM);
+                            p.rect_filled(sw_rect, rounding, pdf_color_to_color32(preset));
+                            let stroke = if active {
+                                egui::Stroke::new(1.5_f32, Theme::accent())
+                            } else if sw_resp.hovered() {
+                                egui::Stroke::new(1.0_f32, Theme::text_secondary())
+                            } else {
+                                egui::Stroke::new(1.0_f32, Theme::border_subtle())
+                            };
+                            p.rect_stroke(sw_rect, rounding, stroke);
+                        }
+                        if sw_resp.clicked() {
+                            *next_color = Some(preset);
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
+            }
+            ui.add_space(2.0);
+            let mut rgb = [
+                color.r.clamp(0.0, 1.0),
+                color.g.clamp(0.0, 1.0),
+                color.b.clamp(0.0, 1.0),
+            ];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new(woffices_ui::tr("Otro", "Custom"))
+                        .size(11.0)
+                        .color(Theme::text_secondary()),
+                );
+                if ui.color_edit_button_rgb(&mut rgb).changed() {
+                    *next_color = Some(PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0));
+                }
+            });
+        },
+    );
+}
+
+pub(super) fn pdf_color_to_color32(color: PdfColor) -> egui::Color32 {
+    let ch = |v: f32| {
+        if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            0
+        }
+    };
+    egui::Color32::from_rgb(ch(color.r), ch(color.g), ch(color.b))
+}

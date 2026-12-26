@@ -1,0 +1,1485 @@
+//! Vistas principales (lector, biblioteca, búsqueda, ajustes y onboarding).
+
+use super::*;
+
+impl WofficesApp {
+    pub(super) fn update_reader(&mut self, ctx: &egui::Context) {
+        // Detectar movimiento/rueda/ratón para retractar la pasada nítida.
+        let scroll_moved = (self.scroll_offset - self.prev_scroll_offset).length() > 0.5;
+        let pointer_active = ctx.input(|input| {
+            input.pointer.any_down()
+                || input.smooth_scroll_delta != Vec2::ZERO
+                || input.raw_scroll_delta != Vec2::ZERO
+        });
+        if scroll_moved || pointer_active {
+            self.mark_interacted();
+        }
+        self.prev_scroll_offset = self.scroll_offset;
+
+        let page_input_focused =
+            ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
+        if !page_input_focused && self.total_pages > 0 {
+            self.page_input = (self.current_page + 1).to_string();
+        }
+
+        self.handle_shortcuts(ctx);
+        self.sync_find(ctx);
+        self.drain_preview_events();
+        self.pump_preview_sync(ctx);
+
+        let has_document = self.total_pages > 0;
+        self.tick_reading_stats(ctx, has_document);
+        let doc_name = self
+            .current_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_string);
+        let active_catalog_doc = self.current_path.as_ref().and_then(|path| {
+            let path_str = path.display().to_string();
+            self.all_documents
+                .iter()
+                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+        });
+        let doc_meta = active_catalog_doc
+            .map(|doc| ReaderDocMeta {
+                title: doc.title.as_str(),
+                author: doc.author.as_deref(),
+                thumbnail: self.thumbnails.get(&doc.id).map(egui::TextureHandle::id),
+            })
+            .or_else(|| {
+                doc_name.as_deref().map(|title| ReaderDocMeta {
+                    title,
+                    author: None,
+                    thumbnail: None,
+                })
+            });
+
+        if !self.fullscreen {
+            let action = egui::TopBottomPanel::top("top_toolbar")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Theme::bg_surface())
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                )
+                .show(ctx, |ui| {
+                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 8.0));
+                    render_toolbar(
+                        ui,
+                        woffices_ui::ToolbarState {
+                            has_document,
+                            doc_meta,
+                            current_page: self.current_page,
+                            total_pages: self.total_pages,
+                            current_theme: self.page_theme,
+                            sidebar_open: self.sidebar_open,
+                            find_open: self.find.open,
+                            fullscreen: self.fullscreen,
+                            edit_mode: self.edit_mode,
+                        },
+                    )
+                })
+                .inner;
+
+            if let Some(action) = action {
+                self.handle_toolbar_action(ctx, action);
+            }
+        }
+
+        // Barra de pestañas, debajo de la barra del lector.
+        if !self.fullscreen && has_document && !self.tabs.is_empty() {
+            let tab_action = egui::TopBottomPanel::top("reader_tabs")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Theme::bg_surface())
+                        .inner_margin(egui::Margin::symmetric(14.0, 4.0)),
+                )
+                .show(ctx, |ui| {
+                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 4.0));
+                    let entries: Vec<(String, String)> = self
+                        .tabs
+                        .items()
+                        .iter()
+                        .map(|tab| (tab.title(), tab.path.display().to_string()))
+                        .collect();
+                    let views: Vec<TabView<'_>> = entries
+                        .iter()
+                        .map(|(title, path)| TabView {
+                            title: title.as_str(),
+                            path: path.as_str(),
+                        })
+                        .collect();
+
+                    let mut recent_docs: Vec<&LibraryDocument> = self
+                        .all_documents
+                        .iter()
+                        .filter(|doc| {
+                            !self.tabs.items().iter().any(|tab| {
+                                tab.path
+                                    .display()
+                                    .to_string()
+                                    .eq_ignore_ascii_case(&doc.path)
+                            })
+                        })
+                        .collect();
+                    recent_docs.sort_by(|a, b| {
+                        b.last_opened_at
+                            .is_some()
+                            .cmp(&a.last_opened_at.is_some())
+                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                            .then_with(|| b.added_at.cmp(&a.added_at))
+                    });
+                    let recent_entries: Vec<(String, String)> = recent_docs
+                        .iter()
+                        .take(5)
+                        .map(|doc| (doc.title.clone(), doc.path.clone()))
+                        .collect();
+                    let recents: Vec<RecentTabItem<'_>> = recent_entries
+                        .iter()
+                        .map(|(title, path)| RecentTabItem {
+                            title: title.as_str(),
+                            path: path.as_str(),
+                        })
+                        .collect();
+
+                    render_tabs(ui, &views, self.tabs.active_index(), &recents)
+                })
+                .inner;
+
+            match tab_action {
+                Some(TabAction::Select(index)) => self.switch_to_tab(index),
+                Some(TabAction::Close(index)) => self.close_tab_at(index),
+                Some(TabAction::CloseOthers(index)) => self.close_other_tabs(index),
+                Some(TabAction::Reveal(index)) => self.reveal_tab_at(index),
+                Some(TabAction::OpenFile) => self.open_in_new_tab_dialog(),
+                Some(TabAction::OpenRecent(index)) => {
+                    let mut recent_docs: Vec<&LibraryDocument> = self
+                        .all_documents
+                        .iter()
+                        .filter(|doc| {
+                            !self.tabs.items().iter().any(|tab| {
+                                tab.path
+                                    .display()
+                                    .to_string()
+                                    .eq_ignore_ascii_case(&doc.path)
+                            })
+                        })
+                        .collect();
+                    recent_docs.sort_by(|a, b| {
+                        b.last_opened_at
+                            .is_some()
+                            .cmp(&a.last_opened_at.is_some())
+                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                            .then_with(|| b.added_at.cmp(&a.added_at))
+                    });
+                    if let Some(doc) = recent_docs.get(index) {
+                        let path = doc.path.clone();
+                        self.open_in_new_tab(path);
+                    }
+                }
+                Some(TabAction::GoLibrary) => {
+                    self.leave_screen();
+                }
+                None => {}
+            }
+        }
+
+        if has_document && self.sidebar_open {
+            let card_frame =
+                woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(12.0, 12.0));
+            egui::SidePanel::right("reader_outline")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_width(284.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(Theme::bg_reader())
+                        .inner_margin(egui::Margin {
+                            left: 8.0,
+                            right: 12.0,
+                            top: 12.0,
+                            bottom: 12.0,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    card_frame.show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        self.outline_state.enable_page_actions = self.total_pages > 0;
+                        self.outline_state.edited_pages.clear();
+                        for op in self.edit_draft.operations() {
+                            if let Some(page) = edit_op_page(op) {
+                                self.outline_state.edited_pages.insert(page);
+                            }
+                        }
+                        self.outline_state.annotations_loading = self.document_annotations_loading;
+                        match render_outline_panel(
+                            ui,
+                            &mut self.outline_state,
+                            &self.outline,
+                            &self.document_annotations,
+                            self.total_pages,
+                            self.current_page,
+                            &self.page_views,
+                            &self.outline_thumbnails,
+                        ) {
+                            Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
+                            Some(OutlineAction::Close) => self.sidebar_open = false,
+                            Some(OutlineAction::OpenAnnotation { page, annot_index }) => {
+                                self.goto_page(page);
+                                if let Some(annot) = self
+                                    .document_annotations
+                                    .iter()
+                                    .find(|a| a.page == page && a.annot_index == annot_index)
+                                    .cloned()
+                                    && annot.kind == AnnotationKind::Note
+                                {
+                                    self.open_note_draft = annot.contents.clone();
+                                    self.open_note_popup = Some((page, annot));
+                                }
+                            }
+                            Some(OutlineAction::DeleteAnnotation { page, annot_index }) => {
+                                let label = if woffices_ui::is_english() {
+                                    format!("Delete annotation on page {}", page + 1)
+                                } else {
+                                    format!("Eliminar anotación de la página {}", page + 1)
+                                };
+                                self.prompt_annotation_operation(
+                                    woffices_pdf_edit::AnnotationOperation::Delete {
+                                        page,
+                                        annot_index,
+                                    },
+                                    label,
+                                );
+                            }
+                            Some(OutlineAction::RotatePage {
+                                page,
+                                delta_degrees,
+                            }) => self.prompt_page_operation(
+                                woffices_pdf_edit::PageOperation::Rotate {
+                                    page,
+                                    delta_degrees,
+                                },
+                                if woffices_ui::is_english() {
+                                    format!("Rotate page {} by {delta_degrees}°", page + 1)
+                                } else {
+                                    format!("Rotar página {} {delta_degrees}°", page + 1)
+                                },
+                            ),
+                            Some(OutlineAction::MovePage { from, to }) => {
+                                if from != to && from < self.total_pages && to < self.total_pages {
+                                    let mut order: Vec<usize> = (0..self.total_pages).collect();
+                                    order.swap(from, to);
+                                    self.prompt_page_operation(
+                                        woffices_pdf_edit::PageOperation::Reorder { order },
+                                        if woffices_ui::is_english() {
+                                            format!("Move page {} to position {}", from + 1, to + 1)
+                                        } else {
+                                            format!(
+                                                "Mover página {} a la posición {}",
+                                                from + 1,
+                                                to + 1
+                                            )
+                                        },
+                                    );
+                                }
+                            }
+                            Some(OutlineAction::InsertBlankAfter(page)) => {
+                                let size = self
+                                    .page_sizes
+                                    .get(page)
+                                    .copied()
+                                    .unwrap_or(egui::vec2(612.0, 792.0));
+                                self.prompt_page_operation(
+                                    woffices_pdf_edit::PageOperation::InsertBlank {
+                                        after_page: Some(page),
+                                        width: size.x.max(72.0),
+                                        height: size.y.max(72.0),
+                                    },
+                                    if woffices_ui::is_english() {
+                                        format!("Insert blank page after page {}", page + 1)
+                                    } else {
+                                        format!(
+                                            "Insertar página en blanco tras la página {}",
+                                            page + 1
+                                        )
+                                    },
+                                );
+                            }
+                            Some(OutlineAction::DeletePage(page)) => self.prompt_page_operation(
+                                woffices_pdf_edit::PageOperation::Delete { page },
+                                if woffices_ui::is_english() {
+                                    format!("Delete page {}", page + 1)
+                                } else {
+                                    format!("Eliminar página {}", page + 1)
+                                },
+                            ),
+                            None => {}
+                        }
+                    });
+                });
+        }
+        self.request_outline_thumbnails(ctx);
+
+        // HiDPI: si cambia la escala (otro monitor o ajuste de Windows), se
+        // vuelve a renderizar a resolución nativa para evitar texto borroso.
+        let ppp = ctx.pixels_per_point();
+        if (ppp - self.pixels_per_point).abs() > 0.01 {
+            self.pixels_per_point = ppp;
+            if self.total_pages > 0 {
+                self.invalidate_render_cache();
+            }
+        }
+
+        if let Some(deadline) = self.zoom_settle_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                self.zoom_settle_deadline = None;
+                self.invalidate_render_cache();
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+
+        self.ensure_row_layout();
+        let scroll_to = self.desired_scroll_offset.take();
+        if scroll_to.is_some() {
+            self.scroll_spring.stop();
+        }
+        if self.total_pages > 0 {
+            self.capture_canvas_wheel(ctx, scroll_to.is_some());
+        }
+        let animated = self.step_wheel_scroll(ctx);
+        let target_scroll = scroll_to.or(animated);
+        // El rango visible se pide con el destino del desplazamiento: así las
+        // páginas del salto o del tramo de rueda ya están en marcha al llegar.
+        self.request_visible_pages(target_scroll);
+        self.pump_text_requests();
+        self.render_edit_mode_bar(ctx);
+        self.sync_detected_text_blocks();
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(Theme::bg_reader()))
+            .show(ctx, |ui| {
+                // Se vuelve a mirar: una acción de esta misma frame (cambiar o
+                // cerrar una pestaña) puede haber dejado el documento a cero.
+                if self.total_pages > 0 {
+                    let object_selections = self
+                        .object_selection
+                        .as_ref()
+                        .map(|sel| {
+                            let mut map = std::collections::HashMap::new();
+                            map.insert(sel.page, sel.rects());
+                            map
+                        })
+                        .unwrap_or_default();
+                    self.sync_edit_image_textures(ctx);
+                    let edit_img_ids: HashMap<u64, egui::TextureId> = self
+                        .edit_image_textures
+                        .iter()
+                        .map(|(&id, handle)| (id, handle.id()))
+                        .collect();
+                    let preview_tex_ids: HashMap<usize, egui::TextureId> = self
+                        .preview_page_ready
+                        .iter()
+                        .filter_map(|&page| {
+                            self.preview_page_textures
+                                .get(&page)
+                                .map(|handle| (page, handle.id()))
+                        })
+                        .collect();
+                    let output: CanvasOutput = render_canvas(
+                        ui,
+                        woffices_ui::CanvasDocument {
+                            layout: &self.row_layout,
+                            page_sizes: &self.page_sizes,
+                            zoom: self.zoom,
+                            views: &self.page_views,
+                            texts: &self.page_texts,
+                            total_pages: self.total_pages,
+                            page_theme: self.page_theme,
+                        },
+                        woffices_ui::CanvasInteraction {
+                            selection: self.selection,
+                            object_selections: &object_selections,
+                            object_marquee: self.object_marquee,
+                            find_hits: &self.find_hits,
+                            find_active: (self.find.open && !self.find_hits.is_empty())
+                                .then_some(self.find.active),
+                            scroll_to_offset: target_scroll,
+                            scroll_top: target_scroll.unwrap_or(self.scroll_offset),
+                            viewport: egui::vec2(self.viewport_width, self.viewport_height),
+                            scroll_velocity: self.scroll_spring.velocity_y(),
+                        },
+                        woffices_ui::CanvasEditState {
+                            overlays: self.edit_draft.operations(),
+                            ids: self.edit_draft.ids(),
+                            selected_id: self.selected_edit_id,
+                            active_text_box_id: self.active_text_box.as_ref().map(|a| a.id),
+                            show_content_borders: self.edit_mode && self.show_content_borders,
+                            detected_blocks: &self.cached_text_blocks,
+                            hovered_block: self.hovered_block,
+                            image_textures: &edit_img_ids,
+                            preview_textures: &preview_tex_ids,
+                        },
+                    );
+                    self.scroll_offset = output.scroll_offset;
+                    self.viewport_height = output.viewport_height;
+                    self.viewport_width = output.viewport_width;
+                    self.edit_page_rects = output.page_rects;
+                    self.canvas_rect = ui.max_rect();
+                    if let Some(drag) = output.object_drag {
+                        self.handle_object_drag(drag);
+                    } else if self.object_marquee.is_some() {
+                        // El arrastre terminó fuera del flujo normal.
+                        self.object_marquee = None;
+                    }
+                    if let Some(drag) = output.text_drag {
+                        self.handle_text_drag(drag);
+                    }
+                    if let Some(click) = output.text_click {
+                        self.handle_text_click(click);
+                    }
+                    // No procesar hover ni clic directo sobre el lienzo cuando
+                    // hay menús, diálogos o áreas flotantes encima.
+                    let overlays_open = self.context_menu.is_some()
+                        || self.edit_text.is_some()
+                        || self.sticky_note_draft.is_some()
+                        || self.pending_overwrite_confirm
+                        || self.pending_page_op_dialog.is_some()
+                        || self.extract_pages_dialog.is_some()
+                        || self.pending_close_tab.is_some()
+                        || self.pending_close_app
+                        || self.pending_redaction_fallback.is_some()
+                        || self.palette.open
+                        || self.show_shortcuts;
+                    let pointer_over_overlay = |pos: egui::Pos2| {
+                        ctx.layer_id_at(pos)
+                            .is_some_and(|layer| layer.order != egui::Order::Background)
+                    };
+                    if self.edit_mode
+                        && self.edit_tool == EditorTool::Highlight
+                        && !overlays_open
+                        && self.selection.is_some()
+                        && (output.text_click.is_some()
+                            || ctx.input(|i| i.pointer.primary_released()))
+                    {
+                        self.highlight_selection();
+                    }
+
+                    // Hover sobre notas adhesivas guardadas (`/Annot /Text`) para leer su texto.
+                    let mut hovered_note = false;
+                    if !overlays_open
+                        && let Some(pos) = ctx.pointer_hover_pos()
+                        && !pointer_over_overlay(pos)
+                        && let Some((note_page, annot, screen_rect)) =
+                            self.annotation_at_screen(pos)
+                    {
+                        hovered_note = true;
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                            screen_rect.expand(2.0),
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            egui::Stroke::new(1.5_f32, Theme::accent()),
+                        );
+                        egui::show_tooltip_at_pointer(
+                            ctx,
+                            ui.layer_id(),
+                            egui::Id::new(("saved_pdf_note_tip", note_page)),
+                            |ui| {
+                                ui.set_max_width(280.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        woffices_ui::icons::NOTE,
+                                        if woffices_ui::is_english() {
+                                            format!("Note · p. {}", note_page + 1)
+                                        } else {
+                                            format!("Nota · p. {}", note_page + 1)
+                                        }
+                                    ))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Theme::accent_text()),
+                                );
+                                ui.add_space(2.0);
+                                ui.add(egui::Label::new(&annot.contents).wrap());
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(woffices_ui::tr(
+                                        "Clic para abrir",
+                                        "Click to open",
+                                    ))
+                                    .size(10.0)
+                                    .color(Theme::text_muted()),
+                                );
+                            },
+                        );
+                    }
+
+                    // Hover visual sutil sobre imágenes, recortado al lienzo y
+                    // por debajo de la UI flotante (menú contextual, HUD, etc.).
+                    if !overlays_open
+                        && !hovered_note
+                        && let Some(pos) = ctx.pointer_hover_pos()
+                        && !pointer_over_overlay(pos)
+                        && let Some((_, _, screen_rect)) = self.image_at_screen(pos)
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        let accent = Theme::accent();
+                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                            screen_rect,
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                            egui::Stroke::new(
+                                1.5_f32,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    accent.r(),
+                                    accent.g(),
+                                    accent.b(),
+                                    180,
+                                ),
+                            ),
+                        );
+                    }
+
+                    let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+                    if primary_clicked
+                        && !overlays_open
+                        && output.object_drag.is_none()
+                        && output.text_drag.is_none()
+                        && output.text_click.is_none()
+                        && output.context_menu.is_none()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                        && self.canvas_rect.contains(pos)
+                        && !pointer_over_overlay(pos)
+                    {
+                        if let Some((page, annot, _)) = self.annotation_at_screen(pos) {
+                            self.open_note_draft = annot.contents.clone();
+                            self.open_note_popup = Some((page, annot));
+                        } else if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
+                            self.selection = None;
+                            self.object_selection = Some(ObjectSelectionState {
+                                page,
+                                objects: vec![img_obj],
+                            });
+                            self.show_toast(
+                                "Imagen seleccionada · clic derecho para extraer o cubrir",
+                            );
+                        } else if self.object_selection.is_some()
+                            && self
+                                .edit_page_rects
+                                .iter()
+                                .any(|(_, rect)| rect.contains(pos))
+                        {
+                            self.object_selection = None;
+                        }
+                    }
+                    if let Some(pos) = output.context_menu {
+                        if self.edit_mode
+                            && let Some((id, op)) = self.hit_test_edit_overlay(pos)
+                        {
+                            match op {
+                                EditOperation::TextBox(_) => {
+                                    self.selected_edit_id = Some(id);
+                                    self.text_box_context_menu = Some((id, pos));
+                                    self.image_context_menu = None;
+                                    self.context_menu = None;
+                                }
+                                EditOperation::InsertImage { .. }
+                                | EditOperation::TransformImage { .. } => {
+                                    self.selected_edit_id = Some(id);
+                                    self.image_context_menu = Some((id, pos));
+                                    self.text_box_context_menu = None;
+                                    self.context_menu = None;
+                                }
+                                _ => {
+                                    self.text_box_context_menu = None;
+                                    self.image_context_menu = None;
+                                    self.context_menu = Some(pos);
+                                }
+                            }
+                        } else {
+                            self.text_box_context_menu = None;
+                            self.image_context_menu = None;
+                            self.context_menu = Some(pos);
+                        }
+                    }
+                    // Con el puntero en el borde, el documento se desplaza solo
+                    // mientras se arrastra: así se selecciona más texto sin
+                    // soltar el botón.
+                    if let Some(speed) = output.auto_scroll {
+                        let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
+                        let total = self.total_content_height(self.zoom);
+                        let max_offset = (total - self.viewport_height).max(0.0);
+                        let next = (self.scroll_offset.y + speed * dt).clamp(0.0, max_offset);
+                        if (next - self.scroll_offset.y).abs() > 0.01 {
+                            self.desired_scroll_offset =
+                                Some(egui::vec2(self.scroll_offset.x, next));
+                            ctx.request_repaint();
+                        }
+                    }
+                } else if self.is_loading {
+                    // Evita mostrar la pantalla vacía mientras PDFium abre el archivo.
+                    let filename = self
+                        .current_path
+                        .as_deref()
+                        .and_then(|path| path.file_name())
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    render_reader_loading(ui, filename);
+                } else if let Some(error) = self.error_message.as_deref() {
+                    if render_reader_error(ui, error) {
+                        self.leave_screen();
+                    }
+                } else {
+                    self.leave_screen();
+                }
+            });
+
+        if self.find.open {
+            match render_find_bar(ctx, self.canvas_rect, &mut self.find) {
+                Some(FindAction::Close) => self.find.close(),
+                Some(FindAction::Next) => self.step_find(1),
+                Some(FindAction::Previous) => self.step_find(-1),
+                None => {}
+            }
+        }
+
+        let hud_opacity = self.reader_hud_opacity(ctx, has_document);
+        if let Some(hud_action) = render_reader_hud(
+            ctx,
+            woffices_ui::ReaderHudState {
+                canvas_rect: self.canvas_rect,
+                has_document,
+                is_loading: self.is_loading,
+                error_message: self.init_error.as_deref().or(self.error_message.as_deref()),
+                current_page: self.current_page,
+                total_pages: self.total_pages,
+                zoom: self.zoom,
+                two_page: self.two_page,
+                hud_opacity,
+            },
+            &mut self.page_input,
+        ) {
+            self.handle_toolbar_action(ctx, hud_action);
+        }
+
+        self.handle_edit_overlay_interactions(ctx);
+        self.render_active_text_box_editor(ctx);
+        self.render_edit_text_dialog(ctx);
+        self.render_sticky_note_dialog(ctx);
+        self.render_saved_note_popup(ctx);
+        self.render_edit_pending_pill(ctx);
+        self.render_overwrite_confirm_dialog(ctx);
+        self.render_page_op_dialog(ctx);
+        self.render_close_tab_confirm(ctx);
+        self.render_redaction_fallback_dialog(ctx);
+        self.render_context_menu(ctx);
+        self.render_text_box_context_menu(ctx);
+        self.render_image_context_menu(ctx);
+        self.render_image_overlap_confirm(ctx);
+        self.render_minimap(ctx);
+
+        // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).
+        if has_document && scroll_to.is_none() && self.row_layout.row_count() > 0 {
+            let row = self.row_layout.row_at_y(self.scroll_offset.y + 4.0);
+            let visible_page = self.row_pages(row).0;
+            if visible_page != self.current_page {
+                self.current_page = visible_page;
+            }
+        }
+
+        if self.default_zoom_pending && has_document {
+            self.apply_default_zoom();
+        }
+    }
+
+    pub(super) fn update_library(&mut self, ctx: &egui::Context) {
+        self.handle_library_shortcuts(ctx);
+        self.probe_unresolved();
+
+        if self.document_filter() != self.active_filter {
+            self.refresh_visible();
+        }
+
+        self.request_missing_thumbnails(true);
+        let thumb_ids = self.thumbnail_ids();
+
+        let continue_title = self.tabs.active().map(|tab| tab.title());
+        let continue_reading = continue_title.as_deref();
+
+        match render_library(
+            ctx,
+            &mut self.library_view,
+            &self.visible,
+            &self.counts,
+            self.worker == Worker::Importing,
+            &thumb_ids,
+            continue_reading,
+        ) {
+            Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
+            Some(LibraryAction::OpenInNewTab(id)) => self.open_document_in_new_tab(&id),
+            Some(LibraryAction::Import) => self.import_folder(),
+            Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
+            Some(LibraryAction::ToggleRead(id)) => self.toggle_read(&id, false),
+            Some(LibraryAction::Reveal(id)) => self.reveal_document(&id),
+            Some(LibraryAction::RevealFolder(path)) => self.reveal_folder(&path),
+            Some(LibraryAction::OpenExternal(id)) => self.open_external_document(&id),
+            Some(LibraryAction::Retry(id)) => self.retry_document(&id),
+            Some(LibraryAction::RemoveMissing(id)) => self.remove_missing_documents(&[id]),
+            Some(LibraryAction::ClearMissing) => {
+                let ids: Vec<String> = self
+                    .records
+                    .iter()
+                    .filter(|record| record.status == DocumentStatus::Missing)
+                    .map(|record| record.id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    self.pending_clear_missing = Some(ids);
+                }
+            }
+            Some(LibraryAction::UpdateMetadata { id, title, author }) => {
+                self.update_document_metadata(&id, &title, author);
+            }
+            Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
+            Some(LibraryAction::RenameTag { old, new }) => self.rename_tag(&old, &new),
+            Some(LibraryAction::DeleteTag(tag)) => self.delete_tag(&tag),
+            Some(LibraryAction::BulkSetFavorite { ids, favorite }) => {
+                self.bulk_set_favorite(&ids, favorite);
+            }
+            Some(LibraryAction::BulkSetRead { ids, read }) => self.bulk_set_read(&ids, read),
+            Some(LibraryAction::BulkAddTag { ids, tag }) => self.bulk_add_tag(&ids, &tag),
+            Some(LibraryAction::BulkRemoveTag { ids, tag }) => self.bulk_remove_tag(&ids, &tag),
+            Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
+            Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
+            Some(LibraryAction::RemoveSavedSearch(query)) => self.remove_saved_search(&query),
+            Some(LibraryAction::ToggleIngestPaused) => {
+                self.set_ingest_paused(!self.config.ingest.paused);
+            }
+            Some(LibraryAction::OpenPalette) => {
+                self.palette.open = true;
+                self.palette.query.clear();
+                self.palette.active = 0;
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
+            }
+            Some(LibraryAction::ShowShortcuts) => self.show_shortcuts = true,
+            Some(LibraryAction::OpenSettings) => self.open_settings(),
+            Some(LibraryAction::ContinueReading) => self.continue_reading(),
+            None => {}
+        }
+        self.render_clear_missing_confirm(ctx);
+
+        self.render_library_notice(ctx);
+    }
+
+    pub(super) fn update_search(&mut self, ctx: &egui::Context) {
+        if self.focus_search {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(SEARCH_INPUT_ID)));
+            self.focus_search = false;
+        }
+        self.refresh_search();
+        self.request_missing_thumbnails(false);
+        let thumb_ids = self.thumbnail_ids();
+
+        let mut suggestions: Vec<&LibraryDocument> = self.all_documents.iter().collect();
+        suggestions.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                .then_with(|| b.added_at.cmp(&a.added_at))
+        });
+        suggestions.truncate(4);
+
+        if let Some(action) = render_search(
+            ctx,
+            &mut self.search_view,
+            &self.search_results,
+            self.counts.all,
+            &thumb_ids,
+            &suggestions,
+        ) {
+            // Las capas abiertas tienen prioridad: «Enter» no abre un documento
+            // detrás de la paleta.
+            if self.palette.open || self.show_shortcuts {
+                return;
+            }
+            match action {
+                SearchAction::Open(id) => {
+                    self.remember_search_query();
+                    self.open_document_by_id(&id);
+                }
+                SearchAction::OpenAtPage(id, page) => {
+                    self.remember_search_query();
+                    self.open_document_by_id(&id);
+                    self.goto_page(page as usize);
+                }
+                SearchAction::ToggleFavorite(id) => self.toggle_favorite(&id),
+                SearchAction::Reveal(id) => self.reveal_document(&id),
+                SearchAction::ClearHistory => {
+                    self.search_view.history.clear();
+                    save_search_history(&self.data_dir, &self.search_view.history);
+                }
+                SearchAction::SaveSearch(query) => self.save_search_query(&query),
+                SearchAction::RemoveSavedSearch(query) => self.remove_saved_search(&query),
+                SearchAction::Back => self.screen = Screen::Library,
+            }
+        }
+
+        self.render_library_notice(ctx);
+    }
+
+    pub(super) fn remember_search_query(&mut self) {
+        let query = self.search_view.query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        record_search_history(&mut self.search_view.history, &query);
+        save_search_history(&self.data_dir, &self.search_view.history);
+    }
+
+    fn save_search_query(&mut self, query: &str) {
+        record_search_history(&mut self.search_view.saved, query);
+        self.library_view
+            .saved_searches
+            .clone_from(&self.search_view.saved);
+        save_saved_searches(&self.data_dir, &self.search_view.saved);
+    }
+
+    fn remove_saved_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        self.search_view
+            .saved
+            .retain(|item| !item.eq_ignore_ascii_case(trimmed));
+        self.library_view
+            .saved_searches
+            .clone_from(&self.search_view.saved);
+        save_saved_searches(&self.data_dir, &self.search_view.saved);
+    }
+
+    fn export_catalog_backup(&mut self) {
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.settings.backup_status =
+                Some((false, "El catálogo no está disponible.".to_owned()));
+            return;
+        };
+        let now = crate::clock::now_rfc3339();
+        let default_name = backup_default_filename(&now);
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Exportar respaldo del catálogo")
+            .set_file_name(&default_name)
+            .add_filter("JSON", &["json"])
+            .save_file()
+        else {
+            return;
+        };
+        let target = if target.extension().is_none() {
+            target.with_extension("json")
+        } else {
+            target
+        };
+
+        let backup = match catalog.export_backup(self.search_view.saved.clone(), now) {
+            Ok(backup) => backup,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let json = match encode_backup_json(&backup) {
+            Ok(json) => json,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let tmp = target.with_extension("json.tmp");
+        let write_result = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &target));
+        match write_result {
+            Ok(()) => {
+                self.settings.notice = None;
+                let file_name = target
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("respaldo.json");
+                let msg = format!(
+                    "Respaldo exportado ({} documentos): {file_name}",
+                    backup.documents.len()
+                );
+                self.settings.backup_status = Some((true, msg.clone()));
+                self.show_toast(msg);
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                self.settings.backup_status =
+                    Some((false, format!("No se pudo guardar el respaldo: {error}")));
+            }
+        }
+    }
+
+    fn import_catalog_backup(&mut self) {
+        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+            self.settings.backup_status =
+                Some((false, "El catálogo no está disponible.".to_owned()));
+            return;
+        };
+        let Some(source) = rfd::FileDialog::new()
+            .set_title("Importar respaldo del catálogo")
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let raw = match std::fs::read_to_string(&source) {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.settings.backup_status =
+                    Some((false, format!("No se pudo leer el respaldo: {error}")));
+                return;
+            }
+        };
+        let backup = match decode_backup_json(&raw) {
+            Ok(backup) => backup,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+        let now = crate::clock::now_rfc3339();
+        let report = match catalog.import_backup(&backup, &now) {
+            Ok(report) => report,
+            Err(error) => {
+                self.settings.backup_status = Some((false, error.to_string()));
+                return;
+            }
+        };
+
+        let mut added_searches = 0usize;
+        for entry in &backup.saved_searches {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty()
+                && !self
+                    .search_view
+                    .saved
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(trimmed))
+            {
+                self.search_view.saved.push(trimmed.to_owned());
+                added_searches += 1;
+            }
+        }
+        if added_searches > 0 {
+            self.library_view
+                .saved_searches
+                .clone_from(&self.search_view.saved);
+            save_saved_searches(&self.data_dir, &self.search_view.saved);
+        }
+
+        self.refresh_library();
+        self.settings.notice = None;
+        let summary = if report.unmatched_documents > 0 {
+            format!(
+                "Respaldo importado: {} actualizados, {} búsquedas nuevas, {} sin coincidencia local.",
+                report.updated_documents, added_searches, report.unmatched_documents
+            )
+        } else {
+            format!(
+                "Respaldo importado: {} actualizados, {} búsquedas nuevas.",
+                report.updated_documents, added_searches
+            )
+        };
+        self.settings.backup_status = Some((true, summary.clone()));
+        self.show_toast(summary);
+    }
+
+    pub(super) fn update_settings(&mut self, ctx: &egui::Context) {
+        let prev_ui_theme = self.settings_model.ui_theme;
+        let action = render_settings(
+            ctx,
+            &mut self.settings,
+            &mut self.settings_model,
+            &self.counts,
+        );
+        // Aplica las preferencias al instante para que el usuario vea el efecto.
+        let ui_theme_changed = self.settings_model.ui_theme != prev_ui_theme;
+        let next_light = if ui_theme_changed {
+            resolve_light_mode(ui_theme_from_preference(self.settings_model.ui_theme))
+        } else {
+            woffices_ui::Theme::is_light_mode()
+        };
+        let next_accent = self.settings_model.accent;
+        let theme_changed = (ui_theme_changed && next_light != woffices_ui::Theme::is_light_mode())
+            || next_accent != woffices_ui::Theme::accent_preset();
+        if theme_changed {
+            woffices_ui::Theme::set_light_mode(next_light);
+            woffices_ui::Theme::set_accent_preset(next_accent);
+            woffices_ui::Theme::apply(ctx);
+        }
+        woffices_ui::Theme::set_compact_density(matches!(
+            self.settings_model.density,
+            DensityPreference::Compact
+        ));
+        woffices_ui::Theme::set_reduce_motion(self.settings_model.reduce_motion);
+        woffices_ui::set_locale(resolve_locale(language_from_preference(
+            self.settings_model.language,
+        )));
+        if let Some(action) = action {
+            match action {
+                SettingsAction::Back => {
+                    self.flush_settings();
+                    self.screen = Screen::Library;
+                }
+                SettingsAction::AddRoot => {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title(messages::ADD_LIBRARY_FOLDER_TITLE)
+                        .pick_folder()
+                    {
+                        let path = folder.display().to_string();
+                        if !self
+                            .settings_model
+                            .roots
+                            .iter()
+                            .any(|root| root.eq_ignore_ascii_case(&path))
+                        {
+                            self.settings_model.roots.push(path);
+                        }
+                    }
+                }
+                SettingsAction::Reconcile => self.start_reconcile(),
+                SettingsAction::OpenDataFolder => {
+                    self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
+                }
+                SettingsAction::ShowShortcuts => self.show_shortcuts = true,
+                SettingsAction::ResetStats => {
+                    if let Some(catalog) = self.catalog.as_ref() {
+                        match catalog.reset_reading_stats() {
+                            Ok(()) => {
+                                self.reading_session.mark_flushed();
+                                self.refresh_library();
+                                self.settings.notice = None;
+                            }
+                            Err(error) => self.settings.notice = Some(error.to_string()),
+                        }
+                    }
+                }
+                SettingsAction::AssociatePdf => match crate::platform::register_pdf_association() {
+                    Ok(()) => {
+                        self.settings.association =
+                            crate::platform::pdf_association_status().into();
+                        self.settings.notice = None;
+                        self.show_toast("Woffices añadido a «Abrir con» para archivos .pdf.");
+                    }
+                    Err(error) => self.settings.notice = Some(error),
+                },
+                SettingsAction::UnassociatePdf => {
+                    match crate::platform::unregister_pdf_association() {
+                        Ok(()) => {
+                            self.settings.association =
+                                crate::platform::pdf_association_status().into();
+                            self.settings.notice = None;
+                            self.show_toast("Asociación de Woffices retirada.");
+                        }
+                        Err(error) => self.settings.notice = Some(error),
+                    }
+                }
+                SettingsAction::OpenDefaultApps => {
+                    self.settings.notice = crate::platform::open_default_apps_settings().err();
+                }
+                SettingsAction::ExportBackup => self.export_catalog_backup(),
+                SettingsAction::ImportBackup => self.import_catalog_backup(),
+                SettingsAction::TestNotification => match crate::platform::notify_test_pdf() {
+                    Ok(()) => self.show_toast(woffices_ui::tr(
+                        "Notificación de prueba enviada.",
+                        "Test notification sent.",
+                    )),
+                    Err(error) => self.settings.notice = Some(error),
+                },
+            }
+        }
+
+        if self.settings_model != self.settings_applied {
+            let now = Instant::now();
+            let since = *self.settings_changed_at.get_or_insert(now);
+            if since.elapsed() >= SETTINGS_DEBOUNCE {
+                self.save_settings();
+            }
+        } else {
+            self.settings_changed_at = None;
+        }
+    }
+
+    pub(super) fn update_onboarding(&mut self, ctx: &egui::Context) {
+        if self.onboarding.folders.is_empty() && self.onboarding.step == OnboardingStep::Folders {
+            self.onboarding.folders = suggested_folders();
+        }
+
+        let Some(action) = render_onboarding(ctx, &mut self.onboarding) else {
+            return;
+        };
+        match action {
+            OnboardingAction::Toggle(index) => {
+                if let Some(folder) = self.onboarding.folders.get_mut(index) {
+                    folder.selected = !folder.selected;
+                }
+            }
+            OnboardingAction::AddFolder => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title(messages::ADD_LIBRARY_FOLDER_TITLE)
+                    .pick_folder()
+                {
+                    let path = folder.display().to_string();
+                    if !self
+                        .onboarding
+                        .folders
+                        .iter()
+                        .any(|candidate| candidate.path.eq_ignore_ascii_case(&path))
+                    {
+                        let label = folder
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or(&path)
+                            .to_owned();
+                        self.onboarding.folders.push(OnboardingFolder {
+                            label,
+                            path,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+            OnboardingAction::Scan => self.start_onboarding_scan(),
+            OnboardingAction::Skip | OnboardingAction::Enter => self.screen = Screen::Library,
+            OnboardingAction::Restart => {
+                self.onboarding.step = OnboardingStep::Folders;
+                self.onboarding.error = None;
+            }
+        }
+    }
+
+    /// Persiste las raíces elegidas y lanza la primera indexación.
+    fn start_onboarding_scan(&mut self) {
+        let folders: Vec<PathBuf> = self
+            .onboarding
+            .folders
+            .iter()
+            .filter(|folder| folder.selected)
+            .map(|folder| PathBuf::from(&folder.path))
+            .collect();
+        if folders.is_empty() {
+            self.onboarding.error = Some(messages::ONBOARDING_NO_FOLDERS.to_owned());
+            return;
+        }
+        if self.worker != Worker::Idle {
+            self.onboarding.error = Some(messages::TASK_IN_PROGRESS.to_owned());
+            return;
+        }
+
+        self.config.library.roots.clone_from(&folders);
+        if let Err(error) = crate::config::save(&self.config_file, &self.config) {
+            self.onboarding.error = Some(error);
+            return;
+        }
+        self.apply_config_live();
+        self.onboarding.step = OnboardingStep::Indexing;
+        self.onboarding.scanning = true;
+        self.onboarding.error = None;
+        self.start_import_folders(folders);
+    }
+
+    /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
+    pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.palette.open || self.show_shortcuts {
+            return;
+        }
+
+        let mut open_palette = false;
+        let mut open_search = false;
+        let mut open_settings = false;
+        let mut import_folder = false;
+        let mut reconcile = false;
+        let mut shortcuts = false;
+        let mut toggle_fullscreen = false;
+        let mut leave = false;
+        let mut close_find = false;
+
+        ctx.input(|input| {
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::K) {
+                open_palette = true;
+            }
+            // En el lector, `Ctrl F` busca dentro del documento.
+            if input.modifiers.ctrl
+                && input.key_pressed(egui::Key::F)
+                && self.screen != Screen::Reader
+            {
+                open_search = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
+                open_settings = true;
+            }
+            if input.key_pressed(egui::Key::F1) {
+                shortcuts = true;
+            }
+            if input.key_pressed(egui::Key::F5) {
+                reconcile = true;
+            }
+            let f11_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F11,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            let esc_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+
+            if f11_pressed {
+                toggle_fullscreen = true;
+            }
+            // `Ctrl O` abre un PDF suelto fuera de la biblioteca; dentro, el
+            // atajo importa una carpeta y lo atiende la propia biblioteca.
+            if input.modifiers.ctrl
+                && input.key_pressed(egui::Key::O)
+                && self.screen != Screen::Library
+            {
+                import_folder = true;
+            }
+            // `Esc` cierra primero la búsqueda del documento, luego pantalla completa.
+            if esc_pressed && self.screen == Screen::Reader && self.find.open {
+                close_find = true;
+            } else if esc_pressed && self.fullscreen {
+                toggle_fullscreen = true;
+            } else if esc_pressed && self.screen != Screen::Library {
+                leave = true;
+            }
+        });
+
+        if open_palette {
+            self.palette.open = true;
+            self.palette.query.clear();
+            self.palette.active = 0;
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
+        }
+        if open_search {
+            if self.screen == Screen::Library && !self.library_view.search.trim().is_empty() {
+                let query = self.library_view.search.trim().to_owned();
+                self.open_deep_search(&query);
+            } else {
+                self.go_to(Screen::Search);
+                self.focus_search = true;
+            }
+        }
+        if open_settings {
+            self.open_settings();
+        }
+        if shortcuts {
+            self.show_shortcuts = true;
+        }
+        if toggle_fullscreen {
+            self.toggle_fullscreen(ctx);
+        }
+        if import_folder {
+            self.open_file_dialog();
+        }
+        if reconcile {
+            self.start_reconcile();
+        }
+        if close_find {
+            self.find.close();
+            // El foco vuelve al documento para que las flechas sigan pasando páginas.
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new(FIND_INPUT_ID)));
+        }
+        if leave {
+            self.leave_screen();
+        }
+    }
+
+    pub(super) fn render_layers(&mut self, ctx: &egui::Context) {
+        let doc_read = self.current_document_id.as_deref().is_some_and(|id| {
+            self.records
+                .iter()
+                .any(|record| record.id == id && record.read)
+        });
+        let palette_ctx = PaletteContext {
+            in_reader: self.screen == Screen::Reader && self.total_pages > 0,
+            total_pages: self.total_pages,
+            fullscreen: self.fullscreen,
+            doc_read,
+            ingest_paused: self.config.ingest.paused,
+        };
+        if let Some(action) =
+            render_palette(ctx, &mut self.palette, &self.all_documents, palette_ctx)
+        {
+            self.handle_palette_action(ctx, action);
+        }
+        self.render_shortcuts_dialog_and_overlays(ctx);
+
+        let hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        if hovering_files {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("global_drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        screen,
+                        egui::Rounding::ZERO,
+                        egui::Color32::from_black_alpha(120),
+                    );
+                    let box_rect =
+                        egui::Rect::from_center_size(screen.center(), egui::vec2(340.0, 148.0));
+                    painter.rect(
+                        box_rect,
+                        egui::Rounding::same(woffices_ui::theme::RADIUS_PANEL),
+                        Theme::bg_card(),
+                        egui::Stroke::new(2.0_f32, Theme::accent()),
+                    );
+                    painter.text(
+                        egui::pos2(box_rect.center().x, box_rect.center().y - 22.0),
+                        egui::Align2::CENTER_CENTER,
+                        woffices_ui::icons::FOLDER_PLUS,
+                        egui::FontId::proportional(28.0),
+                        Theme::accent_text(),
+                    );
+                    painter.text(
+                        egui::pos2(box_rect.center().x, box_rect.center().y + 16.0),
+                        egui::Align2::CENTER_CENTER,
+                        messages::DROP_HINT,
+                        egui::FontId::proportional(14.5),
+                        Theme::text_primary(),
+                    );
+                });
+        }
+    }
+
+    pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut folders = Vec::new();
+        let mut pdfs = Vec::new();
+        for path in dropped {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                pdfs.push(path);
+            }
+        }
+        let had_folders = !folders.is_empty();
+        if had_folders {
+            self.start_import_folders(folders);
+        }
+        if let Some(first_pdf) = pdfs.first() {
+            if self.screen == Screen::Reader {
+                for pdf in pdfs {
+                    self.open_in_new_tab(pdf);
+                }
+            } else {
+                self.open_file(first_pdf);
+            }
+        } else if !had_folders {
+            let msg = messages::DROP_NOT_PDF_OR_FOLDER.to_owned();
+            if self.screen == Screen::Reader {
+                self.error_message = Some(msg);
+            } else {
+                self.library_error = Some(msg);
+            }
+        }
+    }
+
+    fn render_library_notice(&mut self, ctx: &egui::Context) {
+        let error = self
+            .library_error
+            .as_deref()
+            .or(self.catalog_error.as_deref());
+        let warning = self.config_warnings.as_deref();
+        let status = self.import_status.as_deref();
+
+        // Auto-oculta los avisos informativos tras 4 segundos.
+        if error.is_none()
+            && warning.is_none()
+            && let Some(msg) = status
+        {
+            let notice_id = egui::Id::new("library_notice_timer");
+            let now = std::time::Instant::now();
+            let expired = ctx.data_mut(|data| {
+                let entry = data.get_temp_mut_or_insert_with(notice_id, || (msg.to_owned(), now));
+                if entry.0 != msg {
+                    *entry = (msg.to_owned(), now);
+                }
+                entry.1.elapsed() >= std::time::Duration::from_secs(4)
+            });
+            if expired {
+                self.import_status = None;
+                return;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+
+        let error = self
+            .library_error
+            .as_deref()
+            .or(self.catalog_error.as_deref());
+        let status = self.import_status.as_deref();
+        let Some(message) = error.or(status).or(warning) else {
+            return;
+        };
+        let color = if error.is_some() {
+            Theme::danger()
+        } else if warning.is_some() && status.is_none() {
+            Theme::warning()
+        } else {
+            Theme::text_secondary()
+        };
+
+        let mut dismiss = false;
+        let fade = ctx.animate_bool_with_time(egui::Id::new("library_notice_visible"), true, 0.18);
+        egui::Area::new(egui::Id::new("library_notice"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(fade);
+                let resp = egui::Frame::none()
+                    .fill(Theme::bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+                    .rounding(egui::Rounding::same(7.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(message).size(11.0).color(color));
+                    })
+                    .response;
+                if resp.interact(egui::Sense::click()).clicked() {
+                    dismiss = true;
+                }
+            });
+
+        if dismiss {
+            self.import_status = None;
+            self.library_error = None;
+            self.config_warnings = None;
+        }
+    }
+}

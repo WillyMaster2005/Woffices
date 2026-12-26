@@ -59,20 +59,33 @@ pub struct ReaderDocMeta<'a> {
     pub thumbnail: Option<egui::TextureId>,
 }
 
+/// Parámetros de estado para la barra superior del lector.
+#[derive(Clone, Copy)]
+pub struct ToolbarState<'a> {
+    pub has_document: bool,
+    pub doc_meta: Option<ReaderDocMeta<'a>>,
+    pub current_page: usize,
+    pub total_pages: usize,
+    pub current_theme: ReaderTheme,
+    pub sidebar_open: bool,
+    pub find_open: bool,
+    pub fullscreen: bool,
+    pub edit_mode: bool,
+}
+
 /// Dibuja la barra superior minimalista del lector (botones *ghost* y selector de papel).
-#[allow(clippy::too_many_arguments)]
-pub fn render_toolbar(
-    ui: &mut egui::Ui,
-    has_document: bool,
-    doc_meta: Option<ReaderDocMeta<'_>>,
-    current_page: usize,
-    total_pages: usize,
-    current_theme: ReaderTheme,
-    sidebar_open: bool,
-    find_open: bool,
-    fullscreen: bool,
-    edit_mode: bool,
-) -> Option<ToolbarAction> {
+pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<ToolbarAction> {
+    let ToolbarState {
+        has_document,
+        doc_meta,
+        current_page,
+        total_pages,
+        current_theme,
+        sidebar_open,
+        find_open,
+        fullscreen,
+        edit_mode,
+    } = state;
     let mut action = None;
 
     ui.horizontal(|ui| {
@@ -409,21 +422,37 @@ fn paper_theme_popover(
     chosen
 }
 
+/// Parámetros de estado para la píldora flotante de paginación y zoom.
+#[derive(Clone, Copy)]
+pub struct ReaderHudState<'a> {
+    pub canvas_rect: Rect,
+    pub has_document: bool,
+    pub is_loading: bool,
+    pub error_message: Option<&'a str>,
+    pub current_page: usize,
+    pub total_pages: usize,
+    pub zoom: f32,
+    pub two_page: bool,
+    pub hud_opacity: f32,
+}
+
 /// Píldora HUD flotante centrada en la parte inferior del lector (paginación + zoom).
-#[allow(clippy::too_many_arguments)]
 pub fn render_reader_hud(
     ctx: &egui::Context,
-    canvas_rect: Rect,
-    has_document: bool,
-    is_loading: bool,
-    error_message: Option<&str>,
-    current_page: usize,
-    total_pages: usize,
-    zoom: f32,
-    two_page: bool,
+    state: ReaderHudState<'_>,
     page_input: &mut String,
-    hud_opacity: f32,
 ) -> Option<ToolbarAction> {
+    let ReaderHudState {
+        canvas_rect,
+        has_document,
+        is_loading,
+        error_message,
+        current_page,
+        total_pages,
+        zoom,
+        two_page,
+        hud_opacity,
+    } = state;
     if let Some(error) = error_message {
         egui::Area::new(egui::Id::new("reader_hud_status"))
             .order(egui::Order::Foreground)
@@ -704,34 +733,38 @@ mod tests {
             egui::TopBottomPanel::top("test_toolbar").show(ctx, |ui| {
                 let _ = render_toolbar(
                     ui,
-                    true,
-                    Some(ReaderDocMeta {
-                        title: "CLASE 5.pdf",
-                        author: Some("Autor de prueba"),
-                        thumbnail: None,
-                    }),
-                    0,
-                    13,
-                    ReaderTheme::Light,
-                    true,
-                    false,
-                    false,
-                    false,
+                    ToolbarState {
+                        has_document: true,
+                        doc_meta: Some(ReaderDocMeta {
+                            title: "CLASE 5.pdf",
+                            author: Some("Autor de prueba"),
+                            thumbnail: None,
+                        }),
+                        current_page: 0,
+                        total_pages: 13,
+                        current_theme: ReaderTheme::Light,
+                        sidebar_open: true,
+                        find_open: false,
+                        fullscreen: false,
+                        edit_mode: false,
+                    },
                 );
             });
             let rect = ctx.screen_rect();
             let _ = render_reader_hud(
                 ctx,
-                rect,
-                true,
-                false,
-                None,
-                0,
-                13,
-                1.64,
-                false,
+                ReaderHudState {
+                    canvas_rect: rect,
+                    has_document: true,
+                    is_loading: false,
+                    error_message: None,
+                    current_page: 0,
+                    total_pages: 13,
+                    zoom: 1.64,
+                    two_page: false,
+                    hud_opacity: 1.0,
+                },
                 &mut page_input,
-                1.0,
             );
         };
         let _ = ctx.run(input(), &mut draw);

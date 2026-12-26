@@ -131,37 +131,72 @@ pub fn auto_scroll_speed(pointer_y: f32, top: f32, bottom: f32) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Datos del documento y render necesarios para dibujar el lienzo.
+#[derive(Clone, Copy)]
+pub struct CanvasDocument<'a> {
+    pub layout: &'a RowLayout,
+    pub page_sizes: &'a [Vec2],
+    pub zoom: f32,
+    pub views: &'a HashMap<usize, PageView>,
+    pub texts: &'a HashMap<usize, PageText>,
+    pub total_pages: usize,
+    pub page_theme: ReaderTheme,
+}
+
+/// Estado de selección, búsqueda y desplazamiento del lienzo.
+#[derive(Clone, Copy)]
+pub struct CanvasInteraction<'a> {
+    pub selection: Option<TextSelection>,
+    pub object_selections: &'a HashMap<usize, Vec<PdfRect>>,
+    pub object_marquee: Option<(usize, PdfRect)>,
+    pub find_hits: &'a [TextHit],
+    pub find_active: Option<usize>,
+    pub scroll_to_offset: Option<egui::Vec2>,
+    pub scroll_top: egui::Vec2,
+    pub viewport: egui::Vec2,
+    pub scroll_velocity: f32,
+}
+
+/// Superposiciones y cachés del modo edición sobre el lienzo.
+#[derive(Clone, Copy)]
+pub struct CanvasEditState<'a> {
+    pub overlays: &'a [EditOperation],
+    pub ids: &'a [u64],
+    pub selected_id: Option<u64>,
+    pub active_text_box_id: Option<u64>,
+    pub show_content_borders: bool,
+    pub detected_blocks: &'a HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
+    pub hovered_block: Option<(usize, PdfRect)>,
+    pub image_textures: &'a HashMap<u64, egui::TextureId>,
+    pub preview_textures: &'a HashMap<usize, egui::TextureId>,
+}
+
+struct SheetFrame<'a> {
+    drag_origin_id: egui::Id,
+    pointer_pressed: bool,
+    page_rects: &'a mut Vec<(usize, egui::Rect)>,
+    result: &'a mut CanvasOutput,
+}
+
 pub fn render_canvas(
     ui: &mut egui::Ui,
-    layout: &RowLayout,
-    page_sizes: &[Vec2],
-    zoom: f32,
-    views: &HashMap<usize, PageView>,
-    texts: &HashMap<usize, PageText>,
-    selection: Option<TextSelection>,
-    edit_overlays: &[EditOperation],
-    edit_ids: &[u64],
-    selected_edit_id: Option<u64>,
-    active_text_box_id: Option<u64>,
-    show_content_borders: bool,
-    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
-    hovered_block: Option<(usize, PdfRect)>,
-    edit_image_textures: &HashMap<u64, egui::TextureId>,
-    preview_textures: &HashMap<usize, egui::TextureId>,
-    object_selections: &HashMap<usize, Vec<PdfRect>>,
-    object_marquee: Option<(usize, PdfRect)>,
-    current_page: usize,
-    total_pages: usize,
-    page_theme: ReaderTheme,
-    scroll_to_offset: Option<egui::Vec2>,
-    find_hits: &[TextHit],
-    find_active: Option<usize>,
-    scroll_top: egui::Vec2,
-    viewport: egui::Vec2,
-    scroll_velocity: f32,
+    doc: CanvasDocument<'_>,
+    interaction: CanvasInteraction<'_>,
+    edits: CanvasEditState<'_>,
 ) -> CanvasOutput {
-    let _ = current_page;
+    let CanvasDocument {
+        layout,
+        page_sizes,
+        zoom,
+        total_pages,
+        ..
+    } = doc;
+    let CanvasInteraction {
+        scroll_to_offset,
+        scroll_top,
+        viewport,
+        ..
+    } = interaction;
     let canvas_frame = egui::Frame::none().fill(Theme::bg_reader());
 
     let mut result = CanvasOutput {
@@ -231,6 +266,12 @@ pub fn render_canvas(
                 let visible_cap = (last - first + 1) * 2;
                 let mut page_rects: Vec<(usize, egui::Rect)> = Vec::with_capacity(visible_cap);
 
+                let mut frame = SheetFrame {
+                    drag_origin_id,
+                    pointer_pressed,
+                    page_rects: &mut page_rects,
+                    result: &mut result,
+                };
                 for row in first..=last {
                     let (left_page, right_page) = layout.row_pages(row);
                     let rsize = layout.row_size(row);
@@ -243,29 +284,10 @@ pub fn render_canvas(
                             ui,
                             left_page,
                             page_size(left_page),
-                            zoom,
-                            views,
-                            texts,
-                            selection,
-                            edit_overlays,
-                            edit_ids,
-                            selected_edit_id,
-                            active_text_box_id,
-                            show_content_borders,
-                            detected_blocks,
-                            hovered_block,
-                            edit_image_textures,
-                            preview_textures,
-                            object_selections,
-                            object_marquee,
-                            page_theme,
-                            find_hits,
-                            find_active,
-                            scroll_velocity,
-                            drag_origin_id,
-                            pointer_pressed,
-                            &mut page_rects,
-                            &mut result,
+                            doc,
+                            interaction,
+                            edits,
+                            &mut frame,
                         );
                         if let Some(rp) = right_page {
                             ui.add_space(SPREAD_GAP);
@@ -273,29 +295,10 @@ pub fn render_canvas(
                                 ui,
                                 rp,
                                 page_size(rp),
-                                zoom,
-                                views,
-                                texts,
-                                selection,
-                                edit_overlays,
-                                edit_ids,
-                                selected_edit_id,
-                                active_text_box_id,
-                                show_content_borders,
-                                detected_blocks,
-                                hovered_block,
-                                edit_image_textures,
-                                preview_textures,
-                                object_selections,
-                                object_marquee,
-                                page_theme,
-                                find_hits,
-                                find_active,
-                                scroll_velocity,
-                                drag_origin_id,
-                                pointer_pressed,
-                                &mut page_rects,
-                                &mut result,
+                                doc,
+                                interaction,
+                                edits,
+                                &mut frame,
                             );
                         }
                     });
@@ -394,35 +397,37 @@ pub fn render_canvas(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_page_sheet(
     ui: &mut egui::Ui,
     page: usize,
     size: Vec2,
-    zoom: f32,
-    views: &HashMap<usize, PageView>,
-    texts: &HashMap<usize, PageText>,
-    selection: Option<TextSelection>,
-    edit_overlays: &[EditOperation],
-    edit_ids: &[u64],
-    selected_edit_id: Option<u64>,
-    active_text_box_id: Option<u64>,
-    show_content_borders: bool,
-    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
-    hovered_block: Option<(usize, PdfRect)>,
-    edit_image_textures: &HashMap<u64, egui::TextureId>,
-    preview_textures: &HashMap<usize, egui::TextureId>,
-    object_selections: &HashMap<usize, Vec<PdfRect>>,
-    object_marquee: Option<(usize, PdfRect)>,
-    page_theme: ReaderTheme,
-    find_hits: &[TextHit],
-    find_active: Option<usize>,
-    scroll_velocity: f32,
-    drag_origin_id: egui::Id,
-    pointer_pressed: bool,
-    page_rects: &mut Vec<(usize, egui::Rect)>,
-    result: &mut CanvasOutput,
+    doc: CanvasDocument<'_>,
+    interaction: CanvasInteraction<'_>,
+    edits: CanvasEditState<'_>,
+    frame: &mut SheetFrame<'_>,
 ) {
+    let CanvasDocument {
+        zoom,
+        views,
+        texts,
+        page_theme,
+        ..
+    } = doc;
+    let CanvasInteraction {
+        selection,
+        object_selections,
+        object_marquee,
+        find_hits,
+        find_active,
+        scroll_velocity,
+        ..
+    } = interaction;
+    let edit_overlays = edits.overlays;
+    let preview_textures = edits.preview_textures;
+    let drag_origin_id = frame.drag_origin_id;
+    let pointer_pressed = frame.pointer_pressed;
+    let page_rects = &mut *frame.page_rects;
+    let result = &mut *frame.result;
     ui.vertical(|ui| {
         ui.set_min_width(size.x);
         ui.set_max_width(size.x);
@@ -531,22 +536,7 @@ fn render_page_sheet(
                     object_marquee,
                     page_theme,
                 );
-                paint_edit_overlays(
-                    ui,
-                    rect,
-                    page,
-                    zoom,
-                    edit_overlays,
-                    edit_ids,
-                    selected_edit_id,
-                    active_text_box_id,
-                    show_content_borders,
-                    detected_blocks,
-                    hovered_block,
-                    edit_image_textures,
-                    true,
-                    page_theme,
-                );
+                paint_edit_overlays(ui, rect, page, zoom, edits, true, page_theme);
             } else if let Some(view) = views.get(&page) {
                 let scale_y = if view.display_size.y > 1.0 {
                     size.y / view.display_size.y
@@ -606,22 +596,7 @@ fn render_page_sheet(
                     object_marquee,
                     page_theme,
                 );
-                paint_edit_overlays(
-                    ui,
-                    rect,
-                    page,
-                    zoom,
-                    edit_overlays,
-                    edit_ids,
-                    selected_edit_id,
-                    active_text_box_id,
-                    show_content_borders,
-                    detected_blocks,
-                    hovered_block,
-                    edit_image_textures,
-                    false,
-                    page_theme,
-                );
+                paint_edit_overlays(ui, rect, page, zoom, edits, false, page_theme);
             } else {
                 let text_rect = egui::Rect::from_center_size(
                     rect.center(),
@@ -1033,23 +1008,26 @@ pub fn edit_resize_handle_rect(rect: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(10.0, 10.0))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_edit_overlays(
     ui: &egui::Ui,
     page_rect: egui::Rect,
     page: usize,
     zoom: f32,
-    overlays: &[EditOperation],
-    edit_ids: &[u64],
-    selected_edit_id: Option<u64>,
-    active_text_box_id: Option<u64>,
-    show_content_borders: bool,
-    detected_blocks: &HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
-    hovered_block: Option<(usize, PdfRect)>,
-    edit_image_textures: &HashMap<u64, egui::TextureId>,
+    edits: CanvasEditState<'_>,
     synced_preview: bool,
     page_theme: ReaderTheme,
 ) {
+    let CanvasEditState {
+        overlays,
+        ids: edit_ids,
+        selected_id: selected_edit_id,
+        active_text_box_id,
+        show_content_borders,
+        detected_blocks,
+        hovered_block,
+        image_textures: edit_image_textures,
+        preview_textures: _,
+    } = edits;
     if !page_rect.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
         return;
     }
@@ -1835,19 +1813,25 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                let empty_blocks = super::HashMap::new();
+                let empty_img_tex = super::HashMap::new();
+                let empty_preview_tex = super::HashMap::new();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
                     0,
                     1.0,
-                    &ops,
-                    &[1],
-                    Some(1),
-                    None,
-                    false,
-                    &super::HashMap::new(),
-                    None,
-                    &super::HashMap::new(),
+                    super::CanvasEditState {
+                        overlays: &ops,
+                        ids: &[1],
+                        selected_id: Some(1),
+                        active_text_box_id: None,
+                        show_content_borders: false,
+                        detected_blocks: &empty_blocks,
+                        hovered_block: None,
+                        image_textures: &empty_img_tex,
+                        preview_textures: &empty_preview_tex,
+                    },
                     false,
                     super::ReaderTheme::Light,
                 );
@@ -1943,19 +1927,25 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                let empty_blocks = super::HashMap::new();
+                let empty_img_tex = super::HashMap::new();
+                let empty_preview_tex = super::HashMap::new();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
                     0,
                     1.0,
-                    &ops,
-                    &[1, 2],
-                    Some(1),
-                    Some(1),
-                    false,
-                    &super::HashMap::new(),
-                    None,
-                    &super::HashMap::new(),
+                    super::CanvasEditState {
+                        overlays: &ops,
+                        ids: &[1, 2],
+                        selected_id: Some(1),
+                        active_text_box_id: Some(1),
+                        show_content_borders: false,
+                        detected_blocks: &empty_blocks,
+                        hovered_block: None,
+                        image_textures: &empty_img_tex,
+                        preview_textures: &empty_preview_tex,
+                    },
                     true,
                     super::ReaderTheme::Light,
                 );
@@ -1977,19 +1967,25 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+                let empty_blocks = super::HashMap::new();
+                let empty_img_tex = super::HashMap::new();
+                let empty_preview_tex = super::HashMap::new();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
                     0,
                     1.0,
-                    &ops,
-                    &[1, 2],
-                    None,
-                    None,
-                    false,
-                    &super::HashMap::new(),
-                    None,
-                    &super::HashMap::new(),
+                    super::CanvasEditState {
+                        overlays: &ops,
+                        ids: &[1, 2],
+                        selected_id: None,
+                        active_text_box_id: None,
+                        show_content_borders: false,
+                        detected_blocks: &empty_blocks,
+                        hovered_block: None,
+                        image_textures: &empty_img_tex,
+                        preview_textures: &empty_preview_tex,
+                    },
                     false,
                     super::ReaderTheme::Light,
                 );

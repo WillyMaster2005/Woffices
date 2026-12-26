@@ -7,12 +7,16 @@ pub mod toolbar;
 
 pub use canvas::{
     AUTO_SCROLL_BAND, AUTO_SCROLL_MAX_SPEED, BoxHandle, CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN,
-    CanvasOutput, ObjectDrag, PAGE_GAP, PageBand, PageView, SPREAD_GAP, TextClick, TextClickKind,
-    TextDrag, align_galley_rows, auto_scroll_speed, box_handle_at, draw_dashed_rect,
-    edit_operation_screen_rect, edit_resize_handle_rect, edit_textbox_handles, render_canvas,
+    CanvasDocument, CanvasEditState, CanvasInteraction, CanvasOutput, ObjectDrag, PAGE_GAP,
+    PageBand, PageView, SPREAD_GAP, TextClick, TextClickKind, TextDrag, align_galley_rows,
+    auto_scroll_speed, box_handle_at, draw_dashed_rect, edit_operation_screen_rect,
+    edit_resize_handle_rect, edit_textbox_handles, render_canvas,
 };
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
 pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
-pub use toolbar::{PAGE_INPUT_ID, ReaderDocMeta, ToolbarAction, render_reader_hud, render_toolbar};
+pub use toolbar::{
+    PAGE_INPUT_ID, ReaderDocMeta, ReaderHudState, ToolbarAction, ToolbarState, render_reader_hud,
+    render_toolbar,
+};
