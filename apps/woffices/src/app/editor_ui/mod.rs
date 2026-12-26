@@ -202,6 +202,10 @@ impl WofficesApp {
         self.preview_debounce_at = None;
         self.preview_page_ready.clear();
         self.preview_page_textures.clear();
+        if let Some(path) = self.current_path.as_ref() {
+            self.page_risk_cache
+                .retain(|(cached_path, _), _| cached_path != path);
+        }
         self.preview_status = PreviewStatus::Idle;
         if let Some(worker) = self.preview_worker.as_ref() {
             worker.clear_cache();

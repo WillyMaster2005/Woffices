@@ -991,6 +991,8 @@ impl WofficesApp {
         self.error_message = None;
         self.default_zoom_pending = true;
         self.current_path = Some(path.to_path_buf());
+        self.page_risk_cache
+            .retain(|(cached_path, _), _| cached_path != path);
         self.current_document_id = self
             .records
             .iter()

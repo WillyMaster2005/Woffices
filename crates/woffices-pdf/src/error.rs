@@ -17,11 +17,11 @@ pub enum PdfError {
     PageOutOfRange { page: usize, total: usize },
     #[error("no se pudo renderizar la página {page}: {detail}")]
     Render { page: usize, detail: String },
-    #[error("no se pudo extraer PDFium a %TEMP%: {0}")]
+    #[error("no se pudo extraer PDFium al directorio de ejecución: {0}")]
     Extract(String),
     #[error("la extracción de PDFium quedó incompleta")]
     IncompleteExtraction,
-    #[error("no se pudo instalar la DLL de PDFium en %TEMP%")]
+    #[error("no se pudo instalar la DLL de PDFium en el directorio de ejecución")]
     InstallDll,
     #[error("no se pudo lanzar el hilo de render: {0}")]
     Thread(String),

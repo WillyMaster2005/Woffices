@@ -289,29 +289,52 @@ pub enum RenderResponse {
     },
 }
 
-/// Extrae la DLL embebida a un nombre único por versión, de forma atómica.
-/// Así dos instancias no comparten un fichero mutable y una actualización
-/// de la app no reutiliza una DLL antigua.
+/// Directorio estable por versión y checksum para la DLL embebida de PDFium.
+///
+/// Usa `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<ver>-<hash>\` para que los
+/// limpiadores de `%TEMP%` no borren la DLL en uso, y cae a `%TEMP%` solo si
+/// `LOCALAPPDATA` no está definido.
+fn embedded_dll_dir(checksum: u64) -> PathBuf {
+    let leaf = format!("pdfium-{}-{checksum:08x}", env!("CARGO_PKG_VERSION"));
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local_app_data)
+            .join("Woffices")
+            .join("Docs")
+            .join("runtime")
+            .join(leaf);
+    }
+    std::env::temp_dir().join("woffices-runtime").join(leaf)
+}
+
+/// Checksum FNV-1a de 64 bits para verificar la extracción sin dependencias extra.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3_u64);
+    }
+    hash
+}
+
+/// Extrae la DLL embebida a un directorio único por versión y checksum, de forma
+/// atómica, evitando sobrescribir una DLL en uso.
 fn ensure_embedded_dll() -> Result<PathBuf, PdfError> {
     let expected_len = EMBEDDED_PDFIUM_DLL.len();
-    let name = format!(
-        "pdfium_impeccable_{}_{}.dll",
-        env!("CARGO_PKG_VERSION"),
-        expected_len
-    );
-    let dest = std::env::temp_dir().join(name);
+    let expected_hash = fnv1a_64(EMBEDDED_PDFIUM_DLL);
+    let dir = embedded_dll_dir(expected_hash & 0xffff_ffff);
+    std::fs::create_dir_all(&dir).map_err(|error| PdfError::Extract(error.to_string()))?;
+    let dest = dir.join("pdfium.dll");
 
     let is_valid = |path: &Path| {
-        std::fs::metadata(path)
-            .map(|metadata| metadata.len() as usize == expected_len)
-            .unwrap_or(false)
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.len() as usize == expected_len)
+            && std::fs::read(path).is_ok_and(|bytes| fnv1a_64(&bytes) == expected_hash)
     };
 
     if is_valid(&dest) {
         return Ok(dest);
     }
 
-    let staging = dest.with_extension(format!("tmp{}", std::process::id()));
+    let staging = dest.with_extension(format!("dll.tmp{}", std::process::id()));
     std::fs::write(&staging, EMBEDDED_PDFIUM_DLL)
         .map_err(|error| PdfError::Extract(error.to_string()))?;
 
