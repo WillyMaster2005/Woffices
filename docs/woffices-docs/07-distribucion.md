@@ -17,7 +17,7 @@ El MVP se distribuye **solo para Windows 10/11 x64**. No hay edición de pago, l
 | Artefacto | Contenido | Uso |
 | :--- | :--- | :--- |
 | `WofficesDocs-<ver>-x64.msi` | Binario, PDFium, accesos directos, licencias | Instalación normal |
-| `WofficesDocs-<ver>-x64.zip` | Carpeta portable con `woffices.exe` y `pdfium.dll` | Sin instalación, USB |
+| `WofficesDocs-<ver>-x64.zip` | Ejecutable portable (`woffices.exe`) con `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licenses/` y `licenses/fonts/` | Sin instalación, USB |
 | `WofficesDocs-<ver>-x64.msi.sha256` | Checksum | Verificación |
 | `winget` manifest | Referencia al MSI | Canal secundario (post-MVP) |
 
@@ -81,7 +81,7 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 | `THIRD_PARTY_LICENSES.md` | — | Inventario completo (nativos, fuentes OFL y crates Rust para Windows x64) |
 
 - El MSI instala `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licenses/` y `licenses/fonts/`; además la app embebe `LICENSE` y `THIRD_PARTY_LICENSES.md` en **Ajustes → Acerca de → Ver licencias de terceros** (disponible también en modo portable).
-- `deny.toml` fija la allowlist de licencias permisivas para auditorías con `cargo-deny` (pendiente de activar como job automático en `ci.yml`).
+- `deny.toml` fija la allowlist de licencias permisivas y se ejecuta automáticamente en [ci.yml](../../.github/workflows/ci.yml) (`cargo-deny-action`, `check licenses`).
 - PDFium se distribuye embebido en `woffices.exe`; se incluyen su `licenses/pdfium.txt`, `licenses/pdfium-binaries.txt` y los textos de las 17 librerías nativas asociadas.
 - `THIRD_PARTY_LICENSES.md` se regenera desde `cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu` (o con `cargo-about` cuando se integre en CI).
 - Revisión legal antes de 1.0 si se añade OCR (Tesseract, Apache-2.0) o cualquier dependencia copyleft (GPL/LGPL/MPL sin alternativa permisiva).

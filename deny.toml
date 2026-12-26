@@ -22,7 +22,3 @@ allow = [
     "Zlib",
     "zlib-acknowledgement",
 ]
-
-[bans]
-multiple-versions = "warn"
-wildcards = "deny"

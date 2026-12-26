@@ -27,3 +27,14 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  licenses:
+    name: Licenses (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check licenses
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses

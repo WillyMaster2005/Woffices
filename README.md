@@ -131,6 +131,7 @@ cargo test --workspace -- --test-threads=1
 cargo run -p woffices-testkit --example bench --release -- --full
 .\build-release.ps1
 .\build-msi.ps1 -BuildRelease
+.\build-zip.ps1
 ```
 
 Los artefactos se generan en `dist\woffices.exe` y
