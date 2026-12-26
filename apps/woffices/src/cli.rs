@@ -269,6 +269,10 @@ pub fn run_diagnose() -> Result<(), CliError> {
     writeln!(out, "configuración: {}", redact(&paths.config_file))?;
     let catalog_bytes = std::fs::metadata(&paths.catalog).map_or(0, |metadata| metadata.len());
     writeln!(out, "catálogo en disco: {catalog_bytes} bytes")?;
+    let texts_bytes = std::fs::metadata(&paths.texts).map_or(0, |metadata| metadata.len());
+    writeln!(out, "textos en disco: {texts_bytes} bytes")?;
+    let index_bytes = dir_size_bytes(&paths.index);
+    writeln!(out, "índice en disco: {index_bytes} bytes")?;
 
     let mut pages = 0_u64;
     let mut size = 0_u64;
@@ -305,10 +309,32 @@ pub fn run_diagnose() -> Result<(), CliError> {
     } else {
         writeln!(out, "configuración: {} aviso(s)", loaded.warnings.len())?;
         for warning in &loaded.warnings {
-            writeln!(out, "  {warning}")?;
+            writeln!(out, "  {}", redact_text(warning))?;
         }
     }
     Ok(())
+}
+
+/// Suma el tamaño de los archivos regulares dentro de un directorio (acotado a 2 niveles).
+fn dir_size_bytes(dir: &Path) -> u64 {
+    fn walk(path: &Path, depth: u8) -> u64 {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return 0;
+        };
+        let mut total = 0_u64;
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() && depth < 2 {
+                total = total.saturating_add(walk(&entry.path(), depth + 1));
+            }
+        }
+        total
+    }
+    walk(dir, 0)
 }
 
 /// Estados que informa el diagnóstico, en el orden del ciclo de ingesta.
@@ -328,29 +354,69 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Sustituye la raíz del perfil por `<home>`.
-///
-/// La comparación ignora el estilo de separadores y las mayúsculas: en Windows
-/// `%USERPROFILE%` usa `\` y `Path::display` puede mezclar los dos.
+/// Sustituye la raíz del perfil por `<home>`, tolerando prefijos `\\?\` y
+/// respetando límites de separador (`C:\Users\Ana` no oculta `C:\Users\Anabel`).
 fn redact(path: &Path) -> String {
-    let text = path.display().to_string();
+    let raw = path.display().to_string();
+    let text = woffices_core::strip_verbatim_prefix(&raw);
     let Some(home) = home_dir() else {
         return text;
     };
-    let home = home.display().to_string();
+    redact_home_in_str(&text, &home.display().to_string(), true)
+}
+
+/// Enmascara apariciones de `%USERPROFILE%`/`%HOME%` dentro de un mensaje de aviso.
+fn redact_text(input: &str) -> String {
+    let Some(home) = home_dir() else {
+        return input.to_owned();
+    };
+    let home_text = home.display().to_string();
+    if home_text.is_empty() {
+        return input.to_owned();
+    }
+    redact_home_in_str(input, &home_text, false)
+}
+
+fn redact_home_in_str(text: &str, home: &str, require_start: bool) -> String {
     if home.is_empty() {
-        return text;
+        return text.to_owned();
     }
-
-    let normalize = |value: &str| value.replace('\\', "/").to_lowercase();
-    if !normalize(&text).starts_with(&normalize(&home)) {
-        return text;
+    let norm_home = home.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    if norm_home.is_empty() {
+        return text.to_owned();
     }
+    let text_chars: Vec<char> = text.chars().collect();
+    let norm_chars: Vec<char> = text_chars
+        .iter()
+        .map(|&ch| {
+            if ch == '\\' {
+                '/'
+            } else {
+                ch.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let home_chars: Vec<char> = norm_home.chars().collect();
 
-    // Se corta por caracteres, no por bytes: nunca parte un nombre no ASCII.
-    let prefix = home.chars().count();
-    let rest: String = text.chars().skip(prefix).collect();
-    format!("<home>{rest}")
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0_usize;
+    while i < text_chars.len() {
+        let can_match = (!require_start || i == 0)
+            && i + home_chars.len() <= norm_chars.len()
+            && norm_chars[i..i + home_chars.len()] == home_chars[..];
+        let boundary_ok = can_match
+            && norm_chars
+                .get(i + home_chars.len())
+                .is_none_or(|&next| next == '/');
+        if boundary_ok {
+            out.push_str("<home>");
+            i += home_chars.len();
+        } else {
+            out.push(text_chars[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -439,5 +505,31 @@ mod tests {
         let path = home.join("Documents").join("uno.pdf");
         let mixed = path.display().to_string().replacen('\\', "/", 1);
         assert!(redact(Path::new(&mixed)).starts_with("<home>"), "{mixed}");
+    }
+
+    #[test]
+    fn redaction_handles_verbatim_prefix_and_separator_boundary() {
+        assert_eq!(
+            redact_home_in_str(r"C:\Users\Anabel\doc.pdf", r"C:\Users\Ana", true),
+            r"C:\Users\Anabel\doc.pdf"
+        );
+        assert_eq!(
+            redact_home_in_str(r"c:/users/ana/doc.pdf", r"C:\Users\Ana\", true),
+            "<home>/doc.pdf"
+        );
+        assert_eq!(
+            redact_home_in_str(
+                r"Error en C:\Users\Ana\privado.toml",
+                r"C:\Users\Ana",
+                false
+            ),
+            "Error en <home>\\privado.toml"
+        );
+        let verbatim = PathBuf::from(r"\\?\C:\Users\Ana\Docs");
+        let stripped = woffices_core::strip_verbatim_prefix(&verbatim.display().to_string());
+        assert_eq!(
+            redact_home_in_str(&stripped, r"C:\Users\Ana", true),
+            r"<home>\Docs"
+        );
     }
 }

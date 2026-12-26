@@ -499,7 +499,8 @@ pub fn load(path: &Path) -> LoadedConfig {
         Ok(table) => table,
         Err(error) => {
             return LoadedConfig::failed(format!(
-                "La configuración no es TOML válido ({error}); se usan los valores por defecto."
+                "La configuración no es TOML válido ({}); se usan los valores por defecto.",
+                error.message()
             ));
         }
     };
@@ -637,7 +638,8 @@ where
         Ok(section) => section,
         Err(error) => {
             warnings.push(format!(
-                "La sección [{name}] no es válida ({error}); se usan sus valores por defecto."
+                "La sección [{name}] no es válida ({}); se usan sus valores por defecto.",
+                error.message()
             ));
             T::default()
         }
@@ -918,5 +920,17 @@ root = ["C:/docs"]
         assert_eq!(loaded.config.ui.density, Density::Compact);
         assert_eq!(loaded.config.ui.start_view, StartView::Favorites);
         assert!(!loaded.config.library.scan_on_startup);
+    }
+
+    #[test]
+    fn invalid_toml_warning_omits_source_line_with_user_paths() {
+        let file = TempFile::with("roots = ['C:\\Users\\TopSecret\\Contratos'\n");
+        let loaded = load(file.path());
+        assert!(!loaded.warnings.is_empty());
+        let joined = loaded.warnings.join("\n");
+        assert!(
+            !joined.contains("TopSecret") && !joined.contains("Contratos"),
+            "no debe filtrar líneas del archivo de configuración: {joined}"
+        );
     }
 }
