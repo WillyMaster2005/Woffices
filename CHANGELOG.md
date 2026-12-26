@@ -5,6 +5,19 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.8.1] - 2026-12-25
+
+> **Nota (WIP):** La edición de PDF continúa **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos. Por defecto usa **Guardar copia…** antes de reemplazar el archivo original.
+
+### Añadido
+- lectura de notas adhesivas guardadas (`/Annot /Text`) desde PDFium con ventana emergente, copia y cierre (`8059228`)
+- extraer rango de páginas y unir varios PDFs desde `woffices-pdf-edit` y la paleta de comandos (`8059228`)
+- notificaciones nativas de Windows para PDFs nuevos detectados (`[ingest].notify_new_pdfs`) con botón **Probar** en **Ajustes → Biblioteca** (`8059228`)
+- identidad `AUMID` propia (`Woffices.Docs`), icono en el toast y protocolo `woffices-docs://` con botón **Abrir archivo** / **Abrir biblioteca** en el instalador MSI (`2c6dd0c`)
+
+### Corregido
+- compatibilidad con Windows PowerShell 5.1 al enviar toasts WinRT eliminando `Register-ObjectEvent` (`INVALID_REGISTRATION`) y cobertura para detecciones del vigilante de carpetas (`8059228`)
+
 ## [0.8.0] - 2026-12-25
 
 > **Aviso importante (WIP):** La edición de PDF está **en desarrollo** y el resultado puede variar o fallar en algunos documentos (especialmente PDFs complejos, fuentes `Type3`/`Type0` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
