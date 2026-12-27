@@ -5,16 +5,29 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
-## [Unreleased]
+## [0.12.0] - 2026-12-26
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
 
 ### Añadido
-- aviso discreto en la cinta del editor cuando la página actual usa fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o fuentes `Type0` sin `/ToUnicode` (`woffices-pdf-edit::page_edit_risks`)
+- **aviso de contenido de riesgo en edición PDF**: la cinta muestra una pastilla discreta no bloqueante (con tooltip detallado) cuando la página actual o sus `Form XObjects` anidados usan fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o fuentes `Type0` sin `/ToUnicode` (`16cebc4`, `8399856`)
+- **diagnóstico exportable (`--diagnose --out <archivo.txt>`)** con escritura atómica manteniendo rutas redactadas (`<home>`), y nueva **guía de usuario** (`docs/woffices-docs/guia-usuario.md`) (`68720ea`)
+- **paquete ZIP portable (`build-zip.ps1`)** con `woffices.exe`, `LICENSE`, `THIRD_PARTY_LICENSES.md`, `licenses\` y `licenses\fonts\`, checksum `.sha256` en GitHub Release y job `licenses` (`cargo-deny-action@v2`) en CI (`5c0ca5f`)
+- **script de fronteras arquitectónicas** (`scripts/check-boundaries.ps1`) en CI y script reproducible `scripts/generate-third-party-licenses.ps1` (`7031783`, `3658b47`)
+
+### Corregido y mejorado
+- **contraste de bordes discontinuos en modo edición** adaptado al tema de la hoja (`Light` / `Sepia` / `DarkSoft` / `DarkInverted`) en lugar del tema de la UI, incluso en modo oscuro sobre papel claro/sepia (`canvas.rs`)
+- **fiabilidad y `rust-skills`**: eliminados los guardados/commits silenciosos (`save_config_or_notify`, `save_reading_state`, `index.commit`, `texts.put_document`, `catalog.upsert_document`, `index.index_document`, `save_search_list`), invalidación de `page_risk_cache`, extracción de `pdfium.dll` a `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<ver>-<hash>\` con verificación de tamaño y FNV-1a, lints `unwrap_used`/`expect_used`/`panic` en `deny` + `undocumented_unsafe_blocks` en `warn`, y migración de los `#[allow(...)]` restantes a `#[expect(..., reason = "...")]` (`8399856`, `3658b47`)
+- **modularización y errores tipados**: `library` dividido en `mod.rs`/`sidebar.rs`/`details.rs`/`tests.rs`, `responses.rs` + `OverlaysState`, `tests.rs` extraídos de `pdf-edit`, `redact` y `edit`, y `CodecError`/`RewriteError`/`ConfigSaveError` con `thiserror` (`d7a9d65`, `e9e77c3`, `0897dff`, `e918584`)
+- **documentación sincronizada**: `01-requisitos.md`, `02-arquitectura.md`, `03-diseno-detallado.md`, `05-datos-y-configuracion.md` y `09-roadmap.md` actualizados a `redb` + `LZ4`, `runtime\` y `[print]` (`8e4ad0e`, `5fa9ec1`)
 
 ### Pruebas y benchmarks
-- test automatizado de reconciliación M4 (`reconciliation_reattaches_one_hundred_moved_files_preserving_tags_and_progress`): mueve 100 PDFs y verifica que se conservan `id`, `content_hash`, etiquetas y estado de lectura (`apps/woffices/src/app/tests.rs`)
-- benchmark M6 en release con **100 000 documentos** (`bench.exe --full --docs 100000`): `search_index = 30 806 docs/s`, `search_query_p95 = 32.49 ms` (objetivo `<= 80.00 ms`, PASS)
-- benchmark M2 en release (`bench.exe --quick`): `index_rebuild_texts (10000)` desde `texts.redb` (documentos sintéticos de 2 páginas, sin abrir PDFs) = `229.05 ms` (objetivo `<= 5 min`, PASS)
-- tests unitarios añadidos para `render_licenses_dialog` (`overlays.rs`) y persistencia no por defecto de `[print]` (`config.rs`)
+- test automatizado de reconciliación M4 (`reconciliation_reattaches_one_hundred_moved_files_preserving_tags_and_progress`): mueve 100 PDFs y verifica que se conservan `id`, `content_hash`, etiquetas y estado de lectura (`bf2ba75`)
+- benchmark M6 en release con **100 000 documentos** (`bench.exe --full --docs 100000`): `search_index = 30 806 docs/s`, `search_query_p95 = 32.49 ms` (objetivo `<= 80.00 ms`, PASS) (`bf2ba75`)
+- benchmark M2 en release (`bench.exe --quick`): `index_rebuild_texts (10000)` desde `texts.redb` (documentos sintéticos de 2 páginas, sin abrir PDFs) = `229.05 ms` (objetivo `<= 5 min`, PASS) (`5fa9ec1`)
+- tests unitarios añadidos para `render_licenses_dialog` (`overlays.rs`), persistencia no por defecto de `[print]` (`config.rs`), `Form XObjects` anidados (`risks.rs`) y contraste de bordes en hojas (`canvas.rs`)
 
 ## [0.11.0] - 2026-12-26
 

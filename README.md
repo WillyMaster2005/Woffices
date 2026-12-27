@@ -5,7 +5,7 @@ Woffices Docs referencia tus PDFs en su sitio: no los copia, no los sube y no
 requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 **español e inglés** en vivo.
 
-> **Estado (`0.11.0`):** Beta funcional con hitos M1–M4 completados y base de
+> **Estado (`0.12.0`):** Beta funcional con hitos M1–M4 completados y base de
 > M5 verificada (MSI, benchmarks a 50k docs, impresión nativa GDI, diagnóstico
 > redactado y `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP**
 > (en desarrollo): usa **Guardar copia…** por defecto antes de sustituir un
@@ -66,7 +66,7 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 
 ## Guía rápida
 
-1. **Instalar:** ejecuta `WofficesDocs-0.11.0-x64.msi` (instalación por usuario,
+1. **Instalar:** ejecuta `WofficesDocs-0.12.0-x64.msi` (instalación por usuario,
    sin privilegios de administrador) o abre `woffices.exe` en modo portable.
 2. **Importar:** añade una o varias carpetas desde el recorrido inicial,
    **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
