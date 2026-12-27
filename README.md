@@ -1,90 +1,119 @@
+<div align="center">
+
+<img src="assets/logo-woffices.png" alt="Woffices Docs" width="96" />
+
 # Woffices Docs
 
-Biblioteca y lector documental **local-first** para Windows 10/11 x64.
-Woffices Docs referencia tus PDFs en su sitio: no los copia, no los sube y no
-requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
-**español e inglés** en vivo.
+**Biblioteca, lector y editor (WIP) documental *local-first* para Windows 10/11 x64.**
 
-> **Estado (`0.12.0`):** Beta funcional con hitos M1–M4 completados y base de
-> M5 verificada (MSI, benchmarks a 50k docs, impresión nativa GDI, diagnóstico
-> redactado y `AccessKit`). La **edición de PDF** sigue etiquetada como **WIP**
-> (en desarrollo): usa **Guardar copia…** por defecto antes de sustituir un
-> archivo original.
+Referencia tus PDFs en su ruta original: no los copia, no los sube y no requiere cuenta, nube, red ni telemetría.  
+Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
-## Qué incluye
+<p>
+  <a href="https://github.com/WillyMaster2005/Woffices/releases/latest">
+    <img src="https://img.shields.io/github/v/release/WillyMaster2005/Woffices?style=flat-square&label=release&color=2563eb" alt="Última release" />
+  </a>
+  <a href="https://github.com/WillyMaster2005/Woffices/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/WillyMaster2005/Woffices/ci.yml?style=flat-square&label=CI" alt="Estado de CI" />
+  </a>
+  <img src="https://img.shields.io/badge/plataforma-Windows%2010%2F11%20x64-1e293b?style=flat-square" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20MSRV%201.100-c2410c?style=flat-square" alt="Rust 2024 MSRV 1.100" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/licencia-MIT-3b82f6?style=flat-square" alt="Licencia MIT" />
+  </a>
+  <img src="https://img.shields.io/badge/privacidad-sin%20red%20ni%20telemetr%C3%ADa-15803d?style=flat-square" alt="Sin red ni telemetría" />
+</p>
+
+<p>
+  <a href="#descarga-e-inicio-rápido"><strong>Descargar</strong></a> ·
+  <a href="#características">Características</a> ·
+  <a href="#rendimiento-verificado">Rendimiento</a> ·
+  <a href="#arquitectura">Arquitectura</a> ·
+  <a href="docs/woffices-docs/guia-usuario.md">Guía de usuario</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+</div>
+
+---
+
+> **Estado (`0.12.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
+>
+> **Aviso WIP:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
+
+## ¿Por qué Woffices Docs?
+
+| Principio | Qué significa en la práctica |
+| :--- | :--- |
+| **Tus archivos siguen siendo tuyos** | Referencia los PDFs donde ya están; el catálogo usa hashes **BLAKE3** para detectar movimientos y duplicados sin copiar archivos. |
+| **Velocidad nativa, cero Electron** | Ejecutable único de ~27 MB (con PDFium embebido), sin WebView ni servicios en segundo plano. |
+| **Privacidad por diseño** | Sin cuenta, sin nube, sin telemetría y sin sockets de red. Diagnósticos y reportes de fallo redactan `<home>`. |
+| **Fiabilidad comprobada en código** | `0` `.unwrap()` / `.expect()` / `panic!` en producción (`deny` en el workspace), `unsafe` confinado exclusivamente a `woffices-pdf` y fronteras verificadas en CI. |
+
+## Características
 
 ### Biblioteca y búsqueda
-- Importación en segundo plano con hash **BLAKE3** (sin duplicados) y lectura
-  de metadatos/portadas vía PDFium.
-- Reconciliación automática al arrancar, periódica y por vigilancia en tiempo
-  real (`notify`, solo con la app abierta; ignora rutas de red).
-- Árbol de carpetas importadas, filtros combinables, etiquetas con acciones
-  masivas, favoritos, estado leído/no leído y búsquedas guardadas.
-- Gestión segura de archivos faltantes desde la biblioteca: **Reubicar
-  archivo…** (conservando etiquetas y progreso), eliminación individual y
-  **Quitar faltantes (N)** sin borrar archivos en disco.
-- Extracción de texto y búsqueda **full-text** con **Tantivy** (p95 de
-  `16.14 ms` con 50 000 documentos en release) y fragmentos resaltados.
-- Respaldo portable JSON de metadatos y progreso.
-- **Notificaciones nativas de Windows** para PDFs nuevos (toggle y botón
-  **Probar** en **Ajustes → Biblioteca**). Con el MSI instalado usan la
-  identidad `Woffices.Docs` y el protocolo `woffices-docs://` con botón
-  **Abrir archivo** / **Abrir biblioteca**; en modo portátil usan respaldo de
-  PowerShell.
+- **Importación y reconciliación en segundo plano** con hash **BLAKE3**, lectura de metadatos/portadas vía PDFium y vigilancia en tiempo real (`notify`, solo con la app abierta; ignora rutas de red).
+- **Organización flexible:** árbol de carpetas importadas, filtros combinables, etiquetas con acciones masivas, favoritos, estado leído/no leído y búsquedas guardadas.
+- **Recuperación segura de faltantes:** **Reubicar archivo…** (conservando etiquetas y progreso), borrado individual y **Quitar faltantes (N)** sin tocar archivos en disco.
+- **Búsqueda full-text instantánea** con **Tantivy** (`texts.redb` comprimido con **LZ4**) y fragmentos resaltados en el resultado.
+- **Respaldo portable JSON** de metadatos y progreso.
+- **Notificaciones nativas de Windows** para PDFs nuevos (`AUMID` `Woffices.Docs` y protocolo `woffices-docs://` en el MSI; respaldo PowerShell en modo portable).
 
-### Lector y anotaciones
-- Scroll continuo virtualizado, render progresivo en hilo propio de PDFium,
-  pestañas múltiples, doble página y temas de hoja (original, oscuro suave,
-  oscuro invertido y sepia).
-- Panel lateral (`I`) con tres pestañas: **Índ./Capítulos**, **Páginas**
-  (miniaturas, acciones y reordenamiento con arrastrar y soltar) y **Notas**
-  (notas adhesivas `/Text` y resaltados/marcados guardados con filtros, salto a
-  página, edición y borrado seguro).
-- Impresión nativa Windows GDI (`Ctrl + P` en el lector o **Imprimir…** en la
-  biblioteca, ADR-0020): rango de páginas, orientación, escala, doble cara,
-  modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en
-  `config.toml` (validada con `Microsoft Print to PDF`).
-- Exportar página actual como PNG, extraer rango de páginas y unir varios PDFs.
-- **Edición de PDF (WIP):** cuadros de texto, imágenes PNG/JPEG, resaltado,
-  notas adhesivas, operaciones de página y redacción acotada (incluye fuentes
-  `Type0/CID` horizontales con `DescendantFonts`), con vista previa en vivo de
-  1 página, 7 familias OFL embebidas, ribbon y menú contextual compactos de
-  2 filas, estilos inline preservados (negrita, cursiva, subrayado, tachado,
-  superíndice/subíndice, tracking `Tc`), justificado real (incl. `Type0/CID`),
-  listas simples, brocha de formato, atajos `Ctrl+B/I/U`, diálogo de
-  confirmación al cerrar con cambios pendientes y edición sin pérdida de
-  imágenes existentes (`TransformImage` vía matriz `cm`: mover, redimensionar,
-  rotar 90°, voltear H/V y reemplazar en el sitio sin alterar texto solapado).
+### Lector, impresión y anotaciones
+- **Lectura fluida:** scroll continuo virtualizado, render progresivo en hilo propio de PDFium, pestañas múltiples, doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
+- **Panel lateral (`I`)** con **Índ./Capítulos**, **Páginas** (miniaturas, acciones y reordenamiento con arrastrar y soltar) y **Notas** (notas adhesivas `/Text` y marcados con filtros, salto, edición y borrado seguro).
+- **Impresión nativa Windows GDI (`Ctrl + P` / `Imprimir…`, ADR-0020):** rango de páginas, orientación, escala, copias, doble cara, modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en `config.toml`.
+- **Herramientas de página:** exportar página actual a PNG, extraer rango de páginas y unir varios PDFs.
 
-### Privacidad, diagnóstico y accesibilidad
-- Asociación opt-in de `.pdf` en Windows (sin modificar `UserChoice`).
-- Diagnóstico local sin datos personales (`woffices --diagnose`) e informes
-  locales redactados de pánicos en `<data_dir>/crashes/` (máximo 10 archivos,
-  `%USERPROFILE%`/`%HOME%` enmascarado como `<home>`).
-- Navegación por teclado con foco visible y etiquetas `AccessKit` en controles
-  de lector, índice y ajustes.
+### Edición de PDF (WIP)
+- Cuadros de texto, imágenes PNG/JPEG, resaltado, notas adhesivas, operaciones de página y redacción acotada (incl. fuentes `Type0/CID` horizontales con `DescendantFonts`).
+- Vista previa en vivo de 1 página, **7 familias tipográficas SIL OFL 1.1 embebidas** (`Open Sans`, `Montserrat`, `Lora`, `Roboto`, `Poppins`, `Merriweather`, `JetBrains Mono`), ribbon y menú contextual compactos de 2 filas, estilos inline preservados, justificado real, listas simples, brocha de formato y atajos `Ctrl + B / I / U`.
+- **Imágenes existentes (`TransformImage`):** mover, redimensionar, rotar 90°, voltear H/V y reemplazar en el sitio (`cm`) sin dañar texto solapado.
+- **Avisos de seguridad:** pastilla discreta en la cinta cuando una página o sus `Form XObjects` anidados usan fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o `Type0` sin `/ToUnicode`, además de confirmación al cerrar con cambios pendientes y bordes discontinuos adaptados al tema de hoja.
 
-## Guía rápida
+### Accesibilidad y cumplimiento
+- Navegación por teclado con foco visible, etiquetas **AccessKit** y contraste WCAG AA/AAA verificado por pruebas.
+- Asociación opt-in de `.pdf` en Windows sin modificar `UserChoice` (ADR-0018).
+- **Diagnóstico redactado** (`woffices --diagnose --out informe.txt`), reportes locales de fallo en `<data_dir>/crashes/` (máx. 10) y visor integrado **Ajustes → Acerca de → Ver licencias de terceros**.
 
-1. **Instalar:** ejecuta `WofficesDocs-0.12.0-x64.msi` (instalación por usuario,
-   sin privilegios de administrador) o abre `woffices.exe` en modo portable.
-2. **Importar:** añade una o varias carpetas desde el recorrido inicial,
-   **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
-3. **Buscar y abrir:** escribe en la barra de búsqueda o pulsa `Ctrl + K` para
-   abrir la paleta de comandos.
-4. **Editar con seguridad:** activa **Editar** en el lector, revisa la vista
-   previa y guarda con **Guardar copia…** (recomendado mientras la edición
-   siga en WIP).
-5. **Diagnóstico:** si necesitas revisar el estado del catálogo o reportar un
-   fallo, ejecuta `woffices --diagnose` (no expone rutas ni títulos).
+## Rendimiento verificado
 
-## Atajos principales
+Mediciones obtenidas en **release** con `bench.exe` frente a los presupuestos de [06-calidad.md](docs/woffices-docs/06-calidad.md):
+
+| Benchmark | Resultado | Objetivo | Estado |
+| :--- | ---: | ---: | :---: |
+| `blake3_hash (100 MB)` | **`1 386 MB/s`** | `≥ 400 MB/s` | PASS |
+| `snippet_100kb (p95)` | **`11.6 µs`** | `≤ 1.00 ms` | PASS |
+| `catalog_filter_10k (p95)` | **`20.80 ms`** | `≤ 30.00 ms` | PASS |
+| `catalog_insert_batch (1000→10k)` | **`147.21 ms`** | `≤ 2.00 s` | PASS |
+| `index_rebuild_texts (10k, docs sintéticos 2 pp)` | **`229.05 ms`** | `≤ 5 min` | PASS |
+| `search_query_p95 (50 000 docs)` | **`16.14 ms`** | `≤ 80.00 ms` | PASS |
+| `search_query_p95 (100 000 docs, 30 806 docs/s)` | **`32.49 ms`** | `≤ 80.00 ms` | PASS |
+
+## Descarga e inicio rápido
+
+Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/WillyMaster2005/Woffices/releases/latest) (cada release incluye checksums `.sha256`):
+
+| Artefacto | Uso recomendado |
+| :--- | :--- |
+| `WofficesDocs-0.12.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
+| `WofficesDocs-0.12.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
+| `woffices.exe` | Binario único con PDFium embebido (se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\`). |
+
+1. **Importar:** añade carpetas desde el recorrido inicial, **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
+2. **Buscar y abrir:** escribe en la barra superior o pulsa `Ctrl + K` para abrir la paleta de comandos.
+3. **Editar con seguridad:** activa **Editar** en el lector, revisa la vista previa y guarda con **Guardar copia…** mientras la edición siga en WIP.
+4. **Diagnóstico:** ejecuta `woffices --diagnose --out informe.txt` para generar un informe redactado sin rutas ni títulos.
+
+<details>
+<summary><strong>Atajos principales</strong></summary>
 
 | Atajo | Acción |
 | :--- | :--- |
 | `Ctrl + K` | Paleta de comandos |
 | `F1` | Diálogo de atajos |
-| `I` | Abrir/cerrar panel lateral (Capítulos / Páginas / Notas) |
+| `I` | Panel lateral (*Capítulos / Páginas / Notas*) |
 | `Ctrl + P` | Imprimir documento (lector) |
 | `Ctrl + F` | Buscar dentro del documento |
 | `Esc` | Cerrar diálogo/panel o volver a la biblioteca |
@@ -94,37 +123,64 @@ requiere cuenta, nube, red ni telemetría. La interfaz está disponible en
 | `←` / `→`, `RePág` / `AvPág` | Página anterior / siguiente |
 | `Home` / `End` | Primera / última página |
 
-## Estructura del workspace
+</details>
+
+## Arquitectura
+
+Arquitectura hexagonal estricta en un workspace de 9 crates, verificada automáticamente en CI con `scripts/check-boundaries.ps1`:
+
+```mermaid
+flowchart LR
+    APP["apps/woffices<br/>composición · CLI · config"]
+    UI["woffices-ui<br/>egui · tema · i18n · AccessKit"]
+    CORE["woffices-core<br/>dominio puro y errores"]
+    PDF["woffices-pdf<br/>PDFium · impresión GDI (único unsafe)"]
+    EDIT["woffices-pdf-edit<br/>lopdf · Rust puro"]
+    STORE["woffices-store<br/>redb + LZ4"]
+    SEARCH["woffices-search<br/>Tantivy full-text"]
+    IMPORT["woffices-import<br/>BLAKE3 · notify · reconciliación"]
+
+    APP --> UI
+    APP --> PDF
+    APP --> EDIT
+    APP --> STORE
+    APP --> SEARCH
+    APP --> IMPORT
+    UI --> CORE
+    PDF --> CORE
+    EDIT --> CORE
+    STORE --> CORE
+    SEARCH --> CORE
+    IMPORT --> CORE
+```
+
+<details>
+<summary><strong>Estructura del workspace y compilación local</strong></summary>
 
 ```text
-Cargo.toml                 # [workspace] (fuente única de versión)
+Cargo.toml                 # [workspace] (fuente única de versión y lints)
 crates/
-  woffices-core/           # dominio puro: tipos y errores. Sin egui/redb/PDFium
-  woffices-pdf/            # PDFium: render, filtros y worker. Único con unsafe/FFI
-  woffices-pdf-edit/       # edición, anotaciones y páginas PDF (lopdf, Rust puro)
+  woffices-core/           # dominio puro: tipos y errores (sin egui/redb/PDFium)
+  woffices-pdf/            # PDFium: render, filtros, worker e impresión GDI
+  woffices-pdf-edit/       # edición, anotaciones, páginas y detección de riesgos
   woffices-ui/             # tema, i18n, AccessKit y componentes egui
-  woffices-store/          # catálogo y textos locales con redb (ADR-0011/0014)
-  woffices-search/         # índice full-text con Tantivy
+  woffices-store/          # catálogo y textos locales con redb + LZ4
+  woffices-search/         # índice full-text por página con Tantivy
   woffices-import/         # recorrido, hash BLAKE3, watcher y reconciliación
   woffices-testkit/        # fixtures deterministas, integración y benchmarks
 apps/
   woffices/                # binario: composición, CLI, config, crash y plataforma
 installer/                 # instalador MSI (WiX v5) por usuario
-docs/woffices-docs/        # visión, arquitectura, UI, datos, calidad y ADRs
+scripts/                   # check-boundaries.ps1 y generate-third-party-licenses.ps1
+docs/woffices-docs/        # visión, arquitectura, guía, calidad, roadmap y ADRs
 ```
 
-Reglas de dependencia y convenciones completas en [AGENTS.md](AGENTS.md).
-
-## Requisitos y comandos
-
-- Rust estable (MSRV `1.100`, edición `2024`).
-- `pdfium.dll` x64 en la raíz del workspace para desarrollo y pruebas.
-- Windows 10/11 x64. WiX `5.x` (`dotnet tool install --global wix`) si deseas
-  empaquetar el MSI localmente.
+**Requisitos:** Rust estable (MSRV `1.100`, edición `2024`), `pdfium.dll` x64 en la raíz del workspace, Windows 10/11 x64 y opcionalmente WiX `5.x` (`dotnet tool install --global wix`) para empaquetar el MSI.
 
 ```powershell
 cargo run -p woffices -- sample.pdf
-cargo run -p woffices -- --diagnose
+cargo run -p woffices -- --diagnose --out informe.txt
+.\scripts\check-boundaries.ps1
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -- --test-threads=1
@@ -134,24 +190,19 @@ cargo run -p woffices-testkit --example bench --release -- --full
 .\build-zip.ps1
 ```
 
-Los artefactos se generan en `dist\woffices.exe` y
-`dist\WofficesDocs-<version>-x64.msi`.
+Los artefactos se generan en `dist\woffices.exe`, `dist\WofficesDocs-<version>-x64.msi` y `dist\WofficesDocs-<version>-x64.zip`.
+
+</details>
 
 ## Documentación
 
-- [Guía de usuario](docs/woffices-docs/guia-usuario.md) (primeros pasos, privacidad, impresión y solución de problemas).
-- [Visión](docs/woffices-docs/00-vision.md) y [requisitos](docs/woffices-docs/01-requisitos.md).
-- [Arquitectura](docs/woffices-docs/02-arquitectura.md) y [diseño detallado](docs/woffices-docs/03-diseno-detallado.md).
-- [UI/UX](docs/woffices-docs/04-ui-ux.md) y [datos](docs/woffices-docs/05-datos-y-configuracion.md).
-- [Calidad](docs/woffices-docs/06-calidad.md) y [distribución](docs/woffices-docs/07-distribucion.md).
-- [Roadmap](docs/woffices-docs/09-roadmap.md) y [ADRs](docs/woffices-docs/adr/README.md).
+- [Guía de usuario](docs/woffices-docs/guia-usuario.md) — primeros pasos, privacidad, impresión y solución de problemas.
+- [Visión](docs/woffices-docs/00-vision.md) · [Requisitos](docs/woffices-docs/01-requisitos.md) · [Arquitectura](docs/woffices-docs/02-arquitectura.md) · [Diseño detallado](docs/woffices-docs/03-diseno-detallado.md)
+- [UI/UX](docs/woffices-docs/04-ui-ux.md) · [Datos y configuración](docs/woffices-docs/05-datos-y-configuracion.md) · [Calidad](docs/woffices-docs/06-calidad.md) · [Distribución](docs/woffices-docs/07-distribucion.md)
+- [Roadmap](docs/woffices-docs/09-roadmap.md) · [ADRs](docs/woffices-docs/adr/README.md) · [Reglas del repo](AGENTS.md)
 
 ## Licencia
 
-El código propio de Woffices Docs se distribuye bajo la licencia **MIT**
-([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas
-embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías
-nativas en [licenses/](licenses/), fuentes SIL OFL 1.1 en
-`assets/fonts/*-OFL.txt` y crates de Rust); consulta
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de →
-Ver licencias de terceros** dentro de la aplicación.
+El código propio de Woffices Docs se distribuye bajo la licencia **MIT** ([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías nativas en [licenses/](licenses/), fuentes SIL OFL 1.1 en `assets/fonts/*-OFL.txt` y crates de Rust); consulta [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de → Ver licencias de terceros** dentro de la aplicación.
+
+<div align="center"><sub>Hecho con Rust, egui y PDFium · Local-first, sin nube ni telemetría.</sub></div>
