@@ -638,6 +638,16 @@ fn sheet_accent_for(
     }
 }
 
+fn content_border_stroke_color(page_theme: ReaderTheme) -> Color32 {
+    match page_theme {
+        ReaderTheme::Light => Color32::from_rgba_unmultiplied(88, 96, 110, 175),
+        ReaderTheme::Sepia => Color32::from_rgba_unmultiplied(104, 88, 66, 180),
+        ReaderTheme::DarkSoft | ReaderTheme::DarkInverted => {
+            Color32::from_rgba_unmultiplied(165, 174, 188, 140)
+        }
+    }
+}
+
 fn sheet_accent(page_theme: ReaderTheme) -> Color32 {
     sheet_accent_for(Theme::accent_preset(), Theme::is_light_mode(), page_theme)
 }
@@ -1035,11 +1045,7 @@ fn paint_edit_overlays(
     let clip = painter.clip_rect().expand(64.0);
     let origin = page_rect.min;
     if show_content_borders && let Some(blocks) = detected_blocks.get(&page) {
-        let base_stroke_color = if Theme::is_light_mode() {
-            Color32::from_rgba_unmultiplied(110, 114, 122, 165)
-        } else {
-            Color32::from_rgba_unmultiplied(165, 174, 188, 130)
-        };
+        let base_stroke_color = content_border_stroke_color(page_theme);
         for block in blocks {
             let already_replaced = overlays.iter().any(|op| {
                 matches!(
@@ -1064,7 +1070,7 @@ fn paint_edit_overlays(
                 hp == page && (hr.x - block.rect.x).abs() < 1.0 && (hr.y - block.rect.y).abs() < 1.0
             });
             let stroke = if is_hovered {
-                Stroke::new(1.2_f32, Theme::accent())
+                Stroke::new(1.2_f32, sheet_accent(page_theme))
             } else {
                 Stroke::new(1.0_f32, base_stroke_color)
             };
@@ -1413,7 +1419,7 @@ fn paint_edit_overlays(
                     draw_dashed_rect(
                         painter,
                         r.expand(2.0),
-                        Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.5)),
+                        Stroke::new(1.0_f32, sheet_accent(page_theme).gamma_multiply(0.65)),
                         6.0,
                         4.0,
                     );
@@ -1810,6 +1816,45 @@ mod tests {
             on_dark_from_light.r() > 140,
             "debe ser pizarra clara sobre hoja oscura"
         );
+    }
+
+    #[test]
+    fn content_border_stroke_contrasts_with_sheet_theme() {
+        use crate::theme::Theme;
+        use egui::Color32;
+        use woffices_core::ReaderTheme;
+
+        let luma = |c: Color32| {
+            0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())
+        };
+        let prev_light = Theme::is_light_mode();
+        // Simula UI en modo oscuro (el caso del bug reportado).
+        Theme::set_light_mode(false);
+        for theme in [
+            ReaderTheme::Light,
+            ReaderTheme::Sepia,
+            ReaderTheme::DarkSoft,
+            ReaderTheme::DarkInverted,
+        ] {
+            let (paper, _) = crate::theme::paper_swatch(theme);
+            let stroke = super::content_border_stroke_color(theme);
+            let alpha = f32::from(stroke.a()) / 255.0;
+            let blended = Color32::from_rgb(
+                (f32::from(stroke.r()) * alpha + f32::from(paper.r()) * (1.0 - alpha)) as u8,
+                (f32::from(stroke.g()) * alpha + f32::from(paper.g()) * (1.0 - alpha)) as u8,
+                (f32::from(stroke.b()) * alpha + f32::from(paper.b()) * (1.0 - alpha)) as u8,
+            );
+            let delta = (luma(blended) - luma(paper)).abs();
+            let min_delta = match theme {
+                ReaderTheme::Light | ReaderTheme::Sepia => 60.0,
+                ReaderTheme::DarkSoft | ReaderTheme::DarkInverted => 45.0,
+            };
+            assert!(
+                delta >= min_delta,
+                "contraste insuficiente ({delta:.1}) en hoja {theme:?}"
+            );
+        }
+        Theme::set_light_mode(prev_light);
     }
 
     #[test]
