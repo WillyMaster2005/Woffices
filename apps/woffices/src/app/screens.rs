@@ -450,9 +450,7 @@ impl WofficesApp {
                         || self.pending_close_tab.is_some()
                         || self.pending_close_app
                         || self.pending_redaction_fallback.is_some()
-                        || self.palette.open
-                        || self.show_shortcuts
-                        || self.show_licenses;
+                        || self.overlays.any_open();
                     let pointer_over_overlay = |pos: egui::Pos2| {
                         ctx.layer_id_at(pos)
                             .is_some_and(|layer| layer.order != egui::Order::Background)
@@ -761,12 +759,10 @@ impl WofficesApp {
                 self.set_ingest_paused(!self.config.ingest.paused);
             }
             Some(LibraryAction::OpenPalette) => {
-                self.palette.open = true;
-                self.palette.query.clear();
-                self.palette.active = 0;
+                self.overlays.open_palette();
                 ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
             }
-            Some(LibraryAction::ShowShortcuts) => self.show_shortcuts = true,
+            Some(LibraryAction::ShowShortcuts) => self.overlays.show_shortcuts = true,
             Some(LibraryAction::OpenSettings) => self.open_settings(),
             Some(LibraryAction::ContinueReading) => self.continue_reading(),
             None => {}
@@ -805,7 +801,7 @@ impl WofficesApp {
         ) {
             // Las capas abiertas tienen prioridad: «Enter» no abre un documento
             // detrás de la paleta.
-            if self.palette.open || self.show_shortcuts || self.show_licenses {
+            if self.overlays.any_open() {
                 return;
             }
             match action {
@@ -1053,8 +1049,8 @@ impl WofficesApp {
                 SettingsAction::OpenDataFolder => {
                     self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
                 }
-                SettingsAction::ShowShortcuts => self.show_shortcuts = true,
-                SettingsAction::ShowLicenses => self.show_licenses = true,
+                SettingsAction::ShowShortcuts => self.overlays.show_shortcuts = true,
+                SettingsAction::ShowLicenses => self.overlays.show_licenses = true,
                 SettingsAction::ResetStats => {
                     if let Some(catalog) = self.catalog.as_ref() {
                         match catalog.reset_reading_stats() {
@@ -1193,7 +1189,7 @@ impl WofficesApp {
 
     /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
     pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.palette.open || self.show_shortcuts || self.show_licenses {
+        if self.overlays.any_open() {
             return;
         }
 
@@ -1272,9 +1268,7 @@ impl WofficesApp {
         });
 
         if open_palette {
-            self.palette.open = true;
-            self.palette.query.clear();
-            self.palette.active = 0;
+            self.overlays.open_palette();
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
         }
         if open_search {
@@ -1290,7 +1284,7 @@ impl WofficesApp {
             self.open_settings();
         }
         if shortcuts {
-            self.show_shortcuts = true;
+            self.overlays.show_shortcuts = true;
         }
         if toggle_fullscreen {
             self.toggle_fullscreen(ctx);
@@ -1324,9 +1318,12 @@ impl WofficesApp {
             doc_read,
             ingest_paused: self.config.ingest.paused,
         };
-        if let Some(action) =
-            render_palette(ctx, &mut self.palette, &self.all_documents, palette_ctx)
-        {
+        if let Some(action) = render_palette(
+            ctx,
+            &mut self.overlays.palette,
+            &self.all_documents,
+            palette_ctx,
+        ) {
             self.handle_palette_action(ctx, action);
         }
         self.render_shortcuts_dialog_and_overlays(ctx);

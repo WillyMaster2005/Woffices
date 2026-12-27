@@ -3,6 +3,7 @@ mod export;
 mod folder_tree;
 mod library_helpers;
 mod print_ui;
+mod responses;
 mod screens;
 
 use folder_tree::build_folder_tree;
@@ -309,6 +310,26 @@ enum Screen {
     Reader,
 }
 
+/// Estado agrupado de capas globales (paleta, atajos y licencias).
+#[derive(Default)]
+struct OverlaysState {
+    palette: PaletteState,
+    show_shortcuts: bool,
+    show_licenses: bool,
+}
+
+impl OverlaysState {
+    const fn any_open(&self) -> bool {
+        self.palette.open || self.show_shortcuts || self.show_licenses
+    }
+
+    fn open_palette(&mut self) {
+        self.palette.open = true;
+        self.palette.query.clear();
+        self.palette.active = 0;
+    }
+}
+
 pub struct WofficesApp {
     requests: Sender<RenderRequest>,
     responses: Receiver<RenderResponse>,
@@ -555,9 +576,7 @@ pub struct WofficesApp {
     /// Consulta con la que se calcularon los resultados de búsqueda; `None`
     /// fuerza una consulta nueva tras cualquier cambio en el catálogo.
     search_filter: Option<DocumentFilter>,
-    palette: PaletteState,
-    show_shortcuts: bool,
-    show_licenses: bool,
+    overlays: OverlaysState,
     onboarding: OnboardingState,
     settings: SettingsState,
     settings_model: SettingsModel,
@@ -829,9 +848,7 @@ impl WofficesApp {
             extracting_text: HashSet::new(),
             indexed_docs,
             search_filter: None,
-            palette: PaletteState::default(),
-            show_shortcuts: false,
-            show_licenses: false,
+            overlays: OverlaysState::default(),
             onboarding,
             settings: SettingsState::default(),
             settings_applied: settings_model.clone(),
@@ -1664,7 +1681,7 @@ impl WofficesApp {
             }
             PaletteAction::Reconcile => self.start_reconcile(),
             PaletteAction::ToggleIngestPaused => self.set_ingest_paused(!self.config.ingest.paused),
-            PaletteAction::Shortcuts => self.show_shortcuts = true,
+            PaletteAction::Shortcuts => self.overlays.show_shortcuts = true,
             PaletteAction::ToggleUiTheme => self.toggle_ui_theme(ctx),
             PaletteAction::SetPageTheme(theme) => {
                 self.handle_toolbar_action(ctx, ToolbarAction::ChangeTheme(theme));
@@ -2801,7 +2818,7 @@ impl WofficesApp {
 
     fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
         // La paleta y el diálogo consumen sus propias teclas.
-        if self.palette.open || self.show_shortcuts || self.show_licenses {
+        if self.overlays.any_open() {
             return;
         }
         // Con el foco en un campo de texto, «Enter» y «Esc» son de ese campo.
@@ -3194,516 +3211,6 @@ impl WofficesApp {
             target.clamp(0.0, max_offset),
         ));
         self.mark_interacted();
-    }
-
-    fn drain_responses(&mut self, ctx: &egui::Context) {
-        while let Ok(response) = self.responses.try_recv() {
-            match response {
-                RenderResponse::Opened { generation, info }
-                    if generation == self.open_generation =>
-                {
-                    self.total_pages = info.total_pages;
-                    self.page_sizes = info
-                        .page_sizes
-                        .into_iter()
-                        .map(|size| Vec2::new(size.width, size.height))
-                        .collect();
-                    self.outline = info.outline;
-                    self.outline_state = OutlineState::default();
-                    self.document_annotations.clear();
-                    self.document_annotations_loading = true;
-                    let _ = self.requests.send(RenderRequest::DocumentAnnotations {
-                        generation: self.generation,
-                    });
-                    self.current_page = 0;
-                    self.page_input = "1".to_string();
-                    self.scroll_offset = egui::Vec2::ZERO;
-                    self.prev_scroll_offset = egui::Vec2::ZERO;
-                    self.desired_scroll_offset = Some(egui::Vec2::ZERO);
-                    self.scroll_spring.stop();
-                    self.row_layout.invalidate();
-                    self.is_loading = false;
-                    self.error_message = None;
-                    self.note_opened(u32::try_from(self.total_pages).unwrap_or(u32::MAX));
-                    if let Some(saved) = self.pending_restore.take() {
-                        self.restore_position(saved);
-                    }
-                }
-                RenderResponse::Rendered {
-                    generation,
-                    page,
-                    quality,
-                    data,
-                } if generation == self.generation => {
-                    // Una pasada rápida nunca debe pisar una nítida ya lista.
-                    if quality == RenderQuality::Fast
-                        && let Some(view) = self.page_views.get(&page)
-                        && view.generation == generation
-                        && view.quality == RenderQuality::Sharp
-                    {
-                        if self.pending.get(&page) == Some(&quality) {
-                            self.pending.remove(&page);
-                        }
-                        continue;
-                    }
-
-                    // La subida se reparte en franjas para no parar el hilo de
-                    // interfaz mientras el usuario desliza.
-                    if let Some(sample) = PageColorSample::from_rgba(
-                        data.image.width,
-                        data.image.height,
-                        &data.image.rgba,
-                    ) {
-                        self.page_color_samples.insert(page, sample);
-                    }
-                    let pixels = data.image.width * data.image.height;
-                    let bands = pixels.div_ceil(BAND_PIXELS).clamp(1, MAX_BANDS);
-                    self.upload_queue.push_back(PendingUpload {
-                        page,
-                        quality,
-                        generation,
-                        data: data.image,
-                        display_width: data.display_width,
-                        display_height: data.display_height,
-                        bands,
-                        next: 0,
-                        uploaded: Vec::new(),
-                    });
-                    self.request_scroll_aware_repaint(ctx);
-                }
-                RenderResponse::Text {
-                    generation,
-                    page,
-                    text,
-                } => {
-                    // La página sale de pendientes siempre: si no, una respuesta
-                    // vieja la dejaba marcada y su texto no se volvía a pedir.
-                    self.texts_pending.remove(&page);
-                    if generation == self.generation {
-                        self.page_texts.insert(page, text);
-                        // Una copia en espera se completa al llegar la última
-                        // hoja que le faltaba.
-                        if let Some(selection) = self.pending_copy
-                            && !self.request_missing_text(selection)
-                        {
-                            self.pending_copy = None;
-                            self.write_selection(ctx, selection);
-                        }
-                    } else if page < self.total_pages {
-                        // Documento o generación anteriores: se pide otra vez con
-                        // la generación actual.
-                        self.texts_pending.insert(page);
-                        let _ = self.requests.send(RenderRequest::Text {
-                            page,
-                            generation: self.generation,
-                        });
-                    }
-                    // Al quedar un hueco, entra la siguiente hoja de la cola.
-                    self.pump_text_requests();
-                }
-                RenderResponse::PageObjects {
-                    generation,
-                    page,
-                    objects,
-                } => {
-                    self.page_objects_pending.remove(&page);
-                    if generation == self.generation {
-                        self.page_objects.insert(page, objects);
-                    } else if page < self.total_pages {
-                        self.page_objects_pending.insert(page);
-                        let _ = self.requests.send(RenderRequest::PageObjects {
-                            page,
-                            generation: self.generation,
-                        });
-                    }
-                    self.request_scroll_aware_repaint(ctx);
-                }
-                RenderResponse::DocumentAnnotations {
-                    generation,
-                    annotations,
-                } => {
-                    if generation == self.generation {
-                        self.document_annotations = annotations;
-                        self.document_annotations_loading = false;
-                        self.request_scroll_aware_repaint(ctx);
-                    }
-                }
-                RenderResponse::ExtractedImage {
-                    generation,
-                    page,
-                    object_index,
-                    image,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(pos) = self.pending_image_saves.iter().position(|pending| {
-                        pending.page == page && pending.object_index == object_index
-                    }) {
-                        let pending = self.pending_image_saves.remove(pos);
-                        match Self::save_rgba_png(&pending.path, &image) {
-                            Ok(()) => {
-                                self.toast = Some(Toast {
-                                    text: format!("Imagen guardada: {}", pending.path.display()),
-                                    since: Instant::now(),
-                                });
-                            }
-                            Err(message) => {
-                                self.toast = Some(Toast {
-                                    text: format!("No se pudo guardar la imagen: {message}"),
-                                    since: Instant::now(),
-                                });
-                            }
-                        }
-                        ctx.request_repaint();
-                    } else if let Some(pos) = self.pending_image_edits.iter().position(|pending| {
-                        pending.page == page && pending.object_index == object_index
-                    }) {
-                        let pending = self.pending_image_edits.remove(pos);
-                        self.finish_edit_existing_image(ctx, pending, image);
-                        ctx.request_repaint();
-                    }
-                }
-                RenderResponse::ExtractImageFailed {
-                    generation,
-                    page,
-                    object_index,
-                    message,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    self.pending_image_saves.retain(|pending| {
-                        !(pending.page == page && pending.object_index == object_index)
-                    });
-                    self.pending_image_edits.retain(|pending| {
-                        !(pending.page == page && pending.object_index == object_index)
-                    });
-                    self.toast = Some(Toast {
-                        text: format!("No se pudo extraer la imagen: {message}"),
-                        since: Instant::now(),
-                    });
-                    ctx.request_repaint();
-                }
-                RenderResponse::ExportedRegion {
-                    generation,
-                    page: _,
-                    rect: _,
-                    image,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    let Some(path) = self.pending_region_export.take() else {
-                        continue;
-                    };
-                    match Self::save_rgba_png(&path, &image) {
-                        Ok(()) => {
-                            self.toast = Some(Toast {
-                                text: format!("Imagen exportada: {}", path.display()),
-                                since: Instant::now(),
-                            });
-                        }
-                        Err(message) => {
-                            self.toast = Some(Toast {
-                                text: format!("No se pudo exportar la imagen: {message}"),
-                                since: Instant::now(),
-                            });
-                        }
-                    }
-                    ctx.request_repaint();
-                }
-                RenderResponse::ExportRegionFailed {
-                    generation,
-                    page: _,
-                    rect: _,
-                    message,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    self.pending_region_export = None;
-                    self.toast = Some(Toast {
-                        text: format!("No se pudo exportar la selección: {message}"),
-                        since: Instant::now(),
-                    });
-                    ctx.request_repaint();
-                }
-                RenderResponse::PreviewRendered {
-                    generation,
-                    revision,
-                    page,
-                    data,
-                } if generation == self.generation && revision == self.preview_revision => {
-                    let size = [data.image.width, data.image.height];
-                    let max_tex = ctx.input(|i| i.max_texture_side).min(8192);
-                    let expected_len = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
-                    if size[0] > 0
-                        && size[1] > 0
-                        && size[0] <= max_tex
-                        && size[1] <= max_tex
-                        && expected_len == Some(data.image.rgba.len())
-                    {
-                        let image =
-                            egui::ColorImage::from_rgba_unmultiplied(size, &data.image.rgba);
-                        // Reutiliza el mismo handle GL por página para evitar crear y destruir
-                        // texturas en cada pulsación (previene corrupción en drivers Intel OpenGL).
-                        if let Some(handle) = self.preview_page_textures.get_mut(&page) {
-                            handle.set(image, egui::TextureOptions::LINEAR);
-                        } else {
-                            let handle = ctx.load_texture(
-                                format!("edit_preview_p{page}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            self.preview_page_textures.insert(page, handle);
-                        }
-                        self.preview_page_ready.insert(page);
-                        self.preview_status = PreviewStatus::Synced;
-                        ctx.request_repaint();
-                    } else {
-                        self.preview_page_ready.remove(&page);
-                        self.preview_status = PreviewStatus::Warning {
-                            page,
-                            detail: woffices_ui::tr(
-                                "La vista previa superó el tamaño máximo de textura.",
-                                "Preview exceeded the maximum texture size.",
-                            )
-                            .to_owned(),
-                            kind: PreviewIssueKind::Failed,
-                        };
-                        ctx.request_repaint();
-                    }
-                }
-                RenderResponse::PreviewFailed {
-                    generation,
-                    revision,
-                    page,
-                    message,
-                } if generation == self.generation && revision == self.preview_revision => {
-                    self.preview_page_ready.remove(&page);
-                    self.preview_status = PreviewStatus::Warning {
-                        page,
-                        detail: message,
-                        kind: PreviewIssueKind::Failed,
-                    };
-                }
-                RenderResponse::DocumentClosed { reply_id } => {
-                    if self
-                        .pending_overwrite
-                        .as_ref()
-                        .is_some_and(|pending| match pending {
-                            PendingOverwrite::Edits { reply_id: rid, .. }
-                            | PendingOverwrite::PageOp { reply_id: rid, .. }
-                            | PendingOverwrite::AnnotOp { reply_id: rid, .. } => *rid == reply_id,
-                        })
-                        && let Some(pending) = self.pending_overwrite.take()
-                    {
-                        self.start_pending_overwrite(pending);
-                    }
-                }
-                RenderResponse::PrintProgress {
-                    job_id,
-                    done,
-                    total,
-                } => {
-                    if self.print_dialog.active_job_id == Some(job_id) {
-                        self.print_dialog.progress = (done, total);
-                    }
-                }
-                RenderResponse::PrintFinished {
-                    job_id,
-                    pages_printed,
-                } => {
-                    if self.print_dialog.active_job_id == Some(job_id) {
-                        self.print_dialog.clear_job();
-                        self.print_dialog.open = false;
-                        self.show_toast(if woffices_ui::is_english() {
-                            format!("Sent {pages_printed} page(s) to printer.")
-                        } else {
-                            format!("{pages_printed} página(s) enviada(s) a la impresora.")
-                        });
-                    }
-                }
-                RenderResponse::PrintCancelled { job_id } => {
-                    if self.print_dialog.active_job_id == Some(job_id) {
-                        self.print_dialog.clear_job();
-                        self.show_toast(woffices_ui::tr(
-                            "Impresión cancelada.",
-                            "Printing cancelled.",
-                        ));
-                    }
-                }
-                RenderResponse::PrintFailed { job_id, message } => {
-                    if self.print_dialog.active_job_id == Some(job_id) {
-                        self.print_dialog.clear_job();
-                        self.show_toast(if woffices_ui::is_english() {
-                            format!("Could not print: {message}")
-                        } else {
-                            format!("No se pudo imprimir: {message}")
-                        });
-                    }
-                }
-                RenderResponse::Found {
-                    generation,
-                    query,
-                    hits,
-                } if generation == self.generation => {
-                    if self.find.open && self.find_requested.as_deref() == Some(query.as_str()) {
-                        self.find.searching = false;
-                        self.find.hits = hits.len();
-                        self.find.active = 0;
-                        // Primera coincidencia desde la página visible; si no
-                        // hay, se empieza por el principio.
-                        let start = hits
-                            .iter()
-                            .position(|hit| hit.page >= self.current_page)
-                            .unwrap_or(0);
-                        self.find_hits = hits;
-                        if !self.find_hits.is_empty() {
-                            self.find.active = start;
-                            self.goto_find_hit(start);
-                        }
-                    }
-                }
-                RenderResponse::Cancelled {
-                    generation,
-                    page,
-                    quality,
-                } if generation == self.generation => {
-                    // El worker la descartó por estar fuera de pantalla.
-                    if self.pending.get(&page) == Some(&quality) {
-                        self.pending.remove(&page);
-                    }
-                }
-                RenderResponse::Error {
-                    generation,
-                    message,
-                } if (self.is_loading && generation == self.open_generation)
-                    || (!self.is_loading && generation == self.generation) =>
-                {
-                    self.error_message = Some(message);
-                    self.is_loading = false;
-                }
-                RenderResponse::Probed {
-                    document_id,
-                    metadata,
-                } => {
-                    self.probing.remove(&document_id);
-                    self.apply_metadata(&document_id, &metadata);
-                    self.refresh_library();
-                }
-                RenderResponse::ProbeFailed {
-                    document_id,
-                    message,
-                } => {
-                    self.probing.remove(&document_id);
-                    self.mark_probe_failed(&document_id, &message);
-                    self.refresh_library();
-                }
-                RenderResponse::ExtractedText {
-                    document_id,
-                    extracted,
-                } => {
-                    self.extracting_text.remove(&document_id);
-                    let now = crate::clock::now_rfc3339();
-                    let mut persisted = true;
-                    if let Some(texts) = self.texts.as_ref()
-                        && let Err(error) = texts.put_document(
-                            &document_id,
-                            &extracted.pages,
-                            extracted.scanned,
-                            &now,
-                        )
-                    {
-                        persisted = false;
-                        self.library_error =
-                            Some(format!("No se pudo guardar el texto extraído: {error}"));
-                    }
-                    if let Some(catalog) = self.catalog.as_ref()
-                        && let Ok(Some(mut record)) = catalog.get_document(&document_id)
-                    {
-                        record.text_chars = extracted.total_chars;
-                        record.scanned = extracted.scanned;
-                        record.updated_at = now;
-                        if let Err(error) = catalog.upsert_document(&record) {
-                            persisted = false;
-                            self.library_error = Some(format!(
-                                "No se pudo actualizar la ficha tras extraer texto: {error}"
-                            ));
-                        } else if let Some(index) = self.search_index.as_ref() {
-                            let pages = extracted.pages.iter().map(|p| (p.page, p.text.as_str()));
-                            if let Err(error) = index.index_document(
-                                &record.id,
-                                &record.title,
-                                &record.tags,
-                                pages,
-                                true,
-                            ) {
-                                persisted = false;
-                                self.library_error =
-                                    Some(format!("No se pudo indexar el texto extraído: {error}"));
-                            }
-                        }
-                    }
-                    if persisted {
-                        self.indexed_docs.insert(document_id);
-                    }
-                    self.refresh_library();
-                }
-                RenderResponse::ExtractFailed { document_id, .. } => {
-                    self.extracting_text.remove(&document_id);
-                    self.indexed_docs.insert(document_id);
-                    self.refresh_library();
-                }
-                RenderResponse::Thumbnail { document_id, image } => {
-                    self.pending_thumbnails.remove(&document_id);
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                        [image.width, image.height],
-                        &image.rgba,
-                    );
-                    let texture = ctx.load_texture(
-                        format!("thumb_{document_id}"),
-                        color_image,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    self.thumbnails.insert(document_id, texture);
-                    ctx.request_repaint();
-                }
-                RenderResponse::ThumbnailFailed { document_id } => {
-                    self.pending_thumbnails.remove(&document_id);
-                    self.failed_thumbnails.insert(document_id);
-                }
-                RenderResponse::PageThumbnail {
-                    generation,
-                    page,
-                    image,
-                } => {
-                    self.outline_thumbnails_pending.remove(&page);
-                    if generation == self.generation {
-                        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                            [image.width, image.height],
-                            &image.rgba,
-                        );
-                        let texture = ctx.load_texture(
-                            format!("outline_page_{page}"),
-                            color_image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        self.outline_thumbnails.insert(page, texture);
-                        ctx.request_repaint();
-                    }
-                }
-                RenderResponse::PageThumbnailFailed { generation, page } => {
-                    self.outline_thumbnails_pending.remove(&page);
-                    if generation == self.generation {
-                        self.outline_thumbnails_failed.insert(page);
-                    }
-                }
-                // Respuesta de una generación ya descartada: se ignora.
-                _ => {}
-            }
-        }
     }
 
     fn thumbnail_ids(&self) -> HashMap<String, egui::TextureId> {
@@ -5404,7 +4911,7 @@ impl WofficesApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.palette.open || self.show_shortcuts || self.show_licenses {
+        if self.overlays.any_open() {
             return;
         }
         let editing_page =
@@ -5808,9 +5315,7 @@ impl eframe::App for WofficesApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if self.screen != Screen::Reader
             || self.total_pages == 0
-            || self.palette.open
-            || self.show_shortcuts
-            || self.show_licenses
+            || self.overlays.any_open()
             || self.context_menu.is_some()
             || self.edit_text.is_some()
             || self.pending_close_tab.is_some()

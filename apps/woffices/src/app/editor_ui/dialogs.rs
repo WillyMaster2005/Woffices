@@ -71,10 +71,10 @@ impl WofficesApp {
         const THIRD_PARTY_LICENSES_TEXT: &str =
             include_str!("../../../../../THIRD_PARTY_LICENSES.md");
 
-        render_shortcuts_dialog(ctx, &mut self.show_shortcuts);
+        render_shortcuts_dialog(ctx, &mut self.overlays.show_shortcuts);
         render_licenses_dialog(
             ctx,
-            &mut self.show_licenses,
+            &mut self.overlays.show_licenses,
             APP_LICENSE_TEXT,
             THIRD_PARTY_LICENSES_TEXT,
         );
