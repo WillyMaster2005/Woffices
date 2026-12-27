@@ -14,6 +14,24 @@ use std::path::Path;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+/// Error al guardar `config.toml` de forma atómica.
+#[derive(Debug, Error)]
+pub enum ConfigSaveError {
+    /// No se pudo crear la carpeta de configuración.
+    #[error("No se pudo crear la carpeta de configuración: {0}")]
+    CreateDir(#[source] std::io::Error),
+    /// No se pudo serializar la configuración a TOML.
+    #[error("No se pudo serializar la configuración: {0}")]
+    Serialize(#[source] toml::ser::Error),
+    /// No se pudo escribir el archivo temporal.
+    #[error("No se pudo escribir la configuración: {0}")]
+    WriteTemp(#[source] std::io::Error),
+    /// No se pudo reemplazar `config.toml` con el archivo temporal.
+    #[error("No se pudo guardar la configuración: {0}")]
+    Replace(#[source] std::io::Error),
+}
 
 /// Versión de formato de `config.toml` que entiende este binario.
 pub const CONFIG_VERSION: u32 = 1;
@@ -672,21 +690,18 @@ pub fn load(path: &Path) -> LoadedConfig {
 ///
 /// Devuelve el texto que verá el usuario si no se puede crear el directorio,
 /// serializar la configuración o reemplazar el archivo.
-pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+pub fn save(path: &Path, config: &Config) -> Result<(), ConfigSaveError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("No se pudo crear la carpeta de configuración: {error}"))?;
+        std::fs::create_dir_all(parent).map_err(ConfigSaveError::CreateDir)?;
     }
 
-    let text = toml::to_string_pretty(config)
-        .map_err(|error| format!("No se pudo serializar la configuración: {error}"))?;
+    let text = toml::to_string_pretty(config).map_err(ConfigSaveError::Serialize)?;
 
     let temporary = path.with_extension("toml.tmp");
-    std::fs::write(&temporary, text)
-        .map_err(|error| format!("No se pudo escribir la configuración: {error}"))?;
+    std::fs::write(&temporary, text).map_err(ConfigSaveError::WriteTemp)?;
     std::fs::rename(&temporary, path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
-        format!("No se pudo guardar la configuración: {error}")
+        ConfigSaveError::Replace(error)
     })
 }
 

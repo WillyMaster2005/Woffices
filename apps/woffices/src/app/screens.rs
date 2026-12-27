@@ -1177,7 +1177,7 @@ impl WofficesApp {
 
         self.config.library.roots.clone_from(&folders);
         if let Err(error) = crate::config::save(&self.config_file, &self.config) {
-            self.onboarding.error = Some(error);
+            self.onboarding.error = Some(error.to_string());
             return;
         }
         self.apply_config_live();

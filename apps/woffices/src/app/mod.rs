@@ -1053,8 +1053,9 @@ impl WofficesApp {
     /// Guarda `config.toml` y muestra un aviso si falla la escritura en disco.
     pub(in crate::app) fn save_config_or_notify(&mut self) {
         if let Err(error) = crate::config::save(&self.config_file, &self.config) {
-            self.config_warnings = Some(error.clone());
-            self.show_toast(error);
+            let message = error.to_string();
+            self.config_warnings = Some(message.clone());
+            self.show_toast(message);
         }
     }
 
@@ -1491,7 +1492,7 @@ impl WofficesApp {
 
         match crate::config::save(&self.config_file, &self.config) {
             Ok(()) => self.settings.notice = None,
-            Err(error) => self.settings.notice = Some(error),
+            Err(error) => self.settings.notice = Some(error.to_string()),
         }
         self.apply_config_live();
         if was_paused && !self.config.ingest.paused {
@@ -1651,7 +1652,7 @@ impl WofficesApp {
         self.settings_model.ui_theme = ui_theme_preference(ui_theme);
         self.settings_applied.ui_theme = self.settings_model.ui_theme;
         if let Err(error) = crate::config::save(&self.config_file, &self.config) {
-            self.library_error = Some(error);
+            self.library_error = Some(error.to_string());
         }
     }
 

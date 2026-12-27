@@ -1612,7 +1612,7 @@ fn redact_stream(
                 match rewrite_text(&operation, &tokens, &text, ctm, font, rects) {
                     Ok(Some(rewritten)) => output.push(rewritten),
                     Ok(None) => stats.text_operators_removed += 1,
-                    Err(detail) => return Err(page_error(detail)),
+                    Err(detail) => return Err(page_error(detail.to_string())),
                 }
             }
             "Do" => {
@@ -2026,7 +2026,7 @@ fn replace_stream_text(
                 }
                 Ok(false) => {}
                 Err(reason) => {
-                    deferred_error = Some(reason);
+                    deferred_error = Some(reason.to_string());
                 }
             }
         }
@@ -2073,7 +2073,7 @@ fn replace_stream_text(
                     }
                     Ok(false) => {}
                     Err(reason) => {
-                        deferred_error = Some(reason);
+                        deferred_error = Some(reason.to_string());
                     }
                 }
             }
@@ -2154,7 +2154,7 @@ fn replace_in_tokens(
     needle: &str,
     replacement: &str,
     encoding: &FontEncoding,
-) -> Result<bool, String> {
+) -> Result<bool, crate::error::CodecError> {
     let (decoded, spans) = build_decoded_view(tokens, encoding);
     let Some(match_start) = decoded.find(needle) else {
         return Ok(false);
@@ -2218,7 +2218,7 @@ fn replace_across_records(
     replacement: &str,
     fonts: &HashMap<Vec<u8>, FontInfo>,
     unknown_font: &FontInfo,
-) -> Result<bool, String> {
+) -> Result<bool, crate::error::CodecError> {
     let mut combined = String::new();
     let mut spans: Vec<RunCharSpan> = Vec::new();
     let mut prev_x1: Option<f32> = None;
@@ -2276,7 +2276,9 @@ fn replace_across_records(
         .as_deref()
         .and_then(|name| fonts.get(name))
         .unwrap_or(unknown_font);
-    first_font.can_replace_natively()?;
+    first_font
+        .can_replace_natively()
+        .map_err(crate::error::CodecError::NativeReplaceUnsupported)?;
     let encoded_repl = first_font.encoding.encode_str(replacement)?;
 
     // Operador inicial: conservar prefijo antes del match y añadir el reemplazo.
@@ -2801,7 +2803,7 @@ fn rewrite_text(
     ctm: Matrix,
     font: &FontInfo,
     rects: &[UserRect],
-) -> Result<Option<Operation>, String> {
+) -> Result<Option<Operation>, crate::error::RewriteError> {
     let size = text.size.abs();
     let scale = Matrix::new(size * text.h_scale, 0.0, 0.0, size, 0.0, text.rise);
     let render = ctm.mul(text.matrix.mul(scale));
@@ -2818,21 +2820,13 @@ fn rewrite_text(
     } = &font.kind
     {
         if *is_vertical {
-            return Err(
-                "la fuente Type0/CID vertical no puede redactarse con seguridad".to_owned(),
-            );
+            return Err(crate::error::RewriteError::VerticalType0);
         }
         if !*has_descendant {
-            return Err(
-                "la fuente Type0/CID sin DescendantFonts no puede redactarse con seguridad"
-                    .to_owned(),
-            );
+            return Err(crate::error::RewriteError::Type0MissingDescendant);
         }
         if font.encoding.code_len() != 2 {
-            return Err(
-                "la fuente Type0/CID con longitud de código distinta de 2 no puede redactarse con seguridad"
-                    .to_owned(),
-            );
+            return Err(crate::error::RewriteError::Type0UnexpectedCodeLen);
         }
     }
     let mut pen = 0.0_f32;
@@ -2869,17 +2863,14 @@ fn rewrite_text(
         match token {
             Token::Text(data) => {
                 if step == 2 && !data.len().is_multiple_of(2) {
-                    return Err(
-                        "cadena Type0/CID con número impar de bytes; se aborta la redacción"
-                            .to_owned(),
-                    );
+                    return Err(crate::error::RewriteError::OddType0Bytes);
                 }
                 let mut offset = 0_usize;
                 while offset + step <= data.len() {
                     let code = &data[offset..offset + step];
                     let width = if step == 1 {
                         font.advance(code[0])
-                            .ok_or_else(|| "ancho de glifo no disponible".to_owned())?
+                            .ok_or(crate::error::RewriteError::MissingGlyphWidth)?
                     } else {
                         font.glyph_advance(code)
                     };

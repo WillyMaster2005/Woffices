@@ -2,6 +2,43 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+/// Errores de codificación de texto respecto a la tabla de la fuente original.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum CodecError {
+    #[error("el carácter '{ch}' no existe en la codificación de la fuente original")]
+    UnencodableSimpleChar { ch: char },
+
+    #[error("el carácter '{ch}' no está incluido en el subconjunto /ToUnicode de la fuente")]
+    UnencodableToUnicodeChar { ch: char },
+
+    #[error("la fuente Type0/CID sin /ToUnicode no permite recodificar texto")]
+    ReadOnlyType0,
+
+    #[error("{0}")]
+    NativeReplaceUnsupported(&'static str),
+}
+
+/// Errores de reescritura segura al redactar un operador de texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub(crate) enum RewriteError {
+    #[error("la fuente Type0/CID vertical no puede redactarse con seguridad")]
+    VerticalType0,
+
+    #[error("la fuente Type0/CID sin DescendantFonts no puede redactarse con seguridad")]
+    Type0MissingDescendant,
+
+    #[error(
+        "la fuente Type0/CID con longitud de código distinta de 2 no puede redactarse con seguridad"
+    )]
+    Type0UnexpectedCodeLen,
+
+    #[error("cadena Type0/CID con número impar de bytes; se aborta la redacción")]
+    OddType0Bytes,
+
+    #[error("ancho de glifo no disponible")]
+    MissingGlyphWidth,
+}
+
 /// Errores del adaptador de edición/escritura de PDF.
 #[derive(Debug, Error)]
 #[non_exhaustive]

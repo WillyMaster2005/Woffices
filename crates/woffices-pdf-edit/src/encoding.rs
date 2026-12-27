@@ -318,7 +318,7 @@ impl FontEncoding {
     ///
     /// Devuelve un error si algún carácter no existe en la codificación o subconjunto
     /// `/ToUnicode`, evitando introducir `?` silenciosos en un reemplazo nativo.
-    pub(crate) fn encode_str(&self, text: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn encode_str(&self, text: &str) -> Result<Vec<u8>, crate::error::CodecError> {
         match &self.kind {
             EncodingKind::Simple {
                 base,
@@ -334,9 +334,7 @@ impl FontEncoding {
                     {
                         out.push(code);
                     } else {
-                        return Err(format!(
-                            "el carácter '{ch}' no existe en la codificación de la fuente original"
-                        ));
+                        return Err(crate::error::CodecError::UnencodableSimpleChar { ch });
                     }
                 }
                 Ok(out)
@@ -349,17 +347,13 @@ impl FontEncoding {
                 let mut out = Vec::with_capacity(text.chars().count() * (*code_len));
                 for ch in text.chars() {
                     let Some(bytes) = encode_map.get(&ch) else {
-                        return Err(format!(
-                            "el carácter '{ch}' no está incluido en el subconjunto /ToUnicode de la fuente"
-                        ));
+                        return Err(crate::error::CodecError::UnencodableToUnicodeChar { ch });
                     };
                     out.extend_from_slice(bytes);
                 }
                 Ok(out)
             }
-            EncodingKind::RawTwoByte => {
-                Err("la fuente Type0/CID sin /ToUnicode no permite recodificar texto".to_owned())
-            }
+            EncodingKind::RawTwoByte => Err(crate::error::CodecError::ReadOnlyType0),
         }
     }
 }

@@ -1195,7 +1195,7 @@ fn apply_page_ops(
                         if !all_glyphs_valid {
                             return None;
                         }
-                        let encoded_lines: Result<Vec<Vec<u8>>, String> = lines
+                        let encoded_lines: Result<Vec<Vec<u8>>, crate::error::CodecError> = lines
                             .iter()
                             .map(|line| meta.encoding.encode_str(line))
                             .collect();

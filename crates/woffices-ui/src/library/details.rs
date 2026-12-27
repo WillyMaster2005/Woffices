@@ -1,0 +1,1048 @@
+use super::*;
+
+/// Panel de detalles del documento seleccionado (368 px, tarjeta flotante a la derecha).
+///
+/// Muestra lo que ya está en el catálogo y las acciones básicas. Copiar la ruta
+/// lo hace la propia vista; abrir y cambiar el favorito se delegan al anfitrión.
+pub(super) fn render_details(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    available_tags: &[(String, usize)],
+    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    action: &mut Option<LibraryAction>,
+) {
+    // Un documento puede desaparecer de la lista por un filtro o por la
+    // reconciliación: los identificadores que ya no se ven se descartan.
+    view.selection
+        .retain(|id| documents.iter().any(|doc| &doc.id == id));
+    if view.selection.is_empty() {
+        return;
+    }
+    if view.selection.len() > 1 {
+        render_bulk_details(ctx, view, documents, available_tags, action);
+        return;
+    }
+    let selected_id = view.selection[0].clone();
+    let Some(selected) = documents.iter().find(|doc| doc.id == selected_id) else {
+        return;
+    };
+
+    let mut close = false;
+    show_details_panel(ctx, |ui| {
+        crate::theme::scroll_gutter(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("DETALLES", "DETAILS"))
+                        .size(10.0)
+                        .strong()
+                        .color(Theme::text_muted()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::theme::close_icon_button(ui, "Cerrar los detalles") {
+                        close = true;
+                    }
+                });
+            });
+        });
+
+        ui.add_space(6.0);
+
+        // La ventana puede ser baja: el contenido se desplaza dentro de la tarjeta.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                crate::theme::scroll_gutter(ui, |ui| {
+                    let content_width = ui.available_width().max(180.0);
+                    ui.add_space(6.0);
+
+                    // Cabecera editorial compacta: portada con sombra sutil + título,
+                    // autor y estado en pastilla (color + icono + texto).
+                    let cover_width = 88.0_f32;
+                    let cover_size = Vec2::new(cover_width, cover_width * COVER_RATIO);
+                    let cover_rounding = Rounding::same(crate::theme::RADIUS_SM);
+                    let text_width = (content_width - cover_width - 14.0).max(120.0);
+                    let cover_shadow = if Theme::is_light_mode() {
+                        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
+                    } else {
+                        Color32::from_black_alpha(130)
+                    };
+
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        egui::Frame::none()
+                            .fill(Theme::bg_card())
+                            .rounding(cover_rounding)
+                            .shadow(egui::Shadow {
+                                offset: egui::vec2(0.0, 4.0),
+                                blur: 12.0,
+                                spread: 0.0,
+                                color: cover_shadow,
+                            })
+                            .show(ui, |ui| {
+                                let (cover, _) =
+                                    ui.allocate_exact_size(cover_size, egui::Sense::hover());
+                                paint_cover_or_thumbnail(
+                                    ui.painter(),
+                                    cover,
+                                    cover_rounding,
+                                    &selected.id,
+                                    6.0,
+                                    thumbnails.get(&selected.id).copied(),
+                                );
+                            });
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(text_width, cover_size.y),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_max_width(text_width);
+                                ui.add(
+                                    egui::Label::new(
+                                        Theme::display(&selected.title, 17.5)
+                                            .strong()
+                                            .color(Theme::text_primary()),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            selected.author.as_deref().unwrap_or_else(|| {
+                                                tr("Sin autor", "Unknown author")
+                                            }),
+                                        )
+                                        .size(12.0)
+                                        .color(Theme::text_secondary()),
+                                    )
+                                    .wrap(),
+                                );
+                                // Estado silencioso cuando está sano (`Ready`); solo
+                                // muestra pastilla si hay alerta, «Sin texto» o «Leído».
+                                if selected.status != DocumentStatus::Ready
+                                    || selected.scanned
+                                    || selected.read
+                                {
+                                    ui.add_space(10.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                        if selected.status != DocumentStatus::Ready {
+                                            let (status_color, status_icon, status_text) =
+                                                status_badge(selected.status);
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                status_icon,
+                                                status_text,
+                                                status_color,
+                                            );
+                                        }
+                                        if selected.scanned {
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                icons::WARNING,
+                                                tr("Sin texto", "No text"),
+                                                Theme::warning(),
+                                            );
+                                        }
+                                        if selected.read {
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                icons::CHECK,
+                                                tr("Leído", "Read"),
+                                                Theme::success(),
+                                            );
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                    });
+
+                    // Antes de abrir, el panel indica el progreso y en qué página se
+                    // quedó la lectura. Se limita al total conocido; la página 1 no
+                    // aporta contexto adicional.
+                    let continue_page = selected
+                        .reading_page
+                        .map(|page| page.min(selected.page_count.max(1)))
+                        .filter(|page| *page > 1);
+                    if let Some(page) = continue_page {
+                        ui.add_space(14.0);
+                        let total = selected.page_count.max(1);
+                        let ratio = (page as f32 / total as f32).clamp(0.0, 1.0);
+                        let percent = (ratio * 100.0).round() as u32;
+                        let progress_inner_w = (content_width - 24.0).max(120.0);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(progress_inner_w);
+                                ui.set_max_width(progress_inner_w);
+                                ui.horizontal(|ui| {
+                                    let link = egui::Link::new(
+                                        RichText::new(if crate::i18n::is_english() {
+                                            format!("Continue on page {page}")
+                                        } else {
+                                            format!("Continuar en la página {page}")
+                                        })
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Theme::accent_text()),
+                                    );
+                                    if ui
+                                        .add(link)
+                                        .on_hover_text(tr(
+                                            "Abrir el documento y seguir en esa página",
+                                            "Open the document and resume at this page",
+                                        ))
+                                        .clicked()
+                                    {
+                                        *action = Some(LibraryAction::Open(selected.id.clone()));
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{percent}%"))
+                                                .size(11.0)
+                                                .monospace()
+                                                .color(Theme::text_muted()),
+                                        );
+                                    });
+                                });
+                                ui.add_space(7.0);
+                                let (bar_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(progress_inner_w, 4.0),
+                                    egui::Sense::hover(),
+                                );
+                                let track_rounding = Rounding::same(crate::theme::RADIUS_PILL);
+                                ui.painter().rect_filled(
+                                    bar_rect,
+                                    track_rounding,
+                                    Theme::border_subtle(),
+                                );
+                                let fill_rect = Rect::from_min_size(
+                                    bar_rect.min,
+                                    Vec2::new(
+                                        (bar_rect.width() * ratio).max(4.0),
+                                        bar_rect.height(),
+                                    ),
+                                );
+                                ui.painter().rect_filled(
+                                    fill_rect,
+                                    track_rounding,
+                                    Theme::accent(),
+                                );
+                            });
+                    }
+
+                    ui.add_space(14.0);
+                    if crate::theme::panel_primary_button(
+                        ui,
+                        content_width,
+                        &format!(
+                            "{}  {}",
+                            icons::FILE_PDF,
+                            tr("Abrir documento", "Open document")
+                        ),
+                    ) {
+                        *action = Some(LibraryAction::Open(selected.id.clone()));
+                    }
+                    ui.add_space(8.0);
+                    if crate::theme::panel_secondary_button(
+                        ui,
+                        content_width,
+                        &format!(
+                            "{}  {}",
+                            icons::PLUS,
+                            tr("Abrir en pestaña nueva", "Open in new tab")
+                        ),
+                    ) {
+                        *action = Some(LibraryAction::OpenInNewTab(selected.id.clone()));
+                    }
+
+                    ui.add_space(8.0);
+                    let copy_id = egui::Id::new("details_path_copied_at").with(&selected.id);
+                    let now = ctx.input(|input| input.time);
+                    let copied_recently = ctx
+                        .data(|data| data.get_temp::<f64>(copy_id))
+                        .is_some_and(|at| now >= at && now - at < 1.6);
+                    if copied_recently {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                    }
+                    let (copy_label, copy_color) = if copied_recently {
+                        (
+                            format!("{}  {}", icons::CHECK, tr("Ruta copiada", "Path copied")),
+                            Theme::success(),
+                        )
+                    } else {
+                        (
+                            format!("{}  {}", icons::CLIPBOARD, tr("Copiar ruta", "Copy path")),
+                            Theme::text_secondary(),
+                        )
+                    };
+                    if crate::theme::panel_action_row(ui, content_width, &copy_label, copy_color) {
+                        ui.ctx().copy_text(selected.path.clone());
+                        ctx.data_mut(|data| data.insert_temp(copy_id, now));
+                    }
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &format!(
+                            "{}  {}",
+                            icons::FOLDER_OPEN,
+                            tr("Mostrar en el Explorador", "Show in Explorer")
+                        ),
+                        Theme::text_secondary(),
+                    ) {
+                        *action = Some(LibraryAction::Reveal(selected.id.clone()));
+                    }
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &format!(
+                            "{}  {}",
+                            icons::ARROW_SQUARE_OUT,
+                            tr("Abrir con otra app…", "Open with another app…")
+                        ),
+                        Theme::text_secondary(),
+                    ) {
+                        *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
+                    }
+                    if matches!(
+                        selected.status,
+                        DocumentStatus::Failed | DocumentStatus::Stale
+                    ) {
+                        if let Some(reason) = selected.failure.as_deref()
+                            && !reason.trim().is_empty()
+                        {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(reason).size(10.5).color(Theme::danger()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::ARROWS_CLOCKWISE,
+                                tr("Reintentar análisis", "Retry analysis")
+                            ),
+                            Theme::accent_text(),
+                        ) {
+                            *action = Some(LibraryAction::Retry(selected.id.clone()));
+                        }
+                    }
+                    if selected.status == DocumentStatus::Ready
+                        && selected.page_count > 0
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!("{}  {}", icons::PRINTER, tr("Imprimir…", "Print…")),
+                            Theme::text_secondary(),
+                        )
+                    {
+                        *action = Some(LibraryAction::Print(selected.id.clone()));
+                    }
+                    if selected.status == DocumentStatus::Missing
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::FOLDER_OPEN,
+                                tr("Reubicar archivo…", "Relocate file…")
+                            ),
+                            Theme::accent(),
+                        )
+                    {
+                        *action = Some(LibraryAction::RelocateMissing(selected.id.clone()));
+                    }
+                    if selected.status == DocumentStatus::Missing
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::TRASH,
+                                tr("Quitar de la biblioteca", "Remove from library")
+                            ),
+                            Theme::danger(),
+                        )
+                    {
+                        *action = Some(LibraryAction::RemoveMissing(selected.id.clone()));
+                    }
+                    let editing_this = view.editing_doc_id.as_deref() == Some(selected.id.as_str());
+                    if !editing_this
+                        && crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::PENCIL_SIMPLE,
+                                tr("Editar título y autor", "Edit title and author")
+                            ),
+                            Theme::text_secondary(),
+                        )
+                    {
+                        view.editing_doc_id = Some(selected.id.clone());
+                        view.edit_title.clone_from(&selected.title);
+                        view.edit_author = selected.author.clone().unwrap_or_default();
+                    }
+                    if editing_this {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
+                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::same(10.0))
+                            .show(ui, |ui| {
+                                ui.set_width((content_width - 20.0).max(120.0));
+                                ui.label(
+                                    RichText::new(tr("TÍTULO", "TITLE"))
+                                        .size(9.0)
+                                        .strong()
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(2.0);
+                                let title_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut view.edit_title)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(tr("AUTOR", "AUTHOR"))
+                                        .size(9.0)
+                                        .strong()
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(2.0);
+                                let author_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut view.edit_author)
+                                        .hint_text(tr("Opcional", "Optional"))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                let trimmed_title = view.edit_title.trim().to_owned();
+                                let can_save = !trimmed_title.is_empty();
+                                let pressed_enter = (title_resp.lost_focus()
+                                    || author_resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+                                ui.add_space(8.0);
+                                let mut save_now = pressed_enter && can_save;
+                                let mut cancel_now = pressed_esc;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let save_btn = ui.add_enabled(
+                                        can_save,
+                                        egui::Button::new(
+                                            RichText::new(tr("Guardar", "Save"))
+                                                .size(11.5)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(Theme::accent_fill())
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(crate::theme::RADIUS_SM)),
+                                    );
+                                    if save_btn.clicked() {
+                                        save_now = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(tr("Cancelar", "Cancel"))
+                                                    .size(11.5)
+                                                    .color(Theme::text_secondary()),
+                                            )
+                                            .fill(Theme::bg_card())
+                                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                            .rounding(Rounding::same(crate::theme::RADIUS_SM)),
+                                        )
+                                        .clicked()
+                                    {
+                                        cancel_now = true;
+                                    }
+                                });
+
+                                if save_now {
+                                    let trimmed_author = view.edit_author.trim();
+                                    let author = (!trimmed_author.is_empty())
+                                        .then(|| trimmed_author.to_owned());
+                                    *action = Some(LibraryAction::UpdateMetadata {
+                                        id: selected.id.clone(),
+                                        title: trimmed_title,
+                                        author,
+                                    });
+                                    view.editing_doc_id = None;
+                                } else if cancel_now {
+                                    view.editing_doc_id = None;
+                                }
+                            });
+                    }
+                    let (favorite_label, favorite_color) = if selected.favorite {
+                        (
+                            format!(
+                                "{}  {}",
+                                icons::STAR,
+                                tr("Quitar de favoritos", "Remove from favorites")
+                            ),
+                            Theme::warning(),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "{}  {}",
+                                icons::STAR,
+                                tr("Añadir a favoritos", "Add to favorites")
+                            ),
+                            Theme::text_secondary(),
+                        )
+                    };
+                    if crate::theme::panel_action_row(
+                        ui,
+                        content_width,
+                        &favorite_label,
+                        favorite_color,
+                    ) {
+                        *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
+                    }
+                    let (read_label, read_color) = if selected.read {
+                        (
+                            format!(
+                                "{}  {}",
+                                icons::BOOK_OPEN,
+                                tr("Marcar como no leído", "Mark as unread")
+                            ),
+                            Theme::text_secondary(),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "{}  {}",
+                                icons::CHECK,
+                                tr("Marcar como leído", "Mark as read")
+                            ),
+                            Theme::success(),
+                        )
+                    };
+                    if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+                        *action = Some(LibraryAction::ToggleRead(selected.id.clone()));
+                    }
+
+                    crate::theme::hairline_divider(ui);
+
+                    ui.label(
+                        RichText::new(tr("INFORMACIÓN", "DETAILS"))
+                            .size(9.5)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(8.0);
+                    let col_gap = 14.0_f32;
+                    let col_width = ((content_width - col_gap) * 0.5).max(80.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            tr("PÁGINAS", "PAGES"),
+                            &selected.page_count.to_string(),
+                            true,
+                        );
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            tr("TAMAÑO", "SIZE"),
+                            &format_bytes(selected.size_bytes),
+                            true,
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            tr("AÑADIDO", "ADDED"),
+                            &date_only(&selected.added_at),
+                            false,
+                        );
+                        crate::theme::metric_cell(
+                            ui,
+                            col_width,
+                            tr("ÚLTIMO ACCESO", "LAST OPENED"),
+                            &opened_on(selected),
+                            false,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(tr("RUTA", "PATH"))
+                            .size(9.0)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                    ui.add_space(4.0);
+                    let path_inner_w = (content_width - 20.0).max(120.0);
+                    egui::Frame::none()
+                        .fill(Theme::bg_subtle())
+                        .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(path_inner_w);
+                            ui.set_max_width(path_inner_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&selected.path)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(Theme::text_secondary()),
+                                )
+                                .wrap(),
+                            )
+                            .on_hover_text(tr(
+                                "Ubicación local del archivo PDF",
+                                "Local path to the PDF file",
+                            ));
+                        });
+
+                    if !selected.content_hash.is_empty() {
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(tr("HASH BLAKE3", "BLAKE3 HASH"))
+                                .size(9.0)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                        ui.add_space(4.0);
+                        let hash_copy_id =
+                            egui::Id::new(("details_hash_copied_at", selected.id.as_str()));
+                        let hash_copied = ctx
+                            .data(|data| data.get_temp::<f64>(hash_copy_id))
+                            .is_some_and(|at| now >= at && now - at < 1.6);
+                        if hash_copied {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                        }
+                        let short = short_hash(&selected.content_hash);
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .rounding(Rounding::same(crate::theme::RADIUS_SM))
+                            .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(path_inner_w);
+                                ui.set_max_width(path_inner_w);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&short)
+                                            .size(10.5)
+                                            .monospace()
+                                            .color(Theme::text_secondary()),
+                                    )
+                                    .on_hover_text(&selected.content_hash);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let (label, color) = if hash_copied {
+                                            (
+                                                format!(
+                                                    "{} {}",
+                                                    icons::CHECK,
+                                                    tr("Hash copiado", "Hash copied")
+                                                ),
+                                                Theme::success(),
+                                            )
+                                        } else {
+                                            (
+                                                format!(
+                                                    "{} {}",
+                                                    icons::CLIPBOARD,
+                                                    tr("Copiar hash", "Copy hash")
+                                                ),
+                                                Theme::text_muted(),
+                                            )
+                                        };
+                                        let btn = egui::Button::new(
+                                            RichText::new(label).size(10.5).color(color),
+                                        )
+                                        .frame(false);
+                                        if ui
+                                            .add(btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(tr(
+                                                "Copiar huella BLAKE3 completa",
+                                                "Copy full BLAKE3 digest",
+                                            ))
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(selected.content_hash.clone());
+                                            ctx.data_mut(|data| {
+                                                data.insert_temp(hash_copy_id, now);
+                                            });
+                                        }
+                                    });
+                                });
+                            });
+                    }
+
+                    crate::theme::hairline_divider(ui);
+
+                    // Las etiquetas van al final para que las acciones principales
+                    // sigan visibles sobre el pliegue en ventanas bajas.
+                    tags_field(ui, selected, view, available_tags, content_width, action);
+                });
+            });
+    });
+
+    if close {
+        view.selection.clear();
+    }
+}
+
+/// Resumen cuando hay más de un documento seleccionado.
+///
+/// Reutiliza el mismo marco flotante y ancho que los detalles individuales para
+/// que la retícula no salte al cambiar el tamaño de la selección.
+pub(super) fn render_bulk_details(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: &[LibraryDocument],
+    available_tags: &[(String, usize)],
+    action: &mut Option<LibraryAction>,
+) {
+    let selected: Vec<&LibraryDocument> = documents
+        .iter()
+        .filter(|doc| view.selection.iter().any(|id| id == &doc.id))
+        .collect();
+    let Some(first) = selected.first() else {
+        return;
+    };
+    let ids: Vec<String> = selected.iter().map(|doc| doc.id.clone()).collect();
+    let all_favorite = selected.iter().all(|doc| doc.favorite);
+    let all_read = selected.iter().all(|doc| doc.read);
+    let mut present_tags: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for doc in &selected {
+        for tag in &doc.tags {
+            present_tags
+                .entry(tag.to_lowercase())
+                .or_insert_with(|| tag.clone());
+        }
+    }
+    let pages: u64 = selected.iter().map(|doc| u64::from(doc.page_count)).sum();
+    let size: u64 = selected.iter().map(|doc| doc.size_bytes).sum();
+    let mut close = false;
+
+    show_details_panel(ctx, |ui| {
+        let mut content_width = 180.0_f32;
+        crate::theme::scroll_gutter(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if crate::i18n::is_english() {
+                        format!("{} DOCUMENTS", selected.len())
+                    } else {
+                        format!("{} DOCUMENTOS", selected.len())
+                    })
+                    .size(10.0)
+                    .strong()
+                    .color(Theme::text_muted()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::theme::close_icon_button(
+                        ui,
+                        tr("Quitar la selección", "Clear selection"),
+                    ) {
+                        close = true;
+                    }
+                });
+            });
+
+            ui.add_space(14.0);
+            content_width = ui.available_width().max(180.0);
+            ui.label(
+                Theme::display(
+                    if crate::i18n::is_english() {
+                        format!(
+                            "{} selected",
+                            count_label(selected.len() as u64, "document", "documents")
+                        )
+                    } else {
+                        format!(
+                            "{} seleccionados",
+                            count_label(selected.len() as u64, "documento", "documentos")
+                        )
+                    },
+                    18.5,
+                )
+                .strong()
+                .color(Theme::text_primary()),
+            );
+            ui.add_space(12.0);
+            let col_gap = 14.0_f32;
+            let col_width = ((content_width - col_gap) * 0.5).max(80.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
+                crate::theme::metric_cell(
+                    ui,
+                    col_width,
+                    tr("PÁGINAS TOTALES", "TOTAL PAGES"),
+                    &pages.to_string(),
+                    true,
+                );
+                crate::theme::metric_cell(
+                    ui,
+                    col_width,
+                    tr("TAMAÑO TOTAL", "TOTAL SIZE"),
+                    &format_bytes(size),
+                    true,
+                );
+            });
+
+            crate::theme::hairline_divider(ui);
+
+            ui.label(
+                RichText::new(tr("ACCIONES EN LOTE", "BULK ACTIONS"))
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            ui.add_space(6.0);
+            let (read_label, read_color, next_read) = if all_read {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::BOOK_OPEN,
+                        tr("Marcar todos como no leídos", "Mark all as unread")
+                    ),
+                    Theme::text_secondary(),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::CHECK,
+                        tr("Marcar todos como leídos", "Mark all as read")
+                    ),
+                    Theme::success(),
+                    true,
+                )
+            };
+            if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+                *action = Some(LibraryAction::BulkSetRead {
+                    ids: ids.clone(),
+                    read: next_read,
+                });
+            }
+            let (fav_label, fav_color, next_fav) = if all_favorite {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::STAR,
+                        tr("Quitar todos de favoritos", "Remove all from favorites")
+                    ),
+                    Theme::warning(),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "{}  {}",
+                        icons::STAR,
+                        tr("Añadir todos a favoritos", "Add all to favorites")
+                    ),
+                    Theme::text_secondary(),
+                    true,
+                )
+            };
+            if crate::theme::panel_action_row(ui, content_width, &fav_label, fav_color) {
+                *action = Some(LibraryAction::BulkSetFavorite {
+                    ids: ids.clone(),
+                    favorite: next_fav,
+                });
+            }
+
+            crate::theme::hairline_divider(ui);
+
+            ui.label(
+                RichText::new(tr("ETIQUETAS", "TAGS"))
+                    .size(9.5)
+                    .strong()
+                    .color(Theme::text_muted()),
+            );
+            ui.add_space(6.0);
+            let mut remove_tag = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                if present_tags.is_empty() {
+                    ui.label(
+                        RichText::new(tr("Sin etiquetas", "No tags"))
+                            .size(11.0)
+                            .color(Theme::text_muted()),
+                    );
+                }
+                let chip_border =
+                    crate::theme::lerp_color(Theme::bg_surface(), Theme::accent(), 0.35);
+                for tag in present_tags.values() {
+                    let chip = egui::Button::new(
+                        RichText::new(format!("{tag}  ×"))
+                            .size(11.0)
+                            .color(Theme::accent_text()),
+                    )
+                    .fill(Theme::accent_subtle())
+                    .stroke(Stroke::new(1.0_f32, chip_border))
+                    .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+                    if ui
+                        .add(chip)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tr("Quitar de los seleccionados", "Remove from selected"))
+                        .clicked()
+                    {
+                        remove_tag = Some(tag.clone());
+                    }
+                }
+            });
+            if let Some(tag) = remove_tag {
+                *action = Some(LibraryAction::BulkRemoveTag {
+                    ids: ids.clone(),
+                    tag,
+                });
+            }
+
+            ui.add_space(8.0);
+            let response = ui
+                .scope(|ui| {
+                    let visuals = ui.visuals_mut();
+                    visuals.extreme_bg_color = Theme::bg_subtle();
+                    visuals.widgets.inactive.bg_stroke =
+                        Stroke::new(1.0_f32, Theme::border_subtle());
+                    visuals.widgets.inactive.rounding =
+                        Rounding::same(crate::theme::RADIUS_CONTROL);
+                    visuals.widgets.hovered.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                    visuals.widgets.active.rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut view.bulk_tag_input)
+                            .id(egui::Id::new(BULK_TAG_INPUT_ID))
+                            .hint_text(tr("Añadir etiqueta a todos…", "Add tag to all…"))
+                            .margin(egui::Margin::symmetric(10.0, 7.0))
+                            .desired_width(content_width),
+                    )
+                })
+                .inner;
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                let candidate = view.bulk_tag_input.trim().to_owned();
+                if !candidate.is_empty() {
+                    *action = Some(LibraryAction::BulkAddTag {
+                        ids: ids.clone(),
+                        tag: candidate,
+                    });
+                }
+                view.bulk_tag_input.clear();
+            }
+
+            let typed = view.bulk_tag_input.trim().to_lowercase();
+            let suggestions: Vec<&str> = available_tags
+                .iter()
+                .map(|(tag, _)| tag.as_str())
+                .filter(|tag| {
+                    let missing_on_some = selected
+                        .iter()
+                        .any(|doc| !doc.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                    missing_on_some && (typed.is_empty() || tag.to_lowercase().contains(&typed))
+                })
+                .take(6)
+                .collect();
+            if !suggestions.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for tag in suggestions {
+                        let chip = egui::Button::new(
+                            RichText::new(format!("+ {tag}"))
+                                .size(10.5)
+                                .color(Theme::text_secondary()),
+                        )
+                        .fill(Theme::bg_subtle())
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                        .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+                        if ui
+                            .add(chip)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *action = Some(LibraryAction::BulkAddTag {
+                                ids: ids.clone(),
+                                tag: tag.to_owned(),
+                            });
+                            view.bulk_tag_input.clear();
+                        }
+                    }
+                });
+            }
+
+            crate::theme::hairline_divider(ui);
+        });
+
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                crate::theme::scroll_gutter(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for doc in &selected {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(icons::FILE_PDF)
+                                    .size(12.0)
+                                    .color(Theme::text_muted()),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&doc.title)
+                                        .size(11.5)
+                                        .color(Theme::text_primary()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                });
+            });
+
+        crate::theme::scroll_gutter(ui, |ui| {
+            ui.add_space(16.0);
+            if crate::theme::panel_primary_button(
+                ui,
+                content_width,
+                &format!(
+                    "{}  {}",
+                    icons::FILE_PDF,
+                    tr("Abrir el primero", "Open first")
+                ),
+            ) {
+                *action = Some(LibraryAction::Open(first.id.clone()));
+                close = true;
+            }
+            ui.add_space(6.0);
+            if crate::theme::panel_action_row(
+                ui,
+                content_width,
+                &format!(
+                    "{}  {}",
+                    icons::X,
+                    tr("Quitar selección", "Clear selection")
+                ),
+                Theme::text_secondary(),
+            ) {
+                close = true;
+            }
+        });
+    });
+
+    if close {
+        view.selection.clear();
+    }
+}
