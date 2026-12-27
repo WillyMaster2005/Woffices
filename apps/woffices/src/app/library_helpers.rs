@@ -321,7 +321,12 @@ fn save_search_list(data_dir: &Path, filename: &str, items: &[String]) {
     let tmp = path.with_extension("txt.tmp");
     let content = items.join("\n");
     if std::fs::create_dir_all(data_dir).is_ok() && std::fs::write(&tmp, content).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("No se pudo guardar {filename}: {error}");
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

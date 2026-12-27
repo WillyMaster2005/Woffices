@@ -10,8 +10,10 @@ pub mod engine;
 pub mod error;
 pub mod filters;
 #[cfg(target_os = "windows")]
-// Excepción documentada en AGENTS.md §4 y ADR-0020: FFI mínimo GDI + FPDF_RenderPage.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Excepción documentada en AGENTS.md §4 y ADR-0020: FFI mínimo GDI + FPDF_RenderPage."
+)]
 mod print_win32;
 
 pub use engine::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};

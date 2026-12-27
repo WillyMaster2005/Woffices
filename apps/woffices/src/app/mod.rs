@@ -1033,11 +1033,19 @@ impl WofficesApp {
         }
     }
 
+    /// Guarda `config.toml` y muestra un aviso si falla la escritura en disco.
+    pub(in crate::app) fn save_config_or_notify(&mut self) {
+        if let Err(error) = crate::config::save(&self.config_file, &self.config) {
+            self.config_warnings = Some(error.clone());
+            self.show_toast(error);
+        }
+    }
+
     /// Guarda la lista de pestañas en `config.toml`.
     fn persist_tabs(&mut self) {
         self.config.reader.open_tabs = self.tabs.paths();
         self.config.reader.active_tab = self.tabs.active_index();
-        let _ = crate::config::save(&self.config_file, &self.config);
+        self.save_config_or_notify();
     }
 
     /// Recupera las pestañas guardadas que aún existen en disco.
@@ -1747,7 +1755,11 @@ impl WofficesApp {
             zoom: self.zoom,
             updated_at: crate::clock::now_rfc3339(),
         };
-        let _ = catalog.save_reading_state(&state);
+        if let Err(error) = catalog.save_reading_state(&state) {
+            let message = format!("No se pudo guardar el progreso de lectura: {error}");
+            self.library_error = Some(message.clone());
+            self.show_toast(message);
+        }
     }
 
     fn flush_reading_stats(&mut self) {
@@ -2258,7 +2270,7 @@ impl WofficesApp {
     }
 
     /// Reindexa el campo `tags` en Tantivy para los registros ya extraídos.
-    fn reindex_document_tags(&self, records: &[DocumentRecord]) {
+    fn reindex_document_tags(&mut self, records: &[DocumentRecord]) {
         let (Some(index), Some(texts)) = (self.search_index.as_ref(), self.texts.as_ref()) else {
             return;
         };
@@ -2278,8 +2290,10 @@ impl WofficesApp {
                 dirty = true;
             }
         }
-        if dirty {
-            let _ = index.commit();
+        if dirty && let Err(error) = index.commit() {
+            let message = format!("No se pudo confirmar cambios en el índice: {error}");
+            self.library_error = Some(message.clone());
+            self.show_toast(message);
         }
     }
 
@@ -2518,7 +2532,7 @@ impl WofficesApp {
         self.library_view.ingest_paused = paused;
         self.settings_model.ingest_paused = paused;
         self.settings_applied.ingest_paused = paused;
-        let _ = crate::config::save(&self.config_file, &self.config);
+        self.save_config_or_notify();
         self.apply_config_live();
         if !paused {
             self.probe_unresolved();
@@ -3592,15 +3606,19 @@ impl WofficesApp {
                     extracted,
                 } => {
                     self.extracting_text.remove(&document_id);
-                    self.indexed_docs.insert(document_id.clone());
                     let now = crate::clock::now_rfc3339();
-                    if let Some(texts) = self.texts.as_ref() {
-                        let _ = texts.put_document(
+                    let mut persisted = true;
+                    if let Some(texts) = self.texts.as_ref()
+                        && let Err(error) = texts.put_document(
                             &document_id,
                             &extracted.pages,
                             extracted.scanned,
                             &now,
-                        );
+                        )
+                    {
+                        persisted = false;
+                        self.library_error =
+                            Some(format!("No se pudo guardar el texto extraído: {error}"));
                     }
                     if let Some(catalog) = self.catalog.as_ref()
                         && let Ok(Some(mut record)) = catalog.get_document(&document_id)
@@ -3608,17 +3626,28 @@ impl WofficesApp {
                         record.text_chars = extracted.total_chars;
                         record.scanned = extracted.scanned;
                         record.updated_at = now;
-                        let _ = catalog.upsert_document(&record);
-                        if let Some(index) = self.search_index.as_ref() {
+                        if let Err(error) = catalog.upsert_document(&record) {
+                            persisted = false;
+                            self.library_error = Some(format!(
+                                "No se pudo actualizar la ficha tras extraer texto: {error}"
+                            ));
+                        } else if let Some(index) = self.search_index.as_ref() {
                             let pages = extracted.pages.iter().map(|p| (p.page, p.text.as_str()));
-                            let _ = index.index_document(
+                            if let Err(error) = index.index_document(
                                 &record.id,
                                 &record.title,
                                 &record.tags,
                                 pages,
                                 true,
-                            );
+                            ) {
+                                persisted = false;
+                                self.library_error =
+                                    Some(format!("No se pudo indexar el texto extraído: {error}"));
+                            }
                         }
+                    }
+                    if persisted {
+                        self.indexed_docs.insert(document_id);
                     }
                     self.refresh_library();
                 }
@@ -5757,7 +5786,7 @@ impl WofficesApp {
             ToolbarAction::ChangeTheme(theme) => {
                 self.page_theme = theme;
                 self.config.ui.page_theme = PageTheme::from_reader(theme);
-                let _ = crate::config::save(&self.config_file, &self.config);
+                self.save_config_or_notify();
                 self.clear_outline_thumbnails();
                 self.invalidate_render_cache();
             }

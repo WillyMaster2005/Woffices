@@ -1,7 +1,9 @@
 //! Núcleo puro de Woffices Docs.
 //!
 //! Este crate define tipos, reglas y errores de dominio. No conoce egui,
-//! SQLite, Tantivy ni PDFium: esas dependencias viven en los adaptadores.
+//! `redb`, Tantivy ni PDFium: esas dependencias viven en los adaptadores.
+
+#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod document;
 pub mod edit;

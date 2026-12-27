@@ -546,7 +546,6 @@ fn snap_word_end(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -22,6 +22,10 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      - name: Architectural boundaries
+        shell: pwsh
+        run: .\scripts\check-boundaries.ps1
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

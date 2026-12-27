@@ -1170,7 +1170,10 @@ fn bitmap_to_rgba(bitmap: &PdfBitmap<'_>) -> (usize, usize, Vec<u8>) {
     let format = bitmap.format().unwrap_or(PdfBitmapFormat::BGRA);
 
     match format {
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "pdfium-render deprecó estas variantes, pero PDFium aún las devuelve en Windows"
+        )]
         PdfBitmapFormat::BGRA | PdfBitmapFormat::BGRx | PdfBitmapFormat::BRGx => {
             // Con reverse_byte_order=true (default de nuestro render config)
             // los bytes ya están en orden RGBA. No tocar.

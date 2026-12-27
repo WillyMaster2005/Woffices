@@ -773,10 +773,10 @@ fn print_pdf_bytes_with_output(
                     page_index + 1
                 )));
             }
-            // SAFETY: `hdc` y `page` son válidos dentro del par `StartPage`/`EndPage`.
             if job.as_image {
                 render_page_as_bitmap_to_dc(&api, hdc, page, pw, ph, placement)?;
             } else {
+                // SAFETY: `hdc` y `page` son válidos dentro del par `StartPage`/`EndPage`.
                 unsafe {
                     (api.render_page)(
                         hdc,

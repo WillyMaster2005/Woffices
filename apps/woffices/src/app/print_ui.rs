@@ -301,7 +301,7 @@ impl WofficesApp {
             duplex: crate::config::PrintDuplexSetting::from_core(self.print_dialog.duplex),
             as_image: self.print_dialog.as_image,
         };
-        let _ = crate::config::save(&self.config_file, &self.config);
+        self.save_config_or_notify();
         let job = PrintJob {
             printer_name,
             pages,
