@@ -201,6 +201,8 @@ impl WofficesApp {
         self.preview_last_ppp = self.pixels_per_point;
         self.preview_debounce_at = None;
         self.preview_page_ready.clear();
+        self.preview_page_fingerprints.clear();
+        self.preview_failed_pages.clear();
         self.preview_page_textures.clear();
         if let Some(path) = self.current_path.as_ref() {
             self.page_risk_cache
@@ -249,6 +251,7 @@ impl WofficesApp {
                         continue;
                     }
                     self.preview_page_ready.remove(&page);
+                    self.preview_failed_pages.insert(page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -265,6 +268,7 @@ impl WofficesApp {
                         continue;
                     }
                     self.preview_page_ready.remove(&page);
+                    self.preview_failed_pages.insert(page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -281,6 +285,7 @@ impl WofficesApp {
                         continue;
                     }
                     self.preview_page_ready.remove(&page);
+                    self.preview_failed_pages.insert(page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail,
@@ -302,13 +307,38 @@ impl WofficesApp {
         let zoom_changed = (self.zoom - self.preview_last_zoom).abs() > 0.01;
         let ppp_changed = (self.pixels_per_point - self.preview_last_ppp).abs() > 0.01;
         let theme_changed = self.page_theme != self.preview_last_theme;
+        let dirty_pages = if draft_changed
+            || zoom_changed
+            || ppp_changed
+            || theme_changed
+            || (self.preview_debounce_at.is_none()
+                && self.edit_draft.is_dirty()
+                && !matches!(self.preview_status, PreviewStatus::Updating))
+        {
+            Some(self.collect_dirty_preview_pages())
+        } else {
+            None
+        };
         if draft_changed || zoom_changed || ppp_changed || theme_changed {
             self.preview_last_draft_rev = draft_rev;
             self.preview_last_zoom = self.zoom;
             self.preview_last_ppp = self.pixels_per_point;
             self.preview_last_theme = self.page_theme;
-            if draft_changed {
+            if zoom_changed || ppp_changed || theme_changed {
                 self.preview_page_ready.clear();
+                self.preview_failed_pages.clear();
+            } else if let Some(ref dirty) = dirty_pages {
+                // Solo invalida las páginas cuyas operaciones cambiaron o quedaron limpias,
+                // evitando dejar otras páginas editadas sin textura sincronizada.
+                self.preview_page_ready.retain(|p| {
+                    dirty.get(p) == self.preview_page_fingerprints.get(p) && dirty.contains_key(p)
+                });
+                self.preview_failed_pages.retain(|p| {
+                    dirty.get(p) == self.preview_page_fingerprints.get(p) && dirty.contains_key(p)
+                });
+            }
+            if let Some(dirty) = dirty_pages.clone() {
+                self.preview_page_fingerprints = dirty;
             }
             self.preview_revision = self.preview_revision.wrapping_add(1);
             if self.edit_draft.is_dirty() {
@@ -320,6 +350,9 @@ impl WofficesApp {
                 }
             } else {
                 self.preview_debounce_at = None;
+                self.preview_page_ready.clear();
+                self.preview_page_fingerprints.clear();
+                self.preview_failed_pages.clear();
                 self.preview_status = PreviewStatus::Idle;
                 return;
             }
@@ -341,6 +374,12 @@ impl WofficesApp {
             // repintados breves para vaciar el canal sin esperar movimiento del ratón.
             if matches!(self.preview_status, PreviewStatus::Updating) {
                 ctx.request_repaint_after(POLL_INTERVAL);
+            } else if let Some(ref dirty) = dirty_pages
+                && self.next_unsynced_preview_page(dirty).is_some()
+            {
+                self.preview_debounce_at = Some(Instant::now() + DEBOUNCE);
+                self.preview_status = PreviewStatus::Updating;
+                ctx.request_repaint_after(DEBOUNCE);
             }
             return;
         };
@@ -351,6 +390,60 @@ impl WofficesApp {
         }
 
         self.preview_debounce_at = None;
+        let dirty = dirty_pages.unwrap_or_else(|| self.collect_dirty_preview_pages());
+        let Some(page) = self.next_unsynced_preview_page(&dirty) else {
+            if self.preview_failed_pages.is_empty() {
+                self.preview_status = PreviewStatus::Synced;
+            }
+            return;
+        };
+        self.schedule_preview_page(ctx, page);
+    }
+
+    pub(in crate::app) fn collect_dirty_preview_pages(&self) -> BTreeMap<usize, u64> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::Hasher;
+
+        let mut pages: BTreeMap<usize, DefaultHasher> = BTreeMap::new();
+        for op in self.edit_draft.operations() {
+            let Some(page) = edit_op_page(op) else {
+                continue;
+            };
+            let hasher = pages.entry(page).or_default();
+            hash_edit_operation(op, hasher);
+        }
+        pages
+            .into_iter()
+            .map(|(page, hasher)| (page, hasher.finish()))
+            .collect()
+    }
+
+    pub(in crate::app) fn next_unsynced_preview_page(
+        &self,
+        dirty_pages: &BTreeMap<usize, u64>,
+    ) -> Option<usize> {
+        let is_pending = |page: usize| {
+            dirty_pages.contains_key(&page)
+                && !self.preview_page_ready.contains(&page)
+                && !self.preview_failed_pages.contains(&page)
+        };
+        if let Some(sel_page) = self
+            .selected_edit_id
+            .and_then(|id| self.edit_draft.find(id))
+            .and_then(|(_, op)| edit_op_page(op))
+            && is_pending(sel_page)
+        {
+            return Some(sel_page);
+        }
+        if is_pending(self.current_page) {
+            return Some(self.current_page);
+        }
+        dirty_pages.keys().copied().find(|&page| is_pending(page))
+    }
+
+    pub(in crate::app) fn schedule_preview_page(&mut self, ctx: &egui::Context, page: usize) {
+        const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
         let Some(source) = self.current_path.clone() else {
             return;
         };
@@ -358,28 +451,8 @@ impl WofficesApp {
             self.preview_status = PreviewStatus::Idle;
             return;
         };
-
-        let target_page = self
-            .selected_edit_id
-            .and_then(|id| self.edit_draft.find(id))
-            .and_then(|(_, op)| edit_op_page(op))
-            .or_else(|| {
-                self.edit_draft
-                    .operations()
-                    .iter()
-                    .any(|op| edit_op_page(op) == Some(self.current_page))
-                    .then_some(self.current_page)
-            })
-            .or_else(|| self.edit_draft.operations().first().and_then(edit_op_page));
-
-        let Some(page) = target_page else {
-            self.preview_status = PreviewStatus::Idle;
-            return;
-        };
         self.preview_revision = self.preview_revision.wrapping_add(1);
-        if !matches!(self.preview_status, PreviewStatus::Synced) {
-            self.preview_status = PreviewStatus::Updating;
-        }
+        self.preview_status = PreviewStatus::Updating;
         ctx.request_repaint_after(POLL_INTERVAL);
         worker.schedule(
             source,
@@ -1173,4 +1246,235 @@ pub(super) fn pdf_color_to_color32(color: PdfColor) -> egui::Color32 {
         }
     };
     egui::Color32::from_rgb(ch(color.r), ch(color.g), ch(color.b))
+}
+
+fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+
+    let hash_f32 = |v: f32, h: &mut _| v.to_bits().hash(h);
+    let hash_rect = |r: PdfRect, h: &mut _| {
+        hash_f32(r.x, h);
+        hash_f32(r.y, h);
+        hash_f32(r.width, h);
+        hash_f32(r.height, h);
+    };
+    let hash_color = |c: PdfColor, h: &mut _| {
+        hash_f32(c.r, h);
+        hash_f32(c.g, h);
+        hash_f32(c.b, h);
+        hash_f32(c.a, h);
+    };
+    let hash_pixels = |pixels: &[u8], w: u32, ht: u32, h: &mut _| {
+        w.hash(h);
+        ht.hash(h);
+        pixels.len().hash(h);
+        let step = pixels.len().div_ceil(64).max(1);
+        for &b in pixels.iter().step_by(step) {
+            b.hash(h);
+        }
+    };
+
+    std::mem::discriminant(op).hash(hasher);
+    match op {
+        EditOperation::CoverRect { page, rect, color } => {
+            page.hash(hasher);
+            hash_rect(*rect, hasher);
+            hash_color(*color, hasher);
+        }
+        EditOperation::RedactRect { page, rect } => {
+            page.hash(hasher);
+            hash_rect(*rect, hasher);
+        }
+        EditOperation::ReplaceText {
+            page,
+            rect,
+            original,
+            replacement,
+        } => {
+            page.hash(hasher);
+            hash_rect(*rect, hasher);
+            original.hash(hasher);
+            replacement.hash(hasher);
+        }
+        EditOperation::AddText {
+            page,
+            x,
+            y,
+            text,
+            font_size,
+            color,
+            family,
+            bold,
+            italic,
+        } => {
+            page.hash(hasher);
+            hash_f32(*x, hasher);
+            hash_f32(*y, hasher);
+            text.hash(hasher);
+            hash_f32(*font_size, hasher);
+            hash_color(*color, hasher);
+            std::mem::discriminant(family).hash(hasher);
+            bold.hash(hasher);
+            italic.hash(hasher);
+        }
+        EditOperation::TextBox(tb) => {
+            tb.page.hash(hasher);
+            tb.original_rect.is_some().hash(hasher);
+            if let Some(orig) = tb.original_rect {
+                hash_rect(orig, hasher);
+            }
+            hash_color(tb.bg_color, hasher);
+            hash_rect(tb.rect, hasher);
+            tb.text.hash(hasher);
+            tb.spans.len().hash(hasher);
+            for span in &tb.spans {
+                span.text.hash(hasher);
+                std::mem::discriminant(&span.style.family).hash(hasher);
+                span.style.bold.hash(hasher);
+                span.style.italic.hash(hasher);
+                span.style.underline.hash(hasher);
+                span.style.strikethrough.hash(hasher);
+                std::mem::discriminant(&span.style.script).hash(hasher);
+                hash_color(span.style.color, hasher);
+            }
+            hash_f32(tb.font_size, hasher);
+            hash_f32(tb.line_height, hasher);
+            hash_f32(tb.first_line_indent, hasher);
+            std::mem::discriminant(&tb.align).hash(hasher);
+            hash_color(tb.color, hasher);
+            std::mem::discriminant(&tb.family).hash(hasher);
+            tb.bold.hash(hasher);
+            tb.italic.hash(hasher);
+            tb.underline.hash(hasher);
+            tb.strikethrough.hash(hasher);
+            std::mem::discriminant(&tb.script).hash(hasher);
+            hash_f32(tb.letter_spacing, hasher);
+            tb.font_hint
+                .map(woffices_core::SystemFontHint::index)
+                .hash(hasher);
+            tb.preserve_original_font.hash(hasher);
+        }
+        EditOperation::InsertImage {
+            page,
+            rect,
+            pixels,
+            pixel_width,
+            pixel_height,
+        } => {
+            page.hash(hasher);
+            hash_rect(*rect, hasher);
+            hash_pixels(pixels, *pixel_width, *pixel_height, hasher);
+        }
+        EditOperation::TransformImage {
+            page,
+            original_rect,
+            rect,
+            quarter_turns,
+            flip_x,
+            flip_y,
+            replacement,
+            layer,
+        } => {
+            page.hash(hasher);
+            hash_rect(*original_rect, hasher);
+            hash_rect(*rect, hasher);
+            quarter_turns.hash(hasher);
+            flip_x.hash(hasher);
+            flip_y.hash(hasher);
+            replacement.is_some().hash(hasher);
+            if let Some(repl) = replacement {
+                hash_pixels(&repl.pixels, repl.pixel_width, repl.pixel_height, hasher);
+            }
+            std::mem::discriminant(layer).hash(hasher);
+        }
+        EditOperation::Highlight { page, rects, color } => {
+            page.hash(hasher);
+            rects.len().hash(hasher);
+            for &r in rects {
+                hash_rect(r, hasher);
+            }
+            hash_color(*color, hasher);
+        }
+        EditOperation::StickyNote {
+            page,
+            rect,
+            contents,
+            color,
+        } => {
+            page.hash(hasher);
+            hash_rect(*rect, hasher);
+            contents.hash(hasher);
+            hash_color(*color, hasher);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+
+    fn hash_op(op: &EditOperation) -> u64 {
+        let mut h = DefaultHasher::new();
+        hash_edit_operation(op, &mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn hash_edit_operation_distinguishes_transform_layer_and_textbox_text() {
+        let img_behind = EditOperation::TransformImage {
+            page: 0,
+            original_rect: PdfRect::new(0.0, 0.0, 50.0, 50.0),
+            rect: PdfRect::new(10.0, 10.0, 50.0, 50.0),
+            quarter_turns: 0,
+            flip_x: false,
+            flip_y: false,
+            replacement: None,
+            layer: woffices_core::ImageLayer::BehindText,
+        };
+        let img_front = EditOperation::TransformImage {
+            page: 0,
+            original_rect: PdfRect::new(0.0, 0.0, 50.0, 50.0),
+            rect: PdfRect::new(10.0, 10.0, 50.0, 50.0),
+            quarter_turns: 0,
+            flip_x: false,
+            flip_y: false,
+            replacement: None,
+            layer: woffices_core::ImageLayer::Front,
+        };
+        assert_ne!(hash_op(&img_behind), hash_op(&img_front));
+        assert_eq!(hash_op(&img_behind), hash_op(&img_behind));
+
+        let tb_a = EditOperation::TextBox(TextBoxEdit {
+            page: 1,
+            original_rect: Some(PdfRect::new(10.0, 20.0, 100.0, 20.0)),
+            bg_color: PdfColor::white(),
+            rect: PdfRect::new(10.0, 20.0, 100.0, 20.0),
+            text: "1.Setting up your unit".to_owned(),
+            spans: Vec::new(),
+            font_size: 19.2,
+            line_height: 1.28,
+            first_line_indent: 0.0,
+            align: PdfTextAlign::Left,
+            color: PdfColor::black(),
+            family: PdfFontFamily::Courier,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            script: woffices_core::PdfTextScript::Normal,
+            letter_spacing: 0.0,
+            font_hint: None,
+            preserve_original_font: true,
+        });
+        let mut tb_b_inner = match tb_a.clone() {
+            EditOperation::TextBox(t) => t,
+            _ => unreachable!(),
+        };
+        tb_b_inner.text.push_str(" ty");
+        let tb_b = EditOperation::TextBox(tb_b_inner);
+        assert_ne!(hash_op(&tb_a), hash_op(&tb_b));
+    }
 }

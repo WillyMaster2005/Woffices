@@ -463,6 +463,8 @@ pub struct WofficesApp {
     preview_page_textures: HashMap<usize, egui::TextureHandle>,
     page_risk_cache: HashMap<(PathBuf, usize), woffices_pdf_edit::EditRisks>,
     preview_page_ready: HashSet<usize>,
+    preview_page_fingerprints: std::collections::BTreeMap<usize, u64>,
+    preview_failed_pages: HashSet<usize>,
     /// Rectángulos de pantalla de las hojas visibles.
     edit_page_rects: Vec<(usize, egui::Rect)>,
     /// Copia pedida que espera el texto de alguna hoja.
@@ -768,6 +770,8 @@ impl WofficesApp {
             preview_page_textures: HashMap::new(),
             page_risk_cache: HashMap::new(),
             preview_page_ready: HashSet::new(),
+            preview_page_fingerprints: std::collections::BTreeMap::new(),
+            preview_failed_pages: HashSet::new(),
             edit_page_rects: Vec::new(),
             pending_copy: None,
             text_queue: VecDeque::new(),

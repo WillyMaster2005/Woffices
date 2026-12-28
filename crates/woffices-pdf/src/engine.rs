@@ -674,6 +674,10 @@ impl PdfEngine {
         };
 
         let mut chars = Vec::new();
+        let mut char_font_ids: Vec<usize> = Vec::new();
+        let mut font_ids: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut font_stats: Vec<FontAdvanceStats> = Vec::new();
         for ch in text.chars().iter() {
             let Some(value) = ch.unicode_char() else {
                 continue;
@@ -761,18 +765,22 @@ impl PdfEngine {
                 None
             };
             let weight = ch.font_weight();
+            let font_weight = match weight {
+                Some(PdfFontWeight::Weight100) => 100,
+                Some(PdfFontWeight::Weight200) => 200,
+                Some(PdfFontWeight::Weight300) => 300,
+                Some(PdfFontWeight::Weight400Normal) => 400,
+                Some(PdfFontWeight::Weight500) => 500,
+                Some(PdfFontWeight::Weight600) => 600,
+                Some(PdfFontWeight::Weight700Bold) => 700,
+                Some(PdfFontWeight::Weight800) => 800,
+                Some(PdfFontWeight::Weight900) => 900,
+                Some(PdfFontWeight::Custom(w)) => w.min(u32::from(u16::MAX)) as u16,
+                None => 0,
+            };
             let is_bold = ch.font_is_bold_reenforced()
                 || font_name_looks_bold(&font_name)
-                || matches!(
-                    weight,
-                    Some(
-                        PdfFontWeight::Weight600
-                            | PdfFontWeight::Weight700Bold
-                            | PdfFontWeight::Weight800
-                            | PdfFontWeight::Weight900
-                    )
-                )
-                || matches!(weight, Some(PdfFontWeight::Custom(w)) if w >= 600);
+                || font_weight >= 600;
             let is_italic = ch.font_is_italic()
                 || font_name.contains("italic")
                 || font_name.contains("oblique");
@@ -786,6 +794,19 @@ impl PdfEngine {
             } else {
                 0.0
             };
+
+            let font_idx = if let Some(&idx) = font_ids.get(&font_name) {
+                idx
+            } else {
+                let idx = font_stats.len();
+                font_stats.push(FontAdvanceStats::default());
+                font_ids.insert(font_name, idx);
+                idx
+            };
+            if !value.is_whitespace() && width > 0.0 && font_size > 0.0 {
+                font_stats[font_idx].record(value, width / font_size);
+            }
+            char_font_ids.push(font_idx);
 
             chars.push(TextChar {
                 ch: value,
@@ -801,8 +822,24 @@ impl PdfEngine {
                     is_italic,
                     color,
                     font_hint,
+                    font_weight,
+                    font_id: (font_idx as u32).saturating_add(1),
                 },
             });
+        }
+
+        // Algunos PDFs exportan fuentes monoespaciadas (p. ej. Supply) con
+        // Flags=Serif y sin bit FixedPitch; si sus glifos estrechos y anchos
+        // tienen el mismo avance relativo, prevalece la métrica real.
+        let mono_fonts: Vec<bool> = font_stats
+            .iter()
+            .map(|stats| stats.looks_monospace())
+            .collect();
+        for (ch, font_idx) in chars.iter_mut().zip(char_font_ids) {
+            if mono_fonts[font_idx] {
+                ch.style.is_monospace = true;
+                ch.style.is_serif = false;
+            }
         }
 
         Ok(PageText { chars })
@@ -2039,5 +2076,104 @@ mod tests {
             crop_bounds_for_region(full, 600.0, 800.0, 1800, 2400),
             (0, 0, 1800, 2400)
         );
+    }
+
+    #[test]
+    fn font_advance_stats_detects_misflagged_monospace_without_false_positives() {
+        // Supply-Light ("1.Setting up your unit"): avance fijo 0.56 em con 'i', 't', '.', 'r'.
+        let mut supply = FontAdvanceStats::default();
+        for ch in "1.Setting up your unit"
+            .chars()
+            .filter(|c| !c.is_whitespace())
+        {
+            supply.record(ch, 0.56);
+        }
+        assert!(supply.looks_monospace());
+
+        // Variación mínima (p. ej. Supply-Medium '3' = 0.60 vs resto 0.62) sigue siendo mono.
+        let mut supply_med = FontAdvanceStats::default();
+        for (ch, em) in [
+            ('K', 0.62),
+            ('e', 0.62),
+            ('y', 0.62),
+            ('L', 0.62),
+            ('i', 0.62),
+            ('t', 0.62),
+            ('3', 0.60),
+        ] {
+            supply_med.record(ch, em);
+        }
+        assert!(supply_med.looks_monospace());
+
+        // Helvetica con solo letras medias ("page node"): sin glifos estrechos -> NO mono.
+        let mut helv_medium = FontAdvanceStats::default();
+        for ch in "pagenode".chars() {
+            helv_medium.record(ch, 0.556);
+        }
+        assert!(!helv_medium.looks_monospace());
+
+        // Helvetica normal con 'i'/'t'/'.' -> dispersión grande -> NO mono.
+        let mut helv = FontAdvanceStats::default();
+        for (ch, em) in [
+            ('S', 0.667),
+            ('e', 0.556),
+            ('t', 0.278),
+            ('i', 0.222),
+            ('n', 0.556),
+            ('g', 0.556),
+        ] {
+            helv.record(ch, em);
+        }
+        assert!(!helv.looks_monospace());
+
+        // Cifras tabulares ("123456.78") sin letras anchas -> NO mono.
+        let mut digits = FontAdvanceStats::default();
+        for ch in "123456.78".chars() {
+            digits.record(ch, 0.50);
+        }
+        assert!(!digits.looks_monospace());
+    }
+}
+
+/// Estadísticas de avance relativo (`width / font_size`) por fuente para
+/// reconocer fuentes monoespaciadas cuyos descriptores PDF omiten `FixedPitch`.
+#[derive(Clone, Copy, Default)]
+struct FontAdvanceStats {
+    min_em: f32,
+    max_em: f32,
+    total: usize,
+    has_narrow: bool,
+    has_wide: bool,
+}
+
+impl FontAdvanceStats {
+    fn record(&mut self, ch: char, em: f32) {
+        if !em.is_finite() || em <= 0.0 {
+            return;
+        }
+        if self.total == 0 {
+            self.min_em = em;
+            self.max_em = em;
+        } else {
+            self.min_em = self.min_em.min(em);
+            self.max_em = self.max_em.max(em);
+        }
+        self.total = self.total.saturating_add(1);
+        if matches!(
+            ch,
+            'i' | 'l' | 'j' | 'I' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '|' | '\''
+        ) {
+            self.has_narrow = true;
+        } else if ch.is_ascii_alphabetic() {
+            self.has_wide = true;
+        }
+    }
+
+    fn looks_monospace(self) -> bool {
+        self.total >= 6
+            && self.has_narrow
+            && self.has_wide
+            && self.min_em > 0.1
+            && (self.max_em / self.min_em) <= 1.08
     }
 }

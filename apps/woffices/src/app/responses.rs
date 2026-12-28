@@ -113,6 +113,7 @@ impl WofficesApp {
                     message,
                 } if generation == self.generation && revision == self.preview_revision => {
                     self.preview_page_ready.remove(&page);
+                    self.preview_failed_pages.insert(page);
                     self.preview_status = PreviewStatus::Warning {
                         page,
                         detail: message,
@@ -405,9 +406,19 @@ impl WofficesApp {
                 self.preview_page_textures.insert(page, handle);
             }
             self.preview_page_ready.insert(page);
-            self.preview_status = PreviewStatus::Synced;
+            self.preview_failed_pages.remove(&page);
+            let dirty_pages = self.collect_dirty_preview_pages();
+            if self.active_text_box.is_none()
+                && self.overlay_drag.is_none()
+                && let Some(next_page) = self.next_unsynced_preview_page(&dirty_pages)
+            {
+                self.schedule_preview_page(ctx, next_page);
+            } else if self.preview_failed_pages.is_empty() {
+                self.preview_status = PreviewStatus::Synced;
+            }
         } else {
             self.preview_page_ready.remove(&page);
+            self.preview_failed_pages.insert(page);
             self.preview_status = PreviewStatus::Warning {
                 page,
                 detail: woffices_ui::tr(

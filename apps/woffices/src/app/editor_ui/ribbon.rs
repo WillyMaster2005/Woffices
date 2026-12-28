@@ -86,8 +86,8 @@ impl WofficesApp {
         egui::TopBottomPanel::top("reader_edit_ribbon")
             .frame(
                 egui::Frame::none()
-                    .fill(Theme::bg_surface())
-                    .inner_margin(egui::Margin::symmetric(10.0, 5.0)),
+                    .fill(Theme::bg_card())
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
@@ -96,14 +96,14 @@ impl WofficesApp {
 
                 // Fila 1: herramientas de edición (izquierda) y estado/guardado/salida (derecha).
                 let row1_right_id = egui::Id::new("reader_edit_ribbon_r1_right_w");
-                let row1_fallback_w = if count > 0 { 410.0 } else { 70.0 };
+                let row1_fallback_w = if count > 0 { 410.0 } else { 180.0 };
                 let last_row1_right_w = ui
                     .data(|d| d.get_temp::<f32>(row1_right_id))
                     .unwrap_or(row1_fallback_w);
                 egui::ScrollArea::horizontal()
                     .id_salt("reader_edit_ribbon_row1")
                     .auto_shrink([false, true])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
@@ -114,7 +114,7 @@ impl WofficesApp {
                                 format!(
                                     "{} {}",
                                     woffices_ui::icons::PENCIL_SIMPLE,
-                                    woffices_ui::tr("Editar", "Edit")
+                                    woffices_ui::tr("Editar texto", "Edit text")
                                 ),
                                 select_active,
                             )
@@ -255,6 +255,69 @@ impl WofficesApp {
                                 };
                             }
 
+                            ribbon_divider(ui);
+                            ui.add_enabled_ui(self.edit_draft.can_undo(), |ui| {
+                                if woffices_ui::ghost_button(
+                                    ui,
+                                    format!(
+                                        "{} {}",
+                                        woffices_ui::icons::ARROW_COUNTER_CLOCKWISE,
+                                        woffices_ui::tr("Deshacer", "Undo")
+                                    ),
+                                    false,
+                                )
+                                .on_hover_text(woffices_ui::tr(
+                                    "Deshacer (Ctrl Z)",
+                                    "Undo (Ctrl Z)",
+                                ))
+                                .clicked()
+                                {
+                                    do_undo = true;
+                                }
+                            });
+                            ui.add_enabled_ui(self.edit_draft.can_redo(), |ui| {
+                                if woffices_ui::ghost_button(
+                                    ui,
+                                    format!(
+                                        "{} {}",
+                                        woffices_ui::icons::ARROW_CLOCKWISE,
+                                        woffices_ui::tr("Rehacer", "Redo")
+                                    ),
+                                    false,
+                                )
+                                .on_hover_text(woffices_ui::tr(
+                                    "Rehacer (Ctrl Y)",
+                                    "Redo (Ctrl Y)",
+                                ))
+                                .clicked()
+                                {
+                                    do_redo = true;
+                                }
+                            });
+
+                            ribbon_divider(ui);
+                            if woffices_ui::ghost_button(
+                                ui,
+                                format!(
+                                    "{} {}",
+                                    if self.show_content_borders {
+                                        woffices_ui::icons::CHECK
+                                    } else {
+                                        woffices_ui::icons::SQUARES_FOUR
+                                    },
+                                    woffices_ui::tr("Bordes", "Borders")
+                                ),
+                                self.show_content_borders,
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Mostrar borde punteado del contenido",
+                                "Show dashed content borders",
+                            ))
+                            .clicked()
+                            {
+                                self.show_content_borders = !self.show_content_borders;
+                            }
+
                             let gap = (ui.available_width() - last_row1_right_w).max(12.0);
                             ui.add_space(gap);
 
@@ -262,33 +325,16 @@ impl WofficesApp {
                                 .horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
 
-                                    if self.edit_draft.can_undo()
-                                        && woffices_ui::ghost_button(
+                                    if count == 0 {
+                                        close_changes_popup_if_open(ui.ctx());
+                                        ribbon_status_pill(
                                             ui,
-                                            woffices_ui::icons::ARROW_COUNTER_CLOCKWISE,
-                                            false,
-                                        )
-                                        .on_hover_text(woffices_ui::tr(
-                                            "Deshacer (Ctrl Z)",
-                                            "Undo (Ctrl Z)",
-                                        ))
-                                        .clicked()
-                                    {
-                                        do_undo = true;
-                                    }
-                                    if self.edit_draft.can_redo()
-                                        && woffices_ui::ghost_button(
-                                            ui,
-                                            woffices_ui::icons::ARROW_CLOCKWISE,
-                                            false,
-                                        )
-                                        .on_hover_text(woffices_ui::tr(
-                                            "Rehacer (Ctrl Y)",
-                                            "Redo (Ctrl Y)",
-                                        ))
-                                        .clicked()
-                                    {
-                                        do_redo = true;
+                                            woffices_ui::icons::CHECK,
+                                            woffices_ui::tr("Sin cambios", "No changes"),
+                                            Theme::text_muted(),
+                                            0.08,
+                                            0.28,
+                                        );
                                     }
 
                                     if count > 0 {
@@ -432,21 +478,21 @@ impl WofficesApp {
                     });
 
                 ui.add_space(4.0);
-                let row_sep_rect = ui.max_rect().expand2(egui::vec2(10.0, 0.0));
+                let row_sep_rect = ui.max_rect().expand2(egui::vec2(12.0, 0.0));
                 let row_sep_y = ui.cursor().top();
                 ui.painter().hline(
                     row_sep_rect.x_range(),
                     row_sep_y + 0.5,
-                    egui::Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.65)),
+                    egui::Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.75)),
                 );
-                ui.add_space(5.0);
+                ui.add_space(6.0);
 
                 // Fila 2: propiedades tipográficas (izquierda) y vista/borrado (derecha).
                 let row2_right_id = egui::Id::new("reader_edit_ribbon_r2_right_w");
                 let row2_fallback_w = if self.selected_edit_id.is_some() {
-                    155.0
+                    90.0
                 } else {
-                    80.0
+                    0.0
                 };
                 let last_row2_right_w = ui
                     .data(|d| d.get_temp::<f32>(row2_right_id))
@@ -454,7 +500,7 @@ impl WofficesApp {
                 egui::ScrollArea::horizontal()
                     .id_salt("reader_edit_ribbon_row2")
                     .auto_shrink([false, true])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
@@ -657,16 +703,6 @@ impl WofficesApp {
                                     {
                                         delete_selected = Some(sel_id);
                                     }
-                                    ui.checkbox(
-                                        &mut self.show_content_borders,
-                                        egui::RichText::new(woffices_ui::tr("Bordes", "Borders"))
-                                            .size(11.5)
-                                            .color(Theme::text_secondary()),
-                                    )
-                                    .on_hover_text(woffices_ui::tr(
-                                        "Mostrar borde punteado del contenido",
-                                        "Show dashed content borders",
-                                    ));
                                 })
                                 .response
                                 .rect;
@@ -677,7 +713,7 @@ impl WofficesApp {
                         });
                     });
 
-                woffices_ui::bottom_rule(ui, egui::vec2(10.0, 5.0));
+                woffices_ui::bottom_rule(ui, egui::vec2(12.0, 6.0));
             });
 
         // Si un popup de la cinta estaba abierto al empezar el fotograma (p. ej. al hacer
@@ -722,6 +758,9 @@ impl WofficesApp {
                 self.selected_edit_id = None;
                 self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
             }
+            if self.edit_draft.operations().is_empty() {
+                close_changes_popup_if_open(ctx);
+            }
         }
         if let Some(rm_id) = remove_change_id {
             if self.active_text_box.as_ref().is_some_and(|a| a.id == rm_id) {
@@ -734,6 +773,9 @@ impl WofficesApp {
                 self.overlay_drag = None;
                 self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
             }
+            if self.edit_draft.operations().is_empty() {
+                close_changes_popup_if_open(ctx);
+            }
         }
         if let Some((jump_id, jump_page)) = jump_to_change {
             self.commit_active_text_box();
@@ -745,6 +787,9 @@ impl WofficesApp {
         if do_undo {
             self.commit_active_text_box();
             self.undo_edit();
+            if self.edit_draft.operations().is_empty() {
+                close_changes_popup_if_open(ctx);
+            }
         }
         if do_redo {
             self.commit_active_text_box();
@@ -779,6 +824,7 @@ impl WofficesApp {
         }
         if close_mode {
             self.commit_active_text_box();
+            close_changes_popup_if_open(ctx);
             self.edit_mode = false;
             self.edit_tool = EditorTool::Select;
             self.selected_edit_id = None;
@@ -796,7 +842,7 @@ impl WofficesApp {
         ui: &mut egui::Ui,
         count: usize,
     ) -> (Option<(u64, Option<usize>)>, Option<u64>) {
-        let popup_id = ui.make_persistent_id("edit_changes_list_popup");
+        let popup_id = changes_popup_id();
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
         let label = format!(
             "{} {} ({count})",
@@ -971,5 +1017,41 @@ impl super::super::WofficesApp {
         let risks = woffices_pdf_edit::page_edit_risks(path, self.current_page).unwrap_or_default();
         self.page_risk_cache.insert(key, risks);
         risks
+    }
+}
+
+fn changes_popup_id() -> egui::Id {
+    egui::Id::new("edit_changes_list_popup")
+}
+
+/// Cierra el popover de cambios si sigue abierto en memoria de egui para evitar
+/// que `any_popup_open()` bloquee el lienzo cuando el botón desaparece (`count == 0`).
+fn close_changes_popup_if_open(ctx: &egui::Context) {
+    let popup_id = changes_popup_id();
+    if ctx.memory(|m| m.is_popup_open(popup_id)) {
+        ctx.memory_mut(|m| m.close_popup());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_changes_popup_clears_any_popup_open_lock() {
+        let ctx = egui::Context::default();
+        let popup_id = changes_popup_id();
+        ctx.memory_mut(|m| m.open_popup(popup_id));
+        assert!(ctx.memory(egui::Memory::any_popup_open));
+
+        close_changes_popup_if_open(&ctx);
+        assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
+        assert!(!ctx.memory(egui::Memory::any_popup_open));
+
+        // No debe cerrar un popup distinto (p. ej. el selector de fuentes).
+        let other = egui::Id::new("other_ribbon_popup");
+        ctx.memory_mut(|m| m.open_popup(other));
+        close_changes_popup_if_open(&ctx);
+        assert!(ctx.memory(|m| m.is_popup_open(other)));
     }
 }
