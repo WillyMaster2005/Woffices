@@ -5,6 +5,27 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.13.0] - 2026-12-28
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **tema `Noche cálida` (`UiTheme::WarmDark`) y tipografía editorial (`UiFont`)**: alterna entre *Editorial* (`Lora`, `Open Sans`, `JetBrains Mono`) y *Sistema*, con tarjetas de vista previa de paleta en **Ajustes**, menú rápido de apariencia en la biblioteca y 4 entradas explícitas en la paleta de comandos (`Ctrl K`) (`f8ca210`)
+- **capas para imágenes existentes (`ImageLayer`)**: `TransformImage` sustituye `detached: bool` por `OriginalSlot`, `BehindText` (por defecto) y `Front`, liberando las imágenes movidas o redimensionadas de su máscara de recorte (`W n` / `Form XObject`) sin ocultar el texto original; menú contextual con sección **CAPA** (`e09c9de`)
+- **aplanado de anotaciones y endurecimiento `ADR-0016`**: nuevas APIs `flatten_annotations` / `flatten_annotations_overwrite` (conservando `/Widget` y `/Link`) y comprobaciones conservadoras para fuentes `Type3` y `Type0` (`Identity-V` / sin `DescendantFonts`) bajo redacción (`e09c9de`)
+
+### Corregido y mejorado
+- **detección de fuentes monoespaciadas mal marcadas** (`engine.rs`): reconoce fuentes como `BIIIXA+Supply-Light/Medium` cuyos descriptores PDF declaran `Serif` sin `FixedPitch` a partir de la uniformidad real de avances `width / font_size`, evitando el salto visual a Times New Roman al editar (`21d0ebc`)
+- **separación de viñetas y pesos distintos** (`group_page_text_blocks`): `TextStyle` expone `font_weight` y `font_id`; se separan bloques al iniciar con viñeta (`•`, `·`, `- `, etc.) o al cambiar de fuente/peso dominante (p. ej. `Supply-Medium 500` vs `Supply-Light 300`), agrupando correctamente las continuaciones sangradas (`e09c9de`, `21d0ebc`)
+- **vista previa incremental por página** (`preview_page_fingerprints`, `preview_failed_pages`): invalida solo las páginas modificadas, encadena todas las páginas pendientes y reprograma la vista previa al cerrar un cuadro sin cambios (`21d0ebc`)
+- **desbloqueo del popover `Cambios`**: usa un `egui::Id` estable y se cierra explícitamente al vaciar el borrador o salir del modo edición, evitando que `any_popup_open()` bloquee los clics del lienzo (`21d0ebc`)
+- **pulido visual y navegación**: sombras y brillos superiores unificados (`paint_top_highlight`), fade-in/out de avisos, barras de scroll flotantes rediseñadas (corregido el contraste del pulgar activo en modo claro), `scroll_gutter` en paneles laterales, barra de pestañas del lector con rueda horizontal y flechas `<` / `>`, cinta de edición equilibrada (`Deshacer`/`Rehacer` y `Bordes` en fila 1, pastilla *Sin cambios*, *Editar texto*) y portada renovada de `README.md` (`3228130`, `f8ca210`, `21d0ebc`)
+
+### Pruebas
+- suite del workspace verificada: **317 passed, 0 failed, 1 ignored**, incluyendo pruebas para `ImageLayer::BehindText`, `Type3`/`Type0` bajo redacción, `flatten_annotations`, contraste del scroll activo, detección monoespaciada por métrica, huella por página, separación de viñetas/pesos y cierre seguro del popover `Cambios`
+
 ## [0.12.0] - 2026-12-26
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.

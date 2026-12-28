@@ -37,7 +37,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 ---
 
-> **Estado (`0.12.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
+> **Estado (`0.13.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
 >
 > **Aviso WIP:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
 
@@ -97,8 +97,8 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 
 | Artefacto | Uso recomendado |
 | :--- | :--- |
-| `WofficesDocs-0.12.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
-| `WofficesDocs-0.12.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
+| `WofficesDocs-0.13.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
+| `WofficesDocs-0.13.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
 | `woffices.exe` | Binario único con PDFium embebido (se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\`). |
 
 1. **Importar:** añade carpetas desde el recorrido inicial, **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
