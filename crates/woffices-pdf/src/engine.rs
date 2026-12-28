@@ -1809,6 +1809,49 @@ fn font_name_looks_bold(lower: &str) -> bool {
         || lower.ends_with("w9")
 }
 
+/// Estadísticas de avance relativo (`width / font_size`) por fuente para
+/// reconocer fuentes monoespaciadas cuyos descriptores PDF omiten `FixedPitch`.
+#[derive(Clone, Copy, Default)]
+struct FontAdvanceStats {
+    min_em: f32,
+    max_em: f32,
+    total: usize,
+    has_narrow: bool,
+    has_wide: bool,
+}
+
+impl FontAdvanceStats {
+    fn record(&mut self, ch: char, em: f32) {
+        if !em.is_finite() || em <= 0.0 {
+            return;
+        }
+        if self.total == 0 {
+            self.min_em = em;
+            self.max_em = em;
+        } else {
+            self.min_em = self.min_em.min(em);
+            self.max_em = self.max_em.max(em);
+        }
+        self.total = self.total.saturating_add(1);
+        if matches!(
+            ch,
+            'i' | 'l' | 'j' | 'I' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '|' | '\''
+        ) {
+            self.has_narrow = true;
+        } else if ch.is_ascii_alphabetic() {
+            self.has_wide = true;
+        }
+    }
+
+    fn looks_monospace(self) -> bool {
+        self.total >= 6
+            && self.has_narrow
+            && self.has_wide
+            && self.min_em > 0.1
+            && (self.max_em / self.min_em) <= 1.08
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -2132,48 +2175,5 @@ mod tests {
             digits.record(ch, 0.50);
         }
         assert!(!digits.looks_monospace());
-    }
-}
-
-/// Estadísticas de avance relativo (`width / font_size`) por fuente para
-/// reconocer fuentes monoespaciadas cuyos descriptores PDF omiten `FixedPitch`.
-#[derive(Clone, Copy, Default)]
-struct FontAdvanceStats {
-    min_em: f32,
-    max_em: f32,
-    total: usize,
-    has_narrow: bool,
-    has_wide: bool,
-}
-
-impl FontAdvanceStats {
-    fn record(&mut self, ch: char, em: f32) {
-        if !em.is_finite() || em <= 0.0 {
-            return;
-        }
-        if self.total == 0 {
-            self.min_em = em;
-            self.max_em = em;
-        } else {
-            self.min_em = self.min_em.min(em);
-            self.max_em = self.max_em.max(em);
-        }
-        self.total = self.total.saturating_add(1);
-        if matches!(
-            ch,
-            'i' | 'l' | 'j' | 'I' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '|' | '\''
-        ) {
-            self.has_narrow = true;
-        } else if ch.is_ascii_alphabetic() {
-            self.has_wide = true;
-        }
-    }
-
-    fn looks_monospace(self) -> bool {
-        self.total >= 6
-            && self.has_narrow
-            && self.has_wide
-            && self.min_em > 0.1
-            && (self.max_em / self.min_em) <= 1.08
     }
 }
