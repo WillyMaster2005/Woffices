@@ -416,9 +416,13 @@ La edición no reescribe el contenido original del PDF (ADR-0016). El flujo es:
 6. El texto nuevo usa Helvetica PDF; no se promete copiar la fuente del
    documento.
 
-La inserción de imagen ya está implementada en el motor (`InsertImage`, con
-alpha mediante `SMask`) y queda pendiente de exponerse en la UI. El alcance y
-los límites de la redacción se detallan en ADR-0016.
+La inserción de imagen (`InsertImage`, con alpha mediante `SMask`), la
+transformación nativa de imágenes existentes (`TransformImage` sobre `cm`/`Do`)
+y el aplanado opcional en backend (`flatten_annotations`, preservando `/Widget`
+y `/Link`) ya están implementados en `woffices-pdf-edit`. El alcance y los
+límites actuales de la redacción (incluidos `Type3`, `Type0` `Identity-V` / sin
+`DescendantFonts` e imágenes en línea `BI`) se detallan en
+[ADR-0016](adr/0016-edicion-overlay-pdf.md).
 
 ## 8. Reglas de validación
 

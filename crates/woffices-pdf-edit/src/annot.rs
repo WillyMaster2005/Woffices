@@ -3,13 +3,21 @@
 //! Genera diccionarios compatibles con ISO 32000-1 para que Adobe Acrobat,
 //! Chrome, Edge y macOS Preview muestren los resaltados y notas correctamente.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use lopdf::{Document, Object, ObjectId, StringFormat, dictionary};
+use lopdf::{
+    Document, Object, ObjectId, Stream, StringFormat,
+    content::{Content, Operation},
+    dictionary,
+};
 use woffices_core::{PdfColor, PdfRect};
 
 use crate::redact::UserRect;
-use crate::{EditReport, PageBox, PdfEditError, backup_and_overwrite, same_path, save_atomically};
+use crate::{
+    EditReport, PageBox, PdfEditError, append_content_to_page, backup_and_overwrite,
+    ensure_resources_dict, ensure_subdict, same_path, save_atomically,
+};
 
 /// Operación sobre una anotación existente del arreglo `/Annots` de una página.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +30,390 @@ pub enum AnnotationOperation {
     },
     /// Elimina la anotación del arreglo `/Annots` de la página.
     Delete { page: usize, annot_index: usize },
+}
+
+/// Aplana anotaciones `/Highlight` y `/Text` en el contenido de cada página
+/// y guarda en una copia nueva (`source != target`), conservando `/Widget` y `/Link`.
+///
+/// # Errors
+///
+/// Devuelve [`PdfEditError::InvalidOperation`] si `source == target`,
+/// [`PdfEditError::Read`] si no se puede abrir el PDF o [`PdfEditError::Save`] /
+/// [`PdfEditError::Persist`] si falla la escritura atómica.
+pub fn flatten_annotations(source: &Path, target: &Path) -> Result<EditReport, PdfEditError> {
+    if same_path(source, target) {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "el destino debe ser distinto al original; usa sobrescritura con respaldo"
+                .to_owned(),
+        });
+    }
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    let count = flatten_annotations_in_doc(&mut doc, target)?;
+    save_atomically(&mut doc, target)?;
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: count,
+        redactions_applied: 0,
+    })
+}
+
+/// Aplana anotaciones `/Highlight` y `/Text` creando un respaldo `.bak` antes
+/// de sobrescribir `source`.
+///
+/// # Errors
+///
+/// Devuelve [`PdfEditError`] si falla la lectura, el aplanado o el respaldo.
+pub fn flatten_annotations_overwrite(source: &Path) -> Result<(EditReport, PathBuf), PdfEditError> {
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    let count = flatten_annotations_in_doc(&mut doc, source)?;
+    let backup = backup_and_overwrite(&mut doc, source)?;
+    Ok((
+        EditReport {
+            output: source.to_path_buf(),
+            operations_applied: count,
+            redactions_applied: 0,
+        },
+        backup,
+    ))
+}
+
+fn flatten_annotations_in_doc(doc: &mut Document, target: &Path) -> Result<usize, PdfEditError> {
+    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let mut total_flattened = 0_usize;
+
+    for page_id in page_ids {
+        let annots_ref = doc
+            .get_object(page_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Annots").ok())
+            .and_then(|o| match o {
+                Object::Reference(id) => Some(*id),
+                _ => None,
+            });
+        let entries: Vec<Object> = if let Some(arr_id) = annots_ref {
+            doc.get_object(arr_id)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            doc.get_object(page_id)
+                .ok()
+                .and_then(|o| o.as_dict().ok())
+                .and_then(|d| d.get(b"Annots").ok())
+                .and_then(|o| o.as_array().ok())
+                .cloned()
+                .unwrap_or_default()
+        };
+        if entries.is_empty() {
+            continue;
+        }
+
+        let mut ops: Vec<Operation> = Vec::new();
+        let mut kept: Vec<Object> = Vec::with_capacity(entries.len());
+        let mut gs_entries: Vec<(Vec<u8>, f32)> = Vec::new();
+        let mut used_gs_names: HashSet<Vec<u8>> = existing_ext_gstate_names(doc, page_id);
+        let mut flattened_here = 0_usize;
+
+        for entry in entries {
+            let dict = match &entry {
+                Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_dict().ok()),
+                Object::Dictionary(d) => Some(d),
+                _ => None,
+            };
+            let Some(dict) = dict else {
+                kept.push(entry);
+                continue;
+            };
+            let subtype = dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .unwrap_or_default();
+            match subtype {
+                b"Highlight" => {
+                    let color = annot_rgb(dict, [1.0, 0.90, 0.35]);
+                    let alpha = dict
+                        .get(b"CA")
+                        .and_then(Object::as_float)
+                        .unwrap_or(HIGHLIGHT_OPACITY)
+                        .clamp(0.05, 1.0);
+                    let gs_name = if let Some((existing, _)) =
+                        gs_entries.iter().find(|(_, a)| (*a - alpha).abs() < 0.005)
+                    {
+                        existing.clone()
+                    } else {
+                        let name = next_gs_name(&mut used_gs_names);
+                        gs_entries.push((name.clone(), alpha));
+                        name
+                    };
+                    if append_highlight_ops(&mut ops, dict, color, &gs_name) {
+                        flattened_here += 1;
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                b"Text" => {
+                    let color = annot_rgb(dict, [0.98, 0.85, 0.32]);
+                    if append_note_marker_ops(&mut ops, dict, color) {
+                        flattened_here += 1;
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                _ => kept.push(entry),
+            }
+        }
+
+        if flattened_here == 0 {
+            continue;
+        }
+        total_flattened += flattened_here;
+
+        if !gs_entries.is_empty() {
+            let resources_id = ensure_resources_dict(doc, page_id, target)?;
+            let ext_id = ensure_subdict(doc, resources_id, b"ExtGState", target)?;
+            let created: Vec<(Vec<u8>, ObjectId)> = gs_entries
+                .into_iter()
+                .map(|(name, alpha)| {
+                    let mut gs = dictionary! {
+                        "Type" => "ExtGState",
+                        "ca" => Object::Real(alpha),
+                        "CA" => Object::Real(alpha),
+                        "BM" => "Multiply",
+                    };
+                    gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+                    (name, doc.add_object(Object::Dictionary(gs)))
+                })
+                .collect();
+            if let Ok(ext) = doc.get_object_mut(ext_id).and_then(Object::as_dict_mut) {
+                for (name, gs_id) in created {
+                    ext.set(name, Object::Reference(gs_id));
+                }
+            }
+        }
+
+        let content = Content { operations: ops };
+        let mut encoded = content.encode().map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+        encoded.insert(0, b'\n');
+        let content_id = doc.add_object(Stream::new(lopdf::Dictionary::new(), encoded));
+        append_content_to_page(doc, page_id, content_id, target)?;
+
+        if let Some(arr_id) = annots_ref {
+            let became_empty = kept.is_empty();
+            if let Ok(Object::Array(arr)) = doc.get_object_mut(arr_id) {
+                *arr = kept;
+            }
+            if became_empty && let Ok(Object::Dictionary(page_dict)) = doc.get_object_mut(page_id) {
+                page_dict.remove(b"Annots");
+            }
+        } else if let Ok(Object::Dictionary(page_dict)) = doc.get_object_mut(page_id) {
+            if kept.is_empty() {
+                page_dict.remove(b"Annots");
+            } else {
+                page_dict.set("Annots", Object::Array(kept));
+            }
+        }
+    }
+
+    Ok(total_flattened)
+}
+
+fn existing_ext_gstate_names(doc: &Document, page_id: ObjectId) -> HashSet<Vec<u8>> {
+    let mut names = HashSet::new();
+    let Ok((res_opt, res_ids)) = doc.get_page_resources(page_id) else {
+        return names;
+    };
+    let mut collect = |res: &lopdf::Dictionary| {
+        let Ok(ext_obj) = res.get(b"ExtGState") else {
+            return;
+        };
+        let ext = match ext_obj {
+            Object::Dictionary(d) => Some(d),
+            Object::Reference(id) => doc.get_dictionary(*id).ok(),
+            _ => None,
+        };
+        if let Some(ext) = ext {
+            for (k, _) in ext.iter() {
+                names.insert(k.clone());
+            }
+        }
+    };
+    if let Some(res) = res_opt {
+        collect(res);
+    }
+    for res_id in res_ids {
+        if let Ok(res) = doc.get_dictionary(res_id) {
+            collect(res);
+        }
+    }
+    names
+}
+
+fn next_gs_name(used: &mut HashSet<Vec<u8>>) -> Vec<u8> {
+    let mut idx = 0_usize;
+    loop {
+        let candidate = format!("WoffFl{idx}").into_bytes();
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn annot_rgb(dict: &lopdf::Dictionary, fallback: [f32; 3]) -> [f32; 3] {
+    let Ok(arr) = dict.get(b"C").and_then(Object::as_array) else {
+        return fallback;
+    };
+    if arr.len() >= 3
+        && let (Ok(r), Ok(g), Ok(b)) = (arr[0].as_float(), arr[1].as_float(), arr[2].as_float())
+    {
+        return [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
+    }
+    fallback
+}
+
+fn annot_rect(dict: &lopdf::Dictionary) -> Option<[f32; 4]> {
+    let arr = dict.get(b"Rect").and_then(Object::as_array).ok()?;
+    if arr.len() < 4 {
+        return None;
+    }
+    let x0 = arr[0].as_float().ok()?;
+    let y0 = arr[1].as_float().ok()?;
+    let x1 = arr[2].as_float().ok()?;
+    let y1 = arr[3].as_float().ok()?;
+    Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
+fn append_highlight_ops(
+    ops: &mut Vec<Operation>,
+    dict: &lopdf::Dictionary,
+    color: [f32; 3],
+    gs_name: &[u8],
+) -> bool {
+    let start_len = ops.len();
+    ops.push(Operation::new("q", vec![]));
+    ops.push(Operation::new("gs", vec![Object::Name(gs_name.to_vec())]));
+    ops.push(Operation::new(
+        "rg",
+        vec![
+            Object::Real(color[0]),
+            Object::Real(color[1]),
+            Object::Real(color[2]),
+        ],
+    ));
+
+    let mut drew = false;
+    if let Ok(quads) = dict.get(b"QuadPoints").and_then(Object::as_array)
+        && quads.len() >= 8
+    {
+        for chunk in quads.as_chunks::<8>().0 {
+            let vals: Option<Vec<f32>> = chunk.iter().map(|v| v.as_float().ok()).collect();
+            if let Some(q) = vals {
+                // Orden ISO 32000-1: UL(0,1), UR(2,3), LL(4,5), LR(6,7) -> trazar polígono cerrado.
+                ops.push(Operation::new(
+                    "m",
+                    vec![Object::Real(q[0]), Object::Real(q[1])],
+                ));
+                ops.push(Operation::new(
+                    "l",
+                    vec![Object::Real(q[2]), Object::Real(q[3])],
+                ));
+                ops.push(Operation::new(
+                    "l",
+                    vec![Object::Real(q[6]), Object::Real(q[7])],
+                ));
+                ops.push(Operation::new(
+                    "l",
+                    vec![Object::Real(q[4]), Object::Real(q[5])],
+                ));
+                ops.push(Operation::new("h", vec![]));
+                ops.push(Operation::new("f", vec![]));
+                drew = true;
+            }
+        }
+    }
+    if !drew && let Some([x0, y0, x1, y1]) = annot_rect(dict) {
+        ops.push(Operation::new(
+            "re",
+            vec![
+                Object::Real(x0),
+                Object::Real(y0),
+                Object::Real(x1 - x0),
+                Object::Real(y1 - y0),
+            ],
+        ));
+        ops.push(Operation::new("f", vec![]));
+        drew = true;
+    }
+
+    if drew {
+        ops.push(Operation::new("Q", vec![]));
+        true
+    } else {
+        ops.truncate(start_len);
+        false
+    }
+}
+
+fn append_note_marker_ops(
+    ops: &mut Vec<Operation>,
+    dict: &lopdf::Dictionary,
+    color: [f32; 3],
+) -> bool {
+    let Some([x0, y0, x1, y1]) = annot_rect(dict) else {
+        return false;
+    };
+    let w = (x1 - x0).max(12.0);
+    let h = (y1 - y0).max(12.0);
+    ops.push(Operation::new("q", vec![]));
+    ops.push(Operation::new(
+        "rg",
+        vec![
+            Object::Real(color[0]),
+            Object::Real(color[1]),
+            Object::Real(color[2]),
+        ],
+    ));
+    ops.push(Operation::new(
+        "RG",
+        vec![Object::Real(0.23), Object::Real(0.20), Object::Real(0.17)],
+    ));
+    ops.push(Operation::new("w", vec![Object::Real(0.8)]));
+    ops.push(Operation::new(
+        "re",
+        vec![
+            Object::Real(x0),
+            Object::Real(y0),
+            Object::Real(w),
+            Object::Real(h),
+        ],
+    ));
+    ops.push(Operation::new("B", vec![]));
+    let line_y = y0 + h * 0.66;
+    let pad_x = (w * 0.22).max(2.0);
+    if w > pad_x * 2.0 + 1.0 {
+        ops.push(Operation::new(
+            "m",
+            vec![Object::Real(x0 + pad_x), Object::Real(line_y)],
+        ));
+        ops.push(Operation::new(
+            "l",
+            vec![Object::Real(x0 + w - pad_x), Object::Real(line_y)],
+        ));
+        ops.push(Operation::new("S", vec![]));
+    }
+    ops.push(Operation::new("Q", vec![]));
+    true
 }
 
 /// Aplica una operación sobre una anotación guardando en una copia nueva (`source != target`).
@@ -466,5 +858,79 @@ mod tests {
                 "Annots debe limpiarse al quedar vacío"
             );
         }
+    }
+
+    #[test]
+    fn flatten_annotations_renders_highlight_and_note_and_preserves_widget_and_link() {
+        let mut doc = Document::with_version("1.5");
+        let hl_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![10.into(), 20.into(), 80.into(), 34.into()],
+            "QuadPoints" => vec![
+                10.into(), 34.into(), 80.into(), 34.into(),
+                10.into(), 20.into(), 80.into(), 20.into(),
+            ],
+            "C" => vec![Object::Real(1.0), Object::Real(0.9), Object::Real(0.2)],
+            "CA" => Object::Real(0.4),
+        });
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![100.into(), 100.into(), 120.into(), 120.into()],
+            "Contents" => encode_pdf_text_utf16be("Revisar cifra"),
+        });
+        let widget_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "Rect" => vec![10.into(), 50.into(), 90.into(), 70.into()],
+        });
+        let link_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => vec![10.into(), 80.into(), 90.into(), 94.into()],
+        });
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Contents" => content_id,
+            "Annots" => vec![hl_id.into(), note_id.into(), widget_id.into(), link_id.into()],
+        });
+        let pages_id = doc.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        });
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let dir = std::env::temp_dir().join(format!("woffices_flatten_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("in.pdf");
+        let dst = dir.join("out.pdf");
+        doc.save(&src).expect("save src");
+
+        let report = flatten_annotations(&src, &dst).expect("flatten annotations");
+        assert_eq!(report.operations_applied, 2);
+
+        let reloaded = Document::load(&dst).expect("reload flattened");
+        let p_id = *reloaded.get_pages().get(&1).expect("page 1");
+        let p_dict = reloaded.get_dictionary(p_id).expect("page dict");
+        let remaining = p_dict
+            .get(b"Annots")
+            .and_then(Object::as_array)
+            .expect("Widget and Link kept");
+        assert_eq!(remaining.len(), 2);
+        let raw_content = reloaded.get_page_content(p_id).expect("page content");
+        let decoded = Content::decode(&raw_content).expect("decode content");
+        assert!(decoded.operations.iter().any(|op| op.operator == "gs"));
+        assert!(decoded.operations.iter().any(|op| op.operator == "f"));
+        assert!(decoded.operations.iter().any(|op| op.operator == "B"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1104,6 +1104,8 @@ pub(crate) struct ImageTransform<'a> {
     pub(crate) flip_y: bool,
     /// Imagen RGBA8 opcional que sustituye al `XObject` original sin borrar texto solapado.
     pub(crate) replacement: Option<&'a woffices_core::ReplacementImage>,
+    /// Posición de capa y recorte al transformar la imagen dentro de la página.
+    pub(crate) layer: woffices_core::ImageLayer,
     pub(crate) matched: bool,
 }
 
@@ -1154,8 +1156,12 @@ impl ImageTransform<'_> {
     }
 }
 
-/// Mueve, redimensiona o rota sin pérdida imágenes `XObject` envolviendo su `Do` en `q [L] cm Do Q`.
-/// No borra texto ni vectores solapados y conserva los bytes JPEG/SMask originales.
+/// Mueve, redimensiona o rota sin pérdida imágenes `XObject`.
+///
+/// - [`woffices_core::ImageLayer::OriginalSlot`]: envuelve su `Do` en su recorte y Z-order originales.
+/// - [`woffices_core::ImageLayer::BehindText`]: retira el `Do` de cualquier `W n` / `Form XObject`
+///   y lo inserta a nivel superior antes del primer bloque de texto (`BT`).
+/// - [`woffices_core::ImageLayer::Front`]: retira el `Do` y lo dibuja al final de la página, encima de todo.
 pub(crate) fn transform_page_images(
     doc: &mut Document,
     page_id: ObjectId,
@@ -1171,7 +1177,8 @@ pub(crate) fn transform_page_images(
         .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
     let mut visited = vec![page_id];
     let owners = vec![page_id];
-    let (encoded, changed) = transform_images_stream(
+    let mut detached = DetachedImageDraws::default();
+    let (mut encoded, changed) = transform_images_stream(
         doc,
         &raw,
         StreamPass {
@@ -1183,12 +1190,129 @@ pub(crate) fn transform_page_images(
             visited: &mut visited,
         },
         transforms,
+        &mut detached,
     )?;
     if changed {
+        if !detached.behind.is_empty() || !detached.front.is_empty() {
+            let mut content = Content::decode(&encoded)
+                .map_err(|detail| PdfEditError::ContentDecode { page, detail })?;
+            let behind_splice = if !detached.behind.is_empty() {
+                find_before_first_bt_top_level(&content.operations)
+            } else {
+                None
+            };
+            if let Some((insert_idx, insert_ctm)) = behind_splice {
+                let insert_inv = insert_ctm.inverse().unwrap_or(Matrix::IDENTITY);
+                let mut ops = Vec::with_capacity(detached.behind.len() * 4);
+                for (img_id, m) in detached.behind.drain(..) {
+                    let name = register_xobject_on_owner(doc, page_id, img_id)?;
+                    push_image_draw_ops(&mut ops, name, insert_inv.mul(m));
+                }
+                content.operations.splice(insert_idx..insert_idx, ops);
+            } else if !detached.behind.is_empty() {
+                // Sin `BT` en la página, las imágenes libres se dibujan al final.
+                detached.front.splice(0..0, detached.behind.drain(..));
+            }
+            encoded = content.encode().map_err(|detail| PdfEditError::Save {
+                path: target.to_path_buf(),
+                detail,
+            })?;
+            if !detached.front.is_empty() {
+                // Aísla el stream original en `q ... Q` para que ningún `W n` o CTM abierto
+                // recorte las imágenes movidas al frente.
+                let mut wrapped = Vec::with_capacity(encoded.len() + 6 + detached.front.len() * 64);
+                wrapped.extend_from_slice(b"q\n");
+                wrapped.extend_from_slice(&encoded);
+                wrapped.extend_from_slice(b"\nQ\n");
+                let mut overlay_ops = Vec::with_capacity(detached.front.len() * 4);
+                for (img_id, m) in detached.front {
+                    let name = register_xobject_on_owner(doc, page_id, img_id)?;
+                    push_image_draw_ops(&mut overlay_ops, name, m);
+                }
+                let tail = Content {
+                    operations: overlay_ops,
+                }
+                .encode()
+                .map_err(|detail| PdfEditError::Save {
+                    path: target.to_path_buf(),
+                    detail,
+                })?;
+                wrapped.extend_from_slice(&tail);
+                encoded = wrapped;
+            }
+        }
         let content_id = doc.add_object(Stream::new(Dictionary::new(), encoded));
         replace_page_contents(doc, page_id, content_id, target)?;
     }
     Ok(transforms.iter().filter(|t| t.matched).count())
+}
+
+#[derive(Default)]
+struct DetachedImageDraws {
+    behind: Vec<(ObjectId, Matrix)>,
+    front: Vec<(ObjectId, Matrix)>,
+}
+
+fn push_image_draw_ops(ops: &mut Vec<Operation>, name: Vec<u8>, m: Matrix) {
+    ops.push(Operation::new("q", vec![]));
+    ops.push(Operation::new(
+        "cm",
+        vec![
+            m.a.into(),
+            m.b.into(),
+            m.c.into(),
+            m.d.into(),
+            m.e.into(),
+            m.f.into(),
+        ],
+    ));
+    ops.push(Operation::new("Do", vec![Object::Name(name)]));
+    ops.push(Operation::new("Q", vec![]));
+}
+
+/// Encuentra la última frontera segura de pila `q_depth == 0` justo antes del
+/// primer operador `BT` de la página, evitando insertar dentro de un `W n` activo.
+fn find_before_first_bt_top_level(operations: &[Operation]) -> Option<(usize, Matrix)> {
+    let mut q_depth = 0_usize;
+    let mut ctm_stack = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut last_top = (0_usize, Matrix::IDENTITY);
+
+    for (idx, op) in operations.iter().enumerate() {
+        match op.operator.as_str() {
+            "BT" => return Some(last_top),
+            "q" => {
+                if q_depth == 0 {
+                    last_top = (idx, ctm);
+                }
+                q_depth += 1;
+                ctm_stack.push(ctm);
+            }
+            "Q" => {
+                if let Some(prev) = ctm_stack.pop() {
+                    ctm = prev;
+                    q_depth = q_depth.saturating_sub(1);
+                }
+                if q_depth == 0 {
+                    last_top = (idx + 1, ctm);
+                }
+            }
+            "cm" => {
+                if let Some(m) = matrix_operands(&op.operands, 6) {
+                    ctm = ctm.mul(m);
+                }
+                if q_depth == 0 {
+                    last_top = (idx + 1, ctm);
+                }
+            }
+            _ => {
+                if q_depth == 0 {
+                    last_top = (idx + 1, ctm);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn transform_images_stream(
@@ -1196,6 +1320,7 @@ fn transform_images_stream(
     raw: &[u8],
     pass: StreamPass<'_>,
     transforms: &mut [ImageTransform<'_>],
+    detached_draws: &mut DetachedImageDraws,
 ) -> Result<(Vec<u8>, bool), PdfEditError> {
     let StreamPass {
         owners,
@@ -1249,7 +1374,8 @@ fn transform_images_stream(
                     xobjects.insert(name.clone(), info);
                 }
                 match &xobjects[&name] {
-                    XObjectInfo::Image { .. } => {
+                    XObjectInfo::Image { id } => {
+                        let img_id = *id;
                         let drawn = ctm.bounds(0.0, 0.0, 1.0, 1.0);
                         let hit = transforms
                             .iter_mut()
@@ -1258,36 +1384,53 @@ fn transform_images_stream(
                             && let Some(user_m) = transform.user_matrix()
                             && let Some(ctm_inv) = ctm.inverse()
                         {
-                            let local = ctm_inv.mul(user_m).mul(ctm);
-                            let draw_op = if let Some(repl) = transform.replacement {
-                                let new_obj = super::add_image_xobject(
+                            let replacement_id = if let Some(repl) = transform.replacement {
+                                Some(super::add_image_xobject(
                                     doc,
                                     &repl.pixels,
                                     repl.pixel_width,
                                     repl.pixel_height,
-                                )?;
-                                let owner_id = owners.last().copied().unwrap_or((0, 0));
-                                let new_name = register_xobject_on_owner(doc, owner_id, new_obj)?;
-                                Operation::new("Do", vec![Object::Name(new_name)])
+                                )?)
                             } else {
-                                operation
+                                None
                             };
                             transform.matched = true;
                             changed = true;
-                            output.push(Operation::new("q", vec![]));
-                            output.push(Operation::new(
-                                "cm",
-                                vec![
-                                    local.a.into(),
-                                    local.b.into(),
-                                    local.c.into(),
-                                    local.d.into(),
-                                    local.e.into(),
-                                    local.f.into(),
-                                ],
-                            ));
-                            output.push(draw_op);
-                            output.push(Operation::new("Q", vec![]));
+                            match transform.layer {
+                                woffices_core::ImageLayer::BehindText => {
+                                    let target_obj_id = replacement_id.unwrap_or(img_id);
+                                    detached_draws.behind.push((target_obj_id, user_m.mul(ctm)));
+                                }
+                                woffices_core::ImageLayer::Front => {
+                                    let target_obj_id = replacement_id.unwrap_or(img_id);
+                                    detached_draws.front.push((target_obj_id, user_m.mul(ctm)));
+                                }
+                                woffices_core::ImageLayer::OriginalSlot => {
+                                    let local = ctm_inv.mul(user_m).mul(ctm);
+                                    let draw_op = if let Some(new_obj) = replacement_id {
+                                        let owner_id = owners.last().copied().unwrap_or((0, 0));
+                                        let new_name =
+                                            register_xobject_on_owner(doc, owner_id, new_obj)?;
+                                        Operation::new("Do", vec![Object::Name(new_name)])
+                                    } else {
+                                        operation
+                                    };
+                                    output.push(Operation::new("q", vec![]));
+                                    output.push(Operation::new(
+                                        "cm",
+                                        vec![
+                                            local.a.into(),
+                                            local.b.into(),
+                                            local.c.into(),
+                                            local.d.into(),
+                                            local.e.into(),
+                                            local.f.into(),
+                                        ],
+                                    ));
+                                    output.push(draw_op);
+                                    output.push(Operation::new("Q", vec![]));
+                                }
+                            }
                         } else {
                             output.push(operation);
                         }
@@ -1320,6 +1463,7 @@ fn transform_images_stream(
                                     visited,
                                 },
                                 transforms,
+                                detached_draws,
                             )?;
                             visited.pop();
                             if form_changed
@@ -1537,12 +1681,6 @@ fn redact_stream(
                                 FontInfo::from_dict(doc, &dict)
                             });
                         fonts.insert(key.clone(), info);
-                    }
-                    if fonts.get(&key).is_some_and(FontInfo::is_type3) {
-                        return Err(page_error(
-                            "la fuente Type3 tiene procedimientos de glifo; usa una fuente normal"
-                                .to_owned(),
-                        ));
                     }
                     text.font = Some(key);
                 }
@@ -2813,6 +2951,15 @@ fn rewrite_text(
         (0.0, 0.0)
     };
 
+    if font.is_type3() {
+        return if type3_conservative_intersects(tokens, render, char_units, word_units, font, rects)
+        {
+            Err(crate::error::RewriteError::Type3UnderRedaction)
+        } else {
+            Ok(Some(original.clone()))
+        };
+    }
+
     if let FontKind::Type0 {
         has_descendant,
         is_vertical,
@@ -2820,13 +2967,32 @@ fn rewrite_text(
     } = &font.kind
     {
         if *is_vertical {
-            return Err(crate::error::RewriteError::VerticalType0);
+            return if type0_conservative_intersects(
+                tokens, render, char_units, word_units, 2, true, rects,
+            ) {
+                Err(crate::error::RewriteError::VerticalType0)
+            } else {
+                Ok(Some(original.clone()))
+            };
         }
         if !*has_descendant {
-            return Err(crate::error::RewriteError::Type0MissingDescendant);
+            return if type0_conservative_intersects(
+                tokens, render, char_units, word_units, 2, false, rects,
+            ) {
+                Err(crate::error::RewriteError::Type0MissingDescendant)
+            } else {
+                Ok(Some(original.clone()))
+            };
         }
         if font.encoding.code_len() != 2 {
-            return Err(crate::error::RewriteError::Type0UnexpectedCodeLen);
+            let step = font.encoding.code_len().max(1);
+            return if type0_conservative_intersects(
+                tokens, render, char_units, word_units, step, false, rects,
+            ) {
+                Err(crate::error::RewriteError::Type0UnexpectedCodeLen)
+            } else {
+                Ok(Some(original.clone()))
+            };
         }
     }
     let mut pen = 0.0_f32;
@@ -3006,6 +3172,72 @@ fn remove_annotations(
         page_dict.set("Annots", Object::Array(kept));
     }
     Ok(removed)
+}
+
+fn type3_conservative_intersects(
+    tokens: &[Token],
+    render: Matrix,
+    char_units: f32,
+    word_units: f32,
+    font: &FontInfo,
+    rects: &[UserRect],
+) -> bool {
+    let mut pen = 0.0_f32;
+    for token in tokens {
+        match token {
+            Token::Text(data) => {
+                for &byte in data {
+                    let base = font.advance(byte).unwrap_or(0.6).max(0.6);
+                    let advance = base + char_units + if byte == b' ' { word_units } else { 0.0 };
+                    let bounds = render.bounds(pen, -0.4, pen + advance * 1.25, 1.0);
+                    if rects.iter().any(|rect| rect.intersects(bounds)) {
+                        return true;
+                    }
+                    pen += advance;
+                }
+            }
+            Token::Skip(value) => pen += -*value / 1000.0,
+        }
+    }
+    false
+}
+
+fn type0_conservative_intersects(
+    tokens: &[Token],
+    render: Matrix,
+    char_units: f32,
+    word_units: f32,
+    step: usize,
+    is_vertical: bool,
+    rects: &[UserRect],
+) -> bool {
+    let mut pen = 0.0_f32;
+    for token in tokens {
+        match token {
+            Token::Text(data) => {
+                if step == 2 && !data.len().is_multiple_of(2) {
+                    return true;
+                }
+                let mut offset = 0_usize;
+                while offset + step <= data.len() {
+                    let is_space = step == 1 && data[offset] == b' ';
+                    let advance = 1.2 + char_units + if is_space { word_units } else { 0.0 };
+                    let bounds = if is_vertical {
+                        render.bounds(-1.2, -pen - advance, 1.2, -pen + 1.2)
+                    } else {
+                        render.bounds(pen, -0.4, pen + advance, 1.0)
+                    };
+                    if rects.iter().any(|rect| rect.intersects(bounds)) {
+                        return true;
+                    }
+                    pen += advance;
+                    offset += step;
+                }
+            }
+            Token::Skip(value) => pen += -*value / 1000.0,
+        }
+    }
+    false
 }
 
 fn annotation_bounds(dict: &Dictionary) -> Option<UserRect> {

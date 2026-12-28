@@ -111,6 +111,10 @@ pub struct TextStyle {
     pub color: [u8; 3],
     /// Fuente del sistema coincidente con el nombre de fuente del PDF, si aplica.
     pub font_hint: Option<SystemFontHint>,
+    /// Peso numérico de la fuente (`100..=900`), o `0` si el PDF no lo declara.
+    pub font_weight: u16,
+    /// Identificador estable por página para detectar cambios de fuente entre líneas (`0` = desconocido).
+    pub font_id: u32,
 }
 
 /// Carácter de una página con su caja en puntos PDF.

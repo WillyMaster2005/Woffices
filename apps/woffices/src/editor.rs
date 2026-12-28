@@ -529,6 +529,7 @@ pub fn transform_edit_operation_with_handle(
             flip_x,
             flip_y,
             replacement,
+            layer,
         } => EditOperation::TransformImage {
             page,
             original_rect,
@@ -537,6 +538,7 @@ pub fn transform_edit_operation_with_handle(
             flip_x,
             flip_y,
             replacement,
+            layer,
         },
         EditOperation::StickyNote {
             page,

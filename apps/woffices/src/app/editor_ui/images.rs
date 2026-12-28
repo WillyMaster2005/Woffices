@@ -185,8 +185,9 @@ impl WofficesApp {
             ));
             return;
         }
-        // Usa `TransformImage` (reescritura nativa de la matriz `cm` en `lopdf`):
-        // no borra texto superpuesto ni recomprime la imagen original al guardar.
+        // Usa `TransformImage` (reescritura nativa de la matriz `cm` en `lopdf`).
+        // Por defecto `BehindText` saca la imagen de su recorte `W n` y la coloca detrás
+        // del texto para moverla libremente sin tapar títulos ni párrafos.
         let img_id = self.edit_draft.push_with_id(EditOperation::TransformImage {
             page: pending.page,
             original_rect: pending.rect,
@@ -195,6 +196,7 @@ impl WofficesApp {
             flip_x: false,
             flip_y: false,
             replacement: None,
+            layer: woffices_core::ImageLayer::BehindText,
         });
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [image.width, image.height],
@@ -228,6 +230,7 @@ impl WofficesApp {
                 flip_x,
                 flip_y,
                 replacement,
+                layer,
             } => {
                 let cx = rect.x + rect.width * 0.5;
                 let cy = rect.y + rect.height * 0.5;
@@ -245,6 +248,7 @@ impl WofficesApp {
                     flip_x,
                     flip_y,
                     replacement: replacement.clone(),
+                    layer,
                 };
                 let after = EditOperation::TransformImage {
                     page,
@@ -254,6 +258,7 @@ impl WofficesApp {
                     flip_x,
                     flip_y,
                     replacement,
+                    layer,
                 };
                 self.edit_draft.commit_replace(img_id, before, after);
                 self.show_toast(woffices_ui::tr("Imagen rotada 90°.", "Image rotated 90°."));
@@ -317,6 +322,7 @@ impl WofficesApp {
                 flip_x,
                 flip_y,
                 replacement,
+                layer,
             } => {
                 let before = EditOperation::TransformImage {
                     page,
@@ -326,6 +332,7 @@ impl WofficesApp {
                     flip_x,
                     flip_y,
                     replacement: replacement.clone(),
+                    layer,
                 };
                 let after = EditOperation::TransformImage {
                     page,
@@ -335,6 +342,7 @@ impl WofficesApp {
                     flip_x: if horizontal { !flip_x } else { flip_x },
                     flip_y: if horizontal { flip_y } else { !flip_y },
                     replacement,
+                    layer,
                 };
                 self.edit_draft.commit_replace(img_id, before, after);
                 self.show_toast(if horizontal {
@@ -453,6 +461,7 @@ impl WofficesApp {
                 quarter_turns,
                 flip_x,
                 flip_y,
+                layer,
                 ..
             } => {
                 let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
@@ -468,6 +477,7 @@ impl WofficesApp {
                         pixel_width: pw,
                         pixel_height: ph,
                     })),
+                    layer,
                 }
             }
             other => other,
@@ -572,12 +582,17 @@ impl WofficesApp {
             self.image_context_menu = None;
             return;
         };
-        let is_native_transform = matches!(op_snap, EditOperation::TransformImage { .. });
+        let current_layer = match op_snap {
+            EditOperation::TransformImage { layer, .. } => Some(layer),
+            _ => None,
+        };
+        let is_native_transform = current_layer.is_some();
         let mut close = false;
         let mut do_rotate = false;
         let mut do_flip_h = false;
         let mut do_flip_v = false;
         let mut do_replace = false;
+        let mut next_layer: Option<woffices_core::ImageLayer> = None;
         let mut do_duplicate = false;
         let mut do_delete = false;
         let mut do_redact_native = false;
@@ -627,6 +642,63 @@ impl WofficesApp {
                     ) {
                         do_replace = true;
                         close = true;
+                    }
+                    if let Some(active_layer) = current_layer {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new(woffices_ui::tr("CAPA", "LAYER"))
+                                    .size(9.5)
+                                    .strong()
+                                    .color(Theme::text_muted()),
+                            );
+                        });
+                        for (layer, label, tip) in [
+                            (
+                                woffices_core::ImageLayer::Front,
+                                woffices_ui::tr("Traer al frente", "Bring to front"),
+                                woffices_ui::tr(
+                                    "Sin recorte, encima del texto y de los demás elementos.",
+                                    "Unclipped, drawn above text and other content.",
+                                ),
+                            ),
+                            (
+                                woffices_core::ImageLayer::BehindText,
+                                woffices_ui::tr("Detrás del texto", "Send behind text"),
+                                woffices_ui::tr(
+                                    "Sin recorte, detrás del primer bloque de texto de la página.",
+                                    "Unclipped, drawn behind the page's first text block.",
+                                ),
+                            ),
+                            (
+                                woffices_core::ImageLayer::OriginalSlot,
+                                woffices_ui::tr("En su casilla original", "Original frame"),
+                                woffices_ui::tr(
+                                    "Conserva la máscara de recorte y el orden original del PDF.",
+                                    "Keeps the original PDF clipping path and layer order.",
+                                ),
+                            ),
+                        ] {
+                            let icon = if active_layer == layer {
+                                woffices_ui::icons::CHECK
+                            } else {
+                                woffices_ui::icons::CORNERS_OUT
+                            };
+                            if woffices_ui::context_menu_item_tipped(
+                                ui,
+                                icon,
+                                label,
+                                None,
+                                true,
+                                Some(tip),
+                            ) {
+                                if active_layer != layer {
+                                    next_layer = Some(layer);
+                                }
+                                close = true;
+                            }
+                        }
                     }
                     ui.separator();
                     if duplicate_edit_operation(&op_snap).is_some()
@@ -689,6 +761,45 @@ impl WofficesApp {
         }
         if do_replace {
             self.replace_image_dialog(img_id);
+        }
+        if let Some(target_layer) = next_layer
+            && let EditOperation::TransformImage {
+                page,
+                original_rect,
+                rect,
+                quarter_turns,
+                flip_x,
+                flip_y,
+                replacement,
+                ..
+            } = op_snap.clone()
+        {
+            let before = op_snap.clone();
+            let after = EditOperation::TransformImage {
+                page,
+                original_rect,
+                rect,
+                quarter_turns,
+                flip_x,
+                flip_y,
+                replacement,
+                layer: target_layer,
+            };
+            self.edit_draft.commit_replace(img_id, before, after);
+            self.show_toast(match target_layer {
+                woffices_core::ImageLayer::Front => woffices_ui::tr(
+                    "Imagen al frente (encima del texto).",
+                    "Image brought to front (above text).",
+                ),
+                woffices_core::ImageLayer::BehindText => woffices_ui::tr(
+                    "Imagen detrás del texto (sin recorte).",
+                    "Image sent behind text (unclipped).",
+                ),
+                woffices_core::ImageLayer::OriginalSlot => woffices_ui::tr(
+                    "Imagen dentro de su casilla original.",
+                    "Image kept inside its original frame.",
+                ),
+            });
         }
         if do_duplicate && let Some(copy) = duplicate_edit_operation(&op_snap) {
             let new_id = self.edit_draft.push_with_id(copy);

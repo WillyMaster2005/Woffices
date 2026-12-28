@@ -290,6 +290,24 @@ fn rejects_vertical_type0_redaction_and_strips_without_tounicode_in_pairs() {
         )
         .is_err()
     );
+    // Fuera del área de redacción, Identity-V se conserva sin bloquear la página.
+    assert!(
+        rewrite_text(
+            &op,
+            &tokens,
+            &text,
+            Matrix::IDENTITY,
+            &v_info,
+            &[UserRect {
+                x0: 250.0,
+                y0: 250.0,
+                x1: 350.0,
+                y1: 350.0,
+            }],
+        )
+        .expect("outside vertical type0 succeeds")
+        .is_some()
+    );
 
     let h_font_id = build_type0_font(&mut doc, b"Identity-H", false);
     let h_info = FontInfo::from_dict(&doc, doc.get_object(h_font_id).unwrap().as_dict().unwrap());
@@ -363,6 +381,7 @@ fn transform_page_images_moves_and_rotates_without_touching_overlapping_text() {
         flip_x: false,
         flip_y: false,
         replacement: None,
+        layer: woffices_core::ImageLayer::OriginalSlot,
         matched: false,
     }];
     let count = transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
@@ -449,6 +468,7 @@ fn transform_page_images_flips_and_replaces_in_place_without_touching_text() {
         flip_x: true,
         flip_y: true,
         replacement: Some(&repl),
+        layer: woffices_core::ImageLayer::OriginalSlot,
         matched: false,
     }];
     let count = transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
@@ -495,5 +515,312 @@ fn transform_page_images_flips_and_replaces_in_place_without_touching_text() {
     assert!(
         m.a < 0.0 && m.d < 0.0,
         "flip H/V debe invertir a y d: {m:?}"
+    );
+}
+
+#[test]
+fn keeps_untouched_type3_and_orphan_type0_outside_redaction_and_rejects_inside() {
+    let mut doc = Document::with_version("1.5");
+    let type3_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Font".to_vec())),
+        ("Subtype", Object::Name(b"Type3".to_vec())),
+        ("FirstChar", Object::Integer(65)),
+        ("LastChar", Object::Integer(65)),
+        ("Widths", Object::Array(vec![600.into()])),
+    ]));
+    let type3_info =
+        FontInfo::from_dict(&doc, doc.get_object(type3_id).unwrap().as_dict().unwrap());
+    let orphan_type0_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Font".to_vec())),
+        ("Subtype", Object::Name(b"Type0".to_vec())),
+        ("BaseFont", Object::Name(b"OrphanCID".to_vec())),
+        ("Encoding", Object::Name(b"Identity-H".to_vec())),
+    ]));
+    let orphan_info = FontInfo::from_dict(
+        &doc,
+        doc.get_object(orphan_type0_id).unwrap().as_dict().unwrap(),
+    );
+
+    let text = TextState {
+        font: Some(b"F1".to_vec()),
+        size: 10.0,
+        matrix: Matrix::translate(20.0, 40.0),
+        ..TextState::default()
+    };
+    let far = [UserRect {
+        x0: 300.0,
+        y0: 300.0,
+        x1: 360.0,
+        y1: 320.0,
+    }];
+    let near = [UserRect {
+        x0: 18.0,
+        y0: 36.0,
+        x1: 30.0,
+        y1: 50.0,
+    }];
+
+    let t3_op = Operation::new("Tj", vec![Object::string_literal(b"A".to_vec())]);
+    let t3_tokens = text_tokens(&t3_op.operands, 0).expect("t3 tokens");
+    assert!(
+        rewrite_text(
+            &t3_op,
+            &t3_tokens,
+            &text,
+            Matrix::IDENTITY,
+            &type3_info,
+            &far
+        )
+        .expect("type3 far succeeds")
+        .is_some()
+    );
+    assert!(matches!(
+        rewrite_text(
+            &t3_op,
+            &t3_tokens,
+            &text,
+            Matrix::IDENTITY,
+            &type3_info,
+            &near
+        ),
+        Err(crate::error::RewriteError::Type3UnderRedaction)
+    ));
+
+    let t0_op = Operation::new(
+        "Tj",
+        vec![Object::String(vec![0x00, 0x01], StringFormat::Hexadecimal)],
+    );
+    let t0_tokens = text_tokens(&t0_op.operands, 0).expect("t0 tokens");
+    assert!(
+        rewrite_text(
+            &t0_op,
+            &t0_tokens,
+            &text,
+            Matrix::IDENTITY,
+            &orphan_info,
+            &far
+        )
+        .expect("orphan type0 far succeeds")
+        .is_some()
+    );
+    assert!(matches!(
+        rewrite_text(
+            &t0_op,
+            &t0_tokens,
+            &text,
+            Matrix::IDENTITY,
+            &orphan_info,
+            &near
+        ),
+        Err(crate::error::RewriteError::Type0MissingDescendant)
+    ));
+}
+
+#[test]
+fn transform_page_images_detached_lifts_image_out_of_clipping_path() {
+    let mut doc = Document::with_version("1.5");
+    let img_id = doc.add_object(Stream::new(
+        Dictionary::from_iter([
+            ("Type", Object::Name(b"XObject".to_vec())),
+            ("Subtype", Object::Name(b"Image".to_vec())),
+            ("Width", Object::Integer(2)),
+            ("Height", Object::Integer(2)),
+            ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+            ("BitsPerComponent", Object::Integer(8)),
+        ]),
+        vec![128; 12],
+    ));
+    let xobj = Dictionary::from_iter([("Im0", Object::Reference(img_id))]);
+    let content_id = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q 0 500 200 100 re W n q 200 0 0 100 0 500 cm /Im0 Do Q Q".to_vec(),
+    ));
+    let page_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Page".to_vec())),
+        (
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 400.into(), 700.into()]),
+        ),
+        (
+            "Resources",
+            Object::Dictionary(Dictionary::from_iter([(
+                "XObject",
+                Object::Dictionary(xobj),
+            )])),
+        ),
+        ("Contents", Object::Reference(content_id)),
+    ]));
+    let pages_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Pages".to_vec())),
+        ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+        ("Count", Object::Integer(1)),
+    ]));
+    let catalog_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Catalog".to_vec())),
+        ("Pages", Object::Reference(pages_id)),
+    ]));
+    doc.trailer.set("Root", Object::Reference(catalog_id));
+
+    let mut transforms = [ImageTransform {
+        original: UserRect {
+            x0: 0.0,
+            y0: 500.0,
+            x1: 200.0,
+            y1: 600.0,
+        },
+        target: UserRect {
+            x0: 20.0,
+            y0: 200.0,
+            x1: 220.0,
+            y1: 350.0,
+        },
+        quarter_turns: 0,
+        flip_x: false,
+        flip_y: false,
+        replacement: None,
+        layer: woffices_core::ImageLayer::Front,
+        matched: false,
+    }];
+    let count = transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
+        .expect("detached transform ok");
+    assert_eq!(count, 1);
+
+    let decoded =
+        Content::decode(&doc.get_page_content(page_id).expect("content")).expect("decode");
+    let do_count = decoded
+        .operations
+        .iter()
+        .filter(|op| op.operator == "Do")
+        .count();
+    assert_eq!(do_count, 1, "el Do original recortado debe retirarse");
+    // El único `Do` debe quedar a profundidad de pila 1 (fuera del `q ... W n ... Q` original).
+    let mut depth = 0_usize;
+    let mut ctm_stack = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut found = None;
+    for op in &decoded.operations {
+        match op.operator.as_str() {
+            "q" => {
+                depth += 1;
+                ctm_stack.push(ctm);
+            }
+            "Q" => {
+                depth = depth.saturating_sub(1);
+                if let Some(prev) = ctm_stack.pop() {
+                    ctm = prev;
+                }
+            }
+            "cm" => {
+                if let Some(m) = matrix_operands(&op.operands, 6) {
+                    ctm = ctm.mul(m);
+                }
+            }
+            "Do" => found = Some((depth, ctm.bounds(0.0, 0.0, 1.0, 1.0))),
+            _ => {}
+        }
+    }
+    let (do_depth, bounds) = found.expect("Do final presente");
+    assert_eq!(do_depth, 1, "debe estar fuera del clip original");
+    assert!((bounds.x0 - 20.0).abs() < 0.2 && (bounds.x1 - 220.0).abs() < 0.2);
+    assert!((bounds.y0 - 200.0).abs() < 0.2 && (bounds.y1 - 350.0).abs() < 0.2);
+}
+
+#[test]
+fn transform_page_images_behind_text_splices_before_first_bt_outside_clip() {
+    let mut doc = Document::with_version("1.5");
+    let img_id = doc.add_object(Stream::new(
+        Dictionary::from_iter([
+            ("Type", Object::Name(b"XObject".to_vec())),
+            ("Subtype", Object::Name(b"Image".to_vec())),
+            ("Width", Object::Integer(2)),
+            ("Height", Object::Integer(2)),
+            ("ColorSpace", Object::Name(b"DeviceRGB".to_vec())),
+            ("BitsPerComponent", Object::Integer(8)),
+        ]),
+        vec![200; 12],
+    ));
+    let xobj = Dictionary::from_iter([("Im0", Object::Reference(img_id))]);
+    let content_id = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q 0 0 400 700 re 1 1 1 rg f Q q 0 500 200 100 re W n q 200 0 0 100 0 500 cm /Im0 Do Q Q q BT 40 260 Td (Encima) Tj ET Q".to_vec(),
+    ));
+    let page_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Page".to_vec())),
+        (
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 400.into(), 700.into()]),
+        ),
+        (
+            "Resources",
+            Object::Dictionary(Dictionary::from_iter([(
+                "XObject",
+                Object::Dictionary(xobj),
+            )])),
+        ),
+        ("Contents", Object::Reference(content_id)),
+    ]));
+    let pages_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Pages".to_vec())),
+        ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+        ("Count", Object::Integer(1)),
+    ]));
+    let catalog_id = doc.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Catalog".to_vec())),
+        ("Pages", Object::Reference(pages_id)),
+    ]));
+    doc.trailer.set("Root", Object::Reference(catalog_id));
+
+    let mut transforms = [ImageTransform {
+        original: UserRect {
+            x0: 0.0,
+            y0: 500.0,
+            x1: 200.0,
+            y1: 600.0,
+        },
+        target: UserRect {
+            x0: 20.0,
+            y0: 200.0,
+            x1: 220.0,
+            y1: 350.0,
+        },
+        quarter_turns: 0,
+        flip_x: false,
+        flip_y: false,
+        replacement: None,
+        layer: woffices_core::ImageLayer::BehindText,
+        matched: false,
+    }];
+    let count = transform_page_images(&mut doc, page_id, 0, &mut transforms, Path::new("out.pdf"))
+        .expect("behind text transform ok");
+    assert_eq!(count, 1);
+
+    let decoded =
+        Content::decode(&doc.get_page_content(page_id).expect("content")).expect("decode");
+    let bg_idx = decoded
+        .operations
+        .iter()
+        .position(|op| op.operator == "f")
+        .expect("background fill");
+    let do_idx = decoded
+        .operations
+        .iter()
+        .position(|op| op.operator == "Do")
+        .expect("image Do");
+    let bt_idx = decoded
+        .operations
+        .iter()
+        .position(|op| op.operator == "BT")
+        .expect("text BT");
+    assert!(
+        bg_idx < do_idx && do_idx < bt_idx,
+        "el orden debe ser fondo < imagen < texto: bg={bg_idx}, do={do_idx}, bt={bt_idx}"
+    );
+    assert_eq!(
+        decoded
+            .operations
+            .iter()
+            .filter(|op| op.operator == "Do")
+            .count(),
+        1
     );
 }

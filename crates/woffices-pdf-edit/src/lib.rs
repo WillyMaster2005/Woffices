@@ -14,6 +14,7 @@ mod risks;
 
 pub use annot::{
     AnnotationOperation, apply_annotation_operation, apply_annotation_operation_overwrite,
+    flatten_annotations, flatten_annotations_overwrite,
 };
 pub use error::PdfEditError;
 pub use pages::{
@@ -422,6 +423,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             flip_x,
             flip_y,
             replacement,
+            layer,
             ..
         } => EditOperation::TransformImage {
             page: new_page,
@@ -431,6 +433,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             flip_x,
             flip_y,
             replacement,
+            layer,
         },
         EditOperation::Highlight { rects, color, .. } => EditOperation::Highlight {
             page: new_page,
@@ -734,6 +737,7 @@ fn apply_page_ops(
                 flip_x,
                 flip_y,
                 replacement,
+                layer,
                 ..
             } => {
                 let original = page_box.rect_to_user(*original_rect);
@@ -749,6 +753,7 @@ fn apply_page_ops(
                         flip_x: *flip_x,
                         flip_y: *flip_y,
                         replacement: replacement.as_deref(),
+                        layer: *layer,
                         matched: false,
                     })
             }
@@ -1903,7 +1908,7 @@ fn ensure_page_resources(
     Ok(())
 }
 
-fn ensure_resources_dict(
+pub(crate) fn ensure_resources_dict(
     doc: &mut Document,
     page_id: ObjectId,
     target: &Path,
@@ -1936,7 +1941,7 @@ fn ensure_resources_dict(
     }
 }
 
-fn ensure_subdict(
+pub(crate) fn ensure_subdict(
     doc: &mut Document,
     resources_id: ObjectId,
     key: &[u8],
@@ -2131,7 +2136,7 @@ fn find_or_create_alpha_gs(doc: &mut Document, alpha: f32) -> ObjectId {
     doc.add_object(Object::Dictionary(gs))
 }
 
-fn append_content_to_page(
+pub(crate) fn append_content_to_page(
     doc: &mut Document,
     page_id: ObjectId,
     content_id: ObjectId,

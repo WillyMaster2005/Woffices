@@ -483,6 +483,8 @@ pub enum EditOperation {
         flip_y: bool,
         /// Imagen RGBA8 opcional que reemplaza al `XObject` original sin tocar texto solapado.
         replacement: Option<Box<ReplacementImage>>,
+        /// Orden de pintado y recorte al transformar la imagen dentro del PDF.
+        layer: ImageLayer,
     },
     /// Resaltado estándar PDF (`/Annot /Subtype /Highlight`).
     Highlight {
@@ -504,6 +506,18 @@ pub enum EditOperation {
         /// Color RGB de la anotación.
         color: PdfColor,
     },
+}
+
+/// Dónde se dibuja una imagen existente transformada ([`EditOperation::TransformImage`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageLayer {
+    /// Conserva su posición Z y su máscara de recorte (`W n`) originales.
+    OriginalSlot,
+    /// Sale de su recorte y se dibuja detrás del primer bloque de texto (`BT`) de la página.
+    #[default]
+    BehindText,
+    /// Sale de su recorte y se dibuja al frente, encima de todo el contenido de la página.
+    Front,
 }
 
 /// Píxeles RGBA8 sin premultiplicar usados para reemplazar una imagen existente del PDF.
@@ -1266,6 +1280,24 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
 
     // Etapa 3: agrupar líneas visuales consecutivas en párrafos usando los
     // márgenes, el interlineado y la compatibilidad tipográfica dominante.
+    let dominant_nonzero = |values: &[u32], total: usize| -> Option<u32> {
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for &val in values {
+            if val == 0 {
+                continue;
+            }
+            if let Some((_, c)) = counts.iter_mut().find(|(k, _)| *k == val) {
+                *c += 1;
+            } else {
+                counts.push((val, 1));
+            }
+        }
+        counts
+            .into_iter()
+            .max_by_key(|(_, c)| *c)
+            .filter(|(_, c)| total > 0 && *c * 4 >= total * 3)
+            .map(|(id, _)| id)
+    };
     let line_style_summary = |styles: &[crate::TextStyle]| {
         let mut sizes: Vec<f32> = styles
             .iter()
@@ -1285,11 +1317,23 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         } else {
             PdfFontFamily::Helvetica
         };
-        (median_fs, bold, italic, total, family)
+        let ids: Vec<u32> = styles.iter().map(|s| s.font_id).collect();
+        let weights: Vec<u32> = styles.iter().map(|s| u32::from(s.font_weight)).collect();
+        let dom_font_id = dominant_nonzero(&ids, total);
+        let dom_weight = dominant_nonzero(&weights, total).map(|w| w as u16);
+        (
+            median_fs,
+            bold,
+            italic,
+            total,
+            family,
+            dom_font_id,
+            dom_weight,
+        )
     };
     let styles_conflict = |prev_s: &[crate::TextStyle], next_s: &[crate::TextStyle]| -> bool {
-        let (p_fs, p_bold, p_italic, p_total, p_fam) = line_style_summary(prev_s);
-        let (n_fs, n_bold, n_italic, n_total, n_fam) = line_style_summary(next_s);
+        let (p_fs, p_bold, p_italic, p_total, p_fam, p_fid, p_weight) = line_style_summary(prev_s);
+        let (n_fs, n_bold, n_italic, n_total, n_fam, n_fid, n_weight) = line_style_summary(next_s);
         if p_total == 0 || n_total == 0 {
             return false;
         }
@@ -1301,64 +1345,92 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         if p_fam != n_fam {
             return true;
         }
+        // Separa líneas que usan fuentes PDF distintas (p. ej. Supply-Medium vs Supply-Light)
+        // para que una viñeta no se fusione en el mismo bloque y pierda el subconjunto original.
+        if let (Some(a), Some(b)) = (p_fid, n_fid)
+            && a != b
+        {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (p_weight, n_weight)
+            && (i32::from(a) - i32::from(b)).abs() >= 150
+        {
+            return true;
+        }
         let strongly_differs = |a: usize, at: usize, b: usize, bt: usize| {
             (a * 4 >= at * 3 && b * 4 <= bt) || (b * 4 >= bt * 3 && a * 4 <= at)
         };
         strongly_differs(p_bold, p_total, n_bold, n_total)
             || strongly_differs(p_italic, p_total, n_italic, n_total)
     };
+    let starts_with_bullet = |text: &str| -> bool {
+        let mut chars = text.trim_start().chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if matches!(
+            first,
+            '•' | '·' | '◦' | '▪' | '▫' | '▸' | '‣' | '⁃' | '●' | '○'
+        ) {
+            return true;
+        }
+        matches!(first, '-' | '–' | '—') && chars.next().is_some_and(char::is_whitespace)
+    };
 
     for line in visual_lines {
-        let should_merge = group.last().is_some_and(|prev| {
-            let max_h = prev.height.max(line.height).max(4.0);
-            let min_h = prev.height.min(line.height).max(4.0);
-            let height_similar = max_h / min_h <= 1.25;
-            let style_compatible = !styles_conflict(&prev.styles, &line.styles);
-            let gap = line.y0 - prev.y1;
-            let close_vertically = gap >= -max_h * 0.35 && gap <= max_h * 1.15;
-            let group_x0 = group.iter().map(|l| l.x0).fold(f32::INFINITY, f32::min);
-            let group_x1 = group.iter().map(|l| l.x1).fold(f32::NEG_INFINITY, f32::max);
-            let group_cx = (group_x0 + group_x1) * 0.5;
-            let horiz_overlap =
-                line.x0 <= group_x1 + max_h * 2.0 && group_x0 <= line.x1 + max_h * 2.0;
-            let left_aligned = (line.x0 - group_x0).abs() <= max_h * 3.5;
-            let group_center_aligned = group
-                .iter()
-                .all(|l| (((l.x0 + l.x1) * 0.5) - group_cx).abs() <= max_h * 0.8);
-            let center_aligned = group_center_aligned
-                && (((line.x0 + line.x1) * 0.5) - group_cx).abs() <= max_h * 0.8;
-            let group_right_aligned = group.iter().all(|l| (group_x1 - l.x1).abs() <= max_h * 0.8);
-            let right_aligned = group_right_aligned && (line.x1 - group_x1).abs() <= max_h * 0.8;
+        let should_merge = !starts_with_bullet(&line.text)
+            && group.last().is_some_and(|prev| {
+                let max_h = prev.height.max(line.height).max(4.0);
+                let min_h = prev.height.min(line.height).max(4.0);
+                let height_similar = max_h / min_h <= 1.25;
+                let style_compatible = !styles_conflict(&prev.styles, &line.styles);
+                let gap = line.y0 - prev.y1;
+                let close_vertically = gap >= -max_h * 0.35 && gap <= max_h * 1.15;
+                let group_x0 = group.iter().map(|l| l.x0).fold(f32::INFINITY, f32::min);
+                let group_x1 = group.iter().map(|l| l.x1).fold(f32::NEG_INFINITY, f32::max);
+                let group_cx = (group_x0 + group_x1) * 0.5;
+                let horiz_overlap =
+                    line.x0 <= group_x1 + max_h * 2.0 && group_x0 <= line.x1 + max_h * 2.0;
+                let left_aligned = (line.x0 - group_x0).abs() <= max_h * 3.5;
+                let group_center_aligned = group
+                    .iter()
+                    .all(|l| (((l.x0 + l.x1) * 0.5) - group_cx).abs() <= max_h * 0.8);
+                let center_aligned = group_center_aligned
+                    && (((line.x0 + line.x1) * 0.5) - group_cx).abs() <= max_h * 0.8;
+                let group_right_aligned =
+                    group.iter().all(|l| (group_x1 - l.x1).abs() <= max_h * 0.8);
+                let right_aligned =
+                    group_right_aligned && (line.x1 - group_x1).abs() <= max_h * 0.8;
 
-            // Si el párrafo ya estableció un interlineado y este salto es
-            // claramente mayor, empieza un párrafo nuevo.
-            let extra_para_gap = if group.len() >= 2 {
-                let mut gaps: Vec<f32> = group
-                    .windows(2)
-                    .map(|w| (w[1].y0 - w[0].y1).max(0.0))
-                    .collect();
-                gaps.sort_by(f32::total_cmp);
-                let typical_gap = gaps[gaps.len() / 2];
-                gap > typical_gap + max_h * 0.45 && gap > max_h * 0.45
-            } else {
-                false
-            };
-            // En tipografía editorial clásica, una nueva sangría tras una línea
-            // alineada al margen izquierdo indica otro párrafo aunque no haya hueco extra.
-            let new_indented_para = group.len() >= 2
-                && !center_aligned
-                && !right_aligned
-                && (prev.x0 - group_x0).abs() <= max_h * 0.4
-                && line.x0 - group_x0 > max_h * 0.6;
+                // Si el párrafo ya estableció un interlineado y este salto es
+                // claramente mayor, empieza un párrafo nuevo.
+                let extra_para_gap = if group.len() >= 2 {
+                    let mut gaps: Vec<f32> = group
+                        .windows(2)
+                        .map(|w| (w[1].y0 - w[0].y1).max(0.0))
+                        .collect();
+                    gaps.sort_by(f32::total_cmp);
+                    let typical_gap = gaps[gaps.len() / 2];
+                    gap > typical_gap + max_h * 0.45 && gap > max_h * 0.45
+                } else {
+                    false
+                };
+                // En tipografía editorial clásica, una nueva sangría tras una línea
+                // alineada al margen izquierdo indica otro párrafo aunque no haya hueco extra.
+                let new_indented_para = group.len() >= 2
+                    && !center_aligned
+                    && !right_aligned
+                    && (prev.x0 - group_x0).abs() <= max_h * 0.4
+                    && line.x0 - group_x0 > max_h * 0.6;
 
-            height_similar
-                && style_compatible
-                && close_vertically
-                && horiz_overlap
-                && !extra_para_gap
-                && !new_indented_para
-                && (left_aligned || center_aligned || right_aligned)
-        });
+                height_similar
+                    && style_compatible
+                    && close_vertically
+                    && horiz_overlap
+                    && !extra_para_gap
+                    && !new_indented_para
+                    && (left_aligned || center_aligned || right_aligned)
+            });
         if !should_merge {
             flush_group(&mut group, &mut blocks);
         }

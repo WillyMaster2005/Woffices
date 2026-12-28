@@ -37,6 +37,9 @@ pub(crate) enum RewriteError {
 
     #[error("ancho de glifo no disponible")]
     MissingGlyphWidth,
+
+    #[error("la fuente Type3 tiene procedimientos de glifo bajo el área; usa una fuente normal")]
+    Type3UnderRedaction,
 }
 
 /// Errores del adaptador de edición/escritura de PDF.

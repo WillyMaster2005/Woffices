@@ -815,3 +815,81 @@ fn script_scaling_and_tracking_affect_widths_and_wrapping() {
     );
     assert!((PdfTextScript::Superscript.size_scale() - 0.62).abs() < 0.001);
 }
+
+#[test]
+fn group_page_text_blocks_splits_bullets_and_font_weight_changes() {
+    let mut chars = Vec::new();
+    let push_line = |chars: &mut Vec<crate::TextChar>,
+                     x0: f32,
+                     y: f32,
+                     text: &str,
+                     font_weight: u16,
+                     font_id: u32| {
+        let mut x = x0;
+        for ch in text.chars() {
+            chars.push(crate::TextChar {
+                ch,
+                x,
+                y,
+                width: 4.5,
+                height: 8.1,
+                style: crate::TextStyle {
+                    font_size: 8.1,
+                    is_monospace: true,
+                    font_weight,
+                    font_id,
+                    ..crate::TextStyle::default()
+                },
+            });
+            x += 4.5;
+        }
+    };
+
+    // Caso real KeyLab p. 6: párrafo en Supply-Medium (500, id 1) seguido de viñetas en Supply-Light (300, id 2).
+    push_line(
+        &mut chars,
+        36.8,
+        100.0,
+        "You can enter Arturia Mode to have",
+        500,
+        1,
+    );
+    push_line(
+        &mut chars,
+        36.8,
+        109.7,
+        "perfect control over Arturia software",
+        500,
+        1,
+    );
+    push_line(&mut chars, 36.8, 119.4, "in two ways:", 500, 1);
+    push_line(
+        &mut chars,
+        36.8,
+        134.9,
+        "• Pressing on the main encoder on a track",
+        300,
+        2,
+    );
+    push_line(
+        &mut chars,
+        54.8,
+        144.6,
+        "that contains an Arturia Plugin",
+        300,
+        2,
+    );
+    push_line(&mut chars, 36.8, 160.1, "• Press Prog + Arturia", 300, 2);
+
+    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    assert_eq!(blocks.len(), 3, "blocks: {blocks:?}");
+    assert_eq!(
+        blocks[0].text,
+        "You can enter Arturia Mode to have perfect control over Arturia software in two ways:"
+    );
+    assert_eq!(
+        blocks[1].text,
+        "• Pressing on the main encoder on a track that contains an Arturia Plugin"
+    );
+    assert_eq!(blocks[2].text, "• Press Prog + Arturia");
+}

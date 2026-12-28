@@ -132,12 +132,22 @@ tal; la vista previa de redacción usa color, doble trazo y el texto
 - [x] **Endurecimiento de fuentes (en curso, WIP):** comentarios/bytes no UTF-8
   y rangos hasta `1 024` en `/ToUnicode`, `FontEncoding::raw_two_byte()` para
   `Type0` sin mapa, sub-arreglos `/W` indirectos y redacción glifo a glifo de
-  2 bytes en `Type0/CID` horizontales con `DescendantFonts` (mantiene rechazo
-  seguro ante `Identity-V`, falta de `DescendantFonts`, `Type3`, widgets e
-  imágenes parciales).
+  2 bytes en `Type0/CID` horizontales con `DescendantFonts`. Además, las fuentes
+  `Type3`, `Type0` `Identity-V` o sin `DescendantFonts` y con longitud de código
+  inesperada solo abortan la redacción cuando su envolvente conservadora
+  interseca el área redactada (evitando falsos bloqueos si viven fuera del área,
+  manteniendo el rechazo estricto al tocarla).
+- [x] **Reescritura nativa `cm` y aplanado opcional (backend):**
+  `EditOperation::TransformImage` ya transforma operadores `Do` de imágenes
+  existentes sin pérdida, y `woffices-pdf-edit::flatten_annotations` (con
+  respaldo `.bak` opcional) aplana `/Highlight` (`/BM /Multiply` + `/CA`) y
+  marcadores `/Text` en el content stream preservando `/Widget` y `/Link`.
+  La integración en UI del botón de aplanado queda opcional.
 
 La etiqueta **WIP** permanece visible en la interfaz y en las notas de versión
-mientras se validan más PDFs reales con fuentes subset / `Type0` / `Type3`.
+mientras se validan más PDFs reales con fuentes subset / `Type0` / `Type3` e
+imágenes inline (`BI` sigue bloqueándose de forma conservadora porque `lopdf`
+0.34 no expone un parser binario dedicado de `BI..ID..EI`).
 
 ## Plan de fases
 
