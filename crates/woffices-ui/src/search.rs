@@ -186,7 +186,11 @@ fn render_top(
         ))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ghost_button(ui, format!("{}  Biblioteca", icons::ARROW_LEFT), false)
+                if ghost_button(
+                    ui,
+                    format!("{}  {}", icons::ARROW_LEFT, tr("Biblioteca", "Library")),
+                    false,
+                )
                     .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
                     .clicked()
                 {
@@ -431,11 +435,11 @@ fn render_preview(
                 }),
         )
         .show(ctx, |ui| {
-            card_frame.show(ui, |ui| {
+            let panel = card_frame.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 scroll_gutter(ui, |ui| {
                     ui.label(
-                        RichText::new("VISTA PREVIA")
+                        RichText::new(tr("VISTA PREVIA", "PREVIEW"))
                             .size(10.0)
                             .strong()
                             .color(Theme::text_muted()),
@@ -481,11 +485,7 @@ fn render_preview(
                             let cover_size = Vec2::new(cover_width, cover_width * 1.38);
                             let cover_rounding = Rounding::same(RADIUS_SM);
                             let text_width = (content_width - cover_width - 14.0).max(120.0);
-                            let cover_shadow = if Theme::is_light_mode() {
-                                Color32::from_rgba_unmultiplied(36, 30, 22, 34)
-                            } else {
-                                Color32::from_black_alpha(130)
-                            };
+                            let cover_shadow = Theme::shadow_color(34, 130);
 
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 14.0;
@@ -657,7 +657,7 @@ fn render_preview(
 
                             ui.add_space(12.0);
                             ui.label(
-                                RichText::new("RUTA")
+                                RichText::new(tr("RUTA", "PATH"))
                                     .size(9.0)
                                     .strong()
                                     .color(Theme::text_muted()),
@@ -688,6 +688,11 @@ fn render_preview(
                         });
                     });
             });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                panel.response.rect,
+                crate::theme::RADIUS_PANEL,
+            );
         });
 }
 
@@ -710,9 +715,12 @@ fn render_results(
                 ui.add_space((ui.available_height() * 0.16).max(24.0));
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        Theme::display("Buscar en la biblioteca", 24.0)
-                            .strong()
-                            .color(Theme::text_primary()),
+                        Theme::display(
+                            tr("Buscar en la biblioteca", "Search the library"),
+                            24.0,
+                        )
+                        .strong()
+                        .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -930,7 +938,7 @@ fn render_results(
                 if !suggestions.is_empty() {
                     ui.add_space(28.0);
                     ui.label(
-                        RichText::new("RECIENTES Y FAVORITOS")
+                        RichText::new(tr("RECIENTES Y FAVORITOS", "RECENT AND FAVORITES"))
                             .size(9.5)
                             .strong()
                             .color(Theme::text_muted()),
@@ -1040,25 +1048,21 @@ fn suggestion_card(
     let height = 78.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        Theme::anim_time(0.12),
+    );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let hovered = response.hovered();
         let rounding = Rounding::same(RADIUS_CARD);
         painter.rect(
             rect,
             rounding,
-            if hovered {
-                Theme::bg_hover()
-            } else {
-                Theme::bg_card()
-            },
+            crate::theme::lerp_color(Theme::bg_card(), Theme::bg_hover(), hover_t),
             Stroke::new(
                 1.0_f32,
-                if hovered {
-                    Theme::border_card()
-                } else {
-                    Theme::border_subtle()
-                },
+                crate::theme::lerp_color(Theme::border_subtle(), Theme::border_card(), hover_t),
             ),
         );
         if response.has_focus() {
@@ -1095,7 +1099,10 @@ fn suggestion_card(
             Theme::text_primary(),
         );
 
-        let author = doc.author.as_deref().unwrap_or("Sin autor");
+        let author = doc
+            .author
+            .as_deref()
+            .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
         let meta = if doc.page_count > 0 {
             format!("{author} · {} pág.", doc.page_count)
         } else {
@@ -1137,6 +1144,9 @@ fn result_row(
         ui.allocate_exact_size(Vec2::new(width, RESULT_ROW_HEIGHT), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
+    let hover_t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), hovered, Theme::anim_time(0.12));
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -1149,18 +1159,29 @@ fn result_row(
         let painter = ui.painter();
         let fill = if active {
             Theme::accent_subtle()
-        } else if hovered {
-            Theme::bg_hover()
         } else {
-            Theme::bg_card()
+            crate::theme::lerp_color(Theme::bg_card(), Theme::bg_hover(), hover_t)
         };
         painter.rect_filled(rect, Rounding::same(RADIUS_CARD), fill);
         let stroke = if active {
             Stroke::new(1.5_f32, Theme::accent())
         } else {
-            Stroke::new(1.0_f32, Theme::border_subtle())
+            Stroke::new(
+                1.0_f32,
+                crate::theme::lerp_color(Theme::border_subtle(), Theme::border_card(), hover_t),
+            )
         };
         painter.rect_stroke(rect, Rounding::same(RADIUS_CARD), stroke);
+        if active {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(rect.left() + 2.5, rect.top() + 14.0),
+                    Vec2::new(3.0, (rect.height() - 28.0).max(12.0)),
+                ),
+                Rounding::same(RADIUS_PILL),
+                Theme::accent(),
+            );
+        }
         if response.has_focus() {
             paint_focus_ring(painter, rect, Rounding::same(RADIUS_CARD));
         }

@@ -123,6 +123,7 @@ static SERIF_READY: AtomicBool = AtomicBool::new(false);
 static PDF_FONT_MASK: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_FONT_MASK: AtomicU32 = AtomicU32::new(0);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static WARM_DARK: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static COMPACT_DENSITY: AtomicBool = AtomicBool::new(false);
 static ACCENT_PRESET: AtomicU8 = AtomicU8::new(preset_code(AccentPreset::Ink));
@@ -465,11 +466,26 @@ impl Theme {
 
     pub fn set_light_mode(light: bool) {
         LIGHT_MODE.store(light, Ordering::Relaxed);
+        if light {
+            WARM_DARK.store(false, Ordering::Relaxed);
+        }
     }
 
     #[must_use]
     pub fn is_light_mode() -> bool {
         LIGHT_MODE.load(Ordering::Relaxed)
+    }
+
+    pub fn set_warm_dark(warm: bool) {
+        WARM_DARK.store(warm, Ordering::Relaxed);
+        if warm {
+            LIGHT_MODE.store(false, Ordering::Relaxed);
+        }
+    }
+
+    #[must_use]
+    pub fn is_warm_dark() -> bool {
+        !Self::is_light_mode() && WARM_DARK.load(Ordering::Relaxed)
     }
 
     pub fn set_accent_preset(preset: AccentPreset) {
@@ -516,8 +532,23 @@ impl Theme {
     pub fn tokens() -> &'static Tokens {
         if Self::is_light_mode() {
             &LIGHT_TOKENS
+        } else if Self::is_warm_dark() {
+            &WARM_DARK_TOKENS
         } else {
             &DARK_TOKENS
+        }
+    }
+
+    /// Color de sombra ambiental calibrado por superficie: sepia en claro,
+    /// espresso cálido en Noche cálida y neutro en Obsidiana.
+    #[must_use]
+    pub fn shadow_color(alpha_light: u8, alpha_dark: u8) -> Color32 {
+        if Self::is_light_mode() {
+            Color32::from_rgba_unmultiplied(36, 30, 22, alpha_light)
+        } else if Self::is_warm_dark() {
+            Color32::from_rgba_unmultiplied(12, 8, 4, alpha_dark)
+        } else {
+            Color32::from_black_alpha(alpha_dark)
         }
     }
 
@@ -651,27 +682,37 @@ impl Theme {
 
         // No usamos `override_text_color`: egui lo aplicaría también a strong/weak
         // y dejaría sin efecto el color configurado para texto no interactivo.
+        let bg_surface = Self::bg_surface();
+        let bg_canvas = Self::bg_canvas();
+        let bg_card = Self::bg_card();
+        let bg_subtle = Self::bg_subtle();
+        let bg_hover = Self::bg_hover();
+        let border_subtle = Self::border_subtle();
+        let border_card = Self::border_card();
+        let text_primary = Self::text_primary();
+        let text_secondary = Self::text_secondary();
+
         visuals.override_text_color = None;
-        visuals.panel_fill = Self::BG_SURFACE;
-        visuals.window_fill = Self::BG_SURFACE;
-        visuals.faint_bg_color = Self::BG_CANVAS;
-        visuals.extreme_bg_color = Self::BG_CARD;
+        visuals.panel_fill = bg_surface;
+        visuals.window_fill = bg_surface;
+        visuals.faint_bg_color = bg_canvas;
+        visuals.extreme_bg_color = bg_card;
 
         // Widgets no interactivos
-        visuals.widgets.noninteractive.bg_fill = Self::BG_SURFACE;
-        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_SUBTLE);
-        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, Self::TEXT_SECONDARY);
+        visuals.widgets.noninteractive.bg_fill = bg_surface;
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border_subtle);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text_secondary);
         visuals.widgets.noninteractive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         // Widgets inactivos
-        visuals.widgets.inactive.bg_fill = Self::BG_SUBTLE;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_SUBTLE);
-        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, Self::TEXT_PRIMARY);
+        visuals.widgets.inactive.bg_fill = bg_subtle;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border_subtle);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.inactive.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         // Hover
-        visuals.widgets.hovered.bg_fill = Self::BG_HOVER;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Self::BORDER_CARD);
+        visuals.widgets.hovered.bg_fill = bg_hover;
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, border_card);
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
@@ -681,7 +722,7 @@ impl Theme {
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
-        visuals.widgets.open.bg_fill = Self::BG_HOVER;
+        visuals.widgets.open.bg_fill = bg_hover;
         visuals.widgets.open.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
         visuals.selection.bg_fill = Self::accent_subtle();
@@ -693,13 +734,13 @@ impl Theme {
             offset: egui::vec2(0.0, 8.0),
             blur: 24.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(120),
+            color: Self::shadow_color(35, 120),
         };
         visuals.window_shadow = egui::Shadow {
             offset: egui::vec2(0.0, 10.0),
             blur: 28.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(110),
+            color: Self::shadow_color(28, 110),
         };
         visuals.window_rounding = egui::Rounding::same(RADIUS_PANEL);
         visuals.menu_rounding = egui::Rounding::same(RADIUS_CARD);
@@ -720,21 +761,23 @@ impl Theme {
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.window_margin = egui::Margin::same(12.0);
         style.spacing.menu_margin = egui::Margin::same(8.0);
-        // Barras de desplazamiento discretas, flotantes y acordes al tema.
+        // Barras de desplazamiento flotantes, finas y silenciosas en reposo;
+        // sin carril opaco para no competir con los paneles estrechos.
         style.spacing.scroll = egui::style::ScrollStyle {
             floating: true,
-            bar_width: 7.0,
-            floating_width: 3.0,
+            bar_width: 6.0,
+            floating_width: 3.5,
             floating_allocated_width: 0.0,
-            handle_min_length: 28.0,
-            bar_inner_margin: 3.0,
+            handle_min_length: 44.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 2.0,
+            foreground_color: true,
             dormant_background_opacity: 0.0,
             active_background_opacity: 0.0,
-            interact_background_opacity: 0.2,
+            interact_background_opacity: 0.0,
             dormant_handle_opacity: 0.22,
-            active_handle_opacity: 0.45,
-            interact_handle_opacity: 0.85,
-            ..egui::style::ScrollStyle::floating()
+            active_handle_opacity: 0.42,
+            interact_handle_opacity: 0.78,
         };
         ctx.set_style(style);
         Self::apply_type_scale(ctx);
@@ -785,9 +828,12 @@ impl Theme {
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.hovered.rounding = egui::Rounding::same(RADIUS_CONTROL);
 
-        visuals.widgets.active.bg_fill = Self::accent_fill();
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::accent_fill_hover());
-        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+        visuals.widgets.active.bg_fill = Self::bg_active();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Self::border_strong());
+        // En claro, el tirador de scroll flotante lee `active.fg_stroke`: si fuera
+        // blanco desaparecería sobre el lienzo marfil. Los botones primarios fijan
+        // su propio relleno y texto blanco explícitamente.
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text_primary);
         visuals.widgets.active.rounding = egui::Rounding::same(RADIUS_CONTROL);
         // En claro la sombra pesa menos: el fondo ya es luminoso.
         visuals.hyperlink_color = Self::accent_text();
@@ -795,13 +841,13 @@ impl Theme {
             offset: egui::vec2(0.0, 8.0),
             blur: 20.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(35),
+            color: Self::shadow_color(35, 120),
         };
         visuals.window_shadow = egui::Shadow {
             offset: egui::vec2(0.0, 10.0),
             blur: 24.0,
             spread: 0.0,
-            color: Color32::from_black_alpha(28),
+            color: Self::shadow_color(28, 110),
         };
         visuals.window_rounding = egui::Rounding::same(RADIUS_PANEL);
         visuals.menu_rounding = egui::Rounding::same(RADIUS_CARD);
@@ -857,11 +903,7 @@ pub fn left_rule(ui: &egui::Ui, margin: egui::Vec2) {
 /// Marco de tarjeta flotante redondeada compartido por paneles laterales (detalles,
 /// previsualización de búsqueda, navegación de ajustes).
 pub fn floating_panel_frame(inner_margin: egui::Margin) -> egui::Frame {
-    let shadow_color = if Theme::is_light_mode() {
-        Color32::from_rgba_unmultiplied(36, 30, 22, 28)
-    } else {
-        Color32::from_black_alpha(120)
-    };
+    let shadow_color = Theme::shadow_color(28, 120);
     egui::Frame::none()
         .fill(Theme::bg_surface())
         .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
@@ -1134,6 +1176,56 @@ pub(crate) const DARK_TOKENS: Tokens = Tokens {
     danger_fill: Theme::DANGER_FILL,
 };
 
+/// Paleta oscura cálida («Noche cálida»): carbón espresso calibrado para
+/// sesiones prolongadas de lectura nocturna sin frialdad azulada.
+pub(crate) const WARM_DARK_TOKENS: Tokens = Tokens {
+    bg_reader: Color32::from_rgb(0x0d, 0x0b, 0x09),
+    bg_canvas: Color32::from_rgb(0x12, 0x10, 0x0d),
+    bg_surface: Color32::from_rgb(0x18, 0x15, 0x11),
+    bg_card: Color32::from_rgb(0x20, 0x1c, 0x16),
+    bg_subtle: Color32::from_rgb(0x28, 0x22, 0x1b),
+    bg_hover: Color32::from_rgb(0x31, 0x2a, 0x21),
+    bg_active: Color32::from_rgb(0x3a, 0x31, 0x27),
+    border_subtle: Color32::from_rgb(0x33, 0x2b, 0x22),
+    border_card: Color32::from_rgb(0x42, 0x38, 0x2c),
+    border_strong: Color32::from_rgb(0x58, 0x4a, 0x3b),
+    text_primary: Color32::from_rgb(0xf2, 0xec, 0xe1),
+    text_secondary: Color32::from_rgb(0xc2, 0xb7, 0xa6),
+    text_muted: Color32::from_rgb(0x9a, 0x8e, 0x7e),
+    accent: Color32::from_rgb(0xd4, 0x8a, 0x2a),
+    accent_fill: Color32::from_rgb(0x9a, 0x5a, 0x13),
+    accent_fill_hover: Color32::from_rgb(0x7d, 0x47, 0x0d),
+    accent_text: Color32::from_rgb(0xf0, 0xb8, 0x6e),
+    accent_subtle: Color32::from_rgba_premultiplied(36, 24, 10, 44),
+    focus: Color32::from_rgb(0xf6, 0xcf, 0x99),
+    badge_bg: Color32::from_rgb(0x24, 0x1f, 0x19),
+    success: Color32::from_rgb(0x4a, 0xd4, 0x9c),
+    warning: Color32::from_rgb(0xf2, 0xbe, 0x54),
+    danger: Color32::from_rgb(0xf4, 0x82, 0x78),
+    danger_fill: Color32::from_rgb(0xa8, 0x24, 0x20),
+};
+
+/// Dibuja una línea de luz superior direccional de 1 px en modales y tarjetas flotantes.
+///
+/// Aporta relieve físico discreto sin glassmorphism ni halos de color.
+pub fn paint_top_highlight(painter: &egui::Painter, rect: egui::Rect, rounding: f32) {
+    let color = if Theme::is_light_mode() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+    } else if Theme::is_warm_dark() {
+        Color32::from_rgba_unmultiplied(255, 242, 222, 16)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    };
+    let inset = rounding.clamp(4.0, 20.0);
+    if rect.width() > inset * 2.0 + 8.0 {
+        painter.hline(
+            (rect.left() + inset)..=(rect.right() - inset),
+            rect.top() + 0.5,
+            egui::Stroke::new(1.0_f32, color),
+        );
+    }
+}
+
 /// Paleta clara. Mantiene los mismos pares de contraste que la oscura.
 pub(crate) const LIGHT_TOKENS: Tokens = Tokens {
     // Valores de `estudio-apariencia.md` §4.2: lienzo cálido, no blanco puro.
@@ -1262,11 +1354,7 @@ pub fn kbd_pill(ui: &mut egui::Ui, shortcut: &str) {
 
 /// Marco estilizado para menús contextuales flotantes.
 pub fn context_menu_frame() -> egui::Frame {
-    let shadow_color = if Theme::is_light_mode() {
-        Color32::from_rgba_unmultiplied(36, 30, 22, 32)
-    } else {
-        Color32::from_black_alpha(140)
-    };
+    let shadow_color = Theme::shadow_color(32, 140);
     egui::Frame::none()
         .fill(Theme::bg_surface())
         .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
@@ -1715,6 +1803,109 @@ mod tests {
                 light.accent_fill_hover,
                 4.5,
                 &format!("{name} claro: blanco/hover"),
+            );
+        }
+    }
+
+    #[test]
+    fn active_scroll_handle_contrasts_with_every_ui_surface() {
+        let ctx = egui::Context::default();
+        for (label, light, warm, bg) in [
+            ("Obsidiana", false, false, DARK_TOKENS.bg_canvas),
+            ("Noche cálida", false, true, WARM_DARK_TOKENS.bg_canvas),
+            ("Papel claro", true, false, LIGHT_TOKENS.bg_canvas),
+        ] {
+            Theme::set_light_mode(light);
+            Theme::set_warm_dark(warm);
+            Theme::apply(&ctx);
+            let style = ctx.style();
+            let handle = if style.spacing.scroll.foreground_color {
+                style.visuals.widgets.active.fg_stroke.color
+            } else {
+                style.visuals.widgets.active.bg_fill
+            };
+            assert_contrast(
+                handle,
+                bg,
+                4.5,
+                &format!("{label}: tirador activo de scroll sobre canvas"),
+            );
+            assert!(style.spacing.scroll.floating_width >= 3.5);
+            assert!(style.spacing.scroll.handle_min_length >= 40.0);
+        }
+        Theme::set_light_mode(false);
+        Theme::set_warm_dark(false);
+    }
+
+    #[test]
+    fn warm_dark_pairs_meet_wcag_aa_or_aaa() {
+        assert_contrast(
+            WARM_DARK_TOKENS.text_primary,
+            WARM_DARK_TOKENS.bg_canvas,
+            7.0,
+            "noche cálida: primario/canvas",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.text_primary,
+            WARM_DARK_TOKENS.bg_reader,
+            7.0,
+            "noche cálida: primario/reader",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.text_secondary,
+            WARM_DARK_TOKENS.bg_card,
+            7.0,
+            "noche cálida: secundario/tarjeta",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.text_muted,
+            WARM_DARK_TOKENS.bg_surface,
+            4.5,
+            "noche cálida: muted/superficie",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.text_muted,
+            WARM_DARK_TOKENS.bg_subtle,
+            4.5,
+            "noche cálida: muted/sutil",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.success,
+            WARM_DARK_TOKENS.bg_surface,
+            4.5,
+            "noche cálida: success/superficie",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.warning,
+            WARM_DARK_TOKENS.bg_surface,
+            4.5,
+            "noche cálida: warning/superficie",
+        );
+        assert_contrast(
+            WARM_DARK_TOKENS.danger,
+            WARM_DARK_TOKENS.bg_surface,
+            4.5,
+            "noche cálida: danger/superficie",
+        );
+        for preset in AccentPreset::ALL {
+            let dark = accent_colors(preset, false);
+            assert_contrast(
+                dark.accent_text,
+                WARM_DARK_TOKENS.bg_canvas,
+                4.5,
+                &format!("{preset:?} noche cálida: texto/canvas"),
+            );
+            assert_contrast(
+                dark.accent_text,
+                WARM_DARK_TOKENS.bg_subtle,
+                4.5,
+                &format!("{preset:?} noche cálida: texto/sutil"),
+            );
+            assert_contrast(
+                Color32::WHITE,
+                dark.accent_fill,
+                4.5,
+                &format!("{preset:?} noche cálida: blanco/fill"),
             );
         }
     }

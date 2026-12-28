@@ -26,9 +26,16 @@ Se evitan el negro absoluto (`#000000`) y los grises lavados para ofrecer profun
 | `ACCENT_FILL_HOVER` | `#1d4ed8` | 29, 78, 216 | Hover de acción primaria |
 | `ACCENT_TEXT` | `#6eaafc` | 110, 170, 252 | Texto de acento sobre fondo oscuro (`Cobalto`) |
 
+### Superficies de interfaz (`UiTheme`)
+
+1. **`Obsidiana` (`Dark`)**: tabla anterior (negro grafito neutro calibrado).
+2. **`Noche cálida` (`WarmDark`)**: carbón espresso calibrado para lectura nocturna prolongada (`BG_READER` `#0d0b09`, `BG_CANVAS` `#12100d`, `BG_SURFACE` `#181511`, `BG_CARD` `#201c16`, `BG_SUBTLE` `#28221b`, `BORDER_SUBTLE` `#332b22`, `BORDER_CARD` `#42382c`, `TEXT_PRIMARY` `#f2ece1`, `TEXT_SECONDARY` `#c2b7a6`, `TEXT_MUTED` `#9a8e7e`).
+3. **`Papel claro` (`Light`)**: marfil diurno cálido (`BG_CANVAS` `#f6f5f2`, `BG_READER` `#ebe7df`, `BG_SURFACE` `#fffffe`, `BG_CARD` `#fcfbf9`, `TEXT_PRIMARY` `#1a1c20`, `TEXT_SECONDARY` `#4a4d55`, `TEXT_MUTED` `#5e626b`).
+4. **`Sistema` (`System`)**: sigue la preferencia de Windows (`AppsUseLightTheme`).
+
 ### Presets de acento (`AccentPreset`)
 
-Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent_subtle` calculado por alfa premultiplicado y contraste validado en ambos temas:
+Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent_subtle` calculado por alfa premultiplicado y contraste validado en todas las superficies (`Obsidiana`, `Noche cálida` y `Papel claro`):
 
 - **`Tinta`** *(predeterminado)*: monocromo editorial (`#9aa4b5` / `#475061` en oscuro; `#2b303a` / `#232730` en claro). Armoniza con el icono rojo/negro/blanco de Woffices y cede protagonismo a las portadas.
 - **`Cobalto`**: azul equilibrado (`#3b82f6` / `#2563eb` en oscuro; `#2563eb` en claro).
@@ -45,11 +52,15 @@ Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent
 4. **Sepia**: matriz sepia clásica con clamp a 255.
 
 ## 3. Tipografía y ritmo
+- Personalidad tipográfica (`[ui].font`):
+  - **`Editorial`** *(predeterminado)*: fuentes SIL OFL 1.1 embebidas (`Lora` para títulos, `Open Sans` para interfaz y `JetBrains Mono` para metadatos y rutas), con las del sistema como respaldo.
+  - **`Sistema`**: fuentes nativas de Windows (`Georgia`, `Segoe UI Variable` / `Segoe UI` y `Cascadia Mono` / `Consolas`).
 - Grilla base: 4 / 8 / 16 px.
 - Espaciado de ítems: 8 px; padding de botón: 10 × 6 px (igual en los dos temas).
 - Rounding: escala armónica `4 / 8 / 10 / 14 / 18 / 999 px` (`RADIUS_XS`, `RADIUS_SM`, `RADIUS_CONTROL`, `RADIUS_CARD`, `RADIUS_PANEL`, `RADIUS_PILL`) compartida en ambos temas.
-- Barras de desplazamiento flotantes, delgadas (`3 px` en reposo, `7 px` en hover) y redondeadas según el tema.
+- Barras de desplazamiento flotantes, finas y silenciosas (`3.5 px` en reposo, `6 px` al pasar el cursor, mínimo `44 px`, margen de `2 px`, sin pista opaca) con `scroll_gutter` en paneles laterales y contraste verificado en las tres superficies.
 - Barras del sistema con una regla de 1 px en el borde que toca el contenido, no un marco completo.
+- Relieve físico discreto: línea de luz superior de 1 px (`paint_top_highlight`) en modales flotantes (`Paleta`, `Atajos`, `Licencias`) y doble sombra ambiental con pliegue de lomo de 1 px en las portadas reales de la biblioteca.
 - Tarjetas de al menos 208 px: menos columnas y más grandes en ventanas anchas.
 - Las filas incompletas de la cuadrícula se centran.
 - Separación entre páginas en el flujo continuo: 32 px (8 px de aire + pastilla de página).

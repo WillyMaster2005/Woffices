@@ -39,7 +39,10 @@ pub(super) fn render_details(
                         .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::theme::close_icon_button(ui, "Cerrar los detalles") {
+                    if crate::theme::close_icon_button(
+                        ui,
+                        tr("Cerrar los detalles", "Close details"),
+                    ) {
                         close = true;
                     }
                 });
@@ -62,11 +65,7 @@ pub(super) fn render_details(
                     let cover_size = Vec2::new(cover_width, cover_width * COVER_RATIO);
                     let cover_rounding = Rounding::same(crate::theme::RADIUS_SM);
                     let text_width = (content_width - cover_width - 14.0).max(120.0);
-                    let cover_shadow = if Theme::is_light_mode() {
-                        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
-                    } else {
-                        Color32::from_black_alpha(130)
-                    };
+                    let cover_shadow = Theme::shadow_color(34, 130);
 
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 14.0;

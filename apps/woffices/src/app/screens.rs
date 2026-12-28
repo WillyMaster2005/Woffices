@@ -86,16 +86,16 @@ impl WofficesApp {
             }
         }
 
-        // Barra de pestañas, debajo de la barra del lector.
+        // Barra de pestañas retraída ligeramente bajo la cabecera del lector.
         if !self.fullscreen && has_document && !self.tabs.is_empty() {
             let tab_action = egui::TopBottomPanel::top("reader_tabs")
                 .frame(
                     egui::Frame::none()
-                        .fill(Theme::bg_surface())
-                        .inner_margin(egui::Margin::symmetric(14.0, 4.0)),
+                        .fill(Theme::bg_canvas())
+                        .inner_margin(egui::Margin::symmetric(14.0, 5.0)),
                 )
                 .show(ctx, |ui| {
-                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 4.0));
+                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 5.0));
                     let entries: Vec<(String, String)> = self
                         .tabs
                         .items()
@@ -185,12 +185,18 @@ impl WofficesApp {
         }
 
         if has_document && self.sidebar_open {
-            let card_frame =
-                woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(12.0, 12.0));
+            // Borde derecho estrecho + `scroll_gutter` en el contenido: la barra de
+            // scroll se apoya en la pared de la tarjeta y nunca pisa los números de página.
+            let card_frame = woffices_ui::theme::floating_panel_frame(egui::Margin {
+                left: 12.0,
+                right: 4.0,
+                top: 12.0,
+                bottom: 12.0,
+            });
             egui::SidePanel::right("reader_outline")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_width(284.0)
+                .exact_width(288.0)
                 .frame(
                     egui::Frame::none()
                         .fill(Theme::bg_reader())
@@ -202,7 +208,7 @@ impl WofficesApp {
                         }),
                 )
                 .show(ctx, |ui| {
-                    card_frame.show(ui, |ui| {
+                    let panel = card_frame.show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.outline_state.enable_page_actions = self.total_pages > 0;
                         self.outline_state.edited_pages.clear();
@@ -316,6 +322,11 @@ impl WofficesApp {
                             None => {}
                         }
                     });
+                    woffices_ui::theme::paint_top_highlight(
+                        ui.painter(),
+                        panel.response.rect,
+                        woffices_ui::theme::RADIUS_PANEL,
+                    );
                 });
         }
         self.request_outline_thumbnails(ctx);
@@ -752,7 +763,9 @@ impl WofficesApp {
             Some(LibraryAction::BulkSetRead { ids, read }) => self.bulk_set_read(&ids, read),
             Some(LibraryAction::BulkAddTag { ids, tag }) => self.bulk_add_tag(&ids, &tag),
             Some(LibraryAction::BulkRemoveTag { ids, tag }) => self.bulk_remove_tag(&ids, &tag),
-            Some(LibraryAction::ToggleUiTheme) => self.toggle_ui_theme(ctx),
+            Some(LibraryAction::SetUiTheme(pref)) => {
+                self.set_ui_theme(ctx, ui_theme_from_preference(pref));
+            }
             Some(LibraryAction::DeepSearch(query)) => self.open_deep_search(&query),
             Some(LibraryAction::RemoveSavedSearch(query)) => self.remove_saved_search(&query),
             Some(LibraryAction::ToggleIngestPaused) => {
@@ -1002,19 +1015,26 @@ impl WofficesApp {
         );
         // Aplica las preferencias al instante para que el usuario vea el efecto.
         let ui_theme_changed = self.settings_model.ui_theme != prev_ui_theme;
-        let next_light = if ui_theme_changed {
-            resolve_light_mode(ui_theme_from_preference(self.settings_model.ui_theme))
+        let (next_light, next_warm) = if ui_theme_changed {
+            resolve_ui_surface(ui_theme_from_preference(self.settings_model.ui_theme))
         } else {
-            woffices_ui::Theme::is_light_mode()
+            (
+                woffices_ui::Theme::is_light_mode(),
+                woffices_ui::Theme::is_warm_dark(),
+            )
         };
         let next_accent = self.settings_model.accent;
-        let theme_changed = (ui_theme_changed && next_light != woffices_ui::Theme::is_light_mode())
+        let theme_changed = (ui_theme_changed
+            && (next_light != woffices_ui::Theme::is_light_mode()
+                || next_warm != woffices_ui::Theme::is_warm_dark()))
             || next_accent != woffices_ui::Theme::accent_preset();
         if theme_changed {
             woffices_ui::Theme::set_light_mode(next_light);
+            woffices_ui::Theme::set_warm_dark(next_warm);
             woffices_ui::Theme::set_accent_preset(next_accent);
             woffices_ui::Theme::apply(ctx);
         }
+        self.apply_ui_font(ctx, ui_font_from_preference(self.settings_model.ui_font));
         woffices_ui::Theme::set_compact_density(matches!(
             self.settings_model.density,
             DensityPreference::Compact
@@ -1340,15 +1360,31 @@ impl WofficesApp {
                     painter.rect_filled(
                         screen,
                         egui::Rounding::ZERO,
-                        egui::Color32::from_black_alpha(120),
+                        Theme::shadow_color(110, 145),
                     );
                     let box_rect =
                         egui::Rect::from_center_size(screen.center(), egui::vec2(340.0, 148.0));
+                    let shadow = egui::Shadow {
+                        offset: egui::vec2(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: Theme::shadow_color(34, 135),
+                    }
+                    .as_shape(
+                        box_rect,
+                        egui::Rounding::same(woffices_ui::theme::RADIUS_PANEL),
+                    );
+                    painter.add(shadow);
                     painter.rect(
                         box_rect,
                         egui::Rounding::same(woffices_ui::theme::RADIUS_PANEL),
                         Theme::bg_card(),
                         egui::Stroke::new(2.0_f32, Theme::accent()),
+                    );
+                    woffices_ui::theme::paint_top_highlight(
+                        painter,
+                        box_rect,
+                        woffices_ui::theme::RADIUS_PANEL,
                     );
                     painter.text(
                         egui::pos2(box_rect.center().x, box_rect.center().y - 22.0),

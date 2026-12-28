@@ -13,54 +13,90 @@ use woffices_ui::theme::{
     SERIF_FAMILY, pdf_editor_font_family_name, system_editor_font_family_name,
 };
 
-/// Construye las definiciones tipográficas con las fuentes del sistema.
+/// Construye las definiciones tipográficas con la personalidad elegida (`Editorial` o `System`).
 ///
-/// Devuelve `None` si no hay directorio de fuentes o no se pudo leer ninguna,
-/// de modo que el llamante deje las fuentes por defecto de egui.
-pub fn load() -> Option<FontDefinitions> {
-    let dir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .map(|root| root.join("Fonts"))?;
-
+/// En modo `Editorial` antepone las fuentes OFL ya embebidas en el binario
+/// (`Lora`, `Open Sans` y `JetBrains Mono`) conservando las del sistema como respaldo.
+pub fn load_for(ui_font: crate::config::UiFont) -> Option<FontDefinitions> {
     let mut fonts = FontDefinitions::default();
     let mut loaded = false;
+    let dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .map(|root| root.join("Fonts"));
 
-    // Georgia: títulos editoriales.
-    if let Some(serif) = read(&dir, "georgia.ttf") {
-        fonts
-            .font_data
-            .insert("woffices-serif".to_owned(), FontData::from_owned(serif));
-        fonts.families.insert(
-            FontFamily::Name(SERIF_FAMILY.into()),
-            vec!["woffices-serif".to_owned()],
-        );
-        loaded = true;
+    if let Some(dir) = dir.as_deref() {
+        // Georgia: títulos editoriales (respaldo de Lora en modo Editorial).
+        if let Some(serif) = read(dir, "georgia.ttf") {
+            fonts
+                .font_data
+                .insert("woffices-serif".to_owned(), FontData::from_owned(serif));
+            fonts.families.insert(
+                FontFamily::Name(SERIF_FAMILY.into()),
+                vec!["woffices-serif".to_owned()],
+            );
+            loaded = true;
+        }
+
+        // Segoe UI Variable en Windows 11; fallback a Segoe UI clásica en Windows 10.
+        let sans = read(dir, "SegUIVar.ttf").or_else(|| read(dir, "segoeui.ttf"));
+        if let Some(sans) = sans {
+            fonts
+                .font_data
+                .insert("woffices-sans".to_owned(), FontData::from_owned(sans));
+            prepend(&mut fonts, FontFamily::Proportional, "woffices-sans");
+            loaded = true;
+        }
+
+        // Cascadia Mono primero (estudio-apariencia.md §5); Consolas como respaldo.
+        let mono = read(dir, "CascadiaMono.ttf")
+            .or_else(|| read(dir, "CascadiaCode.ttf"))
+            .or_else(|| read(dir, "consola.ttf"));
+        if let Some(mono) = mono {
+            fonts
+                .font_data
+                .insert("woffices-mono".to_owned(), FontData::from_owned(mono));
+            prepend(&mut fonts, FontFamily::Monospace, "woffices-mono");
+            loaded = true;
+        }
     }
 
-    // Segoe UI Variable en Windows 11; fallback a Segoe UI clásica en Windows 10.
-    let sans = read(&dir, "SegUIVar.ttf").or_else(|| read(&dir, "segoeui.ttf"));
-    if let Some(sans) = sans {
-        fonts
-            .font_data
-            .insert("woffices-sans".to_owned(), FontData::from_owned(sans));
-        prepend(&mut fonts, FontFamily::Proportional, "woffices-sans");
-        loaded = true;
+    if ui_font == crate::config::UiFont::Editorial {
+        if let Some(bytes) = woffices_core::embedded_font_bytes(PdfFontFamily::Lora, false, false) {
+            fonts.font_data.insert(
+                "ui-editorial-serif".to_owned(),
+                FontData::from_static(bytes),
+            );
+            let mut chain = vec!["ui-editorial-serif".to_owned()];
+            if let Some(existing) = fonts.families.get(&FontFamily::Name(SERIF_FAMILY.into())) {
+                chain.extend(existing.iter().cloned());
+            } else if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+                chain.extend(prop.iter().cloned());
+            }
+            fonts
+                .families
+                .insert(FontFamily::Name(SERIF_FAMILY.into()), chain);
+            loaded = true;
+        }
+        if let Some(bytes) =
+            woffices_core::embedded_font_bytes(PdfFontFamily::OpenSans, false, false)
+        {
+            fonts
+                .font_data
+                .insert("ui-editorial-sans".to_owned(), FontData::from_static(bytes));
+            prepend(&mut fonts, FontFamily::Proportional, "ui-editorial-sans");
+            loaded = true;
+        }
+        if let Some(bytes) =
+            woffices_core::embedded_font_bytes(PdfFontFamily::JetBrainsMono, false, false)
+        {
+            fonts
+                .font_data
+                .insert("ui-editorial-mono".to_owned(), FontData::from_static(bytes));
+            prepend(&mut fonts, FontFamily::Monospace, "ui-editorial-mono");
+            loaded = true;
+        }
     }
 
-    // Cascadia Mono primero (estudio-apariencia.md §5); Consolas como respaldo.
-    let mono = read(&dir, "CascadiaMono.ttf")
-        .or_else(|| read(&dir, "CascadiaCode.ttf"))
-        .or_else(|| read(&dir, "consola.ttf"));
-    if let Some(mono) = mono {
-        fonts
-            .font_data
-            .insert("woffices-mono".to_owned(), FontData::from_owned(mono));
-        prepend(&mut fonts, FontFamily::Monospace, "woffices-mono");
-        loaded = true;
-    }
-
-    // Familias compatibles con las Base-14 del PDF (Arial / Times New Roman / Courier New)
-    // para que el editor en línea muestre la familia, negrita y cursiva reales.
     let prop_fallback = fonts
         .families
         .get(&FontFamily::Proportional)
@@ -71,6 +107,39 @@ pub fn load() -> Option<FontDefinitions> {
         .get(&FontFamily::Monospace)
         .cloned()
         .unwrap_or_default();
+
+    // Familias compatibles con las Base-14 del PDF (Arial / Times New Roman / Courier New)
+    // para que el editor en línea muestre la familia, negrita y cursiva reales.
+    let Some(dir) = dir.as_deref() else {
+        // Sin directorio de fuentes de Windows, aún registramos las OFL embebidas.
+        for family in PdfFontFamily::EMBEDDED {
+            for bold in [false, true] {
+                for italic in [false, true] {
+                    let Some(bytes) = woffices_core::embedded_font_bytes(family, bold, italic)
+                    else {
+                        continue;
+                    };
+                    let key = pdf_editor_font_family_name(family, bold, italic);
+                    fonts
+                        .font_data
+                        .insert(key.to_owned(), FontData::from_static(bytes));
+                    let mut chain = vec![key.to_owned()];
+                    chain.extend(
+                        if family.is_monospace() {
+                            &mono_fallback
+                        } else {
+                            &prop_fallback
+                        }
+                        .iter()
+                        .cloned(),
+                    );
+                    fonts.families.insert(FontFamily::Name(key.into()), chain);
+                    loaded = true;
+                }
+            }
+        }
+        return loaded.then_some(fonts);
+    };
     let pdf_specs: [(PdfFontFamily, bool, bool, &[&str]); 12] = [
         (PdfFontFamily::Helvetica, false, false, &["arial.ttf"]),
         (PdfFontFamily::Helvetica, true, false, &["arialbd.ttf"]),
@@ -111,7 +180,7 @@ pub fn load() -> Option<FontDefinitions> {
         (PdfFontFamily::Courier, true, true, &["courbi.ttf"]),
     ];
     for (family, bold, italic, candidates) in pdf_specs {
-        let Some(bytes) = candidates.iter().find_map(|file| read(&dir, file)) else {
+        let Some(bytes) = candidates.iter().find_map(|file| read(dir, file)) else {
             continue;
         };
         let key = pdf_editor_font_family_name(family, bold, italic);
@@ -184,7 +253,7 @@ pub fn load() -> Option<FontDefinitions> {
         (SystemFontHint::Consolas, true, true, "consolaz.ttf", true),
     ];
     for (hint, bold, italic, file, is_mono) in sys_specs {
-        let Some(bytes) = read(&dir, file) else {
+        let Some(bytes) = read(dir, file) else {
             continue;
         };
         let key = system_editor_font_family_name(hint, bold, italic);

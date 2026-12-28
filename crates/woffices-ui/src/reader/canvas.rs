@@ -432,11 +432,7 @@ fn render_page_sheet(
         ui.set_min_width(size.x);
         ui.set_max_width(size.x);
         let (sheet_fill, sheet_border) = paper_swatch(page_theme);
-        let shadow_color = if Theme::is_light_mode() {
-            Color32::from_rgba_unmultiplied(42, 34, 24, 38)
-        } else {
-            Color32::from_black_alpha(140)
-        };
+        let shadow_color = Theme::shadow_color(38, 140);
         let motion = if Theme::reduce_motion() {
             0.0
         } else {

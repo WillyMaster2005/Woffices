@@ -121,7 +121,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         // Controles derechos primero en un layout right_to_left para que nunca se salgan
         // de la ventana; el título toma de forma elástica el espacio central restante.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
 
             if ghost_button(ui, icons::CORNERS_OUT, fullscreen)
                 .on_hover_text(tr(
@@ -150,6 +150,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
 
             if let Some(next_theme) = paper_theme_popover(ui, current_theme, narrow) {
                 action = Some(ToolbarAction::ChangeTheme(next_theme));
+            }
+
+            if !narrow {
+                let (_, sep) = ui.allocate_space(Vec2::new(8.0, 16.0));
+                ui.painter().vline(
+                    sep.center().x,
+                    sep.y_range(),
+                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                );
             }
 
             let print_label = tr("Imprimir documento (Ctrl P)", "Print document (Ctrl P)");
@@ -268,9 +277,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         });
     });
 
-    // Hilo de progreso de lectura (2 px) pegado al borde inferior de la barra superior.
+    // Hilo de progreso de lectura (2 px) con carril sutil pegado al borde inferior.
     if has_document && total_pages > 0 {
         let full = ui.max_rect().expand2(Vec2::new(14.0, 8.0));
+        let track = Rect::from_min_max(
+            egui::pos2(full.left(), full.bottom() - 2.0),
+            egui::pos2(full.right(), full.bottom()),
+        );
+        ui.painter()
+            .rect_filled(track, Rounding::ZERO, Theme::border_subtle());
         let progress = ((current_page + 1) as f32 / total_pages as f32).clamp(0.01, 1.0);
         let line = Rect::from_min_max(
             egui::pos2(full.left(), full.bottom() - 2.0),
@@ -329,6 +344,9 @@ fn paper_theme_popover(
             Stroke::new(1.0_f32, Theme::border_subtle())
         };
         painter.rect(rect, Rounding::same(RADIUS_CONTROL), fill, stroke);
+        if is_open || response.hovered() {
+            crate::theme::paint_top_highlight(painter, rect, RADIUS_CONTROL);
+        }
         if response.has_focus() {
             paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
         }
@@ -363,72 +381,109 @@ fn paper_theme_popover(
         .clone()
         .on_hover_text(tr("Apariencia del papel", "Paper appearance"));
 
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &response,
-        egui::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(172.0);
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(
-                RichText::new(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"))
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.add_space(2.0);
-            for (variant, title) in reader_themes() {
-                let active = variant == current;
-                let (sw_fill, sw_border) = paper_swatch(variant);
-                let (row_rect, row_resp) =
-                    ui.allocate_exact_size(Vec2::new(164.0, 28.0), egui::Sense::click());
-                let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if ui.is_rect_visible(row_rect) {
-                    let p = ui.painter();
-                    if active || row_resp.hovered() {
-                        p.rect_filled(
-                            row_rect,
-                            Rounding::same(RADIUS_SM),
+    if is_open {
+        const MENU_WIDTH: f32 = 196.0;
+        let anchor = egui::pos2(response.rect.right(), response.rect.bottom() + 6.0);
+        let mut close_menu = false;
+        let area_resp = egui::Area::new(popup_id.with("area"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(anchor)
+            .constrain_to(ui.ctx().screen_rect())
+            .show(ui.ctx(), |ui| {
+                let frame = crate::theme::context_menu_frame().show(ui, |ui| {
+                    ui.set_min_width(MENU_WIDTH);
+                    ui.set_max_width(MENU_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"))
+                                .size(9.5)
+                                .strong()
+                                .color(Theme::text_muted()),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    for (variant, title) in reader_themes() {
+                        let active = variant == current;
+                        let (sw_fill, sw_border) = paper_swatch(variant);
+                        let (row_rect, row_resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 32.0),
+                            egui::Sense::click(),
+                        );
+                        let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        row_resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::RadioButton,
+                                true,
+                                active,
+                                title,
+                            )
+                        });
+                        if ui.is_rect_visible(row_rect) {
+                            let p = ui.painter();
+                            let rounding = Rounding::same(RADIUS_SM);
+                            if active || row_resp.hovered() {
+                                p.rect_filled(
+                                    row_rect,
+                                    rounding,
+                                    if active {
+                                        Theme::accent_subtle()
+                                    } else {
+                                        Theme::bg_hover()
+                                    },
+                                );
+                            }
+                            if row_resp.has_focus() {
+                                paint_focus_ring(p, row_rect, rounding);
+                            }
+                            let c = egui::pos2(row_rect.left() + 14.0, row_rect.center().y);
+                            p.circle(c, 6.0, sw_fill, Stroke::new(1.0_f32, sw_border));
+                            p.text(
+                                egui::pos2(row_rect.left() + 28.0, row_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                egui::FontId::proportional(12.0),
+                                if active {
+                                    Theme::accent_text()
+                                } else {
+                                    Theme::text_primary()
+                                },
+                            );
                             if active {
-                                Theme::accent_subtle()
-                            } else {
-                                Theme::bg_hover()
-                            },
-                        );
+                                p.text(
+                                    egui::pos2(row_rect.right() - 12.0, row_rect.center().y),
+                                    egui::Align2::CENTER_CENTER,
+                                    icons::CHECK,
+                                    egui::FontId::proportional(12.0),
+                                    Theme::accent_text(),
+                                );
+                            }
+                        }
+                        if row_resp.clicked() {
+                            if !active {
+                                chosen = Some(variant);
+                            }
+                            close_menu = true;
+                        }
                     }
-                    let c = egui::pos2(row_rect.left() + 14.0, row_rect.center().y);
-                    p.circle(c, 6.0, sw_fill, Stroke::new(1.0_f32, sw_border));
-                    p.text(
-                        egui::pos2(row_rect.left() + 28.0, row_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        egui::FontId::proportional(12.0),
-                        if active {
-                            Theme::accent_text()
-                        } else {
-                            Theme::text_primary()
-                        },
-                    );
-                    if active {
-                        p.text(
-                            egui::pos2(row_rect.right() - 12.0, row_rect.center().y),
-                            egui::Align2::CENTER_CENTER,
-                            icons::CHECK,
-                            egui::FontId::proportional(12.0),
-                            Theme::accent_text(),
-                        );
-                    }
-                }
-                if row_resp.clicked() {
-                    if !active {
-                        chosen = Some(variant);
-                    }
-                    ui.memory_mut(|mem| mem.close_popup());
-                }
-            }
-        },
-    );
+                });
+                crate::theme::paint_top_highlight(
+                    ui.painter(),
+                    frame.response.rect,
+                    crate::theme::RADIUS_CARD,
+                );
+            });
+
+        let esc_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let clicked_outside = ui.input(|input| input.pointer.any_pressed())
+            && !response.contains_pointer()
+            && !area_resp.response.contains_pointer();
+        if close_menu || esc_pressed || clicked_outside {
+            ui.memory_mut(|mem| mem.close_popup());
+        }
+    }
 
     chosen
 }
@@ -513,7 +568,7 @@ pub fn render_reader_hud(
         .constrain_to(canvas_rect)
         .show(ctx, |ui| {
             ui.set_opacity(hud_opacity.clamp(0.0, 1.0));
-            hud_pill_frame().show(ui, |ui| {
+            let pill = hud_pill_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
 
@@ -683,17 +738,14 @@ pub fn render_reader_hud(
                     }
                 });
             });
+            crate::theme::paint_top_highlight(ui.painter(), pill.response.rect, RADIUS_PILL);
         });
 
     action
 }
 
 fn hud_pill_frame() -> egui::Frame {
-    let shadow_color = if Theme::is_light_mode() {
-        Color32::from_rgba_unmultiplied(36, 30, 22, 34)
-    } else {
-        Color32::from_black_alpha(135)
-    };
+    let shadow_color = Theme::shadow_color(34, 135);
     egui::Frame::none()
         .fill(Theme::bg_surface())
         .stroke(Stroke::new(1.0_f32, Theme::border_card()))

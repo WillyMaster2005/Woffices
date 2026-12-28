@@ -11,10 +11,10 @@ use library_helpers::{
     ImportEvent, Worker, backup_default_filename, density_from_preference, has_catalog_filters,
     language_from_preference, library_counts, load_saved_searches, load_search_history,
     matches_parsed_filters, needs_probe, open_catalog, page_export_filename, reached_last_page,
-    reading_pages, rename_tag_in_vec, resolve_light_mode, resolve_locale, save_saved_searches,
+    reading_pages, rename_tag_in_vec, resolve_locale, resolve_ui_surface, save_saved_searches,
     save_search_history, selection_rects_for_pages, settings_from_config,
-    start_view_from_preference, suggested_folders, to_library_document, ui_theme_from_preference,
-    ui_theme_preference, zoom_mode,
+    start_view_from_preference, suggested_folders, to_library_document, ui_font_from_preference,
+    ui_theme_from_preference, ui_theme_preference, zoom_mode,
 };
 pub(crate) use library_helpers::{
     ImportSummary, LibraryShortcut, import_into, library_shortcut, reconcile_into,
@@ -606,6 +606,8 @@ pub struct WofficesApp {
     watch_rx: Option<Receiver<()>>,
     watch_pending: bool,
     watch_synced: Option<(Vec<PathBuf>, bool, bool, Vec<String>)>,
+    /// Última personalidad tipográfica instalada en `egui`.
+    last_ui_font: crate::config::UiFont,
     /// Último estado de foco de la ventana para refrescar el tema del sistema.
     was_focused: bool,
 }
@@ -817,6 +819,7 @@ impl WofficesApp {
             library_view: LibraryView {
                 saved_searches: saved_searches.clone(),
                 ingest_paused: config.ingest.paused,
+                ui_theme: ui_theme_preference(config.ui.theme),
                 ..LibraryView::default()
             },
             import_status: None,
@@ -835,6 +838,7 @@ impl WofficesApp {
             thumbnails: HashMap::new(),
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
+            last_ui_font: config.ui.font,
             config,
             config_file: paths.config_file.clone(),
             data_dir: paths.data_dir.clone(),
@@ -1476,6 +1480,7 @@ impl WofficesApp {
         let was_paused = self.config.ingest.paused;
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
+        self.config.ui.font = ui_font_from_preference(self.settings_model.ui_font);
         self.config.ui.language = language_from_preference(self.settings_model.language);
         self.config.ui.accent = Accent::from_preset(self.settings_model.accent);
         self.config.ui.density = density_from_preference(self.settings_model.density);
@@ -1524,12 +1529,15 @@ impl WofficesApp {
             self.page_theme = next_theme;
             self.clear_outline_thumbnails();
         }
-        woffices_ui::Theme::set_light_mode(resolve_light_mode(self.config.ui.theme));
+        let (light, warm_dark) = resolve_ui_surface(self.config.ui.theme);
+        woffices_ui::Theme::set_light_mode(light);
+        woffices_ui::Theme::set_warm_dark(warm_dark);
         woffices_ui::set_locale(resolve_locale(self.config.ui.language));
         woffices_ui::Theme::set_accent_preset(self.config.ui.accent.accent_preset());
         woffices_ui::Theme::set_compact_density(matches!(self.config.ui.density, Density::Compact));
         woffices_ui::Theme::set_reduce_motion(self.config.ui.reduce_motion);
         self.library_view.ingest_paused = self.config.ingest.paused;
+        self.library_view.ui_theme = ui_theme_preference(self.config.ui.theme);
         self.library_roots.clone_from(&self.config.library.roots);
         self.scan_options = ScanOptions {
             follow_symlinks: self.config.library.follow_symlinks,
@@ -1642,15 +1650,26 @@ impl WofficesApp {
         }
     }
 
-    fn toggle_ui_theme(&mut self, ctx: &egui::Context) {
-        let next = !woffices_ui::Theme::is_light_mode();
-        woffices_ui::Theme::set_light_mode(next);
+    fn apply_ui_font(&mut self, ctx: &egui::Context, font: crate::config::UiFont) {
+        if font != self.last_ui_font {
+            let mut definitions = crate::fonts::load_for(font).unwrap_or_default();
+            woffices_ui::icons::install(&mut definitions);
+            woffices_ui::Theme::install_fonts(ctx, definitions);
+            self.last_ui_font = font;
+        }
+    }
+
+    fn set_ui_theme(&mut self, ctx: &egui::Context, ui_theme: UiTheme) {
+        let (light, warm_dark) = resolve_ui_surface(ui_theme);
+        woffices_ui::Theme::set_light_mode(light);
+        woffices_ui::Theme::set_warm_dark(warm_dark);
         woffices_ui::Theme::apply(ctx);
         // La preferencia sobrevive al cierre, como el resto de ajustes.
-        let ui_theme = if next { UiTheme::Light } else { UiTheme::Dark };
         self.config.ui.theme = ui_theme;
-        self.settings_model.ui_theme = ui_theme_preference(ui_theme);
-        self.settings_applied.ui_theme = self.settings_model.ui_theme;
+        let pref = ui_theme_preference(ui_theme);
+        self.settings_model.ui_theme = pref;
+        self.settings_applied.ui_theme = pref;
+        self.library_view.ui_theme = pref;
         if let Err(error) = crate::config::save(&self.config_file, &self.config) {
             self.library_error = Some(error.to_string());
         }
@@ -1683,7 +1702,9 @@ impl WofficesApp {
             PaletteAction::Reconcile => self.start_reconcile(),
             PaletteAction::ToggleIngestPaused => self.set_ingest_paused(!self.config.ingest.paused),
             PaletteAction::Shortcuts => self.overlays.show_shortcuts = true,
-            PaletteAction::ToggleUiTheme => self.toggle_ui_theme(ctx),
+            PaletteAction::SetUiTheme(pref) => {
+                self.set_ui_theme(ctx, ui_theme_from_preference(pref));
+            }
             PaletteAction::SetPageTheme(theme) => {
                 self.handle_toolbar_action(ctx, ToolbarAction::ChangeTheme(theme));
             }
@@ -3943,7 +3964,7 @@ impl WofficesApp {
                         offset: egui::vec2(0.0, 6.0),
                         blur: 18.0,
                         spread: 0.0,
-                        color: egui::Color32::from_black_alpha(120),
+                        color: Theme::shadow_color(34, 120),
                     })
                     .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                     .show(ui, |ui| {
@@ -3990,7 +4011,7 @@ impl WofficesApp {
                     });
 
                 ui.add_space(4.0);
-                egui::Frame::none()
+                let pill_frame = egui::Frame::none()
                     .fill(Theme::bg_surface())
                     .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
                     .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_PILL))
@@ -3998,7 +4019,7 @@ impl WofficesApp {
                         offset: egui::vec2(0.0, 4.0),
                         blur: 14.0,
                         spread: 0.0,
-                        color: egui::Color32::from_black_alpha(120),
+                        color: Theme::shadow_color(34, 120),
                     })
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
@@ -4126,6 +4147,11 @@ impl WofficesApp {
                             }
                         });
                     });
+                woffices_ui::theme::paint_top_highlight(
+                    ui.painter(),
+                    pill_frame.response.rect,
+                    woffices_ui::theme::RADIUS_PILL,
+                );
             });
 
         if save {
@@ -4568,32 +4594,66 @@ impl WofficesApp {
         }
         let text = toast.text.clone();
         let max_w = (ctx.screen_rect().width() - 48.0).clamp(220.0, 520.0);
+        let opacity = if Theme::reduce_motion() {
+            1.0
+        } else {
+            let fade_in = (elapsed.as_secs_f32() / 0.14).clamp(0.0, 1.0);
+            let remaining = (duration - elapsed).as_secs_f32();
+            let fade_out = (remaining / 0.35).clamp(0.0, 1.0);
+            fade_in.min(fade_out)
+        };
 
         egui::Area::new(egui::Id::new("reader_toast"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -72.0))
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_opacity(opacity);
                 ui.set_max_width(max_w);
-                egui::Frame::none()
+                let frame = egui::Frame::none()
                     .fill(Theme::bg_card())
                     .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
                     .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CARD))
-                    .inner_margin(egui::Margin::symmetric(16.0, 9.0))
+                    .shadow(egui::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 22.0,
+                        spread: 0.0,
+                        color: Theme::shadow_color(34, 135),
+                    })
+                    .inner_margin(egui::Margin::symmetric(14.0, 9.0))
                     .show(ui, |ui| {
-                        ui.set_max_width((max_w - 32.0).max(180.0));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(text)
-                                    .size(12.0)
-                                    .color(Theme::text_primary()),
-                            )
-                            .wrap(),
-                        );
+                        ui.set_max_width((max_w - 28.0).max(180.0));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                egui::RichText::new(woffices_ui::icons::INFO)
+                                    .size(13.5)
+                                    .color(Theme::accent_text()),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(text)
+                                        .size(12.0)
+                                        .color(Theme::text_primary()),
+                                )
+                                .wrap(),
+                            );
+                        });
                     });
+                woffices_ui::theme::paint_top_highlight(
+                    ui.painter(),
+                    frame.response.rect,
+                    woffices_ui::theme::RADIUS_CARD,
+                );
             });
 
-        ctx.request_repaint_after(duration - elapsed);
+        if !Theme::reduce_motion()
+            && (elapsed.as_secs_f32() < 0.16 || (duration - elapsed).as_secs_f32() < 0.37)
+        {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(duration - elapsed);
+        }
     }
 
     /// Escribe en el portapapeles el texto de una selección ya cargada.
@@ -5415,8 +5475,11 @@ impl eframe::App for WofficesApp {
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         if focused && !self.was_focused && self.config.ui.theme == UiTheme::System {
             let system_light = crate::platform::system_prefers_light_theme();
-            if system_light != woffices_ui::Theme::is_light_mode() {
+            if system_light != woffices_ui::Theme::is_light_mode()
+                || woffices_ui::Theme::is_warm_dark()
+            {
                 woffices_ui::Theme::set_light_mode(system_light);
+                woffices_ui::Theme::set_warm_dark(false);
                 woffices_ui::Theme::apply(ctx);
             }
         }
@@ -5494,9 +5557,8 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
     let mut back = false;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.24).clamp(40.0, 120.0));
-        woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(32.0, 28.0)).show(
-            ui,
-            |ui| {
+        let panel = woffices_ui::theme::floating_panel_frame(egui::Margin::symmetric(32.0, 28.0))
+            .show(ui, |ui| {
                 ui.set_max_width(440.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -5506,9 +5568,15 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        Theme::display("No se pudo abrir el documento", 20.0)
-                            .strong()
-                            .color(Theme::text_primary()),
+                        Theme::display(
+                            woffices_ui::tr(
+                                "No se pudo abrir el documento",
+                                "Could not open document",
+                            ),
+                            20.0,
+                        )
+                        .strong()
+                        .color(Theme::text_primary()),
                     );
                     ui.add_space(8.0);
                     ui.add(
@@ -5523,12 +5591,20 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
                     if woffices_ui::theme::panel_primary_button(
                         ui,
                         210.0,
-                        &format!("{}  Volver a la biblioteca", woffices_ui::icons::ARROW_LEFT),
+                        &format!(
+                            "{}  {}",
+                            woffices_ui::icons::ARROW_LEFT,
+                            woffices_ui::tr("Volver a la biblioteca", "Back to library")
+                        ),
                     ) {
                         back = true;
                     }
                 });
-            },
+            });
+        woffices_ui::theme::paint_top_highlight(
+            ui.painter(),
+            panel.response.rect,
+            woffices_ui::theme::RADIUS_PANEL,
         );
     });
     back

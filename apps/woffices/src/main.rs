@@ -96,21 +96,23 @@ fn run_gui(open: Option<PathBuf>) -> Result<(), cli::CliError> {
         options,
         Box::new(move |creation_context| {
             // El tema se instala una sola vez; no se reasigna en cada frame.
-            let light = match loaded.config.ui.theme {
-                config::UiTheme::Light => true,
-                config::UiTheme::Dark => false,
-                config::UiTheme::System => platform::system_prefers_light_theme(),
+            let (light, warm_dark) = match loaded.config.ui.theme {
+                config::UiTheme::Light => (true, false),
+                config::UiTheme::WarmDark => (false, true),
+                config::UiTheme::Dark => (false, false),
+                config::UiTheme::System => (platform::system_prefers_light_theme(), false),
             };
             Theme::set_light_mode(light);
+            Theme::set_warm_dark(warm_dark);
             Theme::set_accent_preset(loaded.config.ui.accent.accent_preset());
             Theme::set_compact_density(matches!(
                 loaded.config.ui.density,
                 config::Density::Compact
             ));
             Theme::apply(&creation_context.egui_ctx);
-            // Georgia, Segoe UI y Consolas del sistema, si están. La fuente
-            // de iconos se añade siempre: las vistas la usan para todo icono.
-            let mut definitions = fonts::load().unwrap_or_default();
+            // Fuentes OFL embebidas (modo Editorial) o nativas de Windows (modo Sistema).
+            // La fuente de iconos se añade siempre: las vistas la usan para todo icono.
+            let mut definitions = fonts::load_for(loaded.config.ui.font).unwrap_or_default();
             woffices_ui::icons::install(&mut definitions);
             Theme::install_fonts(&creation_context.egui_ctx, definitions);
 

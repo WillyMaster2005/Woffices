@@ -132,38 +132,40 @@ pub fn render_outline_panel(
     ui.vertical(|ui| {
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("ÍNDICE", "OUTLINE"))
-                    .size(10.0)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close_label = tr("Cerrar índice (I)", "Close outline (I)");
-                let close_resp = ghost_button(ui, icons::X, false).on_hover_text(close_label);
-                close_resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label)
-                });
-                if close_resp.clicked() {
-                    action = Some(OutlineAction::Close);
-                }
+        crate::theme::scroll_gutter(ui, |ui| {
+            ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if crate::i18n::is_english() {
-                        format!("{total_pages} pp.")
-                    } else {
-                        format!("{total_pages} págs.")
-                    })
-                    .size(10.5)
-                    .monospace()
-                    .color(Theme::text_muted()),
+                    RichText::new(tr("ÍNDICE", "OUTLINE"))
+                        .size(10.0)
+                        .strong()
+                        .color(Theme::text_muted()),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let close_label = tr("Cerrar índice (I)", "Close outline (I)");
+                    let close_resp = ghost_button(ui, icons::X, false).on_hover_text(close_label);
+                    close_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label)
+                    });
+                    if close_resp.clicked() {
+                        action = Some(OutlineAction::Close);
+                    }
+                    ui.label(
+                        RichText::new(if crate::i18n::is_english() {
+                            format!("{total_pages} pp.")
+                        } else {
+                            format!("{total_pages} págs.")
+                        })
+                        .size(10.5)
+                        .monospace()
+                        .color(Theme::text_muted()),
+                    );
+                });
             });
-        });
 
-        ui.add_space(6.0);
-        segmented_outline_tabs(ui, state, outline.len(), annotations.len());
-        crate::theme::hairline_divider_spaced(ui, 6.0);
+            ui.add_space(6.0);
+            segmented_outline_tabs(ui, state, outline.len(), annotations.len());
+            crate::theme::hairline_divider_spaced(ui, 6.0);
+        });
 
         if total_pages == 0 {
             ui.add_space(12.0);
@@ -271,6 +273,7 @@ fn tab_pill(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
                 Theme::bg_card(),
                 Stroke::new(1.0_f32, Theme::border_subtle()),
             );
+            crate::theme::paint_top_highlight(painter, rect, RADIUS_SM);
         } else if response.hovered() {
             painter.rect_filled(rect, Rounding::same(RADIUS_SM), Theme::bg_hover());
         }
@@ -328,88 +331,92 @@ fn render_chapters_list(
         .id_salt("outline_chapters_scroll")
         .auto_shrink([false, false])
         .show_rows(ui, CHAPTER_ROW_HEIGHT, outline.len(), |ui, row_range| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-            for idx in row_range {
-                let item = &outline[idx];
-                let is_current = active_idx == Some(idx);
-                let width = ui.available_width();
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, CHAPTER_ROW_HEIGHT), Sense::click());
-                let response = if item.page.is_some() {
-                    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-                } else {
-                    response
-                };
-
-                if ui.is_rect_visible(rect) {
-                    let painter = ui.painter();
-                    let hovered = response.hovered() && item.page.is_some();
-                    if is_current || hovered {
-                        painter.rect_filled(
-                            rect,
-                            Rounding::same(RADIUS_CONTROL),
-                            if is_current {
-                                Theme::accent_subtle()
-                            } else {
-                                Theme::bg_hover()
-                            },
-                        );
-                    }
-                    if is_current {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                egui::pos2(rect.left(), rect.top() + 6.0),
-                                Vec2::new(3.0, rect.height() - 12.0),
-                            ),
-                            Rounding::same(RADIUS_PILL),
-                            Theme::accent(),
-                        );
-                    }
-                    if response.has_focus() {
-                        paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
-                    }
-
-                    let indent = (item.depth.min(4) as f32) * 11.0;
-                    let page_str = item.page.map(|p| format!("{}", p + 1)).unwrap_or_default();
-                    let right_reserve = if page_str.is_empty() { 8.0 } else { 36.0 };
-                    let text_max_w = (rect.width() - 12.0 - indent - right_reserve).max(40.0);
-                    let title_color = if is_current || hovered {
-                        Theme::text_primary()
-                    } else if item.depth == 0 {
-                        Theme::text_secondary()
+            crate::theme::scroll_gutter(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                for idx in row_range {
+                    let item = &outline[idx];
+                    let is_current = active_idx == Some(idx);
+                    let width = ui.available_width();
+                    let (rect, response) = ui
+                        .allocate_exact_size(Vec2::new(width, CHAPTER_ROW_HEIGHT), Sense::click());
+                    let response = if item.page.is_some() {
+                        response.on_hover_cursor(egui::CursorIcon::PointingHand)
                     } else {
-                        Theme::text_muted()
+                        response
                     };
-                    let font = FontId::proportional(if item.depth == 0 { 12.0 } else { 11.5 });
-                    let galley = painter.layout(item.title.clone(), font, title_color, text_max_w);
-                    let text_y = rect.center().y - galley.size().y.min(rect.height() - 6.0) * 0.5;
-                    painter.galley(
-                        egui::pos2(rect.left() + 10.0 + indent, text_y),
-                        galley,
-                        title_color,
-                    );
 
-                    if !page_str.is_empty() {
-                        painter.text(
-                            egui::pos2(rect.right() - 8.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            page_str,
-                            FontId::monospace(10.5),
-                            if is_current {
-                                Theme::accent_text()
-                            } else {
-                                Theme::text_muted()
-                            },
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        let hovered = response.hovered() && item.page.is_some();
+                        if is_current || hovered {
+                            painter.rect_filled(
+                                rect,
+                                Rounding::same(RADIUS_CONTROL),
+                                if is_current {
+                                    Theme::accent_subtle()
+                                } else {
+                                    Theme::bg_hover()
+                                },
+                            );
+                        }
+                        if is_current {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    egui::pos2(rect.left(), rect.top() + 6.0),
+                                    Vec2::new(3.0, rect.height() - 12.0),
+                                ),
+                                Rounding::same(RADIUS_PILL),
+                                Theme::accent(),
+                            );
+                        }
+                        if response.has_focus() {
+                            paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
+                        }
+
+                        let indent = (item.depth.min(4) as f32) * 11.0;
+                        let page_str = item.page.map(|p| format!("{}", p + 1)).unwrap_or_default();
+                        let right_reserve = if page_str.is_empty() { 8.0 } else { 36.0 };
+                        let text_max_w = (rect.width() - 12.0 - indent - right_reserve).max(40.0);
+                        let title_color = if is_current || hovered {
+                            Theme::text_primary()
+                        } else if item.depth == 0 {
+                            Theme::text_secondary()
+                        } else {
+                            Theme::text_muted()
+                        };
+                        let font = FontId::proportional(if item.depth == 0 { 12.0 } else { 11.5 });
+                        let galley =
+                            painter.layout(item.title.clone(), font, title_color, text_max_w);
+                        let text_y =
+                            rect.center().y - galley.size().y.min(rect.height() - 6.0) * 0.5;
+                        painter.galley(
+                            egui::pos2(rect.left() + 10.0 + indent, text_y),
+                            galley,
+                            title_color,
                         );
+
+                        if !page_str.is_empty() {
+                            painter.text(
+                                egui::pos2(rect.right() - 8.0, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                page_str,
+                                FontId::monospace(10.5),
+                                if is_current {
+                                    Theme::accent_text()
+                                } else {
+                                    Theme::text_muted()
+                                },
+                            );
+                        }
+                    }
+
+                    if response.clicked()
+                        && let Some(page) = item.page
+                    {
+                        action = Some(OutlineAction::SelectPage(page));
                     }
                 }
-
-                if response.clicked()
-                    && let Some(page) = item.page
-                {
-                    action = Some(OutlineAction::SelectPage(page));
-                }
-            }
+            });
         });
 
     action
@@ -453,100 +460,100 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
         .auto_shrink([false, false])
         .show_rows(ui, THUMB_ROW_HEIGHT, total_pages, |ui, row_range| {
             state.visible_pages = (row_range.start, row_range.end);
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+            crate::theme::scroll_gutter(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
 
-            for page in row_range {
-                let is_current = page == current_page;
-                let is_edited = state.edited_pages.contains(&page);
-                let is_drag_source = dragging_page == Some(page);
-                let width = ui.available_width();
-                let sense = if enable_page_actions && total_pages > 1 {
-                    Sense::click_and_drag()
-                } else {
-                    Sense::click()
-                };
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), sense);
-                if response.drag_started() {
-                    drag_started_on = Some(page);
-                }
-                let is_drop_hover = dragging_page.is_some_and(|from| from != page)
-                    && pointer_pos.is_some_and(|pos| rect.contains(pos));
-                if is_drop_hover {
-                    drop_target = Some(page);
-                }
-                let response = response.on_hover_cursor(if dragging_page.is_some() {
-                    egui::CursorIcon::Grabbing
-                } else {
-                    egui::CursorIcon::PointingHand
-                });
-                let response = if is_edited {
-                    response.on_hover_text(tr(
-                        "Página con cambios sin guardar",
-                        "Page has unsaved changes",
-                    ))
-                } else {
-                    response
-                };
+                for page in row_range {
+                    let is_current = page == current_page;
+                    let is_edited = state.edited_pages.contains(&page);
+                    let is_drag_source = dragging_page == Some(page);
+                    let width = ui.available_width();
+                    let sense = if enable_page_actions && total_pages > 1 {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::click()
+                    };
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(width, THUMB_ROW_HEIGHT), sense);
+                    if response.drag_started() {
+                        drag_started_on = Some(page);
+                    }
+                    let is_drop_hover = dragging_page.is_some_and(|from| from != page)
+                        && pointer_pos.is_some_and(|pos| rect.contains(pos));
+                    if is_drop_hover {
+                        drop_target = Some(page);
+                    }
+                    let response = response.on_hover_cursor(if dragging_page.is_some() {
+                        egui::CursorIcon::Grabbing
+                    } else {
+                        egui::CursorIcon::PointingHand
+                    });
+                    let response = if is_edited {
+                        response.on_hover_text(tr(
+                            "Página con cambios sin guardar",
+                            "Page has unsaved changes",
+                        ))
+                    } else {
+                        response
+                    };
 
-                if ui.is_rect_visible(rect) {
-                    let painter = ui.painter();
-                    let hovered = response.hovered();
-                    if is_drag_source {
-                        painter.rect_filled(
-                            rect,
-                            Rounding::same(RADIUS_CONTROL),
-                            Theme::accent().gamma_multiply(0.14),
-                        );
-                        painter.rect_stroke(
-                            rect,
-                            Rounding::same(RADIUS_CONTROL),
-                            Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.65)),
-                        );
-                    } else if is_current || (hovered && dragging_page.is_none()) {
-                        painter.rect_filled(
-                            rect,
-                            Rounding::same(RADIUS_CONTROL),
-                            if is_current {
-                                Theme::accent_subtle()
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        let hovered = response.hovered();
+                        if is_drag_source {
+                            painter.rect_filled(
+                                rect,
+                                Rounding::same(RADIUS_CONTROL),
+                                Theme::accent().gamma_multiply(0.14),
+                            );
+                            painter.rect_stroke(
+                                rect,
+                                Rounding::same(RADIUS_CONTROL),
+                                Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.65)),
+                            );
+                        } else if is_current || (hovered && dragging_page.is_none()) {
+                            painter.rect_filled(
+                                rect,
+                                Rounding::same(RADIUS_CONTROL),
+                                if is_current {
+                                    Theme::accent_subtle()
+                                } else {
+                                    Theme::bg_hover()
+                                },
+                            );
+                        }
+                        if is_drop_hover && let Some(from) = dragging_page {
+                            let line_y = if page < from {
+                                rect.top()
                             } else {
-                                Theme::bg_hover()
-                            },
-                        );
-                    }
-                    if is_drop_hover && let Some(from) = dragging_page {
-                        let line_y = if page < from {
-                            rect.top()
-                        } else {
-                            rect.bottom()
-                        };
-                        painter.hline(
-                            rect.x_range().shrink(6.0),
-                            line_y,
-                            Stroke::new(2.0_f32, Theme::accent()),
-                        );
-                    }
-                    if is_current {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                egui::pos2(rect.left(), rect.top() + 8.0),
-                                Vec2::new(3.0, rect.height() - 16.0),
-                            ),
-                            Rounding::same(RADIUS_PILL),
-                            Theme::accent(),
-                        );
-                    }
-                    if response.has_focus() {
-                        paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
-                    }
+                                rect.bottom()
+                            };
+                            painter.hline(
+                                rect.x_range().shrink(6.0),
+                                line_y,
+                                Stroke::new(2.0_f32, Theme::accent()),
+                            );
+                        }
+                        if is_current {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    egui::pos2(rect.left(), rect.top() + 8.0),
+                                    Vec2::new(3.0, rect.height() - 16.0),
+                                ),
+                                Rounding::same(RADIUS_PILL),
+                                Theme::accent(),
+                            );
+                        }
+                        if response.has_focus() {
+                            paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
+                        }
 
-                    // Miniatura en caché si existe, o hoja esquemática limpia.
-                    let thumb_rect = Rect::from_min_size(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
-                        Vec2::new(32.0, THUMB_ROW_HEIGHT - 10.0),
-                    );
-                    let thumbnail_id =
-                        page_thumbnails
+                        // Miniatura en caché si existe, o hoja esquemática limpia.
+                        let thumb_rect = Rect::from_min_size(
+                            egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
+                            Vec2::new(32.0, THUMB_ROW_HEIGHT - 10.0),
+                        );
+                        let thumbnail_id = page_thumbnails
                             .get(&page)
                             .map(TextureHandle::id)
                             .or_else(|| {
@@ -555,226 +562,245 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                                     .and_then(|view| view.bands.first())
                                     .map(|band| band.texture.id())
                             });
-                    if let Some(texture_id) = thumbnail_id {
-                        painter.add(egui::epaint::RectShape {
-                            rect: thumb_rect,
-                            rounding: Rounding::same(RADIUS_XS),
-                            fill: Color32::WHITE,
-                            stroke: Stroke::NONE,
-                            blur_width: 0.0,
-                            fill_texture_id: texture_id,
-                            uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        });
-                        painter.rect_stroke(
-                            thumb_rect,
-                            Rounding::same(RADIUS_XS),
-                            Stroke::new(
-                                1.0_f32,
-                                if is_current {
-                                    Theme::accent()
-                                } else {
-                                    Theme::border_subtle()
-                                },
-                            ),
-                        );
-                    } else {
-                        painter.rect(
-                            thumb_rect,
-                            Rounding::same(RADIUS_XS),
-                            Theme::bg_card(),
-                            Stroke::new(
-                                1.0_f32,
-                                if is_current {
-                                    Theme::accent()
-                                } else {
-                                    Theme::border_subtle()
-                                },
-                            ),
-                        );
-                        painter.text(
-                            thumb_rect.center(),
-                            Align2::CENTER_CENTER,
-                            format!("{}", page + 1),
-                            FontId::monospace(9.5),
-                            Theme::text_muted(),
-                        );
-                    }
-
-                    let title_color = if is_current || hovered {
-                        Theme::text_primary()
-                    } else {
-                        Theme::text_secondary()
-                    };
-                    let show_actions =
-                        enable_page_actions && dragging_page.is_none() && (hovered || is_current);
-                    let top_y = if show_actions {
-                        rect.top() + 16.0
-                    } else {
-                        rect.center().y
-                    };
-                    let page_label = if crate::i18n::is_english() {
-                        format!("Page {}", page + 1)
-                    } else {
-                        format!("Página {}", page + 1)
-                    };
-                    let label_galley =
-                        painter.layout_no_wrap(page_label, FontId::proportional(12.0), title_color);
-                    let label_x = thumb_rect.right() + 10.0;
-                    let label_right = label_x + label_galley.size().x;
-                    painter.galley(
-                        egui::pos2(label_x, top_y - label_galley.size().y * 0.5),
-                        label_galley,
-                        title_color,
-                    );
-
-                    let badge_str = format!("{:02}", page + 1);
-                    let badge_color = if is_current {
-                        Theme::accent_text()
-                    } else {
-                        Theme::text_muted()
-                    };
-                    let badge_galley =
-                        painter.layout_no_wrap(badge_str, FontId::monospace(10.5), badge_color);
-                    let badge_w = badge_galley.size().x;
-                    let badge_right = rect.right() - 10.0;
-                    painter.galley(
-                        egui::pos2(badge_right - badge_w, top_y - badge_galley.size().y * 0.5),
-                        badge_galley,
-                        badge_color,
-                    );
-
-                    if is_edited {
-                        let dot_center = egui::pos2(badge_right - badge_w - 9.0, top_y);
-                        painter.circle(
-                            dot_center,
-                            3.2,
-                            Theme::accent(),
-                            Stroke::new(1.0_f32, Theme::bg_card()),
-                        );
-                        let mod_galley = painter.layout_no_wrap(
-                            tr("mod.", "mod.").to_owned(),
-                            FontId::proportional(9.5),
-                            Theme::accent_text(),
-                        );
-                        let mod_left = dot_center.x - 6.0 - mod_galley.size().x;
-                        if mod_left > label_right + 8.0 {
-                            painter.galley(
-                                egui::pos2(mod_left, top_y - mod_galley.size().y * 0.5),
-                                mod_galley,
-                                Theme::accent_text(),
+                        if let Some(texture_id) = thumbnail_id {
+                            painter.rect_filled(
+                                thumb_rect.translate(Vec2::new(0.0, 1.5)),
+                                Rounding::same(RADIUS_XS),
+                                Theme::shadow_color(28, 100),
+                            );
+                            painter.add(egui::epaint::RectShape {
+                                rect: thumb_rect,
+                                rounding: Rounding::same(RADIUS_XS),
+                                fill: Color32::WHITE,
+                                stroke: Stroke::NONE,
+                                blur_width: 0.0,
+                                fill_texture_id: texture_id,
+                                uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            });
+                            painter.rect_stroke(
+                                thumb_rect,
+                                Rounding::same(RADIUS_XS),
+                                Stroke::new(
+                                    1.0_f32,
+                                    if is_current {
+                                        Theme::accent()
+                                    } else {
+                                        Theme::border_subtle()
+                                    },
+                                ),
+                            );
+                        } else {
+                            painter.rect(
+                                thumb_rect,
+                                Rounding::same(RADIUS_XS),
+                                Theme::bg_card(),
+                                Stroke::new(
+                                    1.0_f32,
+                                    if is_current {
+                                        Theme::accent()
+                                    } else {
+                                        Theme::border_subtle()
+                                    },
+                                ),
+                            );
+                            painter.text(
+                                thumb_rect.center(),
+                                Align2::CENTER_CENTER,
+                                format!("{}", page + 1),
+                                FontId::monospace(9.5),
+                                Theme::text_muted(),
                             );
                         }
-                    }
-                }
 
-                let mut icon_clicked = false;
-                if enable_page_actions
-                    && dragging_page.is_none()
-                    && (response.hovered() || is_current || ui.rect_contains_pointer(rect))
-                {
-                    let row_right = rect.right() - 6.0;
-                    let btn_y = rect.bottom() - 22.0;
-                    let buttons: [(bool, &str, &str, OutlineAction); 5] = [
-                        (
-                            total_pages > 1,
-                            icons::TRASH,
-                            tr("Eliminar página", "Delete page"),
-                            OutlineAction::DeletePage(page),
-                        ),
-                        (
-                            true,
-                            icons::FILE_PLUS,
-                            tr(
-                                "Insertar página en blanco después",
-                                "Insert blank page after",
-                            ),
-                            OutlineAction::InsertBlankAfter(page),
-                        ),
-                        (
-                            page + 1 < total_pages,
-                            icons::ARROW_DOWN,
-                            tr("Mover página abajo", "Move page down"),
-                            OutlineAction::MovePage {
-                                from: page,
-                                to: page.saturating_add(1),
-                            },
-                        ),
-                        (
-                            page > 0,
-                            icons::ARROW_UP,
-                            tr("Mover página arriba", "Move page up"),
-                            OutlineAction::MovePage {
-                                from: page,
-                                to: page.saturating_sub(1),
-                            },
-                        ),
-                        (
-                            true,
-                            icons::ARROW_CLOCKWISE,
-                            tr("Rotar página 90°", "Rotate page 90°"),
-                            OutlineAction::RotatePage {
-                                page,
-                                delta_degrees: 90,
-                            },
-                        ),
-                    ];
-                    for (idx, (enabled, icon, tooltip, act)) in buttons.into_iter().enumerate() {
-                        let bx = row_right - (idx as f32 + 1.0) * 22.0;
-                        let btn_rect =
-                            Rect::from_min_size(egui::pos2(bx, btn_y), Vec2::new(20.0, 18.0));
-                        let btn_resp = ui.interact(
-                            btn_rect,
-                            egui::Id::new(("outline_page_action", page, idx)),
-                            if enabled {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            },
-                        );
-                        let color = if !enabled {
-                            Theme::text_muted().gamma_multiply(0.4)
-                        } else if btn_resp.hovered() {
-                            if matches!(act, OutlineAction::DeletePage(_)) {
-                                Theme::danger()
-                            } else {
-                                Theme::text_primary()
-                            }
+                        let title_color = if is_current || hovered {
+                            Theme::text_primary()
                         } else {
                             Theme::text_secondary()
                         };
-                        if ui.is_rect_visible(btn_rect) {
-                            if enabled && btn_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    btn_rect,
-                                    Rounding::same(RADIUS_XS),
-                                    Theme::bg_hover(),
+                        let show_actions = enable_page_actions
+                            && dragging_page.is_none()
+                            && (hovered || is_current);
+                        let top_y = if show_actions {
+                            rect.top() + 16.0
+                        } else {
+                            rect.center().y
+                        };
+                        let page_label = if crate::i18n::is_english() {
+                            format!("Page {}", page + 1)
+                        } else {
+                            format!("Página {}", page + 1)
+                        };
+                        let label_galley = painter.layout_no_wrap(
+                            page_label,
+                            FontId::proportional(12.0),
+                            title_color,
+                        );
+                        let label_x = thumb_rect.right() + 10.0;
+                        let label_right = label_x + label_galley.size().x;
+                        painter.galley(
+                            egui::pos2(label_x, top_y - label_galley.size().y * 0.5),
+                            label_galley,
+                            title_color,
+                        );
+
+                        let badge_str = format!("{:02}", page + 1);
+                        let badge_color = if is_current {
+                            Theme::accent_text()
+                        } else {
+                            Theme::text_muted()
+                        };
+                        let badge_galley =
+                            painter.layout_no_wrap(badge_str, FontId::monospace(10.5), badge_color);
+                        let badge_w = badge_galley.size().x;
+                        let badge_right = rect.right() - 10.0;
+                        painter.galley(
+                            egui::pos2(badge_right - badge_w, top_y - badge_galley.size().y * 0.5),
+                            badge_galley,
+                            badge_color,
+                        );
+
+                        if is_edited {
+                            let dot_center = egui::pos2(badge_right - badge_w - 9.0, top_y);
+                            painter.circle(
+                                dot_center,
+                                3.2,
+                                Theme::accent(),
+                                Stroke::new(1.0_f32, Theme::bg_card()),
+                            );
+                            let mod_galley = painter.layout_no_wrap(
+                                tr("mod.", "mod.").to_owned(),
+                                FontId::proportional(9.5),
+                                Theme::accent_text(),
+                            );
+                            let mod_left = dot_center.x - 6.0 - mod_galley.size().x;
+                            if mod_left > label_right + 8.0 {
+                                painter.galley(
+                                    egui::pos2(mod_left, top_y - mod_galley.size().y * 0.5),
+                                    mod_galley,
+                                    Theme::accent_text(),
                                 );
                             }
-                            ui.painter().text(
-                                btn_rect.center(),
-                                Align2::CENTER_CENTER,
-                                icon,
-                                FontId::proportional(12.0),
-                                color,
-                            );
-                            if enabled && btn_resp.has_focus() {
-                                paint_focus_ring(ui.painter(), btn_rect, Rounding::same(RADIUS_XS));
-                            }
-                        }
-                        btn_resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip)
-                        });
-                        if enabled && btn_resp.on_hover_text(tooltip).clicked() {
-                            action = Some(act);
-                            icon_clicked = true;
                         }
                     }
-                }
 
-                if !icon_clicked && dragging_page.is_none() && response.clicked() {
-                    action = Some(OutlineAction::SelectPage(page));
+                    let mut icon_clicked = false;
+                    if enable_page_actions
+                        && dragging_page.is_none()
+                        && (response.hovered() || is_current || ui.rect_contains_pointer(rect))
+                    {
+                        let row_right = rect.right() - 6.0;
+                        let btn_y = rect.bottom() - 22.0;
+                        let buttons: [(bool, &str, &str, OutlineAction); 5] = [
+                            (
+                                total_pages > 1,
+                                icons::TRASH,
+                                tr("Eliminar página", "Delete page"),
+                                OutlineAction::DeletePage(page),
+                            ),
+                            (
+                                true,
+                                icons::FILE_PLUS,
+                                tr(
+                                    "Insertar página en blanco después",
+                                    "Insert blank page after",
+                                ),
+                                OutlineAction::InsertBlankAfter(page),
+                            ),
+                            (
+                                page + 1 < total_pages,
+                                icons::ARROW_DOWN,
+                                tr("Mover página abajo", "Move page down"),
+                                OutlineAction::MovePage {
+                                    from: page,
+                                    to: page.saturating_add(1),
+                                },
+                            ),
+                            (
+                                page > 0,
+                                icons::ARROW_UP,
+                                tr("Mover página arriba", "Move page up"),
+                                OutlineAction::MovePage {
+                                    from: page,
+                                    to: page.saturating_sub(1),
+                                },
+                            ),
+                            (
+                                true,
+                                icons::ARROW_CLOCKWISE,
+                                tr("Rotar página 90°", "Rotate page 90°"),
+                                OutlineAction::RotatePage {
+                                    page,
+                                    delta_degrees: 90,
+                                },
+                            ),
+                        ];
+                        for (idx, (enabled, icon, tooltip, act)) in buttons.into_iter().enumerate()
+                        {
+                            let bx = row_right - (idx as f32 + 1.0) * 22.0;
+                            let btn_rect =
+                                Rect::from_min_size(egui::pos2(bx, btn_y), Vec2::new(20.0, 18.0));
+                            let btn_resp = ui.interact(
+                                btn_rect,
+                                egui::Id::new(("outline_page_action", page, idx)),
+                                if enabled {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
+                            );
+                            let color = if !enabled {
+                                Theme::text_muted().gamma_multiply(0.4)
+                            } else if btn_resp.hovered() {
+                                if matches!(act, OutlineAction::DeletePage(_)) {
+                                    Theme::danger()
+                                } else {
+                                    Theme::text_primary()
+                                }
+                            } else {
+                                Theme::text_secondary()
+                            };
+                            if ui.is_rect_visible(btn_rect) {
+                                if enabled && btn_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        btn_rect,
+                                        Rounding::same(RADIUS_XS),
+                                        Theme::bg_hover(),
+                                    );
+                                }
+                                ui.painter().text(
+                                    btn_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    icon,
+                                    FontId::proportional(12.0),
+                                    color,
+                                );
+                                if enabled && btn_resp.has_focus() {
+                                    paint_focus_ring(
+                                        ui.painter(),
+                                        btn_rect,
+                                        Rounding::same(RADIUS_XS),
+                                    );
+                                }
+                            }
+                            btn_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    enabled,
+                                    tooltip,
+                                )
+                            });
+                            if enabled && btn_resp.on_hover_text(tooltip).clicked() {
+                                action = Some(act);
+                                icon_clicked = true;
+                            }
+                        }
+                    }
+
+                    if !icon_clicked && dragging_page.is_none() && response.clicked() {
+                        action = Some(OutlineAction::SelectPage(page));
+                    }
                 }
-            }
+            });
         });
 
     if let Some(started) = drag_started_on {
@@ -860,27 +886,29 @@ fn render_annotations_list(
         .count();
     let markups_count = annotations.len().saturating_sub(notes_count);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for (filter, label) in [
-            (
-                AnnotationFilter::All,
-                format!("{} ({})", tr("Todas", "All"), annotations.len()),
-            ),
-            (
-                AnnotationFilter::Notes,
-                format!("{} ({notes_count})", tr("Notas", "Notes")),
-            ),
-            (
-                AnnotationFilter::Markups,
-                format!("{} ({markups_count})", tr("Marcas", "Marks")),
-            ),
-        ] {
-            let active = state.annotation_filter == filter;
-            if ghost_button(ui, &label, active).clicked() {
-                state.annotation_filter = filter;
+    crate::theme::scroll_gutter(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for (filter, label) in [
+                (
+                    AnnotationFilter::All,
+                    format!("{} ({})", tr("Todas", "All"), annotations.len()),
+                ),
+                (
+                    AnnotationFilter::Notes,
+                    format!("{} ({notes_count})", tr("Notas", "Notes")),
+                ),
+                (
+                    AnnotationFilter::Markups,
+                    format!("{} ({markups_count})", tr("Marcas", "Marks")),
+                ),
+            ] {
+                let active = state.annotation_filter == filter;
+                if ghost_button(ui, &label, active).clicked() {
+                    state.annotation_filter = filter;
+                }
             }
-        }
+        });
     });
     ui.add_space(6.0);
 
@@ -932,147 +960,149 @@ fn render_annotations_list(
         .id_salt("outline_annotations_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
-            for annot in filtered {
-                let (icon, kind_label) = annotation_kind_meta(annot.kind);
-                let swatch = annotation_swatch_color(annot);
-                let page_label = if crate::i18n::is_english() {
-                    format!("Page {}", annot.page + 1)
-                } else {
-                    format!("Pág. {}", annot.page + 1)
-                };
-                let row_a11y_label = format!("{kind_label} · {page_label}");
-                let frame = egui::Frame::none()
-                    .fill(Theme::bg_subtle())
-                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                    .rounding(Rounding::same(RADIUS_CONTROL))
-                    .inner_margin(egui::Margin::symmetric(9.0, 7.0));
-                let card_resp = frame.show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-                        ui.painter().circle(
-                            dot_rect.center(),
-                            4.0,
-                            swatch,
-                            Stroke::new(0.75_f32, Theme::border_subtle()),
-                        );
-                        ui.label(
-                            RichText::new(format!("{icon} {kind_label}"))
-                                .size(11.0)
-                                .strong()
-                                .color(Theme::text_primary()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let delete_label = tr("Eliminar anotación…", "Delete annotation…");
-                            let delete_resp = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::TRASH)
-                                            .size(11.5)
-                                            .color(Theme::danger()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(delete_label);
-                            delete_resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    delete_label,
-                                )
-                            });
-                            if delete_resp.clicked() {
-                                action = Some(OutlineAction::DeleteAnnotation {
-                                    page: annot.page,
-                                    annot_index: annot.annot_index,
-                                });
-                            }
-                            let open_label = if annot.kind == AnnotationKind::Note {
-                                tr("Ir y editar nota", "Jump and edit note")
-                            } else {
-                                tr("Ir a la página", "Jump to page")
-                            };
-                            let open_resp = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::NOTE_PENCIL)
-                                            .size(11.5)
-                                            .color(Theme::text_secondary()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(open_label);
-                            open_resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    open_label,
-                                )
-                            });
-                            if open_resp.clicked() {
-                                action = Some(OutlineAction::OpenAnnotation {
-                                    page: annot.page,
-                                    annot_index: annot.annot_index,
-                                });
-                            }
-                            ui.label(
-                                RichText::new(page_label)
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(Theme::text_muted()),
+            crate::theme::scroll_gutter(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+                for annot in filtered {
+                    let (icon, kind_label) = annotation_kind_meta(annot.kind);
+                    let swatch = annotation_swatch_color(annot);
+                    let page_label = if crate::i18n::is_english() {
+                        format!("Page {}", annot.page + 1)
+                    } else {
+                        format!("Pág. {}", annot.page + 1)
+                    };
+                    let row_a11y_label = format!("{kind_label} · {page_label}");
+                    let frame = egui::Frame::none()
+                        .fill(Theme::bg_subtle())
+                        .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                        .rounding(Rounding::same(RADIUS_CONTROL))
+                        .inner_margin(egui::Margin::symmetric(9.0, 7.0));
+                    let card_resp = frame.show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+                            ui.painter().circle(
+                                dot_rect.center(),
+                                4.0,
+                                swatch,
+                                Stroke::new(0.75_f32, Theme::border_subtle()),
                             );
+                            ui.label(
+                                RichText::new(format!("{icon} {kind_label}"))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(Theme::text_primary()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let delete_label = tr("Eliminar anotación…", "Delete annotation…");
+                                let delete_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::TRASH)
+                                                .size(11.5)
+                                                .color(Theme::danger()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(delete_label);
+                                delete_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        delete_label,
+                                    )
+                                });
+                                if delete_resp.clicked() {
+                                    action = Some(OutlineAction::DeleteAnnotation {
+                                        page: annot.page,
+                                        annot_index: annot.annot_index,
+                                    });
+                                }
+                                let open_label = if annot.kind == AnnotationKind::Note {
+                                    tr("Ir y editar nota", "Jump and edit note")
+                                } else {
+                                    tr("Ir a la página", "Jump to page")
+                                };
+                                let open_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::NOTE_PENCIL)
+                                                .size(11.5)
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(open_label);
+                                open_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        open_label,
+                                    )
+                                });
+                                if open_resp.clicked() {
+                                    action = Some(OutlineAction::OpenAnnotation {
+                                        page: annot.page,
+                                        annot_index: annot.annot_index,
+                                    });
+                                }
+                                ui.label(
+                                    RichText::new(page_label)
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(Theme::text_muted()),
+                                );
+                            });
                         });
+                        ui.add_space(3.0);
+                        let preview = if annot.contents.is_empty() {
+                            tr("Sin comentario", "No comment").to_owned()
+                        } else {
+                            annot.contents.replace(['\r', '\n'], " ")
+                        };
+                        let text_color = if annot.contents.is_empty() {
+                            Theme::text_muted()
+                        } else {
+                            Theme::text_secondary()
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(preview).size(11.0).color(text_color))
+                                .wrap()
+                                .truncate(),
+                        );
                     });
-                    ui.add_space(3.0);
-                    let preview = if annot.contents.is_empty() {
-                        tr("Sin comentario", "No comment").to_owned()
-                    } else {
-                        annot.contents.replace(['\r', '\n'], " ")
-                    };
-                    let text_color = if annot.contents.is_empty() {
-                        Theme::text_muted()
-                    } else {
-                        Theme::text_secondary()
-                    };
-                    ui.add(
-                        egui::Label::new(RichText::new(preview).size(11.0).color(text_color))
-                            .wrap()
-                            .truncate(),
-                    );
-                });
-                let row_interact = ui
-                    .interact(
-                        card_resp.response.rect,
-                        egui::Id::new(("outline_annot_row", annot.page, annot.annot_index)),
-                        Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if row_interact.has_focus() {
-                    paint_focus_ring(
-                        ui.painter(),
-                        card_resp.response.rect,
-                        Rounding::same(RADIUS_CONTROL),
-                    );
-                }
-                row_interact.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        true,
-                        row_a11y_label.clone(),
-                    )
-                });
-                if action.is_none() && row_interact.clicked() {
-                    action = Some(OutlineAction::OpenAnnotation {
-                        page: annot.page,
-                        annot_index: annot.annot_index,
+                    let row_interact = ui
+                        .interact(
+                            card_resp.response.rect,
+                            egui::Id::new(("outline_annot_row", annot.page, annot.annot_index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if row_interact.has_focus() {
+                        paint_focus_ring(
+                            ui.painter(),
+                            card_resp.response.rect,
+                            Rounding::same(RADIUS_CONTROL),
+                        );
+                    }
+                    row_interact.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            row_a11y_label.clone(),
+                        )
                     });
+                    if action.is_none() && row_interact.clicked() {
+                        action = Some(OutlineAction::OpenAnnotation {
+                            page: annot.page,
+                            annot_index: annot.annot_index,
+                        });
+                    }
                 }
-            }
+            });
         });
 
     action

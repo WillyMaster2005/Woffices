@@ -12,6 +12,7 @@ use woffices_core::ReaderTheme;
 use crate::i18n::tr;
 use crate::icons;
 use crate::library::LibraryDocument;
+use crate::settings::UiThemePreference;
 use crate::theme::{RADIUS_PILL, RADIUS_SM, Theme};
 
 /// Identificador del campo de la paleta, para que el anfitrión le dé el foco.
@@ -65,8 +66,8 @@ pub enum PaletteAction {
     ToggleIngestPaused,
     /// Muestra el diálogo de atajos.
     Shortcuts,
-    /// Alterna entre modo claro y oscuro de la interfaz.
-    ToggleUiTheme,
+    /// Cambia la superficie general de la interfaz.
+    SetUiTheme(UiThemePreference),
     /// Cambia la apariencia del papel en el lector.
     SetPageTheme(ReaderTheme),
     /// Alterna el modo lectura inmersivo en pantalla completa.
@@ -421,31 +422,57 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
         }
     }
 
-    let theme_label = if Theme::is_light_mode() {
-        tr("Cambiar a tema oscuro", "Switch to dark theme")
-    } else {
-        tr("Cambiar a tema claro", "Switch to light theme")
-    };
-    push_if_matches(
-        &mut items,
-        &needle,
-        Item {
-            group: tr("APARIENCIA", "APPEARANCE"),
-            action: PaletteAction::ToggleUiTheme,
-            icon: if Theme::is_light_mode() {
-                icons::MOON
-            } else {
-                icons::SUN
+    for (pref, icon, label, subtitle) in [
+        (
+            UiThemePreference::System,
+            icons::CIRCLE_HALF,
+            tr("Tema: Sistema", "Theme: System"),
+            tr(
+                "Sigue la preferencia de Windows (claro u oscuro)",
+                "Follows Windows preference (light or dark)",
+            ),
+        ),
+        (
+            UiThemePreference::Dark,
+            icons::MOON,
+            tr("Tema: Obsidiana", "Theme: Obsidian"),
+            tr(
+                "Oscuro neutro calibrado para uso general",
+                "Calibrated neutral dark for everyday use",
+            ),
+        ),
+        (
+            UiThemePreference::WarmDark,
+            icons::MOON,
+            tr("Tema: Noche cálida", "Theme: Warm night"),
+            tr(
+                "Oscuro espresso para lectura nocturna",
+                "Warm espresso dark for night reading",
+            ),
+        ),
+        (
+            UiThemePreference::Light,
+            icons::SUN,
+            tr("Tema: Papel claro", "Theme: Warm paper"),
+            tr(
+                "Claro cálido tipo marfil para lectura diurna",
+                "Warm ivory light for daytime reading",
+            ),
+        ),
+    ] {
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: tr("APARIENCIA", "APPEARANCE"),
+                action: PaletteAction::SetUiTheme(pref),
+                icon,
+                label: label.to_owned(),
+                subtitle: subtitle.to_owned(),
+                keys: "",
             },
-            label: theme_label.to_owned(),
-            subtitle: tr(
-                "Alterna la apariencia general de la interfaz",
-                "Toggles overall interface appearance",
-            )
-            .to_owned(),
-            keys: "",
-        },
-    );
+        );
+    }
 
     for command in Command::ALL {
         push_if_matches(
@@ -580,7 +607,7 @@ pub fn render_palette(
             .order(Order::Foreground)
             .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 68.0))
             .show(ctx, |ui| {
-                egui::Frame::none()
+                let frame = egui::Frame::none()
                     .fill(Theme::bg_surface())
                     .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                     .rounding(Rounding::same(crate::theme::RADIUS_CARD))
@@ -683,6 +710,11 @@ pub fn render_palette(
                         });
                         ui.add_space(8.0);
                     });
+                crate::theme::paint_top_highlight(
+                    ui.painter(),
+                    frame.response.rect,
+                    crate::theme::RADIUS_CARD,
+                );
             });
     }
 
@@ -889,7 +921,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            let frame = egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(crate::theme::RADIUS_CARD))
@@ -976,6 +1008,11 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                         }
                     });
                 });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                frame.response.rect,
+                crate::theme::RADIUS_CARD,
+            );
         });
 }
 
@@ -1002,7 +1039,7 @@ pub fn render_licenses_dialog(
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            let frame = egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(crate::theme::RADIUS_CARD))
@@ -1133,6 +1170,11 @@ pub fn render_licenses_dialog(
                         }
                     });
                 });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                frame.response.rect,
+                crate::theme::RADIUS_CARD,
+            );
         });
 }
 
@@ -1228,6 +1270,40 @@ mod tests {
             items("unir", &[], PaletteContext::default())
                 .iter()
                 .any(|item| item.action == PaletteAction::MergePdfs)
+        );
+    }
+
+    #[test]
+    fn palette_lists_all_four_ui_themes_and_finds_warm_night() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let ctx = PaletteContext::default();
+
+        let noche = items("noche", &[], ctx);
+        assert!(
+            noche
+                .iter()
+                .any(|item| item.action == PaletteAction::SetUiTheme(UiThemePreference::WarmDark)),
+            "faltó Noche cálida al buscar «noche»"
+        );
+
+        let oscuro = items("oscuro", &[], ctx);
+        assert!(
+            oscuro
+                .iter()
+                .any(|item| item.action == PaletteAction::SetUiTheme(UiThemePreference::Dark))
+                && oscuro
+                    .iter()
+                    .any(|item| item.action
+                        == PaletteAction::SetUiTheme(UiThemePreference::WarmDark)),
+            "al buscar «oscuro» deben aparecer Obsidiana y Noche cálida"
+        );
+
+        let claro = items("claro", &[], ctx);
+        assert!(
+            claro
+                .iter()
+                .any(|item| item.action == PaletteAction::SetUiTheme(UiThemePreference::Light)),
+            "faltó Papel claro al buscar «claro»"
         );
     }
 

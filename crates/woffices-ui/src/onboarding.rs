@@ -90,12 +90,8 @@ pub fn render_onboarding(
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            let shadow_color = if Theme::is_light_mode() {
-                Color32::from_rgba_unmultiplied(36, 30, 22, 34)
-            } else {
-                Color32::from_black_alpha(135)
-            };
-            egui::Frame::none()
+            let shadow_color = Theme::shadow_color(34, 135);
+            let frame = egui::Frame::none()
                 .fill(Theme::bg_surface())
                 .stroke(Stroke::new(1.0_f32, Theme::border_card()))
                 .rounding(Rounding::same(crate::theme::RADIUS_PANEL))
@@ -138,6 +134,11 @@ pub fn render_onboarding(
                             }
                         });
                 });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                frame.response.rect,
+                crate::theme::RADIUS_PANEL,
+            );
         });
 
     // «Saltar introducción» vive fuera de la tarjeta, como en el prototipo.
@@ -148,9 +149,13 @@ pub fn render_onboarding(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new(format!("{}  Saltar introducción", icons::X))
-                            .size(11.0)
-                            .color(Theme::text_muted()),
+                        RichText::new(format!(
+                            "{}  {}",
+                            icons::X,
+                            tr("Saltar introducción", "Skip introduction")
+                        ))
+                        .size(11.0)
+                        .color(Theme::text_muted()),
                     )
                     .frame(false),
                 )
@@ -180,13 +185,12 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                     }
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Woffices")
-                                .size(20.0)
+                            Theme::display("Woffices", 20.0)
                                 .strong()
                                 .color(Theme::text_primary()),
                         );
                         ui.label(
-                            RichText::new("Documentos")
+                            RichText::new(tr("Documentos", "Documents"))
                                 .size(10.0)
                                 .strong()
                                 .color(Theme::text_muted()),

@@ -109,6 +109,7 @@ pub(super) fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
         ui_theme: ui_theme_preference(config.ui.theme),
+        ui_font: ui_font_preference(config.ui.font),
         language: language_preference(config.ui.language),
         accent: config.ui.accent.accent_preset(),
         density: density_preference(config.ui.density),
@@ -138,6 +139,7 @@ pub(super) const fn ui_theme_preference(theme: UiTheme) -> UiThemePreference {
     match theme {
         UiTheme::System => UiThemePreference::System,
         UiTheme::Dark => UiThemePreference::Dark,
+        UiTheme::WarmDark => UiThemePreference::WarmDark,
         UiTheme::Light => UiThemePreference::Light,
     }
 }
@@ -146,7 +148,36 @@ pub(super) const fn ui_theme_from_preference(preference: UiThemePreference) -> U
     match preference {
         UiThemePreference::System => UiTheme::System,
         UiThemePreference::Dark => UiTheme::Dark,
+        UiThemePreference::WarmDark => UiTheme::WarmDark,
         UiThemePreference::Light => UiTheme::Light,
+    }
+}
+
+pub(super) const fn ui_font_preference(
+    font: crate::config::UiFont,
+) -> woffices_ui::UiFontPreference {
+    match font {
+        crate::config::UiFont::Editorial => woffices_ui::UiFontPreference::Editorial,
+        crate::config::UiFont::System => woffices_ui::UiFontPreference::System,
+    }
+}
+
+pub(super) const fn ui_font_from_preference(
+    preference: woffices_ui::UiFontPreference,
+) -> crate::config::UiFont {
+    match preference {
+        woffices_ui::UiFontPreference::Editorial => crate::config::UiFont::Editorial,
+        woffices_ui::UiFontPreference::System => crate::config::UiFont::System,
+    }
+}
+
+/// Resuelve `(light_mode, warm_dark)` a partir de [`UiTheme`].
+pub(super) fn resolve_ui_surface(theme: UiTheme) -> (bool, bool) {
+    match theme {
+        UiTheme::Light => (true, false),
+        UiTheme::WarmDark => (false, true),
+        UiTheme::Dark => (false, false),
+        UiTheme::System => (crate::platform::system_prefers_light_theme(), false),
     }
 }
 
@@ -177,14 +208,6 @@ pub(super) fn resolve_locale(language: Language) -> woffices_ui::Locale {
                 woffices_ui::Locale::Es
             }
         }
-    }
-}
-
-pub(super) fn resolve_light_mode(theme: UiTheme) -> bool {
-    match theme {
-        UiTheme::Light => true,
-        UiTheme::Dark => false,
-        UiTheme::System => crate::platform::system_prefers_light_theme(),
     }
 }
 

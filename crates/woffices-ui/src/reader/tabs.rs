@@ -63,34 +63,99 @@ pub fn render_tabs(
     recents: &[RecentTabItem<'_>],
 ) -> Option<TabAction> {
     let mut action = None;
-    let scroll_width = (ui.available_width() - 38.0).max(120.0);
+    let state_id = ui.make_persistent_id("reader_tabs_overflow");
+    let (prev_offset, prev_content_w, prev_view_w) = ui
+        .data(|d| d.get_temp::<(f32, f32, f32)>(state_id))
+        .unwrap_or((0.0, 0.0, 0.0));
+    let max_scroll = (prev_content_w - prev_view_w).max(0.0);
+    let has_overflow = max_scroll > 1.0;
+    let chevrons_w = if has_overflow { 52.0 } else { 0.0 };
+    let scroll_width = (ui.available_width() - 38.0 - chevrons_w).max(100.0);
+    let mut scroll_delta_x = 0.0_f32;
 
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
 
-        egui::ScrollArea::horizontal()
+        if has_overflow {
+            let can_left = prev_offset > 1.0;
+            if tab_chevron_button(ui, icons::CARET_LEFT, can_left)
+                .on_hover_text(tr("Pestañas anteriores", "Previous tabs"))
+                .clicked()
+            {
+                scroll_delta_x -= (prev_view_w * 0.65).max(140.0);
+            }
+        }
+
+        let scroll_area = egui::ScrollArea::horizontal()
             .id_salt("reader_tabs_scroll")
             .max_width(scroll_width)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
-                    for (index, tab) in tabs.iter().enumerate() {
-                        if index > 0 && index != active && index != active + 1 {
-                            let (_, sep) = ui.allocate_space(egui::vec2(3.0, 14.0));
-                            ui.painter().vline(
-                                sep.center().x,
-                                sep.y_range(),
-                                Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
-                            );
-                        }
-                        if let Some(next) =
-                            tab_button(ui, index, tab, index == active, tabs.len() > 1)
-                        {
-                            action = Some(next);
-                        }
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let pending_offset_id = state_id.with("pending_offset");
+        let pending_offset = ui.data_mut(|d| d.get_temp::<f32>(pending_offset_id));
+        let scroll_area = if let Some(offset) = pending_offset {
+            ui.data_mut(|d| d.remove::<f32>(pending_offset_id));
+            scroll_area.horizontal_scroll_offset(offset)
+        } else {
+            scroll_area
+        };
+
+        let output = scroll_area.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
+                for (index, tab) in tabs.iter().enumerate() {
+                    if index > 0 && index != active && index != active + 1 {
+                        let (_, sep) = ui.allocate_space(egui::vec2(3.0, 14.0));
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.y_range(),
+                            Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
+                        );
                     }
-                });
+                    if let Some(next) = tab_button(ui, index, tab, index == active, tabs.len() > 1)
+                    {
+                        action = Some(next);
+                    }
+                }
             });
+        });
+
+        let hovered_strip = ui.rect_contains_pointer(output.inner_rect);
+        if hovered_strip && has_overflow {
+            let wheel_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel_y.abs() > 0.1 {
+                scroll_delta_x -= wheel_y;
+            }
+        }
+        let next_max = (output.content_size.x - output.inner_rect.width()).max(0.0);
+        if scroll_delta_x.abs() > 0.1 {
+            let target = (output.state.offset.x + scroll_delta_x).clamp(0.0, next_max);
+            ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(
+                state_id,
+                (
+                    output.state.offset.x,
+                    output.content_size.x,
+                    output.inner_rect.width(),
+                ),
+            );
+        });
+
+        if has_overflow {
+            let can_right = output.state.offset.x + 1.0 < next_max;
+            if tab_chevron_button(ui, icons::CARET_RIGHT, can_right)
+                .on_hover_text(tr("Siguientes pestañas", "Next tabs"))
+                .clicked()
+            {
+                let target = (output.state.offset.x
+                    + (output.inner_rect.width() * 0.65).max(140.0))
+                .clamp(0.0, next_max);
+                ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
+                ui.ctx().request_repaint();
+            }
+        }
 
         ui.add_space(4.0);
         if let Some(next) = open_button(ui, recents) {
@@ -99,6 +164,23 @@ pub fn render_tabs(
     });
 
     action
+}
+
+fn tab_chevron_button(ui: &mut egui::Ui, icon: &str, enabled: bool) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(icon).size(11.0).color(if enabled {
+        Theme::text_secondary()
+    } else {
+        Theme::text_muted().gamma_multiply(0.45)
+    }))
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(RADIUS_SM));
+    let response = ui.add_enabled(enabled, button);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Una pestaña estilizada: cierre visible en activa/hover y soporte de clic central.
@@ -156,6 +238,9 @@ fn tab_button(
             Stroke::NONE
         };
         painter.rect(rect, Rounding::same(RADIUS_CONTROL), fill, stroke);
+        if active {
+            crate::theme::paint_top_highlight(painter, rect, RADIUS_CONTROL);
+        }
         if response.has_focus() {
             paint_focus_ring(painter, rect, Rounding::same(RADIUS_CONTROL));
         }
@@ -311,7 +396,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
             .fixed_pos(anchor)
             .constrain_to(ui.ctx().screen_rect())
             .show(ui.ctx(), |ui| {
-                crate::theme::context_menu_frame().show(ui, |ui| {
+                let frame = crate::theme::context_menu_frame().show(ui, |ui| {
                     ui.set_min_width(MENU_WIDTH);
                     ui.set_max_width(MENU_WIDTH);
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -365,6 +450,11 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
                         }
                     }
                 });
+                crate::theme::paint_top_highlight(
+                    ui.painter(),
+                    frame.response.rect,
+                    crate::theme::RADIUS_CARD,
+                );
             });
 
         let esc_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));

@@ -44,8 +44,8 @@ pub use search::{
 };
 pub use settings::{
     DensityPreference, FileAssociationStatus, LanguagePreference, SettingsAction, SettingsModel,
-    SettingsSection, SettingsState, StartViewPreference, UiThemePreference, ZoomPreference,
-    render_settings,
+    SettingsSection, SettingsState, StartViewPreference, UiFontPreference, UiThemePreference,
+    ZoomPreference, render_settings,
 };
 pub use theme::{
     Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,

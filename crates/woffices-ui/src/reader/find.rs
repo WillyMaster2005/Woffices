@@ -75,7 +75,7 @@ pub fn render_find_bar(
         .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, 12.0))
         .constrain_to(canvas_rect)
         .show(ctx, |ui| {
-            frame.show(ui, |ui| {
+            let panel = frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
 
@@ -187,6 +187,11 @@ pub fn render_find_bar(
                     }
                 });
             });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                panel.response.rect,
+                crate::theme::RADIUS_PANEL,
+            );
         });
 
     action

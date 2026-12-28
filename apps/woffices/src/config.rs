@@ -43,10 +43,23 @@ pub enum UiTheme {
     /// Sigue al sistema operativo.
     #[default]
     System,
-    /// Siempre oscuro.
+    /// Siempre oscuro obsidiana.
     Dark,
-    /// Siempre claro.
+    /// Siempre oscuro cálido (carbón espresso).
+    WarmDark,
+    /// Siempre claro papel.
     Light,
+}
+
+/// Preferencia de familia tipográfica de la interfaz.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiFont {
+    /// Fuentes OFL embebidas: Lora + Open Sans + JetBrains Mono.
+    #[default]
+    Editorial,
+    /// Fuentes del sistema Windows: Georgia + Segoe UI + Cascadia Mono.
+    System,
 }
 
 /// Preferencia de color de acento de la interfaz.
@@ -245,6 +258,8 @@ pub struct Ui {
     pub page_theme: PageTheme,
     /// Color de acento de la interfaz.
     pub accent: Accent,
+    /// Familia tipográfica de la interfaz (`editorial` o `system`).
+    pub font: UiFont,
     /// Vista inicial.
     pub start_view: StartView,
     /// Reduce animaciones de la interfaz.
@@ -717,12 +732,13 @@ const LIBRARY_KEYS: [&str; 6] = [
     "rescan_interval_minutes",
     "ignore_network_paths",
 ];
-const UI_KEYS: [&str; 7] = [
+const UI_KEYS: [&str; 8] = [
     "theme",
     "density",
     "language",
     "page_theme",
     "accent",
+    "font",
     "start_view",
     "reduce_motion",
 ];
@@ -1068,6 +1084,21 @@ root = ["C:/docs"]
         assert_eq!(loaded.config.print.scale, PrintScaleSetting::ActualSize);
         assert_eq!(loaded.config.print.duplex, PrintDuplexSetting::LongEdge);
         assert!(loaded.config.print.as_image);
+    }
+
+    #[test]
+    fn ui_theme_warm_dark_and_font_round_trip() {
+        let file = TempFile::with("");
+        let mut config = Config::default();
+        config.ui.theme = UiTheme::WarmDark;
+        config.ui.font = UiFont::System;
+
+        save(file.path(), &config).expect("Should save config");
+        let loaded = load(file.path());
+
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.ui.theme, UiTheme::WarmDark);
+        assert_eq!(loaded.config.ui.font, UiFont::System);
     }
 
     #[test]

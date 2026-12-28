@@ -16,6 +16,7 @@ use woffices_core::{DocumentScope, DocumentStatus, SortKey};
 
 use crate::i18n::tr;
 use crate::icons;
+use crate::settings::UiThemePreference;
 use crate::theme::Theme;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
@@ -179,6 +180,8 @@ pub struct LibraryView {
     pub saved_searches: Vec<String>,
     /// `true` cuando la ingesta automática en segundo plano está en pausa (`RF-BIB-09`).
     pub ingest_paused: bool,
+    /// Preferencia de superficie de interfaz reflejada en el selector rápido de la barra superior.
+    pub ui_theme: UiThemePreference,
 }
 
 impl Default for LibraryView {
@@ -208,6 +211,7 @@ impl Default for LibraryView {
             edit_author: String::new(),
             saved_searches: Vec::new(),
             ingest_paused: false,
+            ui_theme: UiThemePreference::System,
         }
     }
 }
@@ -274,8 +278,8 @@ pub enum LibraryAction {
         ids: Vec<String>,
         tag: String,
     },
-    /// Alterna entre modo claro y modo oscuro de la interfaz.
-    ToggleUiTheme,
+    /// Cambia la superficie de la interfaz desde el selector rápido de la barra superior.
+    SetUiTheme(UiThemePreference),
     /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
     DeepSearch(String),
     /// Quita una búsqueda guardada desde la barra lateral (`RF-BUS-08`).
@@ -356,11 +360,9 @@ pub fn render_library(
             // se coloca al final y toma el espacio que queda a su izquierda.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let (theme_icon, theme_label) = if Theme::is_light_mode() {
-                    (icons::MOON, tr("Oscuro", "Dark"))
-                } else {
-                    (icons::SUN, tr("Claro", "Light"))
-                };
+                let (theme_icon, theme_label) = topbar_theme_chip(view.ui_theme);
+                let theme_button_full =
+                    format!("{theme_icon}  {theme_label}  {}", icons::CARET_DOWN);
                 let import_label = if importing {
                     tr("Importando…", "Importing…").to_owned()
                 } else {
@@ -387,7 +389,7 @@ pub fn render_library(
                 // Solo con el texto completo se sabe si los botones dejan sitio al
                 // buscador; si no lo dejan, se muestran como icono con tooltip.
                 let mut labels = vec![
-                    format!("{theme_icon}  {theme_label}"),
+                    theme_button_full.clone(),
                     format!("{}  {}", icons::GEAR, tr("Ajustes", "Settings")),
                     import_label.clone(),
                 ];
@@ -432,13 +434,12 @@ pub fn render_library(
                 let theme_text = if compact {
                     theme_icon.to_owned()
                 } else {
-                    format!("{theme_icon}  {theme_label}")
+                    theme_button_full
                 };
-                if topbar_ghost_button(ui, &theme_text, compact)
-                    .on_hover_text(format!("Cambiar a modo {}", theme_label.to_lowercase()))
-                    .clicked()
+                if let Some(chosen) =
+                    render_topbar_theme_menu(ui, &theme_text, theme_label, view.ui_theme, compact)
                 {
-                    action = Some(LibraryAction::ToggleUiTheme);
+                    action = Some(LibraryAction::SetUiTheme(chosen));
                 }
 
                 if let Some(label) = continue_label {
@@ -714,6 +715,223 @@ fn topbar_ghost_button(ui: &mut egui::Ui, label: &str, square_icon: bool) -> egu
 ///
 /// Mide el texto con la fuente real del tema, así que sirve con cualquier
 /// tamaño de ventana, escala o traducción de las etiquetas.
+fn topbar_theme_chip(theme: UiThemePreference) -> (&'static str, &'static str) {
+    match theme {
+        UiThemePreference::System => (icons::CIRCLE_HALF, tr("Sistema", "System")),
+        UiThemePreference::Dark => (icons::MOON, tr("Obsidiana", "Obsidian")),
+        UiThemePreference::WarmDark => (icons::MOON, tr("Noche cálida", "Warm night")),
+        UiThemePreference::Light => (icons::SUN, tr("Papel claro", "Warm paper")),
+    }
+}
+
+fn render_topbar_theme_menu(
+    ui: &mut egui::Ui,
+    button_text: &str,
+    active_label: &str,
+    current: UiThemePreference,
+    compact: bool,
+) -> Option<UiThemePreference> {
+    let popup_id = egui::Id::new("topbar_theme_menu");
+    let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
+    let tooltip = if crate::i18n::is_english() {
+        format!("Interface theme: {active_label}")
+    } else {
+        format!("Tema de la interfaz: {active_label}")
+    };
+    let response = topbar_ghost_button(ui, button_text, compact).on_hover_text(tooltip);
+    if response.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+    }
+    if !is_open {
+        return None;
+    }
+
+    const MENU_WIDTH: f32 = 244.0;
+    let anchor = egui::pos2(response.rect.right(), response.rect.bottom() + 6.0);
+    let mut chosen = None;
+    let mut close_menu = false;
+    let options = [
+        (
+            UiThemePreference::System,
+            tr("Sistema", "System"),
+            tr("Sigue a Windows", "Follows Windows"),
+        ),
+        (
+            UiThemePreference::Dark,
+            tr("Obsidiana", "Obsidian"),
+            tr("Oscuro neutro", "Neutral dark"),
+        ),
+        (
+            UiThemePreference::WarmDark,
+            tr("Noche cálida", "Warm night"),
+            tr("Espresso nocturno", "Night espresso"),
+        ),
+        (
+            UiThemePreference::Light,
+            tr("Papel claro", "Warm paper"),
+            tr("Marfil diurno", "Daylight ivory"),
+        ),
+    ];
+
+    let area_resp = egui::Area::new(popup_id.with("area"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(anchor)
+        .constrain_to(ui.ctx().screen_rect())
+        .show(ui.ctx(), |ui| {
+            let frame = crate::theme::context_menu_frame().show(ui, |ui| {
+                ui.set_min_width(MENU_WIDTH);
+                ui.set_max_width(MENU_WIDTH);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(tr("APARIENCIA", "APPEARANCE"))
+                            .size(9.5)
+                            .strong()
+                            .color(Theme::text_muted()),
+                    );
+                });
+                ui.add_space(2.0);
+                for (pref, label, subtitle) in options {
+                    if theme_menu_row(ui, pref, label, subtitle, pref == current) {
+                        chosen = Some(pref);
+                        close_menu = true;
+                    }
+                }
+            });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                frame.response.rect,
+                crate::theme::RADIUS_CARD,
+            );
+        });
+
+    let esc_pressed = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let clicked_outside = ui.input(|input| input.pointer.any_pressed())
+        && !response.contains_pointer()
+        && !area_resp.response.contains_pointer();
+    if close_menu || esc_pressed || clicked_outside {
+        ui.memory_mut(|mem| mem.close_popup());
+    }
+
+    chosen
+}
+
+fn theme_menu_row(
+    ui: &mut egui::Ui,
+    pref: UiThemePreference,
+    label: &str,
+    subtitle: &str,
+    active: bool,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, label)
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_SM);
+        if active {
+            painter.rect_filled(rect, rounding, Theme::accent_subtle());
+        } else if response.hovered() {
+            painter.rect_filled(rect, rounding, Theme::bg_hover());
+        }
+        if response.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+
+        let center = egui::pos2(rect.left() + 18.0, rect.center().y);
+        let radius = 7.0_f32;
+        match pref {
+            UiThemePreference::System => {
+                // Dos semicírculos (oscuro + claro) para comunicar seguimiento automático del SO.
+                let mut left_pts = Vec::with_capacity(14);
+                let mut right_pts = Vec::with_capacity(14);
+                for i in 0..=12 {
+                    let angle =
+                        std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 12.0);
+                    left_pts.push(egui::pos2(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    ));
+                }
+                for i in 0..=12 {
+                    let angle =
+                        -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 12.0);
+                    right_pts.push(egui::pos2(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    ));
+                }
+                painter.add(egui::Shape::convex_polygon(
+                    left_pts,
+                    crate::theme::DARK_TOKENS.bg_canvas,
+                    Stroke::NONE,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    right_pts,
+                    crate::theme::LIGHT_TOKENS.bg_canvas,
+                    Stroke::NONE,
+                ));
+                painter.circle_stroke(center, radius, Stroke::new(1.0_f32, Theme::border_strong()));
+            }
+            UiThemePreference::Dark => {
+                painter.circle_filled(center, radius, crate::theme::DARK_TOKENS.bg_canvas);
+                painter.circle_stroke(
+                    center,
+                    radius,
+                    Stroke::new(1.0_f32, crate::theme::DARK_TOKENS.border_strong),
+                );
+            }
+            UiThemePreference::WarmDark => {
+                painter.circle_filled(center, radius, crate::theme::WARM_DARK_TOKENS.bg_canvas);
+                painter.circle_stroke(
+                    center,
+                    radius,
+                    Stroke::new(1.25_f32, crate::theme::WARM_DARK_TOKENS.accent),
+                );
+            }
+            UiThemePreference::Light => {
+                painter.circle_filled(center, radius, crate::theme::LIGHT_TOKENS.bg_canvas);
+                painter.circle_stroke(
+                    center,
+                    radius,
+                    Stroke::new(1.0_f32, crate::theme::LIGHT_TOKENS.border_strong),
+                );
+            }
+        }
+
+        let text_left = rect.left() + 34.0;
+        painter.text(
+            egui::pos2(text_left, rect.top() + 14.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            Theme::text_primary(),
+        );
+        painter.text(
+            egui::pos2(text_left, rect.top() + 27.5),
+            egui::Align2::LEFT_CENTER,
+            subtitle,
+            egui::FontId::proportional(10.0),
+            Theme::text_muted(),
+        );
+        if active {
+            painter.text(
+                egui::pos2(rect.right() - 12.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                icons::CHECK,
+                egui::FontId::proportional(12.0),
+                Theme::accent_text(),
+            );
+        }
+    }
+    response.clicked()
+}
+
 fn topbar_buttons_fit(ui: &egui::Ui, labels: &[String]) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let padding = 2.0 * ui.spacing().button_padding.x;
@@ -1585,17 +1803,35 @@ fn document_card(
                 crate::theme::paint_focus_ring(painter, rect, rounding);
             }
 
-            // Sombra ambiental calibrada bajo el objeto portada (marrón cálido en claro, negro suave en oscuro).
-            let shadow_color = if Theme::is_light_mode() {
-                Color32::from_rgba_unmultiplied(46, 38, 26, (26.0 + 16.0 * hover_t) as u8)
+            // Doble sombra ambiental calibrada bajo el objeto portada (difusión + contacto).
+            let (contact_shadow, ambient_shadow) = if Theme::is_light_mode() {
+                (
+                    Color32::from_rgba_unmultiplied(46, 38, 26, (22.0 + 12.0 * hover_t) as u8),
+                    Color32::from_rgba_unmultiplied(46, 38, 26, (16.0 + 14.0 * hover_t) as u8),
+                )
+            } else if Theme::is_warm_dark() {
+                (
+                    Color32::from_rgba_unmultiplied(10, 6, 2, (92.0 + 28.0 * hover_t) as u8),
+                    Color32::from_rgba_unmultiplied(8, 5, 2, (58.0 + 30.0 * hover_t) as u8),
+                )
             } else {
-                Color32::from_black_alpha((95.0 + 35.0 * hover_t) as u8)
+                (
+                    Color32::from_black_alpha((82.0 + 28.0 * hover_t) as u8),
+                    Color32::from_black_alpha((54.0 + 26.0 * hover_t) as u8),
+                )
             };
-            let shadow_rect = cover.translate(Vec2::new(0.0, 3.0 + 2.0 * hover_t));
+            let cover_rounding = Rounding::same(crate::theme::RADIUS_SM);
             painter.rect_filled(
-                shadow_rect,
-                Rounding::same(crate::theme::RADIUS_SM),
-                shadow_color,
+                cover
+                    .translate(Vec2::new(0.0, 5.0 + 3.0 * hover_t))
+                    .expand2(Vec2::new(1.5, 0.5)),
+                cover_rounding,
+                ambient_shadow,
+            );
+            painter.rect_filled(
+                cover.translate(Vec2::new(0.0, 2.0 + 1.0 * hover_t)),
+                cover_rounding,
+                contact_shadow,
             );
 
             paint_cover_or_thumbnail(
@@ -1798,11 +2034,26 @@ pub(crate) fn paint_cover_or_thumbnail(
             fill_texture_id: tex_id,
             uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         });
+        // Pliegue discreto de encuadernación + borde superior sutil en miniaturas reales.
+        if cover.width() >= 36.0 {
+            let spine_x = cover.left() + spine_width.min(5.0);
+            painter.vline(
+                spine_x,
+                (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
+                Stroke::new(1.0_f32, Color32::from_black_alpha(26)),
+            );
+            painter.vline(
+                spine_x + 1.0,
+                (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
+                Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
+            );
+        }
         painter.rect_stroke(
             cover,
             rounding,
             Stroke::new(1.0_f32, Theme::border_subtle()),
         );
+        crate::theme::paint_top_highlight(painter, cover, rounding.nw);
     } else {
         let tint = tint_for(doc_id);
         painter.rect_filled(cover, rounding, tint.paper);
@@ -2162,10 +2413,15 @@ fn show_details_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::
                 }),
         )
         .show(ctx, |ui| {
-            card_frame.show(ui, |ui| {
+            let panel = card_frame.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 add_contents(ui);
             });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                panel.response.rect,
+                crate::theme::RADIUS_PANEL,
+            );
         });
 }
 
@@ -2386,6 +2642,16 @@ fn list_row(
             Rounding::same(crate::theme::RADIUS_CARD),
             Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, stroke),
         );
+        if select_t > 0.05 {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(rect.left() + 2.5, rect.top() + 12.0),
+                    Vec2::new(3.0, (rect.height() - 24.0).max(12.0)),
+                ),
+                Rounding::same(crate::theme::RADIUS_PILL),
+                Theme::accent().gamma_multiply(select_t),
+            );
+        }
         if response.has_focus() {
             crate::theme::paint_focus_ring(
                 painter,
@@ -2410,7 +2676,7 @@ fn list_row(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(
                 egui::pos2(text_left, rect.top() + text_top),
-                egui::pos2(rect.right() - 12.0, rect.bottom() - text_bottom),
+                egui::pos2(rect.right() - 16.0, rect.bottom() - text_bottom),
             ))
             .layout(Layout::top_down(Align::Min)),
     );

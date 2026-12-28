@@ -99,10 +99,22 @@ pub enum UiThemePreference {
     /// Sigue el tema del sistema operativo.
     #[default]
     System,
-    /// Siempre oscuro.
+    /// Oscuro neutro calibrado («Obsidiana»).
     Dark,
-    /// Siempre claro.
+    /// Oscuro cálido de lectura nocturna («Noche cálida»).
+    WarmDark,
+    /// Siempre claro («Papel claro»).
     Light,
+}
+
+/// Preferencia de personalidad tipográfica de la interfaz.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UiFontPreference {
+    /// Fuentes OFL embebidas (`Lora` + `Open Sans` + `JetBrains Mono`).
+    #[default]
+    Editorial,
+    /// Fuentes nativas del sistema (`Georgia` + `Segoe UI` + `Cascadia Mono`).
+    System,
 }
 
 /// Preferencia de densidad de la biblioteca.
@@ -157,6 +169,7 @@ impl ZoomPreference {
 pub struct SettingsModel {
     pub page_theme: ReaderTheme,
     pub ui_theme: UiThemePreference,
+    pub ui_font: UiFontPreference,
     pub language: LanguagePreference,
     pub accent: AccentPreset,
     pub density: DensityPreference,
@@ -177,6 +190,7 @@ impl Default for SettingsModel {
         Self {
             page_theme: ReaderTheme::DarkSoft,
             ui_theme: UiThemePreference::System,
+            ui_font: UiFontPreference::Editorial,
             language: LanguagePreference::Es,
             accent: AccentPreset::Ink,
             density: DensityPreference::Comfortable,
@@ -360,7 +374,7 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
                 }),
         )
         .show(ctx, |ui| {
-            card_frame.show(ui, |ui| {
+            let panel = card_frame.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.label(
                     RichText::new(tr("SECCIONES", "SECTIONS"))
@@ -377,6 +391,11 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
                     ui.add_space(2.0);
                 }
             });
+            crate::theme::paint_top_highlight(
+                ui.painter(),
+                panel.response.rect,
+                crate::theme::RADIUS_PANEL,
+            );
         });
 }
 
@@ -787,6 +806,209 @@ fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
     }
 }
 
+fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
+    let options = [
+        (
+            UiThemePreference::System,
+            tr("Sistema", "System"),
+            tr("Sigue a Windows", "Follows Windows"),
+        ),
+        (
+            UiThemePreference::Dark,
+            tr("Obsidiana", "Obsidian"),
+            tr("Oscuro neutro", "Neutral dark"),
+        ),
+        (
+            UiThemePreference::WarmDark,
+            tr("Noche cálida", "Warm night"),
+            tr("Espresso nocturno", "Night espresso"),
+        ),
+        (
+            UiThemePreference::Light,
+            tr("Papel claro", "Warm paper"),
+            tr("Marfil diurno", "Daylight ivory"),
+        ),
+    ];
+
+    let available = ui.available_width();
+    let cols: usize = if available < 520.0 { 2 } else { 4 };
+    let gap = 8.0_f32;
+    let tile_w = ((available - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(116.0);
+    let tile_h = 92.0_f32;
+    let preview_h = 46.0_f32;
+    let pad = 6.0_f32;
+
+    for row in options.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &(value, label, subtitle) in row {
+                let active = *current == value;
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
+                let response = response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(subtitle);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, label)
+                });
+                let hover_t = ui.ctx().animate_bool_with_time(
+                    response.id.with("hover"),
+                    response.hovered(),
+                    Theme::anim_time(0.12),
+                );
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter();
+                    let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
+                    let fill = if active {
+                        Theme::accent_subtle()
+                    } else {
+                        crate::theme::lerp_color(Theme::bg_subtle(), Theme::bg_hover(), hover_t)
+                    };
+                    let border = if active {
+                        Theme::accent()
+                    } else {
+                        crate::theme::lerp_color(
+                            Theme::border_subtle(),
+                            Theme::border_card(),
+                            hover_t,
+                        )
+                    };
+                    painter.rect(rect, rounding, fill, Stroke::new(1.0_f32, border));
+                    if response.has_focus() {
+                        crate::theme::paint_focus_ring(painter, rect, rounding);
+                    }
+
+                    let preview = Rect::from_min_size(
+                        egui::pos2(rect.left() + pad, rect.top() + pad),
+                        Vec2::new(tile_w - pad * 2.0, preview_h),
+                    );
+                    paint_theme_preview(painter, preview, value);
+
+                    let label_pos = egui::pos2(rect.left() + 8.0, preview.bottom() + 13.0);
+                    painter.text(
+                        label_pos,
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(11.0),
+                        if active {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_secondary()
+                        },
+                    );
+                    painter.text(
+                        egui::pos2(rect.left() + 8.0, preview.bottom() + 26.0),
+                        egui::Align2::LEFT_CENTER,
+                        subtitle,
+                        egui::FontId::proportional(9.5),
+                        Theme::text_muted(),
+                    );
+                    if active {
+                        let check_center = egui::pos2(rect.right() - 13.0, preview.bottom() + 13.0);
+                        painter.circle_filled(check_center, 6.5, Theme::accent_fill());
+                        painter.text(
+                            check_center,
+                            egui::Align2::CENTER_CENTER,
+                            icons::CHECK,
+                            egui::FontId::proportional(8.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                if response.clicked() {
+                    *current = value;
+                }
+            }
+        });
+        if row.len() == cols && cols == 2 {
+            ui.add_space(gap);
+        }
+    }
+}
+
+fn paint_theme_preview(painter: &egui::Painter, rect: Rect, pref: UiThemePreference) {
+    let rounding = Rounding::same(crate::theme::RADIUS_XS);
+    let paint_half = |sub: Rect, tokens: &crate::theme::Tokens| {
+        painter.rect_filled(sub, Rounding::ZERO, tokens.bg_canvas);
+        let top_bar = Rect::from_min_size(sub.min, Vec2::new(sub.width(), 9.0));
+        painter.rect_filled(top_bar, Rounding::ZERO, tokens.bg_surface);
+        painter.hline(
+            sub.x_range(),
+            top_bar.bottom(),
+            Stroke::new(1.0_f32, tokens.border_subtle),
+        );
+        let side_w = (sub.width() * 0.24).clamp(10.0, 22.0);
+        let side = Rect::from_min_max(
+            egui::pos2(sub.left(), top_bar.bottom()),
+            egui::pos2(sub.left() + side_w, sub.bottom()),
+        );
+        painter.rect_filled(side, Rounding::ZERO, tokens.bg_surface);
+        let card_x = side.right() + 5.0;
+        let card_y = top_bar.bottom() + 6.0;
+        let avail_w = (sub.right() - card_x - 5.0).max(8.0);
+        let card_w = (avail_w * 0.44).max(6.0);
+        let card_h = (sub.bottom() - card_y - 6.0).max(12.0);
+        let first = Rect::from_min_size(egui::pos2(card_x, card_y), Vec2::new(card_w, card_h));
+        painter.rect(
+            first,
+            Rounding::same(2.0),
+            tokens.bg_card,
+            Stroke::new(0.75_f32, tokens.border_card),
+        );
+        painter.rect_filled(
+            Rect::from_min_size(
+                egui::pos2(first.left() + 3.0, first.top() + 4.0),
+                Vec2::new((first.width() - 6.0).max(2.0), 3.0),
+            ),
+            Rounding::same(1.0),
+            tokens.accent,
+        );
+        let second_x = first.right() + 4.0;
+        if second_x + card_w <= sub.right() - 2.0 {
+            let second =
+                Rect::from_min_size(egui::pos2(second_x, card_y), Vec2::new(card_w, card_h));
+            painter.rect(
+                second,
+                Rounding::same(2.0),
+                tokens.bg_card,
+                Stroke::new(0.75_f32, tokens.border_card),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(second.left() + 3.0, second.top() + 4.0),
+                    Vec2::new((second.width() - 6.0).max(2.0), 2.5),
+                ),
+                Rounding::same(1.0),
+                tokens.text_muted,
+            );
+        }
+    };
+
+    let clipped = painter.with_clip_rect(rect);
+    match pref {
+        UiThemePreference::System => {
+            let mid = rect.center().x;
+            paint_half(
+                Rect::from_min_max(rect.min, egui::pos2(mid, rect.bottom())),
+                &crate::theme::DARK_TOKENS,
+            );
+            paint_half(
+                Rect::from_min_max(egui::pos2(mid, rect.top()), rect.max),
+                &crate::theme::LIGHT_TOKENS,
+            );
+            clipped.vline(
+                mid,
+                rect.y_range(),
+                Stroke::new(1.0_f32, Theme::border_strong()),
+            );
+        }
+        UiThemePreference::Dark => paint_half(rect, &crate::theme::DARK_TOKENS),
+        UiThemePreference::WarmDark => paint_half(rect, &crate::theme::WARM_DARK_TOKENS),
+        UiThemePreference::Light => paint_half(rect, &crate::theme::LIGHT_TOKENS),
+    }
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, Theme::border_subtle()));
+}
+
 fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     section_head(
         ui,
@@ -859,27 +1081,65 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
     });
 
     card(ui, |ui| {
+        ui.label(
+            RichText::new(tr("Tema de la interfaz", "Interface theme"))
+                .size(11.5)
+                .strong()
+                .color(Theme::text_primary()),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    "Sigue la preferencia de Windows o elige una superficie editorial calibrada. También puedes cambiarlo desde el menú de la barra superior o con Ctrl K.",
+                    "Follow Windows preference or choose a calibrated editorial surface. You can also switch it from the top bar menu or with Ctrl K.",
+                ))
+                .size(10.5)
+                .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        theme_palette_picker(ui, &mut model.ui_theme);
+    });
+
+    card(ui, |ui| {
         setting_row(
             ui,
-            tr("Tema de la interfaz", "Interface theme"),
+            tr("Tipografía de interfaz", "Interface typography"),
             tr(
-                "Sigue la preferencia de Windows o fija el modo oscuro o claro. El botón de la barra superior alterna entre claro y oscuro.",
-                "Follow Windows preference or lock dark/light mode. The top bar button toggles dark and light.",
+                "Editorial usa las fuentes OFL embebidas; Sistema usa las nativas de Windows.",
+                "Editorial uses embedded OFL fonts; System uses native Windows fonts.",
             ),
             |ui| {
-                if let Some(theme) = segmented(
+                if let Some(font) = segmented(
                     ui,
-                    model.ui_theme,
+                    model.ui_font,
                     &[
-                        (UiThemePreference::System, tr("Sistema", "System")),
-                        (UiThemePreference::Dark, tr("Oscuro", "Dark")),
-                        (UiThemePreference::Light, tr("Claro", "Light")),
+                        (UiFontPreference::Editorial, "Editorial"),
+                        (UiFontPreference::System, tr("Sistema", "System")),
                     ],
                 ) {
-                    model.ui_theme = theme;
+                    model.ui_font = font;
                 }
             },
         );
+        let sample_meta = match model.ui_font {
+            UiFontPreference::Editorial => "Lora · Open Sans · JetBrains Mono",
+            UiFontPreference::System => "Georgia · Segoe UI · Cascadia Mono",
+        };
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                Theme::display(tr("Biblioteca y lectura", "Library and reading"), 14.0)
+                    .color(Theme::text_primary()),
+            );
+            ui.label(
+                RichText::new(sample_meta)
+                    .monospace()
+                    .size(10.0)
+                    .color(Theme::text_muted()),
+            );
+        });
     });
 
     card(ui, |ui| {
@@ -2003,7 +2263,7 @@ mod tests {
         let counts = LibraryCounts::default();
         let ctx = egui::Context::default();
         Theme::apply(&ctx);
-        let size = Vec2::new(640.0, 900.0);
+        let size = Vec2::new(640.0, 1400.0);
         let input = || egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
             ..egui::RawInput::default()
@@ -2014,8 +2274,42 @@ mod tests {
         let _ = ctx.run(input(), &mut draw);
         let output = ctx.run(input(), &mut draw);
 
+        let theme_rects: Vec<(&str, Rect)> = [
+            "Sigue a Windows",
+            "Oscuro neutro",
+            "Espresso nocturno",
+            "Marfil diurno",
+            "Editorial",
+        ]
+        .into_iter()
+        .map(|label| {
+            let rect = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("faltó «{label}» en Ajustes → Apariencia a 640 px"));
+            assert!(
+                rect.right() <= size.x,
+                "«{label}» se salió a 640 px: {rect:?}"
+            );
+            (label, rect)
+        })
+        .collect();
+        for (i, (label_a, rect_a)) in theme_rects.iter().enumerate() {
+            for (label_b, rect_b) in theme_rects.iter().skip(i + 1) {
+                assert!(
+                    !rect_a.intersects(*rect_b),
+                    "las tarjetas de tema «{label_a}» y «{label_b}» se solaparon a 640 px: {rect_a:?} vs {rect_b:?}"
+                );
+            }
+        }
+
         for group in [
-            vec!["Sistema", "Oscuro", "Claro"],
             vec!["Cómoda", "Compacta"],
             AccentPreset::ALL
                 .into_iter()

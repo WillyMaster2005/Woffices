@@ -1026,3 +1026,106 @@ fn details_panel_shows_short_blake3_hash_and_copy_button() {
         "faltó Copiar hash: {texts:?}"
     );
 }
+
+#[test]
+fn the_topbar_theme_menu_lists_all_ui_themes_and_emits_selection() {
+    crate::i18n::set_locale(crate::i18n::Locale::Es);
+    let mut view = LibraryView {
+        ui_theme: UiThemePreference::WarmDark,
+        ..LibraryView::default()
+    };
+    let documents: [LibraryDocument; 0] = [];
+    let counts = LibraryCounts::default();
+    let ctx = egui::Context::default();
+    Theme::apply(&ctx);
+    let size = Vec2::new(1280.0, 800.0);
+    let popup_id = egui::Id::new("topbar_theme_menu");
+    ctx.memory_mut(|mem| mem.open_popup(popup_id));
+
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+        ..egui::RawInput::default()
+    };
+    let mut draw = |ctx: &egui::Context| {
+        let _ = render_library(
+            ctx,
+            &mut view,
+            &documents,
+            &counts,
+            false,
+            &std::collections::HashMap::new(),
+            None,
+        );
+    };
+    let _ = ctx.run(input(), &mut draw);
+    let output = ctx.run(input(), &mut draw);
+
+    let find_rect = |needle: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == needle => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("faltó «{needle}» en el menú de tema"))
+    };
+
+    for label in [
+        "APARIENCIA",
+        "Sistema",
+        "Obsidiana",
+        "Noche cálida",
+        "Papel claro",
+    ] {
+        let rect = find_rect(label);
+        assert!(
+            rect.right() <= size.x,
+            "«{label}» se salió del borde derecho: {rect:?}"
+        );
+    }
+
+    let target = find_rect("Papel claro").center();
+    let mut click_action = None;
+    let mut run_events = |events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+            events,
+            ..egui::RawInput::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            let act = render_library(
+                ctx,
+                &mut view,
+                &documents,
+                &counts,
+                false,
+                &std::collections::HashMap::new(),
+                None,
+            );
+            if act.is_some() {
+                click_action = act;
+            }
+        });
+    };
+    run_events(vec![egui::Event::PointerMoved(target)]);
+    run_events(vec![egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    run_events(vec![egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+
+    assert_eq!(
+        click_action,
+        Some(LibraryAction::SetUiTheme(UiThemePreference::Light))
+    );
+}
