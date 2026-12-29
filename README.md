@@ -16,6 +16,9 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
   <a href="https://github.com/WillyMaster2005/Woffices/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/WillyMaster2005/Woffices/ci.yml?style=flat-square&label=CI" alt="Estado de CI" />
   </a>
+  <a href="https://rustyard.store/apps/woffices-docs/">
+    <img src="https://rustyard.store/badge.svg" alt="Listado en Rustyard" />
+  </a>
   <img src="https://img.shields.io/badge/plataforma-Windows%2010%2F11%20x64-1e293b?style=flat-square" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20MSRV%201.100-c2410c?style=flat-square" alt="Rust 2024 MSRV 1.100" />
   <a href="LICENSE">
