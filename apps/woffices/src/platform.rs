@@ -95,6 +95,42 @@ pub(crate) fn open_folder(_folder: &Path) -> Result<(), String> {
     Err("Abrir carpetas solo está disponible en Windows.".to_owned())
 }
 
+/// Envía un archivo a la Papelera de reciclaje de Windows sin eliminarlo permanentemente.
+///
+/// Pasa la ruta mediante una variable de entorno para evitar cualquier problema
+/// con comillas, espacios o caracteres Unicode en PowerShell.
+#[cfg(target_os = "windows")]
+pub(crate) fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    if !path.is_file() {
+        return Err("El archivo ya no existe en disco.".to_owned());
+    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let status = std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("WOFFICES_TRASH_PATH", path)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:WOFFICES_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+        ])
+        .status()
+        .map_err(|error| format!("No se pudo invocar la Papelera de Windows: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Windows no pudo mover el archivo a la Papelera de reciclaje.".to_owned())
+    }
+}
+
+/// Respaldo fuera de Windows.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn move_to_recycle_bin(_path: &Path) -> Result<(), String> {
+    Err("Enviar a la Papelera solo está disponible en Windows.".to_owned())
+}
+
 /// Estado de la asociación opt-in de `.pdf` en el perfil de Windows actual.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PdfAssociation {

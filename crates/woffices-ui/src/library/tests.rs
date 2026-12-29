@@ -89,7 +89,7 @@ fn the_header_offers_both_view_modes() {
             .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
             .show(ctx, |ui| {
                 let mut action = None;
-                render_header(ui, &mut view, &documents, &[], &mut action);
+                render_header(ui, &mut view, &documents, &[], None, &mut action);
             });
     });
 
@@ -119,7 +119,7 @@ fn the_header_controls_keep_order_and_compact_width() {
             .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
             .show(ctx, |ui| {
                 let mut action = None;
-                render_header(ui, &mut view, &documents, &[], &mut action);
+                render_header(ui, &mut view, &documents, &[], None, &mut action);
             });
     };
     let _ = ctx.run(input(), &mut draw);
@@ -592,6 +592,7 @@ fn closing_the_details_panel_clears_the_selection() {
             &mut view,
             &[],
             &[],
+            &[],
             &std::collections::HashMap::new(),
             &mut action,
         );
@@ -685,6 +686,7 @@ fn details_panel_shows_read_pill_and_toggle_label() {
                 ctx,
                 &mut view,
                 &docs,
+                &[],
                 &[],
                 &std::collections::HashMap::new(),
                 &mut action,
@@ -869,7 +871,7 @@ fn sidebar_renders_folder_tree_and_breadcrumbs() {
     let output = ctx.run(input, |ctx| {
         render_sidebar(ctx, &mut view, &counts, &mut action);
         egui::CentralPanel::default().show(ctx, |ui| {
-            render_header(ui, &mut view, &[], &folders, &mut action);
+            render_header(ui, &mut view, &[], &folders, None, &mut action);
         });
     });
 
@@ -945,7 +947,7 @@ fn bulk_details_renders_batch_actions_and_tag_controls() {
     };
     let mut action = None;
     let output = ctx.run(input, |ctx| {
-        render_bulk_details(ctx, &mut view, &docs, &available_tags, &mut action);
+        render_bulk_details(ctx, &mut view, &docs, &available_tags, &[], &mut action);
     });
     let texts: Vec<&str> = output
         .shapes
@@ -1000,6 +1002,7 @@ fn details_panel_shows_short_blake3_hash_and_copy_button() {
             ctx,
             &mut view,
             &docs,
+            &[],
             &[],
             &std::collections::HashMap::new(),
             &mut action,
@@ -1127,5 +1130,89 @@ fn the_topbar_theme_menu_lists_all_ui_themes_and_emits_selection() {
     assert_eq!(
         click_action,
         Some(LibraryAction::SetUiTheme(UiThemePreference::Light))
+    );
+}
+
+#[test]
+fn reading_list_view_shows_progress_actions_and_manual_order_badges() {
+    crate::i18n::set_locale(crate::i18n::Locale::Es);
+    let mut doc1 = sample_document();
+    doc1.id = "d1".to_owned();
+    doc1.title = "Primero".to_owned();
+    doc1.read = true;
+    doc1.page_count = 10;
+    let mut doc2 = sample_document();
+    doc2.id = "d2".to_owned();
+    doc2.title = "Segundo".to_owned();
+    doc2.read = false;
+    doc2.page_count = 25;
+    let mut doc3 = sample_document();
+    doc3.id = "d3".to_owned();
+    doc3.title = "Tercero".to_owned();
+    doc3.read = true;
+    doc3.page_count = 15;
+    let docs = [doc1, doc2, doc3];
+    let counts = LibraryCounts {
+        all: 3,
+        reading_lists: vec![ReadingListSummary {
+            id: "list-1".to_owned(),
+            name: "Plan de estudio".to_owned(),
+            total: 3,
+            read_count: 2,
+            pages_total: 50,
+            pages_remaining: 25,
+            document_ids: vec!["d1".to_owned(), "d2".to_owned(), "d3".to_owned()],
+        }],
+        ..LibraryCounts::default()
+    };
+    let mut view = LibraryView {
+        reading_list: Some("list-1".to_owned()),
+        mode: LibraryMode::List,
+        ..LibraryView::default()
+    };
+    let ctx = egui::Context::default();
+    Theme::apply(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            Vec2::new(1280.0, 820.0),
+        )),
+        ..egui::RawInput::default()
+    };
+    let thumbs = std::collections::HashMap::new();
+    let out = ctx.run(input, |ctx| {
+        let _ = render_library(ctx, &mut view, &docs, &counts, false, &thumbs, None);
+    });
+    let texts: Vec<&str> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for expected in [
+        "LISTAS DE LECTURA",
+        "LISTA DE LECTURA",
+        "Plan de estudio",
+        "Orden manual",
+        "Continuar lista",
+        "Abrir en pestañas",
+        "Unir en PDF",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(expected)),
+            "faltó «{expected}» en la vista de lista de lectura: {texts:?}"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("2 / 3 leídos") && t.contains("67 %")),
+        "faltó el resumen de progreso en la cabecera: {texts:?}"
+    );
+    assert!(
+        texts.contains(&"1") && texts.contains(&"2") && texts.contains(&"3"),
+        "faltaron los índices de orden manual en las filas: {texts:?}"
     );
 }

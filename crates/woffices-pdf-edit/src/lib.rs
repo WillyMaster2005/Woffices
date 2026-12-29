@@ -12,6 +12,7 @@ mod font_extract;
 mod pages;
 mod redact;
 mod risks;
+mod utilities;
 
 pub use annot::{
     AnnotationOperation, apply_annotation_operation, apply_annotation_operation_overwrite,
@@ -24,6 +25,10 @@ pub use pages::{
     merge_pdfs, parse_page_range,
 };
 pub use risks::{EditRisks, page_edit_risks, page_edit_risks_in_doc};
+pub use utilities::{
+    ImagePageFit, PageNumberOptions, PageNumberPosition, WatermarkOptions, apply_page_numbers,
+    apply_watermark, compress_images_in_pdf, create_pdf_from_images,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -525,6 +530,14 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             rects,
             color,
         },
+        EditOperation::TextMarkup {
+            rects, kind, color, ..
+        } => EditOperation::TextMarkup {
+            page: new_page,
+            rects,
+            kind,
+            color,
+        },
         EditOperation::StickyNote {
             rect,
             contents,
@@ -760,6 +773,7 @@ fn operation_page(op: &EditOperation) -> usize {
         | EditOperation::InsertImage { page, .. }
         | EditOperation::TransformImage { page, .. }
         | EditOperation::Highlight { page, .. }
+        | EditOperation::TextMarkup { page, .. }
         | EditOperation::StickyNote { page, .. } => *page,
         EditOperation::TextBox(tb) => tb.page,
         // EditOperation es #[non_exhaustive]: fallback defensivo.
@@ -1621,6 +1635,11 @@ fn apply_page_ops(
             EditOperation::Highlight { rects, color, .. } => {
                 annot::add_highlight_annot(doc, page_id, page_box, rects, *color);
             }
+            EditOperation::TextMarkup {
+                rects, kind, color, ..
+            } => {
+                annot::add_markup_annot(doc, page_id, page_box, rects, *color, kind.pdf_subtype());
+            }
             EditOperation::StickyNote {
                 rect,
                 contents,
@@ -2186,7 +2205,7 @@ pub(crate) fn ensure_subdict(
     }
 }
 
-fn find_or_create_standard_font(doc: &mut Document, base_font: &str) -> ObjectId {
+pub(crate) fn find_or_create_standard_font(doc: &mut Document, base_font: &str) -> ObjectId {
     if let Some(embedded) = woffices_core::embedded_font_by_postscript_name(base_font) {
         return find_or_create_embedded_truetype_font(doc, embedded);
     }
@@ -2319,7 +2338,7 @@ fn find_or_create_embedded_truetype_font(
     doc.add_object(Object::Dictionary(font))
 }
 
-fn find_or_create_alpha_gs(doc: &mut Document, alpha: f32) -> ObjectId {
+pub(crate) fn find_or_create_alpha_gs(doc: &mut Document, alpha: f32) -> ObjectId {
     let alpha = f64::from(alpha.clamp(0.0, 1.0));
     for (id, obj) in &doc.objects {
         if let Ok(dict) = obj.as_dict() {

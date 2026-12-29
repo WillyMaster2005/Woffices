@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 woffices-core.workspace = true
+image.workspace = true
 lopdf.workspace = true
 thiserror.workspace = true
 

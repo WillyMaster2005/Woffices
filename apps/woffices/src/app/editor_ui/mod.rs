@@ -2,9 +2,11 @@
 
 mod canvas_edit;
 mod dialogs;
+mod guides;
 mod images;
 mod pickers;
 mod ribbon;
+pub(in crate::app) mod signatures;
 
 use super::*;
 
@@ -1644,6 +1646,20 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
         }
         EditOperation::Highlight { page, rects, color } => {
             page.hash(hasher);
+            rects.len().hash(hasher);
+            for &r in rects {
+                hash_rect(r, hasher);
+            }
+            hash_color(*color, hasher);
+        }
+        EditOperation::TextMarkup {
+            page,
+            rects,
+            kind,
+            color,
+        } => {
+            page.hash(hasher);
+            kind.hash(hasher);
             rects.len().hash(hasher);
             for &r in rects {
                 hash_rect(r, hasher);

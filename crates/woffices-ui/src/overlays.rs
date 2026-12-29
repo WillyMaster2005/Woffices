@@ -19,7 +19,7 @@ use crate::theme::{RADIUS_PILL, RADIUS_SM, Theme};
 pub const PALETTE_INPUT_ID: &str = "palette_input";
 
 const PALETTE_WIDTH: f32 = 620.0;
-const PALETTE_ROW_HEIGHT: f32 = 52.0;
+const PALETTE_ROW_HEIGHT: f32 = 46.0;
 const MAX_DOCUMENT_SUGGESTIONS: usize = 5;
 
 /// Estado efímero de la paleta.
@@ -76,12 +76,30 @@ pub enum PaletteAction {
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Exporta notas, marcados y marcadores personales a Markdown.
+    ExportAnnotationsMarkdown,
+    /// Exporta notas, marcados y marcadores personales a JSON.
+    ExportAnnotationsJson,
+    /// Exporta el texto completo del documento a Markdown.
+    ExportTextMarkdown,
+    /// Exporta el texto completo del documento a JSON.
+    ExportTextJson,
     /// Abre el diálogo de impresión (`Ctrl + P`, ADR-0020).
     Print,
     /// Abre el diálogo para extraer un rango de páginas a un PDF nuevo.
     ExtractPages,
     /// Abre los selectores para unir varios PDFs en un único archivo.
     MergePdfs,
+    /// Crea un PDF nuevo a partir de imágenes PNG/JPEG locales.
+    PdfFromImages,
+    /// Abre el diálogo para añadir una marca de agua de texto.
+    WatermarkPdf,
+    /// Abre el diálogo para numerar las páginas del PDF.
+    PageNumbersPdf,
+    /// Abre el diálogo para comprimir imágenes RGB al exportar copia.
+    CompressPdfImages,
+    /// Abre el diálogo guiado para resolver documentos duplicados (BLAKE3).
+    ResolveDuplicates,
     /// Alterna el estado leído / no leído del documento activo (`RF-ORG-05`).
     ToggleRead,
     /// Salta a una página concreta (base 0) dentro del documento abierto.
@@ -262,6 +280,38 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             keys: "",
         },
     );
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: tr("DOCUMENTO", "DOCUMENT"),
+            action: PaletteAction::PdfFromImages,
+            icon: icons::IMAGE,
+            label: tr("Crear PDF desde imágenes…", "Create PDF from images…").to_owned(),
+            subtitle: tr(
+                "Combina archivos PNG o JPEG en un PDF nuevo",
+                "Combines PNG or JPEG files into a new PDF",
+            )
+            .to_owned(),
+            keys: "",
+        },
+    );
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: tr("BIBLIOTECA", "LIBRARY"),
+            action: PaletteAction::ResolveDuplicates,
+            icon: icons::COPY,
+            label: tr("Resolver duplicados…", "Resolve duplicates…").to_owned(),
+            subtitle: tr(
+                "Compara copias idénticas por hash BLAKE3 y limpia el catálogo",
+                "Compares identical copies by BLAKE3 hash and cleans the catalog",
+            )
+            .to_owned(),
+            keys: "",
+        },
+    );
 
     if context.in_reader {
         push_if_matches(
@@ -336,6 +386,131 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     subtitle: tr(
                         "Guarda la página visible con sus colores originales",
                         "Saves the visible page with original colors",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ExportTextMarkdown,
+                    icon: icons::FILE_TEXT,
+                    label: tr(
+                        "Exportar texto completo a Markdown",
+                        "Export full text to Markdown",
+                    )
+                    .to_owned(),
+                    subtitle: tr(
+                        "Extrae el texto del PDF organizado por página en .md",
+                        "Exports the PDF text organized by page as .md",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ExportTextJson,
+                    icon: icons::ARROW_SQUARE_OUT,
+                    label: tr("Exportar texto completo a JSON", "Export full text to JSON")
+                        .to_owned(),
+                    subtitle: tr(
+                        "Extrae metadatos y texto por página en .json",
+                        "Exports metadata and text per page as .json",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ExportAnnotationsMarkdown,
+                    icon: icons::FILE_TEXT,
+                    label: tr(
+                        "Exportar notas y marcadores a Markdown",
+                        "Export notes and bookmarks to Markdown",
+                    )
+                    .to_owned(),
+                    subtitle: tr(
+                        "Genera apuntes agrupados por página en formato .md",
+                        "Generates page-grouped study notes as a .md file",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ExportAnnotationsJson,
+                    icon: icons::ARROW_SQUARE_OUT,
+                    label: tr(
+                        "Exportar notas y marcadores a JSON",
+                        "Export notes and bookmarks to JSON",
+                    )
+                    .to_owned(),
+                    subtitle: tr(
+                        "Exporta metadatos, anotaciones y marcadores estructurados",
+                        "Exports structured metadata, annotations and bookmarks",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("DOCUMENTO", "DOCUMENT"),
+                    action: PaletteAction::WatermarkPdf,
+                    icon: icons::FILE_TEXT,
+                    label: tr("Añadir marca de agua…", "Add watermark…").to_owned(),
+                    subtitle: tr(
+                        "Estampa texto diagonal semitransparente en una copia nueva",
+                        "Stamps translucent diagonal text into a new copy",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("DOCUMENTO", "DOCUMENT"),
+                    action: PaletteAction::PageNumbersPdf,
+                    icon: icons::LIST_NUMBERS,
+                    label: tr("Numerar páginas…", "Number pages…").to_owned(),
+                    subtitle: tr(
+                        "Añade numeración (1 / N) en una copia nueva",
+                        "Adds page numbering (1 / N) into a new copy",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("DOCUMENTO", "DOCUMENT"),
+                    action: PaletteAction::CompressPdfImages,
+                    icon: icons::SCISSORS,
+                    label: tr("Comprimir imágenes del PDF…", "Compress PDF images…").to_owned(),
+                    subtitle: tr(
+                        "Re-codifica imágenes RGB grandes a JPEG en una copia nueva",
+                        "Re-encodes large RGB images as JPEG in a new copy",
                     )
                     .to_owned(),
                     keys: "",
@@ -578,20 +753,26 @@ pub fn render_palette(
 
     let mut chosen = None;
     let mut close = false;
+    let mut arrow_moved = false;
+    let mut reset_scroll = false;
+    let mut pointer_moved = false;
 
     ctx.input(|input| {
+        pointer_moved = input.pointer.delta().length_sq() > 0.25;
         if input.key_pressed(Key::Escape) {
             close = true;
         }
         if !entries.is_empty() {
             if input.key_pressed(Key::ArrowDown) {
                 state.active = (state.active + 1) % entries.len();
+                arrow_moved = true;
             }
             if input.key_pressed(Key::ArrowUp) {
                 state.active = state
                     .active
                     .checked_sub(1)
                     .unwrap_or(entries.len().saturating_sub(1));
+                arrow_moved = true;
             }
             if input.key_pressed(Key::Enter) {
                 chosen = Some(entries[state.active].action.clone());
@@ -602,10 +783,18 @@ pub fn render_palette(
 
     close |= draw_backdrop(ctx, "palette_backdrop");
 
+    let screen_h = ctx.screen_rect().height();
+    let max_list_height = (screen_h - 176.0).clamp(160.0, 300.0);
+    let est_height = max_list_height + 86.0;
+    let top_offset = ((screen_h - est_height) * 0.38)
+        .clamp(32.0, (screen_h - est_height - 24.0).max(32.0))
+        .min(160.0);
+    let mut scroll_state_to_reset = None;
+
     if !close {
         egui::Area::new(Id::new("palette"))
             .order(Order::Foreground)
-            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 68.0))
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, top_offset))
             .show(ctx, |ui| {
                 let frame = egui::Frame::none()
                     .fill(Theme::bg_surface())
@@ -615,7 +804,8 @@ pub fn render_palette(
                         ui.set_width(PALETTE_WIDTH);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                        ui.add_space(10.0);
+                        ui.add_space(9.0);
+                        let prev_query = state.query.clone();
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
                             ui.label(
@@ -637,54 +827,102 @@ pub fn render_palette(
                                 keycap(ui, "Esc");
                             });
                         });
-                        ui.add_space(10.0);
+                        if state.query != prev_query {
+                            state.active = 0;
+                            reset_scroll = true;
+                        }
+                        ui.add_space(9.0);
                         crate::theme::hairline_divider_spaced(ui, 0.0);
 
-                        egui::ScrollArea::vertical()
-                            .max_height(360.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                let mut last_group = "";
-                                for (index, item) in entries.iter().enumerate() {
-                                    if item.group != last_group {
-                                        last_group = item.group;
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(16.0);
-                                            ui.label(
-                                                Theme::semibold(item.group, 9.5)
-                                                    .color(Theme::text_muted()),
-                                            );
-                                        });
-                                        ui.add_space(2.0);
-                                    }
-                                    let response = palette_row(ui, item, index == state.active);
-                                    if response.hovered() {
-                                        state.active = index;
-                                    }
-                                    if response.clicked() {
-                                        chosen = Some(item.action.clone());
-                                        close = true;
-                                    }
-                                }
-                                if entries.is_empty() {
-                                    ui.add_space(18.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Sin comandos para «{}»",
-                                                state.query.trim()
-                                            ))
-                                            .size(11.5)
-                                            .color(Theme::text_secondary()),
-                                        );
-                                    });
-                                    ui.add_space(18.0);
-                                }
-                            });
+                        let scroll_out = ui
+                            .scope(|ui| {
+                                let scroll = &mut ui.spacing_mut().scroll;
+                                scroll.floating = false;
+                                scroll.bar_width = 6.0;
+                                scroll.bar_inner_margin = 3.0;
+                                scroll.bar_outer_margin = 4.0;
+                                scroll.dormant_handle_opacity = 0.42;
+                                scroll.active_handle_opacity = 0.62;
+                                scroll.interact_handle_opacity = 0.85;
+
+                                egui::ScrollArea::vertical()
+                                    .id_salt("palette_scroll")
+                                    .max_height(max_list_height)
+                                    .auto_shrink([false, true])
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                    )
+                                    .show(ui, |ui| {
+                                        let mut last_group = "";
+                                        for (index, item) in entries.iter().enumerate() {
+                                            if item.group != last_group {
+                                                last_group = item.group;
+                                                ui.add_space(6.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(16.0);
+                                                    ui.label(
+                                                        Theme::semibold(item.group, 9.5)
+                                                            .color(Theme::text_muted()),
+                                                    );
+                                                });
+                                                ui.add_space(2.0);
+                                            }
+                                            let is_active = index == state.active;
+                                            let response = palette_row(ui, item, is_active);
+                                            if arrow_moved && is_active {
+                                                let target_rect = if index == 0 {
+                                                    egui::Rect::from_min_max(
+                                                        egui::pos2(
+                                                            response.rect.left(),
+                                                            response.rect.top() - 28.0,
+                                                        ),
+                                                        response.rect.max,
+                                                    )
+                                                } else {
+                                                    response.rect.expand2(Vec2::new(0.0, 4.0))
+                                                };
+                                                ui.scroll_to_rect_animation(
+                                                    target_rect,
+                                                    if index == 0 {
+                                                        Some(Align::TOP)
+                                                    } else {
+                                                        None
+                                                    },
+                                                    egui::style::ScrollAnimation::none(),
+                                                );
+                                            }
+                                            if pointer_moved && !arrow_moved && response.hovered() {
+                                                state.active = index;
+                                            }
+                                            if response.clicked() {
+                                                chosen = Some(item.action.clone());
+                                                close = true;
+                                            }
+                                        }
+                                        if entries.is_empty() {
+                                            ui.add_space(18.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Sin comandos para «{}»",
+                                                        state.query.trim()
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(Theme::text_secondary()),
+                                                );
+                                            });
+                                            ui.add_space(18.0);
+                                        }
+                                    })
+                            })
+                            .inner;
+
+                        if reset_scroll || close {
+                            scroll_state_to_reset = Some((scroll_out.id, scroll_out.state));
+                        }
 
                         crate::theme::hairline_divider_spaced(ui, 0.0);
-                        ui.add_space(8.0);
+                        ui.add_space(7.0);
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
                             keycap(ui, "↑");
@@ -706,7 +944,7 @@ pub fn render_palette(
                                 );
                             });
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(7.0);
                     });
                 crate::theme::paint_top_highlight(
                     ui.painter(),
@@ -714,6 +952,11 @@ pub fn render_palette(
                     crate::theme::RADIUS_CARD,
                 );
             });
+    }
+
+    if let Some((scroll_id, mut scroll_state)) = scroll_state_to_reset {
+        scroll_state.offset.y = 0.0;
+        scroll_state.store(ctx, scroll_id);
     }
 
     if close {
@@ -739,8 +982,8 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
         painter.rect_filled(row_rect, Rounding::same(RADIUS_SM), Theme::accent_subtle());
         painter.rect_filled(
             egui::Rect::from_min_size(
-                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 9.0),
-                Vec2::new(3.0, (row_rect.height() - 18.0).max(6.0)),
+                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 8.0),
+                Vec2::new(3.0, (row_rect.height() - 16.0).max(6.0)),
             ),
             Rounding::same(RADIUS_PILL),
             Theme::accent(),
@@ -762,14 +1005,14 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
         },
     );
     painter.text(
-        egui::pos2(text_left, rect.top() + 19.0),
+        egui::pos2(text_left, rect.top() + 16.0),
         Align2::LEFT_CENTER,
         &item.label,
         FontId::proportional(12.5),
         Theme::text_primary(),
     );
     painter.text(
-        egui::pos2(text_left, rect.top() + 35.0),
+        egui::pos2(text_left, rect.top() + 31.5),
         Align2::LEFT_CENTER,
         &item.subtitle,
         FontId::proportional(10.5),
@@ -777,7 +1020,7 @@ fn palette_row(ui: &mut egui::Ui, item: &Item, active: bool) -> egui::Response {
     );
     if !item.keys.is_empty() {
         painter.text(
-            egui::pos2(rect.right() - 16.0, rect.center().y),
+            egui::pos2(rect.right() - 14.0, rect.center().y),
             Align2::RIGHT_CENTER,
             item.keys,
             FontId::monospace(10.0),
@@ -856,6 +1099,8 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title: "Lector",
         rows: &[
             ("Página siguiente / anterior", "→ / ←"),
+            ("Historial de saltos", "Alt ← / Alt →"),
+            ("Añadir / quitar marcador", "Ctrl B"),
             ("Desplazar", "Espacio / Mayús Espacio"),
             ("Índice del documento", "I"),
             ("Imprimir documento", "Ctrl P"),
@@ -893,6 +1138,8 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Cuadrícula / lista" => tr("Cuadrícula / lista", "Grid / list"),
         "Selección múltiple" => tr("Selección múltiple", "Multiple selection"),
         "Página siguiente / anterior" => tr("Página siguiente / anterior", "Next / previous page"),
+        "Historial de saltos" => tr("Historial de saltos", "Jump history"),
+        "Añadir / quitar marcador" => tr("Añadir / quitar marcador", "Toggle bookmark"),
         "Desplazar" => tr("Desplazar", "Scroll"),
         "Índice del documento" => tr("Índice del documento", "Document outline"),
         "Imprimir documento" => tr("Imprimir documento", "Print document"),
@@ -1333,5 +1580,136 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("APP_LICENSE_SENTINEL")));
         assert!(texts.iter().any(|t| t.contains("TP_SENTINEL")));
         assert!(open);
+    }
+
+    #[test]
+    fn palette_scrolls_on_wheel_and_arrow_keys() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(1280.0, 680.0));
+        let mut state = PaletteState {
+            open: true,
+            query: String::new(),
+            active: 0,
+        };
+        let pctx = PaletteContext::default();
+        let mut time = 0.0_f64;
+        let mut make_input = |events: Vec<egui::Event>| {
+            time += 0.05;
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..egui::RawInput::default()
+            }
+        };
+        let find_text_y = |output: &egui::FullOutput, needle: &str| -> Option<f32> {
+            output.shapes.iter().find_map(|c| {
+                if let egui::epaint::Shape::Text(text) = &c.shape
+                    && text.galley.text().contains(needle)
+                {
+                    return Some(text.pos.y);
+                }
+                None
+            })
+        };
+        let find_footer_y = |output: &egui::FullOutput| -> Option<f32> {
+            find_text_y(output, "Paleta de comandos")
+        };
+
+        let draw = |ctx: &egui::Context, state: &mut PaletteState| {
+            // Simula la lista scrollable de la biblioteca debajo de la paleta.
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("bg_library_scroll")
+                    .show(ui, |ui| {
+                        ui.allocate_space(Vec2::new(ui.available_width(), 2000.0));
+                    });
+            });
+            render_palette(ctx, state, &[], pctx);
+        };
+
+        let _ = ctx.run(make_input(vec![]), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(Id::new(PALETTE_INPUT_ID)));
+            draw(ctx, &mut state);
+        });
+        let out0 = ctx.run(make_input(vec![]), |ctx| {
+            draw(ctx, &mut state);
+        });
+        let footer_y = find_footer_y(&out0).expect("footer visible");
+        let initial_top_y = find_text_y(&out0, "Unir varios PDFs").expect("primer comando visible");
+        assert!(
+            initial_top_y > 140.0 && footer_y < 520.0,
+            "la paleta debe quedar centrada sin tapar la barra superior ni crecer de más (top={initial_top_y}, footer_y={footer_y})"
+        );
+
+        // Rueda del ratón sobre la zona de resultados con el campo enfocado.
+        let pos = egui::pos2(640.0, 280.0);
+        let _ = ctx.run(make_input(vec![egui::Event::PointerMoved(pos)]), |ctx| {
+            draw(ctx, &mut state);
+        });
+        let mut wheel_out = out0;
+        for _ in 0..8 {
+            wheel_out = ctx.run(
+                make_input(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: Vec2::new(0.0, -3.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]),
+                |ctx| {
+                    draw(ctx, &mut state);
+                },
+            );
+        }
+        let after_wheel_y = find_text_y(&wheel_out, "Unir varios PDFs");
+        assert!(
+            after_wheel_y.is_none_or(|y| y < initial_top_y - 20.0),
+            "la rueda del ratón no desplazó la paleta (antes={initial_top_y}, después={after_wheel_y:?})"
+        );
+
+        // Cerrar y reabrir para volver al inicio, luego comprobar flechas con cursor quieto.
+        state.open = false;
+        let _ = ctx.run(make_input(vec![]), |ctx| {
+            draw(ctx, &mut state);
+        });
+        state.open = true;
+        let _ = ctx.run(make_input(vec![]), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(Id::new(PALETTE_INPUT_ID)));
+            draw(ctx, &mut state);
+        });
+        let _ = ctx.run(make_input(vec![egui::Event::PointerMoved(pos)]), |ctx| {
+            draw(ctx, &mut state);
+        });
+        let entries = items("", &[], pctx);
+        let target_label = entries[10].label.clone();
+        let mut arrow_out = wheel_out;
+        for _ in 0..10 {
+            arrow_out = ctx.run(
+                make_input(vec![egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]),
+                |ctx| {
+                    draw(ctx, &mut state);
+                },
+            );
+        }
+        assert_eq!(
+            state.active, 10,
+            "el cursor quieto no debe frenar las flechas"
+        );
+        let active_y = find_text_y(&arrow_out, &target_label);
+        assert!(
+            active_y.is_some_and(|y| y > 80.0 && y < footer_y - 16.0),
+            "ArrowDown debe mantener visible «{target_label}» dentro de la paleta (y={active_y:?}, footer_y={footer_y})"
+        );
     }
 }

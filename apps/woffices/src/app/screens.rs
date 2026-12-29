@@ -78,6 +78,9 @@ impl WofficesApp {
                             find_open: self.find.open,
                             fullscreen: self.fullscreen,
                             edit_mode: self.edit_mode,
+                            can_go_back: self.jump_history.can_go_back(),
+                            can_go_forward: self.jump_history.can_go_forward(),
+                            page_bookmarked: self.current_page_is_bookmarked(),
                         },
                     )
                 })
@@ -225,15 +228,18 @@ impl WofficesApp {
                             &mut self.outline_state,
                             &self.outline,
                             &self.document_annotations,
+                            &self.bookmarks,
                             self.total_pages,
                             self.current_page,
                             &self.page_views,
                             &self.outline_thumbnails,
                         ) {
-                            Some(OutlineAction::SelectPage(selected)) => self.goto_page(selected),
+                            Some(OutlineAction::SelectPage(selected)) => {
+                                self.goto_page_recorded(selected);
+                            }
                             Some(OutlineAction::Close) => self.sidebar_open = false,
                             Some(OutlineAction::OpenAnnotation { page, annot_index }) => {
-                                self.goto_page(page);
+                                self.goto_page_recorded(page);
                                 if let Some(annot) = self
                                     .document_annotations
                                     .iter()
@@ -244,6 +250,27 @@ impl WofficesApp {
                                     self.open_note_draft = annot.contents.clone();
                                     self.open_note_popup = Some((page, annot));
                                 }
+                            }
+                            Some(OutlineAction::JumpBookmark { page, scroll_y }) => {
+                                if page < self.total_pages {
+                                    self.record_jump_origin();
+                                    self.jump_to_point(crate::tabs::JumpPoint { page, scroll_y });
+                                }
+                            }
+                            Some(OutlineAction::AddBookmark) => {
+                                self.add_bookmark_on_current_page();
+                            }
+                            Some(OutlineAction::RenameBookmark { id, label }) => {
+                                self.rename_bookmark(&id, &label);
+                            }
+                            Some(OutlineAction::DeleteBookmark { id }) => {
+                                self.delete_bookmark_by_id(&id);
+                            }
+                            Some(OutlineAction::ExportAnnotationsMarkdown) => {
+                                self.export_annotations_dialog(false);
+                            }
+                            Some(OutlineAction::ExportAnnotationsJson) => {
+                                self.export_annotations_dialog(true);
                             }
                             Some(OutlineAction::DeleteAnnotation { page, annot_index }) => {
                                 let label = if woffices_ui::is_english() {
@@ -398,6 +425,22 @@ impl WofficesApp {
                                 .map(|handle| (page, handle.id()))
                         })
                         .collect();
+                    let edit_marquee_pdf = self.edit_marquee.and_then(|(mp, p0, p1)| {
+                        let (_, page_rect) = self.edit_page_rects.iter().find(|(p, _)| *p == mp)?;
+                        if (p1 - p0).length() <= 4.0 || self.zoom <= 0.0 {
+                            return None;
+                        }
+                        let sr = egui::Rect::from_two_pos(p0, p1);
+                        Some((
+                            mp,
+                            PdfRect::new(
+                                (sr.min.x - page_rect.min.x) / self.zoom,
+                                (sr.min.y - page_rect.min.y) / self.zoom,
+                                sr.width() / self.zoom,
+                                sr.height() / self.zoom,
+                            ),
+                        ))
+                    });
                     let output: CanvasOutput = render_canvas(
                         ui,
                         woffices_ui::CanvasDocument {
@@ -425,6 +468,7 @@ impl WofficesApp {
                             overlays: self.edit_draft.operations(),
                             ids: self.edit_draft.ids(),
                             selected_id: self.selected_edit_id,
+                            selected_ids: &self.selected_edit_ids,
                             active_text_box_id: self.active_text_box.as_ref().map(|a| a.id),
                             show_content_borders: self.edit_mode && self.show_content_borders,
                             detected_blocks: &self.cached_text_blocks,
@@ -432,6 +476,8 @@ impl WofficesApp {
                             image_textures: &self.edit_img_ids_cache,
                             preview_textures: &preview_tex_ids,
                             live_font_keys: &self.live_font_keys_cache,
+                            snap_guides: &self.snap_guides,
+                            edit_marquee: edit_marquee_pdf,
                         },
                     );
                     self.scroll_offset = output.scroll_offset;
@@ -459,6 +505,8 @@ impl WofficesApp {
                         || self.pending_overwrite_confirm
                         || self.pending_page_op_dialog.is_some()
                         || self.extract_pages_dialog.is_some()
+                        || self.signature_dialog.open
+                        || self.pdf_utility_dialog.is_some()
                         || self.pending_close_tab.is_some()
                         || self.pending_close_app
                         || self.pending_redaction_fallback.is_some()
@@ -468,13 +516,21 @@ impl WofficesApp {
                             .is_some_and(|layer| layer.order != egui::Order::Background)
                     };
                     if self.edit_mode
-                        && self.edit_tool == EditorTool::Highlight
+                        && matches!(
+                            self.edit_tool,
+                            EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
+                        )
                         && !overlays_open
                         && self.selection.is_some()
                         && (output.text_click.is_some()
                             || ctx.input(|i| i.pointer.primary_released()))
                     {
-                        self.highlight_selection();
+                        let kind = match self.edit_tool {
+                            EditorTool::Underline => woffices_core::MarkupKind::Underline,
+                            EditorTool::StrikeOut => woffices_core::MarkupKind::StrikeOut,
+                            _ => woffices_core::MarkupKind::Highlight,
+                        };
+                        self.apply_markup_to_selection(kind);
                     }
 
                     // Hover sobre notas adhesivas guardadas (`/Annot /Text`) para leer su texto.
@@ -711,7 +767,9 @@ impl WofficesApp {
         self.handle_library_shortcuts(ctx);
         self.probe_unresolved();
 
-        if self.document_filter() != self.active_filter {
+        if self.document_filter() != self.active_filter
+            || self.library_view.reading_list != self.active_reading_list
+        {
             self.refresh_visible();
         }
 
@@ -756,6 +814,7 @@ impl WofficesApp {
                 self.update_document_metadata(&id, &title, author);
             }
             Some(LibraryAction::SetTags(id, tags)) => self.set_tags(&id, tags),
+            Some(LibraryAction::CreateTag(tag)) => self.create_tag(&tag),
             Some(LibraryAction::RenameTag { old, new }) => self.rename_tag(&old, &new),
             Some(LibraryAction::DeleteTag(tag)) => self.delete_tag(&tag),
             Some(LibraryAction::BulkSetFavorite { ids, favorite }) => {
@@ -764,6 +823,34 @@ impl WofficesApp {
             Some(LibraryAction::BulkSetRead { ids, read }) => self.bulk_set_read(&ids, read),
             Some(LibraryAction::BulkAddTag { ids, tag }) => self.bulk_add_tag(&ids, &tag),
             Some(LibraryAction::BulkRemoveTag { ids, tag }) => self.bulk_remove_tag(&ids, &tag),
+            Some(LibraryAction::CreateReadingList(name)) => self.create_reading_list(&name),
+            Some(LibraryAction::RenameReadingList { id, name }) => {
+                self.rename_reading_list(&id, &name);
+            }
+            Some(LibraryAction::DeleteReadingList(id)) => self.delete_reading_list(&id),
+            Some(LibraryAction::AddToReadingList { list_id, ids }) => {
+                self.update_reading_list_membership(&list_id, &ids, true);
+            }
+            Some(LibraryAction::RemoveFromReadingList { list_id, ids }) => {
+                self.update_reading_list_membership(&list_id, &ids, false);
+            }
+            Some(LibraryAction::MoveInReadingList {
+                list_id,
+                doc_id,
+                delta,
+            }) => {
+                self.move_in_reading_list(&list_id, &doc_id, delta);
+            }
+            Some(LibraryAction::ContinueReadingList(id)) => self.continue_reading_list(&id),
+            Some(LibraryAction::OpenReadingListInTabs(id)) => self.open_reading_list_in_tabs(&id),
+            Some(LibraryAction::MergeReadingListPdf(id)) => self.merge_reading_list_pdf(&id),
+            Some(LibraryAction::OpenDuplicates) => self.open_duplicates_dialog(),
+            Some(LibraryAction::ExportTextMarkdown(id)) => {
+                self.export_document_text_dialog(Some(&id), "documento", false);
+            }
+            Some(LibraryAction::ExportTextJson(id)) => {
+                self.export_document_text_dialog(Some(&id), "documento", true);
+            }
             Some(LibraryAction::SetUiTheme(pref)) => {
                 self.set_ui_theme(ctx, ui_theme_from_preference(pref));
             }

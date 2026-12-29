@@ -75,7 +75,10 @@ impl WofficesApp {
         let mut do_save = false;
         let mut do_overwrite_prompt = false;
         let mut do_highlight = false;
+        let mut do_underline = false;
+        let mut do_strikeout = false;
         let mut do_insert_image = false;
+        let mut do_open_signatures = false;
         let mut do_convert_visual: Option<PreviewIssueKind> = None;
         let mut delete_selected = None;
         let mut style_actions = PendingTextStyleActions::default();
@@ -229,6 +232,23 @@ impl WofficesApp {
                             {
                                 do_insert_image = true;
                             }
+                            if woffices_ui::ghost_button(
+                                ui,
+                                format!(
+                                    "{} {}",
+                                    woffices_ui::icons::PENCIL_SIMPLE,
+                                    woffices_ui::tr("Firmar", "Sign")
+                                ),
+                                self.signature_dialog.open,
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Crear, gestionar o insertar firmas reutilizables",
+                                "Create, manage, or insert reusable signatures",
+                            ))
+                            .clicked()
+                            {
+                                do_open_signatures = true;
+                            }
                             let highlight_active = self.edit_tool == EditorTool::Highlight;
                             if woffices_ui::ghost_button(
                                 ui,
@@ -244,6 +264,34 @@ impl WofficesApp {
                                 do_highlight = true;
                             }
                             self.render_highlight_color_picker(ui);
+                            let underline_active = self.edit_tool == EditorTool::Underline;
+                            if woffices_ui::ghost_button(
+                                ui,
+                                woffices_ui::icons::TEXT_UNDERLINE,
+                                underline_active,
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Subrayar texto (/Annot /Underline)",
+                                "Underline text (/Annot /Underline)",
+                            ))
+                            .clicked()
+                            {
+                                do_underline = true;
+                            }
+                            let strike_active = self.edit_tool == EditorTool::StrikeOut;
+                            if woffices_ui::ghost_button(
+                                ui,
+                                woffices_ui::icons::TEXT_STRIKETHROUGH,
+                                strike_active,
+                            )
+                            .on_hover_text(woffices_ui::tr(
+                                "Tachar texto (/Annot /StrikeOut)",
+                                "Strike out text (/Annot /StrikeOut)",
+                            ))
+                            .clicked()
+                            {
+                                do_strikeout = true;
+                            }
                             let note_active = self.edit_tool == EditorTool::StickyNote;
                             if woffices_ui::ghost_button(
                                 ui,
@@ -704,23 +752,44 @@ impl WofficesApp {
                                 .horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
 
-                                    if let Some(sel_id) = self.selected_edit_id
-                                        && woffices_ui::ghost_button(
-                                            ui,
+                                    let multi_count = self.selected_edit_ids.len();
+                                    if multi_count > 1 {
+                                        ui.label(
+                                            Theme::semibold(
+                                                if woffices_ui::is_english() {
+                                                    format!("{multi_count} selected")
+                                                } else {
+                                                    format!("{multi_count} selecc.")
+                                                },
+                                                11.0,
+                                            )
+                                            .color(Theme::accent_text()),
+                                        );
+                                    }
+                                    if let Some(sel_id) = self.selected_edit_id {
+                                        self.render_precision_inspector_button(ui, sel_id);
+                                        let delete_label = if multi_count > 1 {
+                                            format!(
+                                                "{} {} ({multi_count})",
+                                                woffices_ui::icons::TRASH,
+                                                woffices_ui::tr("Quitar", "Delete")
+                                            )
+                                        } else {
                                             format!(
                                                 "{} {}",
                                                 woffices_ui::icons::TRASH,
                                                 woffices_ui::tr("Quitar", "Delete")
-                                            ),
-                                            false,
-                                        )
-                                        .on_hover_text(woffices_ui::tr(
-                                            "Eliminar el cambio seleccionado (Supr)",
-                                            "Delete selected change (Del)",
-                                        ))
-                                        .clicked()
-                                    {
-                                        delete_selected = Some(sel_id);
+                                            )
+                                        };
+                                        if woffices_ui::ghost_button(ui, delete_label, false)
+                                            .on_hover_text(woffices_ui::tr(
+                                                "Eliminar selección (Supr)",
+                                                "Delete selection (Del)",
+                                            ))
+                                            .clicked()
+                                        {
+                                            delete_selected = Some(sel_id);
+                                        }
                                     }
                                 })
                                 .response
@@ -786,6 +855,9 @@ impl WofficesApp {
         if do_insert_image {
             self.insert_image_dialog();
         }
+        if do_open_signatures {
+            self.open_signature_dialog();
+        }
         if do_highlight {
             if !self.selection_rects().is_empty() {
                 self.highlight_selection();
@@ -803,10 +875,52 @@ impl WofficesApp {
                 ));
             }
         }
+        if do_underline {
+            if !self.selection_rects().is_empty() {
+                self.apply_markup_to_selection(woffices_core::MarkupKind::Underline);
+            } else if self.edit_tool == EditorTool::Underline {
+                self.edit_tool = EditorTool::Select;
+                self.selection = None;
+            } else {
+                self.commit_active_text_box();
+                self.selected_edit_id = None;
+                self.overlay_drag = None;
+                self.edit_tool = EditorTool::Underline;
+                self.show_toast(woffices_ui::tr(
+                    "Modo subrayado: arrastra o haz doble clic sobre el texto.",
+                    "Underline mode: drag or double-click text to underline.",
+                ));
+            }
+        }
+        if do_strikeout {
+            if !self.selection_rects().is_empty() {
+                self.apply_markup_to_selection(woffices_core::MarkupKind::StrikeOut);
+            } else if self.edit_tool == EditorTool::StrikeOut {
+                self.edit_tool = EditorTool::Select;
+                self.selection = None;
+            } else {
+                self.commit_active_text_box();
+                self.selected_edit_id = None;
+                self.overlay_drag = None;
+                self.edit_tool = EditorTool::StrikeOut;
+                self.show_toast(woffices_ui::tr(
+                    "Modo tachado: arrastra o haz doble clic sobre el texto.",
+                    "Strikeout mode: drag or double-click text to strike out.",
+                ));
+            }
+        }
         if let Some(sel_id) = delete_selected {
             self.active_text_box = None;
-            if self.edit_draft.remove(sel_id) {
+            let removed_any = if self.selected_edit_ids.len() > 1 {
+                let batch = std::mem::take(&mut self.selected_edit_ids);
+                self.edit_draft.remove_many(&batch) > 0
+            } else {
+                self.selected_edit_ids.clear();
+                self.edit_draft.remove(sel_id)
+            };
+            if removed_any {
                 self.selected_edit_id = None;
+                self.snap_guides.clear();
                 self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
             }
             if self.edit_draft.operations().is_empty() {
@@ -1082,6 +1196,175 @@ fn close_changes_popup_if_open(ctx: &egui::Context) {
     let popup_id = changes_popup_id();
     if ctx.memory(|m| m.is_popup_open(popup_id)) {
         ctx.memory_mut(|m| m.close_popup());
+    }
+}
+
+impl WofficesApp {
+    fn render_precision_inspector_button(&mut self, ui: &mut egui::Ui, sel_id: u64) {
+        let Some((_, op_snapshot)) = self.edit_draft.find(sel_id).map(|(i, o)| (i, o.clone()))
+        else {
+            return;
+        };
+        let popup_id = ui.make_persistent_id("edit_precision_inspector_popup");
+        let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+        let btn = woffices_ui::ghost_button(
+            ui,
+            format!(
+                "{} {}",
+                woffices_ui::icons::SQUARES_FOUR,
+                woffices_ui::tr("Posición", "Position")
+            ),
+            is_open,
+        )
+        .on_hover_text(woffices_ui::tr(
+            "Posición exacta (X, Y, W, H, ángulo) y orden de capas Z",
+            "Exact position (X, Y, W, H, angle) and Z-order",
+        ));
+        if btn.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        if !is_open {
+            return;
+        }
+        let mut updated_op = op_snapshot.clone();
+        let mut z_action: Option<woffices_core::ZOrderAction> = None;
+        let area_resp = egui::Area::new(popup_id.with("area"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(btn.rect.right(), btn.rect.bottom() + 6.0))
+            .constrain_to(ui.ctx().screen_rect())
+            .show(ui.ctx(), |ui| {
+                woffices_ui::context_menu_frame().show(ui, |ui| {
+                    ui.set_min_width(230.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(
+                        Theme::semibold(
+                            woffices_ui::tr("POSICIÓN Y TAMAÑO (PT)", "POSITION & SIZE (PT)"),
+                            9.5,
+                        )
+                        .color(Theme::text_muted()),
+                    );
+                    if let Some(mut rect) = crate::editor::edit_op_rect(&updated_op) {
+                        let is_add_text = matches!(updated_op, EditOperation::AddText { .. });
+                        let prev_rect = rect;
+                        ui.horizontal(|ui| {
+                            ui.label("X");
+                            ui.add(
+                                egui::DragValue::new(&mut rect.x)
+                                    .speed(0.5)
+                                    .range(0.0..=5000.0),
+                            );
+                            ui.label("Y");
+                            ui.add(
+                                egui::DragValue::new(&mut rect.y)
+                                    .speed(0.5)
+                                    .range(0.0..=5000.0),
+                            );
+                        });
+                        if !is_add_text {
+                            ui.horizontal(|ui| {
+                                ui.label("W");
+                                ui.add(
+                                    egui::DragValue::new(&mut rect.width)
+                                        .speed(0.5)
+                                        .range(6.0..=5000.0),
+                                );
+                                ui.label("H");
+                                ui.add(
+                                    egui::DragValue::new(&mut rect.height)
+                                        .speed(0.5)
+                                        .range(6.0..=5000.0),
+                                );
+                            });
+                        }
+                        if rect != prev_rect {
+                            crate::editor::set_edit_op_rect(&mut updated_op, rect);
+                        }
+                    }
+                    if let Some(mut deg) = crate::editor::edit_op_rotation_deg(&updated_op) {
+                        let prev_deg = deg;
+                        ui.horizontal(|ui| {
+                            ui.label(woffices_ui::tr("Ángulo", "Angle"));
+                            ui.add(
+                                egui::DragValue::new(&mut deg)
+                                    .speed(1.0)
+                                    .range(-360.0..=360.0)
+                                    .suffix("°"),
+                            );
+                            if woffices_ui::ghost_button(ui, "0°", false).clicked() {
+                                deg = 0.0;
+                            }
+                            if woffices_ui::ghost_button(ui, "-90°", false).clicked() {
+                                deg = (deg - 90.0).rem_euclid(360.0);
+                            }
+                            if woffices_ui::ghost_button(ui, "+90°", false).clicked() {
+                                deg = (deg + 90.0).rem_euclid(360.0);
+                            }
+                        });
+                        if (deg - prev_deg).abs() > 0.001 {
+                            let norm = deg.rem_euclid(360.0);
+                            crate::editor::set_edit_op_rotation_deg(
+                                &mut updated_op,
+                                if norm >= 359.99 { 0.0 } else { norm },
+                            );
+                        }
+                    }
+                    woffices_ui::hairline_divider_spaced(ui, 2.0);
+                    ui.label(
+                        Theme::semibold(woffices_ui::tr("ORDEN DE CAPAS", "LAYER ORDER"), 9.5)
+                            .color(Theme::text_muted()),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if woffices_ui::ghost_button(
+                            ui,
+                            woffices_ui::icons::CARET_DOUBLE_RIGHT,
+                            false,
+                        )
+                        .on_hover_text(woffices_ui::tr("Traer al frente", "Bring to front"))
+                        .clicked()
+                        {
+                            z_action = Some(woffices_core::ZOrderAction::BringToFront);
+                        }
+                        if woffices_ui::ghost_button(ui, woffices_ui::icons::ARROW_UP, false)
+                            .on_hover_text(woffices_ui::tr("Adelantar una capa", "Bring forward"))
+                            .clicked()
+                        {
+                            z_action = Some(woffices_core::ZOrderAction::BringForward);
+                        }
+                        if woffices_ui::ghost_button(ui, woffices_ui::icons::ARROW_DOWN, false)
+                            .on_hover_text(woffices_ui::tr("Atrasar una capa", "Send backward"))
+                            .clicked()
+                        {
+                            z_action = Some(woffices_core::ZOrderAction::SendBackward);
+                        }
+                        if woffices_ui::ghost_button(
+                            ui,
+                            woffices_ui::icons::CARET_DOUBLE_LEFT,
+                            false,
+                        )
+                        .on_hover_text(woffices_ui::tr("Enviar atrás", "Send to back"))
+                        .clicked()
+                        {
+                            z_action = Some(woffices_core::ZOrderAction::SendToBack);
+                        }
+                    });
+                });
+            });
+
+        if updated_op != op_snapshot {
+            self.edit_draft.update(sel_id, updated_op);
+        }
+        if let Some(action) = z_action {
+            let _ = self.edit_draft.move_z_order(sel_id, action);
+        }
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_outside = ui.input(|i| i.pointer.any_pressed())
+            && !btn.contains_pointer()
+            && !area_resp.response.contains_pointer();
+        if esc || clicked_outside {
+            ui.memory_mut(|m| m.close_popup());
+        }
     }
 }
 

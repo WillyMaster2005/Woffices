@@ -259,6 +259,7 @@ impl WofficesApp {
         self.is_loading = false;
         self.error_message = None;
         self.note_opened(u32::try_from(self.total_pages).unwrap_or(u32::MAX));
+        self.reload_bookmarks();
         if let Some(saved) = self.pending_restore.take() {
             self.restore_position(saved);
         }

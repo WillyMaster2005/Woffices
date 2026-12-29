@@ -30,8 +30,8 @@ blake3 = "1"
 notify = { version = "9", default-features = false }
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "stopwords", "lz4-compression", "stemmer"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
-# Solo para decodificar el logotipo embebido.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Decodificación de logotipo, firmas y utilidades PDF (PNG/JPEG, Rust puro).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Escritura/overlay de PDFs (MVP edición). Rust puro.
 lopdf = "0.34"
 

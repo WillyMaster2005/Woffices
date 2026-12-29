@@ -132,6 +132,43 @@ pub enum LibraryMode {
     List,
 }
 
+/// Resumen de una lista de lectura ordenada (`collections` en `redb`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadingListSummary {
+    /// Identificador estable de la lista.
+    pub id: String,
+    /// Nombre visible.
+    pub name: String,
+    /// Número total de documentos válidos en la lista.
+    pub total: usize,
+    /// Documentos de la lista marcados como leídos.
+    pub read_count: usize,
+    /// Suma total de páginas de los documentos en la lista.
+    pub pages_total: u64,
+    /// Páginas pendientes (documentos aún no leídos).
+    pub pages_remaining: u64,
+    /// Identificadores de documentos en su orden manual de lectura.
+    pub document_ids: Vec<String>,
+}
+
+impl ReadingListSummary {
+    /// Progreso de lectura en `[0.0, 1.0]`.
+    #[must_use]
+    pub fn progress_ratio(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.read_count as f32 / self.total as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Porcentaje entero redondeado (`0..=100`).
+    #[must_use]
+    pub fn progress_percent(&self) -> u32 {
+        (self.progress_ratio() * 100.0).round() as u32
+    }
+}
+
 /// Estado efímero de la vista; no se persiste.
 #[derive(Clone, Debug)]
 pub struct LibraryView {
@@ -148,6 +185,20 @@ pub struct LibraryView {
     pub hovered: Option<String>,
     /// Etiqueta activa en la barra lateral; `None` es todas.
     pub tag: Option<String>,
+    /// Lista de lectura activa en la barra lateral; `None` es todas.
+    pub reading_list: Option<String>,
+    /// `true` mientras se escribe el nombre de una nueva lista de lectura inline.
+    pub creating_reading_list: bool,
+    /// Borrador del nombre de la nueva lista.
+    pub new_reading_list_input: String,
+    /// `true` para enfocar el campo de nueva lista en el siguiente frame.
+    pub new_reading_list_focus: bool,
+    /// Lista de lectura actualmente en renombrado inline.
+    pub renaming_reading_list: Option<String>,
+    /// Borrador del nuevo nombre de la lista.
+    pub rename_reading_list_input: String,
+    /// `true` para enfocar el campo de renombrado de lista en el siguiente frame.
+    pub rename_reading_list_focus: bool,
     /// Carpeta importada activa en la barra lateral; `None` es todas.
     pub folder: Option<String>,
     /// Claves normalizadas de las carpetas actualmente desplegadas.
@@ -158,6 +209,12 @@ pub struct LibraryView {
     pub tag_input: String,
     /// Texto del campo para añadir una etiqueta a varios documentos.
     pub bulk_tag_input: String,
+    /// `true` mientras se escribe el nombre de una nueva etiqueta inline.
+    pub creating_tag: bool,
+    /// Borrador del nombre de la nueva etiqueta.
+    pub new_tag_input: String,
+    /// `true` para enfocar el campo de nueva etiqueta en el siguiente frame.
+    pub new_tag_focus: bool,
     /// Etiqueta del sidebar actualmente en edición en línea (`RF-ORG-01`).
     pub renaming_tag: Option<String>,
     /// Borrador del nuevo nombre al renombrar una etiqueta.
@@ -195,11 +252,21 @@ impl Default for LibraryView {
             selection: Vec::new(),
             hovered: None,
             tag: None,
+            reading_list: None,
+            creating_reading_list: false,
+            new_reading_list_input: String::new(),
+            new_reading_list_focus: false,
+            renaming_reading_list: None,
+            rename_reading_list_input: String::new(),
+            rename_reading_list_focus: false,
             folder: None,
             expanded_folders: std::collections::HashSet::new(),
             folders_initialized: false,
             tag_input: String::new(),
             bulk_tag_input: String::new(),
+            creating_tag: false,
+            new_tag_input: String::new(),
+            new_tag_focus: false,
             renaming_tag: None,
             rename_tag_input: String::new(),
             rename_tag_focus: false,
@@ -249,6 +316,8 @@ pub enum LibraryAction {
     },
     /// Sustituye las etiquetas del documento por la lista dada.
     SetTags(String, Vec<String>),
+    /// Crea una etiqueta nueva en la biblioteca (y la aplica a la selección si existe).
+    CreateTag(String),
     /// Renombra una etiqueta en toda la biblioteca (`RF-ORG-01`).
     RenameTag {
         old: String,
@@ -276,6 +345,43 @@ pub enum LibraryAction {
         ids: Vec<String>,
         tag: String,
     },
+    /// Crea una nueva lista de lectura ordenada.
+    CreateReadingList(String),
+    /// Renombra una lista de lectura existente.
+    RenameReadingList {
+        id: String,
+        name: String,
+    },
+    /// Elimina una lista de lectura (no borra documentos).
+    DeleteReadingList(String),
+    /// Añade uno o varios documentos al final de una lista de lectura.
+    AddToReadingList {
+        list_id: String,
+        ids: Vec<String>,
+    },
+    /// Quita uno o varios documentos de una lista de lectura.
+    RemoveFromReadingList {
+        list_id: String,
+        ids: Vec<String>,
+    },
+    /// Reordena un documento dentro de una lista de lectura (`delta`: `-1` sube, `+1` baja).
+    MoveInReadingList {
+        list_id: String,
+        doc_id: String,
+        delta: isize,
+    },
+    /// Abre el primer documento no leído (o el primero) de la lista.
+    ContinueReadingList(String),
+    /// Abre los documentos de la lista en pestañas respetando el orden manual.
+    OpenReadingListInTabs(String),
+    /// Une los PDFs de la lista en un solo archivo respetando el orden manual.
+    MergeReadingListPdf(String),
+    /// Abre el diálogo guiado de resolución de duplicados (BLAKE3).
+    OpenDuplicates,
+    /// Exporta el texto extraído del documento a Markdown.
+    ExportTextMarkdown(String),
+    /// Exporta el texto extraído del documento a JSON.
+    ExportTextJson(String),
     /// Cambia la superficie de la interfaz desde el selector rápido de la barra superior.
     SetUiTheme(UiThemePreference),
     /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
@@ -315,6 +421,14 @@ pub fn render_library(
     {
         view.tag = None;
     }
+    if let Some(active_list) = view.reading_list.as_deref()
+        && !counts
+            .reading_lists
+            .iter()
+            .any(|list| list.id == active_list)
+    {
+        view.reading_list = None;
+    }
     if !view.folders_initialized && !counts.folders.is_empty() {
         let root_count = counts.folders.iter().filter(|node| node.is_root).count();
         if root_count <= 4 {
@@ -339,7 +453,15 @@ pub fn render_library(
     }
 
     render_sidebar(ctx, view, counts, &mut action);
-    render_details(ctx, view, documents, &counts.tags, thumbnails, &mut action);
+    render_details(
+        ctx,
+        view,
+        documents,
+        &counts.tags,
+        &counts.reading_lists,
+        thumbnails,
+        &mut action,
+    );
 
     egui::TopBottomPanel::top("library_topbar")
         .show_separator_line(false)
@@ -620,16 +742,32 @@ pub fn render_library(
                 }),
         )
         .show(ctx, |ui| {
-            render_header(ui, view, documents, &counts.folders, &mut action);
+            let active_list = if view.search.trim().is_empty() {
+                view.reading_list
+                    .as_deref()
+                    .and_then(|id| counts.reading_lists.iter().find(|list| list.id == id))
+            } else {
+                None
+            };
+            let active_list_id = active_list.map(|l| l.id.as_str());
+
+            render_header(
+                ui,
+                view,
+                documents,
+                &counts.folders,
+                active_list,
+                &mut action,
+            );
 
             ui.add_space(16.0);
 
             if documents.is_empty() {
                 render_empty_library(ui, view, counts.all == 0, importing, &mut action);
             } else if view.mode == LibraryMode::Grid {
-                render_grid(ui, view, documents, thumbnails, &mut action);
+                render_grid(ui, view, documents, thumbnails, active_list_id, &mut action);
             } else {
-                render_list(ui, view, documents, thumbnails, &mut action);
+                render_list(ui, view, documents, thumbnails, active_list_id, &mut action);
             }
         });
 
@@ -968,6 +1106,12 @@ pub struct LibraryCounts {
     pub tags: Vec<(String, usize)>,
     /// Árbol real de carpetas importadas (`[library].roots`) con al menos un PDF.
     pub folders: Vec<FolderNode>,
+    /// Listas de lectura ordenadas del usuario (respaldadas por la tabla `collections`).
+    pub reading_lists: Vec<ReadingListSummary>,
+    /// Número de grupos de documentos duplicados (idéntico hash BLAKE3).
+    pub duplicate_groups: usize,
+    /// Total de archivos involucrados en grupos de duplicados.
+    pub duplicate_docs: usize,
 }
 
 impl LibraryCounts {
@@ -1203,11 +1347,12 @@ fn render_header(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     folders: &[FolderNode],
+    active_list: Option<&ReadingListSummary>,
     action: &mut Option<LibraryAction>,
 ) {
     // Buscamos la cabecera; cuando hay una carpeta seleccionada se muestran
     // migas de pan clicables arriba del título.
-    let folder_trail = if view.search.trim().is_empty() {
+    let folder_trail = if view.search.trim().is_empty() && active_list.is_none() {
         view.folder
             .as_deref()
             .map(|active| folder_breadcrumbs(active, folders))
@@ -1216,6 +1361,11 @@ fn render_header(
     };
     let (eyebrow, title) = if !view.search.trim().is_empty() {
         (None, tr("Resultados", "Results").to_owned())
+    } else if let Some(list) = active_list {
+        (
+            Some(tr("LISTA DE LECTURA", "READING LIST")),
+            list.name.clone(),
+        )
     } else if let Some(trail) = &folder_trail {
         let leaf_title = trail
             .last()
@@ -1247,16 +1397,42 @@ fn render_header(
         )
     };
     let pages: u64 = documents.iter().map(|doc| u64::from(doc.page_count)).sum();
-    let subtitle = format!(
-        "{} · {}",
-        count_label(
-            documents.len() as u64,
-            tr("documento", "document"),
-            tr("documentos", "documents"),
-        ),
-        count_label(pages, tr("página", "page"), tr("páginas", "pages"))
-    );
-    let stacked = ui.available_width() < 560.0;
+    let subtitle = if let Some(list) = active_list {
+        if list.total == 0 {
+            tr(
+                "Lista vacía · añade PDFs desde el panel de detalles",
+                "Empty list · add PDFs from the details panel",
+            )
+            .to_owned()
+        } else if crate::i18n::is_english() {
+            format!(
+                "{} / {} read · {}% · {} pages left",
+                list.read_count,
+                list.total,
+                list.progress_percent(),
+                list.pages_remaining
+            )
+        } else {
+            format!(
+                "{} / {} leídos · {} % · {} pág. restantes",
+                list.read_count,
+                list.total,
+                list.progress_percent(),
+                list.pages_remaining
+            )
+        }
+    } else {
+        format!(
+            "{} · {}",
+            count_label(
+                documents.len() as u64,
+                tr("documento", "document"),
+                tr("documentos", "documents"),
+            ),
+            count_label(pages, tr("página", "page"), tr("páginas", "pages"))
+        )
+    };
+    let stacked = ui.available_width() < if active_list.is_some() { 760.0 } else { 560.0 };
     let show_clear_missing = view.status == Some(DocumentStatus::Missing) && !documents.is_empty();
     let clear_missing_label = format!(
         "{} {} ({})",
@@ -1274,10 +1450,23 @@ fn render_header(
             folder_trail.as_deref(),
             view,
         );
+        if let Some(list) = active_list {
+            render_reading_list_progress_bar(ui, list);
+            ui.add_space(10.0);
+            render_reading_list_actions(ui, list, documents.len(), action);
+        }
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            sort_dropdown(ui, &mut view.sort);
+            if active_list.is_some() {
+                ui.label(
+                    RichText::new(tr("Orden manual", "Manual order"))
+                        .size(11.0)
+                        .color(Theme::text_muted()),
+                );
+            } else {
+                sort_dropdown(ui, &mut view.sort);
+            }
             segmented_view_toggle(ui, &mut view.mode);
             if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
                 *action = Some(LibraryAction::ClearMissing);
@@ -1286,7 +1475,9 @@ fn render_header(
     } else {
         // Anclar la altura evita que `Layout::right_to_left(Align::Center)` consuma
         // todo el alto restante del panel central y empuje la retícula/lista fuera.
-        let header_h = if eyebrow.is_some() || folder_trail.is_some() {
+        let header_h = if active_list.is_some() {
+            88.0
+        } else if eyebrow.is_some() || folder_trail.is_some() {
             76.0
         } else {
             56.0
@@ -1297,7 +1488,15 @@ fn render_header(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 segmented_view_toggle(ui, &mut view.mode);
-                sort_dropdown(ui, &mut view.sort);
+                if active_list.is_some() {
+                    ui.label(
+                        RichText::new(tr("Orden manual", "Manual order"))
+                            .size(11.0)
+                            .color(Theme::text_muted()),
+                    );
+                } else {
+                    sort_dropdown(ui, &mut view.sort);
+                }
                 if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
                     *action = Some(LibraryAction::ClearMissing);
                 }
@@ -1313,7 +1512,130 @@ fn render_header(
                 });
             },
         );
+        if let Some(list) = active_list {
+            render_reading_list_progress_bar(ui, list);
+            ui.add_space(10.0);
+            render_reading_list_actions(ui, list, documents.len(), action);
+        }
     }
+}
+
+fn render_reading_list_progress_bar(ui: &mut egui::Ui, list: &ReadingListSummary) {
+    if list.total == 0 {
+        return;
+    }
+    let ratio = list.progress_ratio();
+    let bar_w = ui.available_width().clamp(120.0, 420.0);
+    let (track, _) = ui.allocate_exact_size(Vec2::new(bar_w, 4.0), egui::Sense::hover());
+    if ui.is_rect_visible(track) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_PILL);
+        painter.rect_filled(track, rounding, Theme::bg_subtle());
+        if ratio > 0.0 {
+            let fill_color = if list.read_count >= list.total {
+                Theme::success()
+            } else {
+                Theme::accent_fill()
+            };
+            painter.rect_filled(
+                Rect::from_min_size(track.min, Vec2::new((track.width() * ratio).max(4.0), 4.0)),
+                rounding,
+                fill_color,
+            );
+        }
+    }
+}
+
+fn render_reading_list_actions(
+    ui: &mut egui::Ui,
+    list: &ReadingListSummary,
+    visible_docs: usize,
+    action: &mut Option<LibraryAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        let has_docs = visible_docs > 0;
+        let continue_label = format!(
+            "{}  {}",
+            icons::PLAY,
+            tr("Continuar lista", "Continue list")
+        );
+        let continue_resp = ui
+            .scope(|ui| {
+                let visuals = ui.visuals_mut();
+                visuals.widgets.inactive.weak_bg_fill = Theme::accent_fill();
+                visuals.widgets.inactive.bg_fill = Theme::accent_fill();
+                visuals.widgets.hovered.weak_bg_fill = Theme::accent_fill_hover();
+                visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
+                visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
+                visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
+                ui.add_enabled(
+                    has_docs,
+                    egui::Button::new(Theme::semibold(continue_label, 12.0).color(Color32::WHITE))
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                        .min_size(Vec2::new(0.0, 30.0)),
+                )
+            })
+            .inner
+            .on_hover_text(tr(
+                "Abre el primer documento no leído en su última página",
+                "Opens the first unread document at its last page",
+            ));
+        if continue_resp.clicked() {
+            *action = Some(LibraryAction::ContinueReadingList(list.id.clone()));
+        }
+
+        let tabs_label = format!(
+            "{}  {}",
+            icons::SQUARES_FOUR,
+            tr("Abrir en pestañas", "Open in tabs")
+        );
+        if ui
+            .add_enabled(
+                has_docs,
+                egui::Button::new(
+                    RichText::new(tabs_label)
+                        .size(12.0)
+                        .color(Theme::text_primary()),
+                )
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                .min_size(Vec2::new(0.0, 30.0)),
+            )
+            .on_hover_text(tr(
+                "Abre los documentos de la lista en pestañas en este orden",
+                "Opens documents from this list in tabs in this order",
+            ))
+            .clicked()
+        {
+            *action = Some(LibraryAction::OpenReadingListInTabs(list.id.clone()));
+        }
+
+        let merge_label = format!("{}  {}", icons::FILE_PLUS, tr("Unir en PDF", "Merge PDF"));
+        if ui
+            .add_enabled(
+                visible_docs >= 2,
+                egui::Button::new(
+                    RichText::new(merge_label)
+                        .size(12.0)
+                        .color(Theme::text_primary()),
+                )
+                .fill(Theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                .min_size(Vec2::new(0.0, 30.0)),
+            )
+            .on_hover_text(tr(
+                "Combina los PDFs de la lista en un único archivo siguiendo este orden",
+                "Merges the PDFs in this list into one file in this order",
+            ))
+            .clicked()
+        {
+            *action = Some(LibraryAction::MergeReadingListPdf(list.id.clone()));
+        }
+    });
 }
 
 fn clear_missing_button(ui: &mut egui::Ui, label: &str) -> bool {
@@ -1660,6 +1982,7 @@ fn render_grid(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    reading_list_id: Option<&str>,
     action: &mut Option<LibraryAction>,
 ) {
     let (card_pad, grid_gap, min_cell, text_height) = grid_metrics(Theme::is_compact_density());
@@ -1688,7 +2011,8 @@ fn render_grid(
                     let row_width = cell_width * count + grid_gap * (count - 1.0).max(0.0);
                     ui.add_space(((ui.available_width() - row_width) / 2.0).max(0.0));
 
-                    for doc in &documents[start..end] {
+                    for (offset, doc) in documents[start..end].iter().enumerate() {
+                        let order_pos = reading_list_id.map(|_| start + offset);
                         let selected = view.selection.iter().any(|id| id == &doc.id);
                         let response = document_card(
                             ui,
@@ -1700,13 +2024,22 @@ fn render_grid(
                                 card_pad,
                             },
                             selected,
+                            order_pos,
                             thumbnails.get(&doc.id).copied(),
                         );
                         // Un clic abre los detalles; doble clic abre el PDF,
                         // como en el prototipo. Ctrl+clic suma a la selección.
                         handle_document_response(&response, ui, view, doc, action);
                         response.context_menu(|ui| {
-                            document_context_menu(ui, view, doc, action);
+                            document_context_menu(
+                                ui,
+                                view,
+                                doc,
+                                reading_list_id,
+                                order_pos,
+                                documents.len(),
+                                action,
+                            );
                         });
                         response.on_hover_text(doc.path.as_str());
                     }
@@ -1728,6 +2061,7 @@ fn document_card(
     doc: &LibraryDocument,
     metrics: CardMetrics,
     selected: bool,
+    order_pos: Option<usize>,
     thumbnail: Option<egui::TextureId>,
 ) -> egui::Response {
     let CardMetrics {
@@ -1824,6 +2158,35 @@ fn document_card(
                 6.0,
                 thumbnail,
             );
+
+            if let Some(pos) = order_pos {
+                let text = format!("#{}", pos + 1);
+                let galley = painter.layout_no_wrap(
+                    text,
+                    egui::FontId::monospace(10.0),
+                    Theme::text_primary(),
+                );
+                let badge_size = Vec2::new((galley.size().x + 10.0).max(22.0), 18.0);
+                let badge_rect = Rect::from_min_size(
+                    egui::pos2(cover.left() + 8.0, cover.top() + 8.0),
+                    badge_size,
+                );
+                painter.rect_filled(
+                    badge_rect,
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    Theme::bg_surface().gamma_multiply(0.90),
+                );
+                painter.rect_stroke(
+                    badge_rect,
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                );
+                painter.galley(
+                    badge_rect.center() - galley.size() * 0.5,
+                    galley,
+                    Theme::text_primary(),
+                );
+            }
 
             // Insignia discreta de favorito en la esquina superior derecha de la portada.
             if doc.favorite {
@@ -2132,6 +2495,7 @@ fn render_list(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    reading_list_id: Option<&str>,
     action: &mut Option<LibraryAction>,
 ) {
     let compact = Theme::is_compact_density();
@@ -2144,10 +2508,13 @@ fn render_list(
             for idx in range {
                 let doc = &documents[idx];
                 let selected = view.selection.iter().any(|id| id == &doc.id);
-                let response = list_row(
+                let order_pos = reading_list_id.map(|_| idx);
+                let (response, list_action) = list_row(
                     ui,
                     doc,
                     selected,
+                    order_pos,
+                    documents.len(),
                     thumbnails.get(&doc.id).copied(),
                     ListRowMetrics {
                         compact,
@@ -2156,13 +2523,47 @@ fn render_list(
                         thumb_h,
                     },
                 );
-                handle_document_response(&response, ui, view, doc, action);
+                if let (Some(list_id), Some(row_act)) = (reading_list_id, list_action) {
+                    *action = Some(match row_act {
+                        ListRowAction::MoveUp => LibraryAction::MoveInReadingList {
+                            list_id: list_id.to_owned(),
+                            doc_id: doc.id.clone(),
+                            delta: -1,
+                        },
+                        ListRowAction::MoveDown => LibraryAction::MoveInReadingList {
+                            list_id: list_id.to_owned(),
+                            doc_id: doc.id.clone(),
+                            delta: 1,
+                        },
+                        ListRowAction::Remove => LibraryAction::RemoveFromReadingList {
+                            list_id: list_id.to_owned(),
+                            ids: vec![doc.id.clone()],
+                        },
+                    });
+                } else {
+                    handle_document_response(&response, ui, view, doc, action);
+                }
                 response.context_menu(|ui| {
-                    document_context_menu(ui, view, doc, action);
+                    document_context_menu(
+                        ui,
+                        view,
+                        doc,
+                        reading_list_id,
+                        order_pos,
+                        documents.len(),
+                        action,
+                    );
                 });
                 response.on_hover_text(doc.path.as_str());
             }
         });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListRowAction {
+    MoveUp,
+    MoveDown,
+    Remove,
 }
 
 /// Qué hacer con el clic sobre una tarjeta o fila.
@@ -2199,6 +2600,9 @@ fn document_context_menu(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
     doc: &LibraryDocument,
+    reading_list_id: Option<&str>,
+    order_pos: Option<usize>,
+    total_in_list: usize,
     action: &mut Option<LibraryAction>,
 ) {
     ui.set_min_width(228.0);
@@ -2344,6 +2748,54 @@ fn document_context_menu(
     {
         *action = Some(LibraryAction::RemoveMissing(doc.id.clone()));
         close = true;
+    }
+    if let (Some(list_id), Some(pos)) = (reading_list_id, order_pos) {
+        crate::theme::hairline_divider_spaced(ui, 4.0);
+        if pos > 0
+            && crate::theme::context_menu_item(
+                ui,
+                icons::ARROW_UP,
+                tr("Subir en la lista", "Move up in list"),
+                None,
+                true,
+            )
+        {
+            *action = Some(LibraryAction::MoveInReadingList {
+                list_id: list_id.to_owned(),
+                doc_id: doc.id.clone(),
+                delta: -1,
+            });
+            close = true;
+        }
+        if pos + 1 < total_in_list
+            && crate::theme::context_menu_item(
+                ui,
+                icons::ARROW_DOWN,
+                tr("Bajar en la lista", "Move down in list"),
+                None,
+                true,
+            )
+        {
+            *action = Some(LibraryAction::MoveInReadingList {
+                list_id: list_id.to_owned(),
+                doc_id: doc.id.clone(),
+                delta: 1,
+            });
+            close = true;
+        }
+        if crate::theme::context_menu_item(
+            ui,
+            icons::X,
+            tr("Quitar de la lista", "Remove from list"),
+            None,
+            true,
+        ) {
+            *action = Some(LibraryAction::RemoveFromReadingList {
+                list_id: list_id.to_owned(),
+                ids: vec![doc.id.clone()],
+            });
+            close = true;
+        }
     }
     if close {
         ui.close_menu();
@@ -2551,9 +3003,11 @@ fn list_row(
     ui: &mut egui::Ui,
     doc: &LibraryDocument,
     selected: bool,
+    order_pos: Option<usize>,
+    total_in_list: usize,
     thumbnail: Option<egui::TextureId>,
     metrics: ListRowMetrics,
-) -> egui::Response {
+) -> (egui::Response, Option<ListRowAction>) {
     let ListRowMetrics {
         compact,
         row_height,
@@ -2576,12 +3030,13 @@ fn list_row(
         crate::theme::Theme::anim_time(0.16),
     );
     if !ui.is_rect_visible(rect) {
-        return response;
+        return (response, None);
     }
 
+    let order_gutter = if order_pos.is_some() { 30.0 } else { 0.0 };
     let pad_y = (row_height - thumb_h) * 0.5;
     let thumb = Rect::from_min_size(
-        egui::pos2(rect.left() + 10.0, rect.top() + pad_y),
+        egui::pos2(rect.left() + 10.0 + order_gutter, rect.top() + pad_y),
         Vec2::new(thumb_w, thumb_h),
     );
     {
@@ -2614,6 +3069,16 @@ fn list_row(
                 Rounding::same(crate::theme::RADIUS_CARD),
             );
         }
+        if let Some(pos) = order_pos {
+            let num_text = format!("{}", pos + 1);
+            painter.text(
+                egui::pos2(rect.left() + 22.0, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                num_text,
+                egui::FontId::monospace(11.0),
+                Theme::text_muted(),
+            );
+        }
         paint_cover_or_thumbnail(
             painter,
             thumb,
@@ -2624,6 +3089,7 @@ fn list_row(
         );
     }
 
+    let right_gutter = if order_pos.is_some() { 96.0 } else { 16.0 };
     let text_left = thumb.right() + if compact { 12.0 } else { 14.0 };
     let text_top = if compact { 6.0 } else { 9.0 };
     let text_bottom = if compact { 5.0 } else { 7.0 };
@@ -2631,7 +3097,7 @@ fn list_row(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(
                 egui::pos2(text_left, rect.top() + text_top),
-                egui::pos2(rect.right() - 16.0, rect.bottom() - text_bottom),
+                egui::pos2(rect.right() - right_gutter, rect.bottom() - text_bottom),
             ))
             .layout(Layout::top_down(Align::Min)),
     );
@@ -2703,7 +3169,78 @@ fn list_row(
         }
     });
 
-    response
+    let mut row_action = None;
+    if let Some(pos) = order_pos {
+        let btn_size = 24.0_f32;
+        let gap = 4.0_f32;
+        let y = rect.center().y - btn_size * 0.5;
+        let x_remove = rect.right() - 12.0 - btn_size;
+        let x_down = x_remove - gap - btn_size;
+        let x_up = x_down - gap - btn_size;
+        let specs = [
+            (
+                x_up,
+                "up",
+                icons::ARROW_UP,
+                pos > 0,
+                ListRowAction::MoveUp,
+                tr("Subir en la lista", "Move up in list"),
+            ),
+            (
+                x_down,
+                "down",
+                icons::ARROW_DOWN,
+                pos + 1 < total_in_list,
+                ListRowAction::MoveDown,
+                tr("Bajar en la lista", "Move down in list"),
+            ),
+            (
+                x_remove,
+                "remove",
+                icons::X,
+                true,
+                ListRowAction::Remove,
+                tr("Quitar de la lista", "Remove from list"),
+            ),
+        ];
+        for (x, tag, icon, enabled, kind, tip) in specs {
+            let b_rect = Rect::from_min_size(egui::pos2(x, y), Vec2::splat(btn_size));
+            let b_resp = ui
+                .interact(
+                    b_rect,
+                    response.id.with(("list_btn", tag)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(tip);
+            let painter = ui.painter();
+            if enabled && b_resp.hovered() {
+                painter.rect_filled(
+                    b_rect,
+                    Rounding::same(crate::theme::RADIUS_SM),
+                    Theme::bg_hover(),
+                );
+            }
+            let color = if !enabled {
+                Theme::text_muted().gamma_multiply(0.35)
+            } else if b_resp.hovered() {
+                Theme::text_primary()
+            } else {
+                Theme::text_secondary()
+            };
+            painter.text(
+                b_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                icon,
+                egui::FontId::proportional(12.5),
+                color,
+            );
+            if enabled && b_resp.clicked() {
+                row_action = Some(kind);
+            }
+        }
+    }
+
+    (response, row_action)
 }
 
 fn render_empty_library(

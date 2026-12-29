@@ -40,6 +40,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 4,
         apply: create_reading_stats,
     },
+    Migration {
+        version: 5,
+        apply: create_bookmarks_and_collections,
+    },
 ];
 
 /// Lleva el catálogo de `db` hasta [`SCHEMA_VERSION`].
@@ -152,6 +156,15 @@ fn normalize_documents(tx: &WriteTransaction) -> Result<(), StoreError> {
 fn create_reading_stats(tx: &WriteTransaction) -> Result<(), StoreError> {
     tx.open_table(crate::schema::READING_STATS)
         .map_err(|error| table_error(crate::schema::READING_STATS.name(), error))?;
+    Ok(())
+}
+
+/// v5: crea las tablas `user_bookmarks` y `collections`.
+fn create_bookmarks_and_collections(tx: &WriteTransaction) -> Result<(), StoreError> {
+    tx.open_table(crate::schema::USER_BOOKMARKS)
+        .map_err(|error| table_error(crate::schema::USER_BOOKMARKS.name(), error))?;
+    tx.open_table(crate::schema::COLLECTIONS)
+        .map_err(|error| table_error(crate::schema::COLLECTIONS.name(), error))?;
     Ok(())
 }
 
@@ -643,5 +656,54 @@ mod tests {
             before, after,
             "el catálogo externo debe conservar todas sus fichas"
         );
+    }
+
+    #[test]
+    fn migrates_v4_catalog_to_v5_preserving_records_and_creating_tables() {
+        let dir = TempDir::new();
+        let path = dir.path().join("catalog.redb");
+        let records = [record("doc-1", r"C:\docs\manual.pdf")];
+        write_catalog_at_version(&path, &records, 4);
+        {
+            let db = Database::open(&path).expect("open v4");
+            let tx = db.begin_write().expect("write v4");
+            {
+                let mut stats = tx
+                    .open_table(crate::schema::READING_STATS)
+                    .expect("stats table");
+                let encoded = serde_json::to_vec(&crate::schema::ReadingStatsRecord {
+                    document_id: "doc-1".to_owned(),
+                    seconds_read: 42,
+                    pages_seen: vec![0b0001],
+                })
+                .expect("encode stats");
+                stats.insert("doc-1", encoded.as_slice()).expect("insert");
+            }
+            tx.commit().expect("commit stats");
+        }
+
+        let store = CatalogStore::open(&path).expect("open migrated v5");
+        assert_eq!(store.schema_version().expect("version"), 5);
+        assert_eq!(store.list_documents().expect("docs").len(), 1);
+        assert_eq!(
+            store
+                .get_reading_stats("doc-1")
+                .expect("stats")
+                .expect("present")
+                .seconds_read,
+            42
+        );
+        assert!(store.list_bookmarks("doc-1").expect("bookmarks").is_empty());
+        store
+            .upsert_bookmark(&woffices_core::UserBookmark {
+                id: "bm-1".to_owned(),
+                document_id: "doc-1".to_owned(),
+                page: 2,
+                scroll_y: 80.0,
+                label: "Cap. 2".to_owned(),
+                created_at: "2026-12-29T12:00:00Z".to_owned(),
+            })
+            .expect("insert bookmark");
+        assert_eq!(store.list_bookmarks("doc-1").expect("list").len(), 1);
     }
 }

@@ -163,6 +163,7 @@ pub struct CanvasEditState<'a> {
     pub overlays: &'a [EditOperation],
     pub ids: &'a [u64],
     pub selected_id: Option<u64>,
+    pub selected_ids: &'a [u64],
     pub active_text_box_id: Option<u64>,
     pub show_content_borders: bool,
     pub detected_blocks: &'a HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
@@ -171,6 +172,10 @@ pub struct CanvasEditState<'a> {
     pub preview_textures: &'a HashMap<usize, egui::TextureId>,
     /// Familias `egui` dinámicas (fuentes reales extraídas del PDF) por `id` de overlay.
     pub live_font_keys: &'a HashMap<u64, String>,
+    /// Líneas guía magnéticas activas `(page, vertical, pos_pdf)`.
+    pub snap_guides: &'a [(usize, bool, f32)],
+    /// Marquesina de multiselección activa `(page, rect_pdf)`.
+    pub edit_marquee: Option<(usize, PdfRect)>,
 }
 
 struct SheetFrame<'a> {
@@ -831,7 +836,7 @@ pub fn edit_operation_screen_rect(
         | EditOperation::InsertImage { rect, .. }
         | EditOperation::TransformImage { rect, .. }
         | EditOperation::StickyNote { rect, .. } => Some(pdf_rect_to_screen(origin, *rect, zoom)),
-        EditOperation::Highlight { rects, .. } => {
+        EditOperation::Highlight { rects, .. } | EditOperation::TextMarkup { rects, .. } => {
             let mut union = egui::Rect::NOTHING;
             for r in rects {
                 union = union.union(pdf_rect_to_screen(origin, *r, zoom));
@@ -1210,6 +1215,7 @@ fn paint_edit_overlays(
         overlays,
         ids: edit_ids,
         selected_id: selected_edit_id,
+        selected_ids: selected_edit_ids,
         active_text_box_id,
         show_content_borders,
         detected_blocks,
@@ -1217,6 +1223,8 @@ fn paint_edit_overlays(
         image_textures: edit_image_textures,
         preview_textures: _,
         live_font_keys,
+        snap_guides,
+        edit_marquee,
     } = edits;
     if !page_rect.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
         return;
@@ -1271,6 +1279,8 @@ fn paint_edit_overlays(
     for (idx, op) in overlays.iter().enumerate() {
         let op_id = edit_ids.get(idx).copied();
         let is_selected = selected_edit_id.is_some() && op_id == selected_edit_id;
+        let is_multi_selected =
+            !is_selected && op_id.is_some_and(|id| selected_edit_ids.contains(&id));
         let mut drawn_rect: Option<egui::Rect> = None;
         let mut drawn_rotation: f32 = 0.0;
         let mut drawn_rotatable: bool = false;
@@ -1879,6 +1889,46 @@ fn paint_edit_overlays(
                 }
                 drawn_rect = union.is_positive().then_some(union);
             }
+            EditOperation::TextMarkup {
+                page: p,
+                rects,
+                kind,
+                color,
+            } if *p == page => {
+                let mut union = egui::Rect::NOTHING;
+                let base = pdf_color(*color);
+                for rect in rects {
+                    let r = pdf_rect_to_screen(origin, *rect, zoom);
+                    if !is_sane_screen_rect(r) {
+                        continue;
+                    }
+                    union = union.union(r);
+                    if !synced_preview && clip.intersects(r) {
+                        match kind {
+                            woffices_core::MarkupKind::Highlight => {
+                                let fill = Color32::from_rgba_unmultiplied(
+                                    base.r(),
+                                    base.g(),
+                                    base.b(),
+                                    98,
+                                );
+                                painter.rect_filled(r, Rounding::same(2.0), fill);
+                            }
+                            woffices_core::MarkupKind::Underline => {
+                                let thickness = (r.height() * 0.08).clamp(1.0, 2.5);
+                                let y = r.bottom() - thickness;
+                                painter.hline(r.x_range(), y, Stroke::new(thickness, base));
+                            }
+                            woffices_core::MarkupKind::StrikeOut => {
+                                let thickness = (r.height() * 0.08).clamp(1.0, 2.5);
+                                let y = r.center().y;
+                                painter.hline(r.x_range(), y, Stroke::new(thickness, base));
+                            }
+                        }
+                    }
+                }
+                drawn_rect = union.is_positive().then_some(union);
+            }
             EditOperation::StickyNote {
                 page: p,
                 rect,
@@ -1974,6 +2024,41 @@ fn paint_edit_overlays(
             if drawn_rotatable {
                 paint_rotate_handle(ui, painter, sel_rect, drawn_rotation);
             }
+        } else if is_multi_selected && let Some(r) = drawn_rect {
+            let sel_rect = r.expand(2.0);
+            paint_rect_outline_rotated(
+                painter,
+                sel_rect,
+                drawn_rotation,
+                Stroke::new(1.25_f32, Theme::accent().gamma_multiply(0.85)),
+            );
+        }
+    }
+
+    // Guías magnéticas de alineación activas durante el arrastre.
+    for &(guide_page, vertical, pos_pdf) in snap_guides {
+        if guide_page != page {
+            continue;
+        }
+        let stroke = Stroke::new(1.0_f32, Theme::accent());
+        if vertical {
+            let x = origin.x + pos_pdf * zoom;
+            painter.vline(x, page_rect.y_range(), stroke);
+        } else {
+            let y = origin.y + pos_pdf * zoom;
+            painter.hline(page_rect.x_range(), y, stroke);
+        }
+    }
+
+    // Marquesina de multiselección de overlays.
+    if let Some((marquee_page, rect)) = edit_marquee
+        && marquee_page == page
+        && rect.is_visible()
+    {
+        let r = pdf_rect_to_screen(origin, rect, zoom);
+        if is_sane_screen_rect(r) {
+            painter.rect_filled(r, Rounding::same(2.0), Theme::accent().gamma_multiply(0.12));
+            draw_dashed_rect(painter, r, Stroke::new(1.0_f32, Theme::accent()), 4.0, 3.0);
         }
     }
 }
@@ -2262,6 +2347,7 @@ mod tests {
                         overlays: &ops,
                         ids: &[1],
                         selected_id: Some(1),
+                        selected_ids: &[],
                         active_text_box_id: None,
                         show_content_borders: false,
                         detected_blocks: &empty_blocks,
@@ -2269,6 +2355,8 @@ mod tests {
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
                         live_font_keys: &super::HashMap::new(),
+                        snap_guides: &[],
+                        edit_marquee: None,
                     },
                     false,
                     super::ReaderTheme::Light,
@@ -2379,6 +2467,7 @@ mod tests {
                         overlays: &ops,
                         ids: &[1, 2],
                         selected_id: Some(1),
+                        selected_ids: &[],
                         active_text_box_id: Some(1),
                         show_content_borders: false,
                         detected_blocks: &empty_blocks,
@@ -2386,6 +2475,8 @@ mod tests {
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
                         live_font_keys: &super::HashMap::new(),
+                        snap_guides: &[],
+                        edit_marquee: None,
                     },
                     true,
                     super::ReaderTheme::Light,
@@ -2420,6 +2511,7 @@ mod tests {
                         overlays: &ops,
                         ids: &[1, 2],
                         selected_id: None,
+                        selected_ids: &[],
                         active_text_box_id: None,
                         show_content_borders: false,
                         detected_blocks: &empty_blocks,
@@ -2427,6 +2519,8 @@ mod tests {
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
                         live_font_keys: &super::HashMap::new(),
+                        snap_guides: &[],
+                        edit_marquee: None,
                     },
                     false,
                     super::ReaderTheme::Light,

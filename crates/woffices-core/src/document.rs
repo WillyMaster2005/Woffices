@@ -75,3 +75,34 @@ impl fmt::Display for DocumentStatus {
         f.write_str(self.as_str())
     }
 }
+
+/// Marcador personal del lector asociado a una página y posición de lectura.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserBookmark {
+    /// Identificador estable del marcador.
+    pub id: String,
+    /// Identificador del documento en el catálogo.
+    pub document_id: String,
+    /// Página (base 0).
+    pub page: u32,
+    /// Desplazamiento vertical dentro del lienzo al crear el marcador.
+    pub scroll_y: f32,
+    /// Etiqueta corta definida por el usuario.
+    pub label: String,
+    /// Instante de creación en RFC 3339.
+    pub created_at: String,
+}
+
+/// Colección virtual de documentos organizada por el usuario.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection {
+    /// Identificador estable de la colección.
+    pub id: String,
+    /// Nombre visible en la biblioteca.
+    pub name: String,
+    /// Identificadores de documentos incluidos en la colección.
+    #[serde(default)]
+    pub document_ids: Vec<String>,
+    /// Instante de creación en RFC 3339.
+    pub created_at: String,
+}

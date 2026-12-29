@@ -22,6 +22,10 @@ pub enum EditorTool {
     AddText,
     /// Permite arrastrar o hacer doble clic sobre texto del PDF para resaltarlo.
     Highlight,
+    /// Permite arrastrar o hacer doble clic sobre texto del PDF para subrayarlo.
+    Underline,
+    /// Permite arrastrar o hacer doble clic sobre texto del PDF para tacharlo.
+    StrikeOut,
     /// Un clic sobre cualquier página coloca una nota adhesiva estándar PDF (`/Annot /Text`).
     StickyNote,
 }
@@ -47,6 +51,8 @@ pub struct OverlayDrag {
     pub start_screen: egui::Pos2,
     pub before: EditOperation,
     pub aspect_ratio: Option<f32>,
+    /// Estado previo de otros overlays cuando se mueve una multiselección.
+    pub multi_before: Vec<(u64, EditOperation)>,
 }
 
 /// Cuadro de texto actualmente abierto para escribir directamente en la página.
@@ -410,6 +416,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
         EditOperation::RedactRect { .. }
         | EditOperation::ReplaceText { .. }
         | EditOperation::Highlight { .. }
+        | EditOperation::TextMarkup { .. }
         | _ => None,
     }
 }
@@ -432,6 +439,17 @@ pub fn edit_operation_summary(op: &EditOperation) -> String {
             woffices_ui::tr("Imagen ajustada", "Adjusted image").to_owned()
         }
         EditOperation::Highlight { .. } => woffices_ui::tr("Resaltado", "Highlight").to_owned(),
+        EditOperation::TextMarkup { kind, .. } => match kind {
+            woffices_core::MarkupKind::Highlight => {
+                woffices_ui::tr("Resaltado", "Highlight").to_owned()
+            }
+            woffices_core::MarkupKind::Underline => {
+                woffices_ui::tr("Subrayado", "Underline").to_owned()
+            }
+            woffices_core::MarkupKind::StrikeOut => {
+                woffices_ui::tr("Tachado", "Strikeout").to_owned()
+            }
+        },
         EditOperation::StickyNote { contents, .. } => {
             with_snippet(woffices_ui::tr("Nota", "Note"), contents)
         }
@@ -465,6 +483,7 @@ pub fn edit_op_page(op: &EditOperation) -> Option<usize> {
         | EditOperation::InsertImage { page, .. }
         | EditOperation::TransformImage { page, .. }
         | EditOperation::Highlight { page, .. }
+        | EditOperation::TextMarkup { page, .. }
         | EditOperation::StickyNote { page, .. } => Some(*page),
         EditOperation::TextBox(tb) => Some(tb.page),
         _ => None,
@@ -493,6 +512,62 @@ pub fn edit_op_rotation_deg(op: &EditOperation) -> Option<f32> {
         | EditOperation::InsertImage { rotation_deg, .. }
         | EditOperation::TransformImage { rotation_deg, .. } => Some(*rotation_deg),
         _ => None,
+    }
+}
+
+/// Devuelve el rectángulo editable en puntos PDF de una operación, si existe.
+#[must_use]
+pub fn edit_op_rect(op: &EditOperation) -> Option<PdfRect> {
+    match op {
+        EditOperation::TextBox(tb) => Some(tb.rect),
+        EditOperation::CoverRect { rect, .. }
+        | EditOperation::RedactRect { rect, .. }
+        | EditOperation::ReplaceText { rect, .. }
+        | EditOperation::InsertImage { rect, .. }
+        | EditOperation::TransformImage { rect, .. }
+        | EditOperation::StickyNote { rect, .. } => Some(*rect),
+        EditOperation::AddText {
+            x, y, font_size, ..
+        } => Some(PdfRect::new(
+            *x,
+            (*y - *font_size).max(0.0),
+            0.0,
+            *font_size,
+        )),
+        _ => None,
+    }
+}
+
+/// Actualiza el rectángulo en puntos PDF de una operación editable.
+pub fn set_edit_op_rect(op: &mut EditOperation, next: PdfRect) -> bool {
+    let safe = PdfRect::new(
+        next.x.max(0.0),
+        next.y.max(0.0),
+        next.width.max(6.0),
+        next.height.max(6.0),
+    );
+    match op {
+        EditOperation::TextBox(tb) => {
+            tb.rect = safe;
+            true
+        }
+        EditOperation::CoverRect { rect, .. }
+        | EditOperation::RedactRect { rect, .. }
+        | EditOperation::ReplaceText { rect, .. }
+        | EditOperation::InsertImage { rect, .. }
+        | EditOperation::TransformImage { rect, .. }
+        | EditOperation::StickyNote { rect, .. } => {
+            *rect = safe;
+            true
+        }
+        EditOperation::AddText {
+            x, y, font_size, ..
+        } => {
+            *x = next.x.max(0.0);
+            *y = (next.y + *font_size).max(*font_size);
+            true
+        }
+        _ => false,
     }
 }
 

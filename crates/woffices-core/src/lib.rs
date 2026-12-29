@@ -17,14 +17,14 @@ pub mod query;
 pub mod text;
 pub mod theme;
 
-pub use document::{DocumentId, DocumentStatus};
+pub use document::{Collection, DocumentId, DocumentStatus, UserBookmark};
 pub use edit::{
-    EditDraft, EditOperation, EditableTextBlock, ImageLayer, PdfColor, PdfFontFamily, PdfListKind,
-    PdfRect, PdfTextAlign, PdfTextScript, ReplacementImage, TextBoxEdit, TextSpan, TextSpanStyle,
-    apply_style_to_char_range, clean_pdf_font_name, estimate_text_width,
-    estimate_text_width_with_tracking, group_page_text_blocks, style_at_char_range,
-    sync_text_spans, toggle_list_prefix, wrap_styled_lines, wrap_styled_lines_with_tracking,
-    wrap_text_lines, wrap_text_lines_with_tracking,
+    EditDraft, EditOperation, EditableTextBlock, ImageLayer, MarkupKind, PdfColor, PdfFontFamily,
+    PdfListKind, PdfRect, PdfTextAlign, PdfTextScript, ReplacementImage, TextBoxEdit, TextSpan,
+    TextSpanStyle, ZOrderAction, apply_style_to_char_range, clean_pdf_font_name,
+    estimate_text_width, estimate_text_width_with_tracking, group_page_text_blocks,
+    style_at_char_range, sync_text_spans, toggle_list_prefix, wrap_styled_lines,
+    wrap_styled_lines_with_tracking, wrap_text_lines, wrap_text_lines_with_tracking,
 };
 pub use error::CoreError;
 pub use fonts::{

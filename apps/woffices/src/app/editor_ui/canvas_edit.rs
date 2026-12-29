@@ -487,7 +487,10 @@ impl WofficesApp {
     /// Gestiona selección, arrastre, redimensionado, doble clic y borrado de overlays.
     pub(in crate::app) fn handle_edit_overlay_interactions(&mut self, ctx: &egui::Context) {
         if self.edit_mode
-            && self.edit_tool == EditorTool::Highlight
+            && matches!(
+                self.edit_tool,
+                EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
+            )
             && self.edit_text.is_none()
             && self.context_menu.is_none()
         {
@@ -650,9 +653,10 @@ impl WofficesApp {
             ctx.set_cursor_icon(egui::CursorIcon::Move);
         }
 
-        // Tecla Supr/Backspace borra y Ctrl+D duplica el overlay seleccionado si no hay foco en texto.
+        // Tecla Supr/Backspace borra y Ctrl+D duplica el overlay o la multiselección.
         let editing_text = self.active_text_box.is_some() || ctx.memory(|m| m.focused()).is_some();
-        if !editing_text && let Some(sel_id) = self.selected_edit_id {
+        if !editing_text && (self.selected_edit_id.is_some() || !self.selected_edit_ids.is_empty())
+        {
             let (do_delete, do_duplicate) = ctx.input(|i| {
                 (
                     i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
@@ -660,14 +664,36 @@ impl WofficesApp {
                 )
             });
             if do_delete {
-                if self.edit_draft.remove(sel_id) {
+                let ids_to_remove = if !self.selected_edit_ids.is_empty() {
+                    std::mem::take(&mut self.selected_edit_ids)
+                } else if let Some(sel_id) = self.selected_edit_id {
+                    vec![sel_id]
+                } else {
+                    Vec::new()
+                };
+                if ids_to_remove.len() > 1 {
+                    let removed = self.edit_draft.remove_many(&ids_to_remove);
                     self.selected_edit_id = None;
                     self.overlay_drag = None;
+                    self.snap_guides.clear();
+                    if removed > 0 {
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("{removed} changes removed.")
+                        } else {
+                            format!("{removed} cambios eliminados.")
+                        });
+                    }
+                } else if let Some(sel_id) = ids_to_remove.first().copied()
+                    && self.edit_draft.remove(sel_id)
+                {
+                    self.selected_edit_id = None;
+                    self.overlay_drag = None;
+                    self.snap_guides.clear();
                     self.show_toast(woffices_ui::tr("Cambio eliminado.", "Change removed."));
                 }
                 return;
             }
-            if do_duplicate {
+            if do_duplicate && let Some(sel_id) = self.selected_edit_id {
                 let copy = self
                     .edit_draft
                     .find(sel_id)
@@ -675,7 +701,9 @@ impl WofficesApp {
                 if let Some(next_op) = copy {
                     let new_id = self.edit_draft.push_with_id(next_op);
                     self.selected_edit_id = Some(new_id);
+                    self.selected_edit_ids = vec![new_id];
                     self.overlay_drag = None;
+                    self.snap_guides.clear();
                     self.show_toast(woffices_ui::tr("Cambio duplicado.", "Change duplicated."));
                 } else {
                     self.show_toast(woffices_ui::tr(
@@ -699,14 +727,75 @@ impl WofficesApp {
             )
         });
         let Some(pointer_pos) = pos else {
-            if released
-                && let Some(drag) = self.overlay_drag.take()
-                && let Some((_, after)) = self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
-            {
-                self.edit_draft.commit_replace(drag.id, drag.before, after);
+            if released {
+                self.snap_guides.clear();
+                self.edit_marquee = None;
+                if let Some(drag) = self.overlay_drag.take() {
+                    if !drag.multi_before.is_empty() {
+                        let updates: Vec<(u64, EditOperation, EditOperation)> = drag
+                            .multi_before
+                            .into_iter()
+                            .filter_map(|(id, before)| {
+                                let (_, after) = self.edit_draft.find(id)?;
+                                Some((id, before, after.clone()))
+                            })
+                            .collect();
+                        self.edit_draft.commit_replace_many(&updates);
+                    } else if let Some((_, after)) =
+                        self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
+                    {
+                        self.edit_draft.commit_replace(drag.id, drag.before, after);
+                    }
+                }
             }
             return;
         };
+
+        // Arrastre activo de marquesina de multiselección.
+        if let Some((marquee_page, start_pos, _)) = self.edit_marquee {
+            if down {
+                self.edit_marquee = Some((marquee_page, start_pos, pointer_pos));
+                return;
+            }
+            if released {
+                self.edit_marquee = None;
+                if (pointer_pos - start_pos).length() > 4.0
+                    && let Some((_, page_rect)) = self
+                        .edit_page_rects
+                        .iter()
+                        .find(|(p, _)| *p == marquee_page)
+                {
+                    let marquee_screen = egui::Rect::from_two_pos(start_pos, pointer_pos);
+                    let mut picked = Vec::new();
+                    for (id, op) in self
+                        .edit_draft
+                        .ids()
+                        .iter()
+                        .copied()
+                        .zip(self.edit_draft.operations())
+                    {
+                        if edit_op_page(op) == Some(marquee_page)
+                            && let Some(op_rect) =
+                                edit_operation_screen_rect(page_rect.min, op, self.zoom)
+                            && marquee_screen.intersects(op_rect)
+                        {
+                            picked.push(id);
+                        }
+                    }
+                    if ctx.input(|i| i.modifiers.shift) {
+                        for id in picked {
+                            if !self.selected_edit_ids.contains(&id) {
+                                self.selected_edit_ids.push(id);
+                            }
+                        }
+                    } else {
+                        self.selected_edit_ids = picked;
+                    }
+                    self.selected_edit_id = self.selected_edit_ids.last().copied();
+                }
+                return;
+            }
+        }
 
         if let Some(drag) = self.overlay_drag.clone() {
             if down {
@@ -749,7 +838,58 @@ impl WofficesApp {
                     badge_painter.galley(badge_pos + pad, galley, Theme::text_primary());
                     return;
                 }
-                let delta = (pointer_pos - drag.start_screen) / self.zoom.max(0.1);
+                let mut delta = (pointer_pos - drag.start_screen) / self.zoom.max(0.1);
+                let is_move = !drag.resize
+                    && matches!(
+                        drag.box_handle,
+                        None | Some(woffices_ui::reader::BoxHandle::Border)
+                    );
+                self.snap_guides.clear();
+                let disable_snap = ctx.input(|i| i.modifiers.alt);
+                if is_move
+                    && !disable_snap
+                    && let Some(op_page) = edit_op_page(&drag.before)
+                    && let Some(&page_size) = self.page_sizes.get(op_page)
+                    && let Some(orig_rect) = crate::editor::edit_op_rect(&drag.before)
+                {
+                    let moving = PdfRect::new(
+                        (orig_rect.x + delta.x).max(0.0),
+                        (orig_rect.y + delta.y).max(0.0),
+                        orig_rect.width,
+                        orig_rect.height,
+                    );
+                    let excluded: HashSet<u64> = if drag.multi_before.is_empty() {
+                        std::iter::once(drag.id).collect()
+                    } else {
+                        drag.multi_before.iter().map(|(id, _)| *id).collect()
+                    };
+                    let others: Vec<PdfRect> = self
+                        .edit_draft
+                        .ids()
+                        .iter()
+                        .copied()
+                        .zip(self.edit_draft.operations())
+                        .filter(|(id, op)| {
+                            !excluded.contains(id) && edit_op_page(op) == Some(op_page)
+                        })
+                        .filter_map(|(_, op)| crate::editor::edit_op_rect(op))
+                        .collect();
+                    let tol_pdf = 4.0 / self.zoom.max(0.1);
+                    let (snap_adj, guides) = super::guides::compute_snap_guides(
+                        op_page, moving, page_size, &others, tol_pdf,
+                    );
+                    delta += snap_adj;
+                    self.snap_guides = guides;
+                }
+                if !drag.multi_before.is_empty() && is_move {
+                    for (id, before_op) in &drag.multi_before {
+                        let next = transform_edit_operation_with_handle(
+                            before_op, delta, false, None, None,
+                        );
+                        self.edit_draft.update_in_place(*id, next);
+                    }
+                    return;
+                }
                 // Con `Shift` pulsado se redimensionan imágenes de forma libre sin bloquear proporción.
                 let free_image_resize = matches!(
                     drag.before,
@@ -772,7 +912,19 @@ impl WofficesApp {
             }
             if released {
                 self.overlay_drag = None;
-                if let Some((_, after)) = self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
+                self.snap_guides.clear();
+                if !drag.multi_before.is_empty() {
+                    let updates: Vec<(u64, EditOperation, EditOperation)> = drag
+                        .multi_before
+                        .into_iter()
+                        .filter_map(|(id, before)| {
+                            let (_, after) = self.edit_draft.find(id)?;
+                            Some((id, before, after.clone()))
+                        })
+                        .collect();
+                    self.edit_draft.commit_replace_many(&updates);
+                } else if let Some((_, after)) =
+                    self.edit_draft.find(drag.id).map(|(i, o)| (i, o.clone()))
                     && self
                         .active_text_box
                         .as_ref()
@@ -838,6 +990,7 @@ impl WofficesApp {
                         start_screen: pointer_pos,
                         before: before_op,
                         aspect_ratio: None,
+                        multi_before: Vec::new(),
                     });
                     return;
                 }
@@ -879,6 +1032,7 @@ impl WofficesApp {
                             start_screen: pointer_pos,
                             before: op.clone(),
                             aspect_ratio: None,
+                            multi_before: Vec::new(),
                         });
                         return;
                     }
@@ -903,16 +1057,37 @@ impl WofficesApp {
                         start_screen: pointer_pos,
                         before: op.clone(),
                         aspect_ratio,
+                        multi_before: Vec::new(),
                     });
                     return;
                 }
             }
 
-            // Prioridad 3: clic en cualquier overlay ya existente.
+            // Prioridad 3: clic en cualquier overlay ya existente (Shift alterna multiselección).
             if let Some((id, op)) = self.hit_test_edit_overlay(pointer_pos) {
+                let shift = ctx.input(|i| i.modifiers.shift);
                 self.commit_active_text_box();
+                if shift {
+                    if let Some(pos) = self.selected_edit_ids.iter().position(|&cand| cand == id) {
+                        self.selected_edit_ids.remove(pos);
+                    } else {
+                        if let Some(prev) = self.selected_edit_id
+                            && !self.selected_edit_ids.contains(&prev)
+                        {
+                            self.selected_edit_ids.push(prev);
+                        }
+                        self.selected_edit_ids.push(id);
+                    }
+                    self.selected_edit_id = self.selected_edit_ids.last().copied();
+                    return;
+                }
+                let drag_multi =
+                    self.selected_edit_ids.len() > 1 && self.selected_edit_ids.contains(&id);
+                if !drag_multi {
+                    self.selected_edit_ids = vec![id];
+                }
                 self.selected_edit_id = Some(id);
-                if let EditOperation::TextBox(tb) = &op {
+                if !drag_multi && let EditOperation::TextBox(tb) = &op {
                     // Descarta la vista previa sincronizada de esta página para evitar
                     // texto duplicado debajo del TextEdit si la fuente real era más ancha.
                     self.preview_page_ready.remove(&tb.page);
@@ -925,6 +1100,17 @@ impl WofficesApp {
                         selected_chars: None,
                     });
                 } else {
+                    let multi_before = if drag_multi {
+                        self.selected_edit_ids
+                            .iter()
+                            .copied()
+                            .filter_map(|sel| {
+                                self.edit_draft.find(sel).map(|(_, o)| (sel, o.clone()))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     self.overlay_drag = Some(OverlayDrag {
                         id,
                         resize: false,
@@ -932,6 +1118,7 @@ impl WofficesApp {
                         start_screen: pointer_pos,
                         before: op,
                         aspect_ratio: None,
+                        multi_before,
                     });
                 }
                 return;
@@ -945,6 +1132,7 @@ impl WofficesApp {
                 let op = textbox_from_detected_block(&block, max_page_w, bg_color);
                 let id = self.edit_draft.push_with_id(op.clone());
                 self.selected_edit_id = Some(id);
+                self.selected_edit_ids = vec![id];
                 self.active_text_box = Some(ActiveTextBox {
                     id,
                     initial: op,
@@ -965,9 +1153,15 @@ impl WofficesApp {
                 return;
             }
 
-            // Clic en vacío: confirmar y cerrar el cuadro activo.
+            // Clic/arrastre en vacío: limpiar selección (salvo Shift) e iniciar marquesina.
             self.commit_active_text_box();
-            self.selected_edit_id = None;
+            if !ctx.input(|i| i.modifiers.shift) {
+                self.selected_edit_id = None;
+                self.selected_edit_ids.clear();
+            }
+            if let Some((page, _, _)) = self.point_in_page(pointer_pos) {
+                self.edit_marquee = Some((page, pointer_pos, pointer_pos));
+            }
         }
     }
 
@@ -1190,6 +1384,9 @@ impl WofficesApp {
         if do_discard {
             self.edit_draft.clear();
             self.selected_edit_id = None;
+            self.selected_edit_ids.clear();
+            self.snap_guides.clear();
+            self.edit_marquee = None;
             self.overlay_drag = None;
             self.active_text_box = None;
             self.edit_image_textures.clear();

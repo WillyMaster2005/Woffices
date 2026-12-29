@@ -78,6 +78,9 @@ impl WofficesApp {
             THIRD_PARTY_LICENSES_TEXT,
         );
         self.render_extract_pages_dialog(ctx);
+        self.render_signature_dialog(ctx);
+        self.render_pdf_utility_dialog(ctx);
+        self.render_duplicates_dialog(ctx);
         self.render_close_app_confirm(ctx);
     }
 
@@ -565,14 +568,35 @@ impl WofficesApp {
 
     /// Crea una anotación estándar `/Highlight` a partir de la selección actual.
     pub(in crate::app) fn highlight_selection(&mut self) {
+        self.apply_markup_to_selection(woffices_core::MarkupKind::Highlight);
+    }
+
+    /// Crea una anotación de marcado (`/Highlight`, `/Underline` o `/StrikeOut`) sobre la selección.
+    pub(in crate::app) fn apply_markup_to_selection(&mut self, kind: woffices_core::MarkupKind) {
         let rects = self.selection_rects();
         if rects.is_empty() {
-            self.show_toast(woffices_ui::tr(
-                "Selecciona texto primero para resaltar.",
-                "Select text first to highlight.",
-            ));
+            let msg = match kind {
+                woffices_core::MarkupKind::Highlight => woffices_ui::tr(
+                    "Selecciona texto primero para resaltar.",
+                    "Select text first to highlight.",
+                ),
+                woffices_core::MarkupKind::Underline => woffices_ui::tr(
+                    "Selecciona texto primero para subrayar.",
+                    "Select text first to underline.",
+                ),
+                woffices_core::MarkupKind::StrikeOut => woffices_ui::tr(
+                    "Selecciona texto primero para tachar.",
+                    "Select text first to strike out.",
+                ),
+            };
+            self.show_toast(msg);
             return;
         }
+        let color = match kind {
+            woffices_core::MarkupKind::Highlight => self.highlight_color,
+            woffices_core::MarkupKind::Underline => PdfColor::rgba(0.14, 0.44, 0.90, 1.0),
+            woffices_core::MarkupKind::StrikeOut => PdfColor::rgba(0.84, 0.22, 0.22, 1.0),
+        };
         let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
         for (page, rect) in rects {
             by_page.entry(page).or_default().push(rect);
@@ -580,17 +604,36 @@ impl WofficesApp {
         let mut count = 0_usize;
         for (page, page_rects) in by_page {
             count += 1;
-            self.edit_draft.push(EditOperation::Highlight {
-                page,
-                rects: page_rects,
-                color: self.highlight_color,
-            });
+            let op = match kind {
+                woffices_core::MarkupKind::Highlight => EditOperation::Highlight {
+                    page,
+                    rects: page_rects,
+                    color,
+                },
+                woffices_core::MarkupKind::Underline | woffices_core::MarkupKind::StrikeOut => {
+                    EditOperation::TextMarkup {
+                        page,
+                        rects: page_rects,
+                        kind,
+                        color,
+                    }
+                }
+            };
+            self.edit_draft.push(op);
         }
         self.selection = None;
+        let label = match (kind, woffices_ui::is_english()) {
+            (woffices_core::MarkupKind::Highlight, true) => "Highlight",
+            (woffices_core::MarkupKind::Highlight, false) => "Resaltado",
+            (woffices_core::MarkupKind::Underline, true) => "Underline",
+            (woffices_core::MarkupKind::Underline, false) => "Subrayado",
+            (woffices_core::MarkupKind::StrikeOut, true) => "Strikeout",
+            (woffices_core::MarkupKind::StrikeOut, false) => "Tachado",
+        };
         self.show_toast(if woffices_ui::is_english() {
-            format!("Highlight added ({count} page(s)). Save to persist as PDF annotation.")
+            format!("{label} added ({count} page(s)). Save to persist as PDF annotation.")
         } else {
-            format!("Resaltado añadido ({count} pág.). Guarda para escribir la anotación PDF.")
+            format!("{label} añadido ({count} pág.). Guarda para escribir la anotación PDF.")
         });
     }
 

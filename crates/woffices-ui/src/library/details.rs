@@ -9,6 +9,7 @@ pub(super) fn render_details(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     available_tags: &[(String, usize)],
+    reading_lists: &[ReadingListSummary],
     thumbnails: &std::collections::HashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
@@ -20,7 +21,7 @@ pub(super) fn render_details(
         return;
     }
     if view.selection.len() > 1 {
-        render_bulk_details(ctx, view, documents, available_tags, action);
+        render_bulk_details(ctx, view, documents, available_tags, reading_lists, action);
         return;
     }
     let selected_id = view.selection[0].clone();
@@ -291,6 +292,44 @@ pub(super) fn render_details(
                         Theme::text_secondary(),
                     ) {
                         *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
+                    }
+                    if selected.status == DocumentStatus::Ready && !selected.scanned {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                RichText::new(tr("Exportar texto:", "Export text:"))
+                                    .size(11.0)
+                                    .color(Theme::text_muted()),
+                            );
+                            if crate::theme::ghost_button(
+                                ui,
+                                format!("{} MD", icons::FILE_TEXT),
+                                false,
+                            )
+                            .on_hover_text(tr(
+                                "Exportar el texto completo del PDF a Markdown",
+                                "Export full PDF text to Markdown",
+                            ))
+                            .clicked()
+                            {
+                                *action =
+                                    Some(LibraryAction::ExportTextMarkdown(selected.id.clone()));
+                            }
+                            if crate::theme::ghost_button(
+                                ui,
+                                format!("{} JSON", icons::ARROW_SQUARE_OUT),
+                                false,
+                            )
+                            .on_hover_text(tr(
+                                "Exportar el texto completo del PDF a JSON",
+                                "Export full PDF text to JSON",
+                            ))
+                            .clicked()
+                            {
+                                *action = Some(LibraryAction::ExportTextJson(selected.id.clone()));
+                            }
+                        });
                     }
                     if matches!(
                         selected.status,
@@ -662,6 +701,15 @@ pub(super) fn render_details(
                     // Las etiquetas van al final para que las acciones principales
                     // sigan visibles sobre el pliegue en ventanas bajas.
                     tags_field(ui, selected, view, available_tags, content_width, action);
+                    if !reading_lists.is_empty() {
+                        reading_lists_chips(
+                            ui,
+                            reading_lists,
+                            std::slice::from_ref(&selected.id),
+                            12.0,
+                            action,
+                        );
+                    }
                 });
             });
     });
@@ -680,6 +728,7 @@ pub(super) fn render_bulk_details(
     view: &mut LibraryView,
     documents: &[LibraryDocument],
     available_tags: &[(String, usize)],
+    reading_lists: &[ReadingListSummary],
     action: &mut Option<LibraryAction>,
 ) {
     let selected: Vec<&LibraryDocument> = documents
@@ -945,6 +994,10 @@ pub(super) fn render_bulk_details(
                 });
             }
 
+            if !reading_lists.is_empty() {
+                reading_lists_chips(ui, reading_lists, &ids, 10.0, action);
+            }
+
             crate::theme::hairline_divider(ui);
         });
 
@@ -1007,4 +1060,60 @@ pub(super) fn render_bulk_details(
     if close {
         view.selection.clear();
     }
+}
+
+fn reading_lists_chips(
+    ui: &mut egui::Ui,
+    lists: &[ReadingListSummary],
+    ids: &[String],
+    top_space: f32,
+    action: &mut Option<LibraryAction>,
+) {
+    ui.add_space(top_space);
+    ui.label(
+        Theme::semibold(tr("LISTAS DE LECTURA", "READING LISTS"), 9.5).color(Theme::text_muted()),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for list in lists {
+            let all_in = ids
+                .iter()
+                .all(|doc_id| list.document_ids.iter().any(|known| known == doc_id));
+            let label = if all_in {
+                format!("{} {}  ×", icons::CHECK, list.name)
+            } else {
+                format!("+ {}", list.name)
+            };
+            let chip = egui::Button::new(RichText::new(label).size(10.5).color(if all_in {
+                Theme::accent_text()
+            } else {
+                Theme::text_secondary()
+            }))
+            .fill(if all_in {
+                Theme::accent_subtle()
+            } else {
+                Theme::bg_subtle()
+            })
+            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+            .rounding(Rounding::same(crate::theme::RADIUS_PILL));
+            if ui
+                .add(chip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *action = Some(if all_in {
+                    LibraryAction::RemoveFromReadingList {
+                        list_id: list.id.clone(),
+                        ids: ids.to_vec(),
+                    }
+                } else {
+                    LibraryAction::AddToReadingList {
+                        list_id: list.id.clone(),
+                        ids: ids.to_vec(),
+                    }
+                });
+            }
+        }
+    });
 }

@@ -11,6 +11,83 @@ use std::path::PathBuf;
 /// llene la interfaz de pestañas.
 pub const MAX_TABS: usize = 20;
 
+/// Entradas máximas conservadas por pila de historial de saltos.
+pub const MAX_JUMP_HISTORY: usize = 64;
+
+/// Posición exacta del lector registrada antes de un salto explícito.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct JumpPoint {
+    /// Página (base 0).
+    pub page: usize,
+    /// Desplazamiento vertical en puntos de pantalla.
+    pub scroll_y: f32,
+}
+
+/// Pila acotada de navegación atrás/adelante (`Alt+←` / `Alt+→`).
+#[derive(Clone, Debug, Default)]
+pub struct JumpHistory {
+    back: Vec<JumpPoint>,
+    forward: Vec<JumpPoint>,
+}
+
+impl JumpHistory {
+    /// Registra la posición previa antes de ejecutar un salto explícito.
+    pub fn push(&mut self, point: JumpPoint) {
+        if let Some(last) = self.back.last()
+            && last.page == point.page
+            && (last.scroll_y - point.scroll_y).abs() < 2.0
+        {
+            return;
+        }
+        self.back.push(point);
+        if self.back.len() > MAX_JUMP_HISTORY {
+            let overflow = self.back.len() - MAX_JUMP_HISTORY;
+            self.back.drain(..overflow);
+        }
+        self.forward.clear();
+    }
+
+    /// Retrocede al punto anterior guardando `current` en la pila `forward`.
+    pub fn go_back(&mut self, current: JumpPoint) -> Option<JumpPoint> {
+        let target = self.back.pop()?;
+        self.forward.push(current);
+        if self.forward.len() > MAX_JUMP_HISTORY {
+            let overflow = self.forward.len() - MAX_JUMP_HISTORY;
+            self.forward.drain(..overflow);
+        }
+        Some(target)
+    }
+
+    /// Avanza al punto siguiente guardando `current` en la pila `back`.
+    pub fn go_forward(&mut self, current: JumpPoint) -> Option<JumpPoint> {
+        let target = self.forward.pop()?;
+        self.back.push(current);
+        if self.back.len() > MAX_JUMP_HISTORY {
+            let overflow = self.back.len() - MAX_JUMP_HISTORY;
+            self.back.drain(..overflow);
+        }
+        Some(target)
+    }
+
+    /// `true` si hay al menos un punto anterior.
+    #[must_use]
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// `true` si hay al menos un punto siguiente.
+    #[must_use]
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// Limpia ambas pilas de historial.
+    pub fn clear(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+    }
+}
+
 /// Posición de lectura dentro de una pestaña.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct TabPosition {
@@ -250,5 +327,76 @@ mod tests {
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let list = tabs(&refs);
         assert_eq!(list.len(), MAX_TABS);
+    }
+
+    #[test]
+    fn jump_history_supports_back_forward_truncation_and_cap() {
+        use super::{JumpHistory, JumpPoint, MAX_JUMP_HISTORY};
+
+        let mut history = JumpHistory::default();
+        assert!(!history.can_go_back());
+        assert!(!history.can_go_forward());
+
+        history.push(JumpPoint {
+            page: 0,
+            scroll_y: 0.0,
+        });
+        // Ignora duplicado casi idéntico.
+        history.push(JumpPoint {
+            page: 0,
+            scroll_y: 1.0,
+        });
+        history.push(JumpPoint {
+            page: 5,
+            scroll_y: 250.0,
+        });
+
+        let back1 = history
+            .go_back(JumpPoint {
+                page: 12,
+                scroll_y: 800.0,
+            })
+            .expect("back1");
+        assert_eq!(back1.page, 5);
+        assert!(history.can_go_forward());
+
+        let fwd = history
+            .go_forward(JumpPoint {
+                page: 5,
+                scroll_y: 250.0,
+            })
+            .expect("fwd");
+        assert_eq!(fwd.page, 12);
+        assert!(!history.can_go_forward());
+
+        // Nuevo salto tras retroceder limpia `forward`.
+        let _ = history.go_back(JumpPoint {
+            page: 12,
+            scroll_y: 800.0,
+        });
+        assert!(history.can_go_forward());
+        history.push(JumpPoint {
+            page: 8,
+            scroll_y: 40.0,
+        });
+        assert!(!history.can_go_forward());
+
+        for p in 0..(MAX_JUMP_HISTORY + 10) {
+            history.push(JumpPoint {
+                page: p,
+                scroll_y: 0.0,
+            });
+        }
+        let mut count = 0;
+        while history
+            .go_back(JumpPoint {
+                page: 999,
+                scroll_y: 0.0,
+            })
+            .is_some()
+        {
+            count += 1;
+        }
+        assert_eq!(count, MAX_JUMP_HISTORY);
     }
 }

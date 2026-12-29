@@ -5046,6 +5046,7 @@ dependencies = [
  "image",
  "rfd",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "toml 0.8.23",
  "winreg",
@@ -5092,6 +5093,7 @@ dependencies = [
 name = "woffices-pdf-edit"
 version = "0.13.0"
 dependencies = [
+ "image",
  "lopdf",
  "thiserror 2.0.21",
  "woffices-core",

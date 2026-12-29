@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use redb::{Database, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
-use woffices_core::{DocumentFilter, DocumentId, DocumentStatus, QueryDocument};
+use woffices_core::{
+    Collection, DocumentFilter, DocumentId, DocumentStatus, QueryDocument, UserBookmark,
+};
 
 use crate::error::{StoreError, table_error};
 use crate::migrations;
@@ -14,11 +16,14 @@ pub(crate) const READING_STATE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("reading_state");
 pub(crate) const READING_STATS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("reading_stats");
+pub(crate) const USER_BOOKMARKS: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("user_bookmarks");
+pub(crate) const COLLECTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("collections");
 pub(crate) const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// Versión de esquema que entiende este binario. Cada incremento exige un paso
 /// nuevo en [`migrations::MIGRATIONS`].
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 pub(crate) const SCHEMA_KEY: &str = "schema_version";
 
 /// Registro persistido de un documento. Los campos reflejan el modelo de M1.
@@ -184,6 +189,15 @@ pub struct ReadingStatsRecord {
     pub pages_seen: Vec<u8>,
 }
 
+/// Grupo de documentos activos con idéntico contenido según hash BLAKE3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateGroup {
+    /// Hash BLAKE3 hexadecimal compartido.
+    pub content_hash: String,
+    /// Documentos del grupo ordenados por fecha de alta ascendente.
+    pub documents: Vec<DocumentRecord>,
+}
+
 /// Catálogo local respaldado por redb.
 pub struct CatalogStore {
     db: Database,
@@ -290,6 +304,54 @@ impl CatalogStore {
             let mut reading_stats = tx
                 .open_table(READING_STATS)
                 .map_err(|error| table_error(READING_STATS.name(), error))?;
+            let mut bookmarks = tx
+                .open_table(USER_BOOKMARKS)
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+            let mut collections = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+
+            let removed_set: std::collections::HashSet<&str> =
+                ids.iter().map(String::as_str).collect();
+            let mut stale_bookmarks = Vec::new();
+            for entry in bookmarks
+                .iter()
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?
+            {
+                let (key, value) =
+                    entry.map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+                let bm: UserBookmark = serde_json::from_slice(value.value())
+                    .map_err(|error| StoreError::Decode(error.to_string()))?;
+                if removed_set.contains(bm.document_id.as_str()) {
+                    stale_bookmarks.push(key.value().to_owned());
+                }
+            }
+            for key in &stale_bookmarks {
+                let _ = bookmarks.remove(key.as_str());
+            }
+
+            let mut updated_collections = Vec::new();
+            for entry in collections
+                .iter()
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+            {
+                let (key, value) = entry.map_err(|error| table_error(COLLECTIONS.name(), error))?;
+                let mut col: woffices_core::Collection = serde_json::from_slice(value.value())
+                    .map_err(|error| StoreError::Decode(error.to_string()))?;
+                let prev_len = col.document_ids.len();
+                col.document_ids
+                    .retain(|doc_id| !removed_set.contains(doc_id.as_str()));
+                if col.document_ids.len() != prev_len {
+                    let encoded = serde_json::to_vec(&col)
+                        .map_err(|error| StoreError::Encode(error.to_string()))?;
+                    updated_collections.push((key.value().to_owned(), encoded));
+                }
+            }
+            for (key, encoded) in &updated_collections {
+                collections
+                    .insert(key.as_str(), encoded.as_slice())
+                    .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            }
 
             for id in ids {
                 let Some(existing) = docs
@@ -663,6 +725,473 @@ impl CatalogStore {
             .map_err(|error| StoreError::Commit(error.to_string()))
     }
 
+    /// Lista los marcadores personales de un documento ordenados por página y posición.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de transacción, tabla o decodificación si falla la lectura en `redb`.
+    pub fn list_bookmarks(&self, document_id: &str) -> Result<Vec<UserBookmark>, StoreError> {
+        let mut out: Vec<UserBookmark> = self
+            .list_all_bookmarks()?
+            .into_iter()
+            .filter(|bm| bm.document_id == document_id)
+            .collect();
+        sort_bookmarks(&mut out);
+        Ok(out)
+    }
+
+    /// Lista todos los marcadores personales almacenados en el catálogo.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de transacción, tabla o decodificación si falla la lectura en `redb`.
+    pub fn list_all_bookmarks(&self) -> Result<Vec<UserBookmark>, StoreError> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let table = tx
+            .open_table(USER_BOOKMARKS)
+            .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+        let mut out = Vec::new();
+        for entry in table
+            .iter()
+            .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?
+        {
+            let (_key, value) = entry.map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+            let bookmark: UserBookmark = serde_json::from_slice(value.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            out.push(bookmark);
+        }
+        sort_bookmarks(&mut out);
+        Ok(out)
+    }
+
+    /// Inserta o actualiza un marcador personal.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de serialización, transacción, tabla o confirmación de `redb`.
+    pub fn upsert_bookmark(&self, bookmark: &UserBookmark) -> Result<(), StoreError> {
+        let encoded =
+            serde_json::to_vec(bookmark).map_err(|error| StoreError::Encode(error.to_string()))?;
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(USER_BOOKMARKS)
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+            table
+                .insert(bookmark.id.as_str(), encoded.as_slice())
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
+    }
+
+    /// Elimina un marcador personal por su identificador.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de transacción, tabla o confirmación de `redb`.
+    pub fn delete_bookmark(&self, id: &str) -> Result<bool, StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let removed = {
+            let mut table = tx
+                .open_table(USER_BOOKMARKS)
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+            table
+                .remove(id)
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?
+                .is_some()
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(removed)
+    }
+
+    /// Elimina todos los marcadores personales asociados a `document_id`.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura, decodificación, tabla o confirmación de `redb`.
+    pub fn delete_bookmarks_for_doc(&self, document_id: &str) -> Result<usize, StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let removed = {
+            let mut table = tx
+                .open_table(USER_BOOKMARKS)
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+            let mut to_remove = Vec::new();
+            for entry in table
+                .iter()
+                .map_err(|error| table_error(USER_BOOKMARKS.name(), error))?
+            {
+                let (key, value) =
+                    entry.map_err(|error| table_error(USER_BOOKMARKS.name(), error))?;
+                let bookmark: UserBookmark = serde_json::from_slice(value.value())
+                    .map_err(|error| StoreError::Decode(error.to_string()))?;
+                if bookmark.document_id == document_id {
+                    to_remove.push(key.value().to_owned());
+                }
+            }
+            for key in &to_remove {
+                let _ = table.remove(key.as_str());
+            }
+            to_remove.len()
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(removed)
+    }
+
+    /// Lista todas las colecciones virtuales ordenadas alfabéticamente.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de transacción, tabla o decodificación si falla la lectura.
+    pub fn list_collections(&self) -> Result<Vec<Collection>, StoreError> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let table = tx
+            .open_table(COLLECTIONS)
+            .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+        let mut out = Vec::new();
+        for entry in table
+            .iter()
+            .map_err(|error| table_error(COLLECTIONS.name(), error))?
+        {
+            let (_key, value) = entry.map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            let col: Collection = serde_json::from_slice(value.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            out.push(col);
+        }
+        out.sort_by_key(|c| c.name.to_lowercase());
+        Ok(out)
+    }
+
+    /// Inserta o actualiza una colección virtual.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de codificación, transacción, tabla o confirmación.
+    pub fn upsert_collection(&self, collection: &Collection) -> Result<(), StoreError> {
+        let encoded = serde_json::to_vec(collection)
+            .map_err(|error| StoreError::Encode(error.to_string()))?;
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            table
+                .insert(collection.id.as_str(), encoded.as_slice())
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
+    }
+
+    /// Crea y persiste una nueva colección virtual vacía.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de persistencia de [`Self::upsert_collection`].
+    pub fn create_collection(
+        &self,
+        id: String,
+        name: String,
+        created_at: String,
+    ) -> Result<Collection, StoreError> {
+        let col = Collection {
+            id,
+            name: name.trim().to_owned(),
+            document_ids: Vec::new(),
+            created_at,
+        };
+        self.upsert_collection(&col)?;
+        Ok(col)
+    }
+
+    /// Renombra una colección existente. Devuelve `false` si no existía.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura, escritura o confirmación de `redb`.
+    pub fn rename_collection(&self, id: &str, name: &str) -> Result<bool, StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let updated = {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            let Some(existing) = table
+                .get(id)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+            else {
+                return Ok(false);
+            };
+            let mut col: Collection = serde_json::from_slice(existing.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            drop(existing);
+            col.name = name.trim().to_owned();
+            let encoded =
+                serde_json::to_vec(&col).map_err(|error| StoreError::Encode(error.to_string()))?;
+            table
+                .insert(id, encoded.as_slice())
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            true
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(updated)
+    }
+
+    /// Elimina una colección virtual (no borra documentos). Devuelve `false` si no existía.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de transacción, tabla o confirmación de `redb`.
+    pub fn delete_collection(&self, id: &str) -> Result<bool, StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let removed = {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            table
+                .remove(id)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+                .is_some()
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(removed)
+    }
+
+    /// Añade o quita documentos de una colección virtual.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura, escritura o confirmación de `redb`.
+    pub fn set_collection_membership(
+        &self,
+        collection_id: &str,
+        doc_ids: &[String],
+        include: bool,
+    ) -> Result<bool, StoreError> {
+        if doc_ids.is_empty() {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let changed = {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            let Some(existing) = table
+                .get(collection_id)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+            else {
+                return Ok(false);
+            };
+            let mut col: Collection = serde_json::from_slice(existing.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            drop(existing);
+            let prev_len = col.document_ids.len();
+            if include {
+                for id in doc_ids {
+                    if !col.document_ids.iter().any(|known| known == id) {
+                        col.document_ids.push(id.clone());
+                    }
+                }
+            } else {
+                col.document_ids.retain(|known| !doc_ids.contains(known));
+            }
+            if col.document_ids.len() == prev_len {
+                false
+            } else {
+                let encoded = serde_json::to_vec(&col)
+                    .map_err(|error| StoreError::Encode(error.to_string()))?;
+                table
+                    .insert(collection_id, encoded.as_slice())
+                    .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+                true
+            }
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(changed)
+    }
+
+    /// Mueve un documento hacia arriba (`delta < 0`) o abajo (`delta > 0`) dentro
+    /// del orden manual de una colección/lista de lectura.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura, escritura o confirmación de `redb`.
+    pub fn move_collection_document(
+        &self,
+        collection_id: &str,
+        doc_id: &str,
+        delta: isize,
+    ) -> Result<bool, StoreError> {
+        if delta == 0 {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        let changed = {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            let Some(existing) = table
+                .get(collection_id)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+            else {
+                return Ok(false);
+            };
+            let mut col: Collection = serde_json::from_slice(existing.value())
+                .map_err(|error| StoreError::Decode(error.to_string()))?;
+            drop(existing);
+            let Some(idx) = col.document_ids.iter().position(|known| known == doc_id) else {
+                return Ok(false);
+            };
+            let target = idx
+                .saturating_add_signed(delta)
+                .min(col.document_ids.len().saturating_sub(1));
+            if target == idx {
+                false
+            } else {
+                let moved = col.document_ids.remove(idx);
+                col.document_ids.insert(target, moved);
+                let encoded = serde_json::to_vec(&col)
+                    .map_err(|error| StoreError::Encode(error.to_string()))?;
+                table
+                    .insert(collection_id, encoded.as_slice())
+                    .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+                true
+            }
+        };
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))?;
+        Ok(changed)
+    }
+
+    /// Reemplaza exactamente en qué colecciones aparece un documento.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura, escritura o confirmación de `redb`.
+    pub fn set_document_collections(
+        &self,
+        doc_id: &str,
+        collection_ids: &[String],
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|error| StoreError::Transaction(error.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(COLLECTIONS)
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            let mut updates = Vec::new();
+            for entry in table
+                .iter()
+                .map_err(|error| table_error(COLLECTIONS.name(), error))?
+            {
+                let (key, value) = entry.map_err(|error| table_error(COLLECTIONS.name(), error))?;
+                let mut col: Collection = serde_json::from_slice(value.value())
+                    .map_err(|error| StoreError::Decode(error.to_string()))?;
+                let should_have = collection_ids.iter().any(|cid| cid == &col.id);
+                let has = col.document_ids.iter().any(|id| id == doc_id);
+                if should_have && !has {
+                    col.document_ids.push(doc_id.to_owned());
+                    let encoded = serde_json::to_vec(&col)
+                        .map_err(|error| StoreError::Encode(error.to_string()))?;
+                    updates.push((key.value().to_owned(), encoded));
+                } else if !should_have && has {
+                    col.document_ids.retain(|id| id != doc_id);
+                    let encoded = serde_json::to_vec(&col)
+                        .map_err(|error| StoreError::Encode(error.to_string()))?;
+                    updates.push((key.value().to_owned(), encoded));
+                }
+            }
+            for (key, encoded) in &updates {
+                table
+                    .insert(key.as_str(), encoded.as_slice())
+                    .map_err(|error| table_error(COLLECTIONS.name(), error))?;
+            }
+        }
+        tx.commit()
+            .map_err(|error| StoreError::Commit(error.to_string()))
+    }
+
+    /// Agrupa documentos activos (`!= Missing`) con el mismo hash BLAKE3 (`>= 2` copias).
+    ///
+    /// # Errors
+    ///
+    /// Devuelve errores de lectura o decodificación si falla el catálogo.
+    pub fn find_duplicate_groups(&self) -> Result<Vec<DuplicateGroup>, StoreError> {
+        let mut by_hash: std::collections::BTreeMap<String, Vec<DocumentRecord>> =
+            std::collections::BTreeMap::new();
+        for record in self.list_documents()? {
+            if record.status == DocumentStatus::Missing || record.content_hash.trim().is_empty() {
+                continue;
+            }
+            by_hash
+                .entry(record.content_hash.clone())
+                .or_default()
+                .push(record);
+        }
+        let mut groups: Vec<DuplicateGroup> = by_hash
+            .into_iter()
+            .filter_map(|(content_hash, mut documents)| {
+                if documents.len() < 2 {
+                    return None;
+                }
+                documents.sort_by(|a, b| {
+                    a.added_at
+                        .cmp(&b.added_at)
+                        .then_with(|| a.path.cmp(&b.path))
+                });
+                Some(DuplicateGroup {
+                    content_hash,
+                    documents,
+                })
+            })
+            .collect();
+        groups.sort_by(|a, b| {
+            b.documents.len().cmp(&a.documents.len()).then_with(|| {
+                a.documents[0]
+                    .title
+                    .to_lowercase()
+                    .cmp(&b.documents[0].title.to_lowercase())
+            })
+        });
+        Ok(groups)
+    }
+
     fn update_document(
         &self,
         id: &str,
@@ -697,6 +1226,16 @@ impl CatalogStore {
             .map_err(|error| StoreError::Commit(error.to_string()))?;
         Ok(updated)
     }
+}
+
+fn sort_bookmarks(bookmarks: &mut [UserBookmark]) {
+    bookmarks.sort_by(|a, b| {
+        a.page
+            .cmp(&b.page)
+            .then_with(|| a.scroll_y.total_cmp(&b.scroll_y))
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 #[cfg(test)]
@@ -1028,5 +1567,129 @@ mod tests {
                 .is_none()
         );
         assert!(store.get_document("doc-keep").expect("keep").is_some());
+    }
+
+    #[test]
+    fn bookmarks_crud_and_cascade_on_remove_documents() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let doc1 = sample_record("doc-1", r"C:\docs\one.pdf");
+        let doc2 = sample_record("doc-2", r"C:\docs\two.pdf");
+        store.upsert_document(&doc1).expect("doc1");
+        store.upsert_document(&doc2).expect("doc2");
+
+        let bm_b = UserBookmark {
+            id: "bm-b".to_owned(),
+            document_id: "doc-1".to_owned(),
+            page: 5,
+            scroll_y: 120.0,
+            label: "Conclusión".to_owned(),
+            created_at: "2026-12-29T10:01:00Z".to_owned(),
+        };
+        let bm_a = UserBookmark {
+            id: "bm-a".to_owned(),
+            document_id: "doc-1".to_owned(),
+            page: 1,
+            scroll_y: 10.0,
+            label: "Intro".to_owned(),
+            created_at: "2026-12-29T10:00:00Z".to_owned(),
+        };
+        let bm_other = UserBookmark {
+            id: "bm-other".to_owned(),
+            document_id: "doc-2".to_owned(),
+            page: 0,
+            scroll_y: 0.0,
+            label: "Portada".to_owned(),
+            created_at: "2026-12-29T10:02:00Z".to_owned(),
+        };
+        store.upsert_bookmark(&bm_b).expect("upsert b");
+        store.upsert_bookmark(&bm_a).expect("upsert a");
+        store.upsert_bookmark(&bm_other).expect("upsert other");
+
+        let listed = store.list_bookmarks("doc-1").expect("list");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, "bm-a");
+        assert_eq!(listed[1].id, "bm-b");
+
+        let mut renamed = bm_a.clone();
+        renamed.label = "Introducción".to_owned();
+        store.upsert_bookmark(&renamed).expect("rename");
+        assert_eq!(
+            store.list_bookmarks("doc-1").expect("list")[0].label,
+            "Introducción"
+        );
+
+        assert!(store.delete_bookmark("bm-b").expect("delete bm-b"));
+        assert!(!store.delete_bookmark("bm-b").expect("delete missing"));
+        assert_eq!(store.list_bookmarks("doc-1").expect("list").len(), 1);
+
+        let removed_docs = store.remove_documents(&["doc-1".to_owned()]).expect("rm");
+        assert_eq!(removed_docs, 1);
+        assert!(store.list_bookmarks("doc-1").expect("empty").is_empty());
+        assert_eq!(store.list_bookmarks("doc-2").expect("kept").len(), 1);
+        assert_eq!(store.delete_bookmarks_for_doc("doc-2").expect("del"), 1);
+        assert!(store.list_all_bookmarks().expect("all").is_empty());
+    }
+
+    #[test]
+    fn collections_crud_and_cascade_on_remove_documents() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let doc1 = sample_record("doc-1", r"C:\docs\a.pdf");
+        let doc2 = sample_record("doc-2", r"C:\docs\b.pdf");
+        store.upsert_document(&doc1).expect("doc1");
+        store.upsert_document(&doc2).expect("doc2");
+
+        let col = store
+            .create_collection(
+                "col-1".to_owned(),
+                "Estudio".to_owned(),
+                "2026-12-29T12:00:00Z".to_owned(),
+            )
+            .expect("create");
+        assert!(
+            store
+                .set_collection_membership(&col.id, &["doc-1".to_owned(), "doc-2".to_owned()], true)
+                .expect("add")
+        );
+        assert!(store.rename_collection(&col.id, "Tesis").expect("rename"));
+        let cols = store.list_collections().expect("list");
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].name, "Tesis");
+        assert_eq!(cols[0].document_ids.len(), 2);
+
+        let _ = store.remove_documents(&["doc-1".to_owned()]).expect("rm");
+        let after = store.list_collections().expect("list after");
+        assert_eq!(after[0].document_ids, vec!["doc-2".to_owned()]);
+
+        assert!(store.delete_collection(&col.id).expect("delete"));
+        assert!(store.list_collections().expect("empty").is_empty());
+    }
+
+    #[test]
+    fn find_duplicate_groups_ignores_unique_empty_and_missing_records() {
+        let dir = TempDir::new();
+        let store = CatalogStore::open(dir.path().join("catalog.redb")).expect("open");
+        let mut a1 = sample_record("a1", r"C:\docs\copy1.pdf");
+        a1.content_hash = "hash-dup".to_owned();
+        let mut a2 = sample_record("a2", r"C:\docs\copy2.pdf");
+        a2.content_hash = "hash-dup".to_owned();
+        let mut a_missing = sample_record("a3", r"C:\docs\gone.pdf");
+        a_missing.content_hash = "hash-dup".to_owned();
+        a_missing.status = DocumentStatus::Missing;
+        let mut unique = sample_record("u1", r"C:\docs\unique.pdf");
+        unique.content_hash = "hash-unique".to_owned();
+        let mut empty1 = sample_record("e1", r"C:\docs\e1.pdf");
+        empty1.content_hash.clear();
+        let mut empty2 = sample_record("e2", r"C:\docs\e2.pdf");
+        empty2.content_hash.clear();
+        store
+            .upsert_documents_batch(&[a1, a2, a_missing, unique, empty1, empty2])
+            .expect("batch");
+
+        let groups = store.find_duplicate_groups().expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].content_hash, "hash-dup");
+        assert_eq!(groups[0].documents.len(), 2);
     }
 }

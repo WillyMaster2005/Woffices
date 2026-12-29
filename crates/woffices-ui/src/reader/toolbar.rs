@@ -17,6 +17,12 @@ pub const PAGE_INPUT_ID: &str = "page_jump_input";
 pub enum ToolbarAction {
     /// Vuelve a la biblioteca sin cerrar el documento.
     Back,
+    /// Retrocede al punto anterior del historial de saltos (`Alt + ←`).
+    HistoryBack,
+    /// Avanza al siguiente punto del historial de saltos (`Alt + →`).
+    HistoryForward,
+    /// Añade o quita un marcador personal en la página actual (`Ctrl + B`).
+    ToggleBookmark,
     /// Muestra u oculta el panel lateral de índice.
     ToggleSidebar,
     /// Muestra u oculta la barra de búsqueda dentro del documento.
@@ -76,6 +82,9 @@ pub struct ToolbarState<'a> {
     pub find_open: bool,
     pub fullscreen: bool,
     pub edit_mode: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub page_bookmarked: bool,
 }
 
 /// Dibuja la barra superior minimalista del lector (botones *ghost* y selector de papel).
@@ -91,6 +100,9 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         find_open,
         fullscreen,
         edit_mode,
+        can_go_back,
+        can_go_forward,
+        page_bookmarked,
     } = state;
     let mut action = None;
 
@@ -112,6 +124,56 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
 
         if !has_document {
             return;
+        }
+
+        if !narrow {
+            let back_jump_label = tr("Saltar atrás (Alt ←)", "Jump back (Alt ←)");
+            let back_jump_resp = ui
+                .add_enabled(
+                    can_go_back,
+                    egui::Button::new(RichText::new(icons::CARET_LEFT).size(13.0).color(
+                        if can_go_back {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_muted().gamma_multiply(0.5)
+                        },
+                    ))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(RADIUS_CONTROL))
+                    .min_size(Vec2::new(24.0, 26.0)),
+                )
+                .on_hover_text(back_jump_label);
+            back_jump_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, can_go_back, back_jump_label)
+            });
+            if back_jump_resp.clicked() {
+                action = Some(ToolbarAction::HistoryBack);
+            }
+
+            let fwd_jump_label = tr("Saltar adelante (Alt →)", "Jump forward (Alt →)");
+            let fwd_jump_resp = ui
+                .add_enabled(
+                    can_go_forward,
+                    egui::Button::new(RichText::new(icons::CARET_RIGHT).size(13.0).color(
+                        if can_go_forward {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_muted().gamma_multiply(0.5)
+                        },
+                    ))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(RADIUS_CONTROL))
+                    .min_size(Vec2::new(24.0, 26.0)),
+                )
+                .on_hover_text(fwd_jump_label);
+            fwd_jump_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, can_go_forward, fwd_jump_label)
+            });
+            if fwd_jump_resp.clicked() {
+                action = Some(ToolbarAction::HistoryForward);
+            }
         }
 
         // Separador sutil y título del documento activo.
@@ -205,6 +267,25 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 .clicked()
             {
                 action = Some(ToolbarAction::ToggleEditMode);
+            }
+
+            let bookmark_label = if page_bookmarked {
+                tr("Quitar marcador (Ctrl B)", "Remove bookmark (Ctrl B)")
+            } else {
+                tr("Añadir marcador (Ctrl B)", "Add bookmark (Ctrl B)")
+            };
+            let bookmark_resp = ghost_button(ui, icons::BOOKMARK_SIMPLE, page_bookmarked)
+                .on_hover_text(bookmark_label);
+            bookmark_resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    true,
+                    page_bookmarked,
+                    bookmark_label,
+                )
+            });
+            if bookmark_resp.clicked() {
+                action = Some(ToolbarAction::ToggleBookmark);
             }
 
             let find_label = tr(
@@ -891,6 +972,9 @@ mod tests {
                         find_open: false,
                         fullscreen: false,
                         edit_mode: false,
+                        can_go_back: true,
+                        can_go_forward: false,
+                        page_bookmarked: false,
                     },
                 );
             });

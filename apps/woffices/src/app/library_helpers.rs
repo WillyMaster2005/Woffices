@@ -396,6 +396,47 @@ pub(super) fn save_saved_searches(data_dir: &Path, saved: &[String]) {
     save_search_list(data_dir, "saved-searches.txt", saved);
 }
 
+/// Carga etiquetas creadas desde la barra lateral (sin límite de historial).
+pub(super) fn load_custom_tags(data_dir: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(data_dir.join("custom-tags.txt")) else {
+        return Vec::new();
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || tags.iter().any(|known| known.eq_ignore_ascii_case(trimmed)) {
+            continue;
+        }
+        tags.push(trimmed.to_owned());
+    }
+    tags
+}
+
+/// Guarda de forma atómica las etiquetas creadas desde la barra lateral.
+pub(super) fn save_custom_tags(data_dir: &Path, tags: &[String]) {
+    save_search_list(data_dir, "custom-tags.txt", tags);
+}
+
+/// Incorpora `custom_tags` en `counts_tags` con recuento `0` si ningún PDF las usa aún.
+pub(super) fn merge_custom_tags(counts_tags: &mut Vec<(String, usize)>, custom_tags: &[String]) {
+    let mut added = false;
+    for tag in custom_tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty()
+            || counts_tags
+                .iter()
+                .any(|(known, _)| known.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        counts_tags.push((trimmed.to_owned(), 0));
+        added = true;
+    }
+    if added {
+        counts_tags.sort_by_key(|(name, _)| name.to_lowercase());
+    }
+}
+
 pub(super) fn to_library_document(
     record: &DocumentRecord,
     reading_page: Option<u32>,
@@ -713,4 +754,36 @@ pub(super) fn page_export_filename(path: Option<&Path>, page: usize) -> String {
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("documento");
     format!("{stem} - p{}.png", page + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_tags_round_trip_without_history_cap_and_merge_zero_counts() {
+        let dir = std::env::temp_dir().join(format!("woffices-tags-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tags: Vec<String> = (0..25).map(|i| format!("Tag{i:02}")).collect();
+        let mut with_dup = tags.clone();
+        with_dup.push("tag00".to_owned());
+        with_dup.push("   ".to_owned());
+
+        save_custom_tags(&dir, &with_dup);
+        let loaded = load_custom_tags(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(loaded, tags);
+
+        let mut counts_tags = vec![("tag00".to_owned(), 3), ("Zebra".to_owned(), 1)];
+        merge_custom_tags(&mut counts_tags, &["Tag00".to_owned(), "Alpha".to_owned()]);
+        assert_eq!(
+            counts_tags,
+            vec![
+                ("Alpha".to_owned(), 0),
+                ("tag00".to_owned(), 3),
+                ("Zebra".to_owned(), 1),
+            ]
+        );
+    }
 }

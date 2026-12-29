@@ -1,20 +1,24 @@
+mod annotations_export;
+mod duplicates;
 mod editor_ui;
 mod export;
 mod folder_tree;
 mod library_helpers;
 mod print_ui;
+mod reading_lists;
 mod responses;
 mod screens;
 
 use folder_tree::build_folder_tree;
 use library_helpers::{
     ImportEvent, Worker, backup_default_filename, density_from_preference, has_catalog_filters,
-    language_from_preference, library_counts, load_saved_searches, load_search_history,
-    matches_parsed_filters, needs_probe, open_catalog, page_export_filename, reached_last_page,
-    reading_pages, rename_tag_in_vec, resolve_locale, resolve_ui_surface, save_saved_searches,
-    save_search_history, selection_rects_for_pages, settings_from_config,
-    start_view_from_preference, suggested_folders, to_library_document, ui_font_from_preference,
-    ui_theme_from_preference, ui_theme_preference, zoom_mode,
+    language_from_preference, library_counts, load_custom_tags, load_saved_searches,
+    load_search_history, matches_parsed_filters, merge_custom_tags, needs_probe, open_catalog,
+    page_export_filename, reached_last_page, reading_pages, rename_tag_in_vec, resolve_locale,
+    resolve_ui_surface, save_custom_tags, save_saved_searches, save_search_history,
+    selection_rects_for_pages, settings_from_config, start_view_from_preference, suggested_folders,
+    to_library_document, ui_font_from_preference, ui_theme_from_preference, ui_theme_preference,
+    zoom_mode,
 };
 pub(crate) use library_helpers::{
     ImportSummary, LibraryShortcut, import_into, library_shortcut, reconcile_into,
@@ -32,7 +36,8 @@ use woffices_core::{
     AnnotationKind, DocumentFilter, DocumentId, DocumentMetadata, DocumentScope, DocumentStatus,
     EditDraft, EditOperation, EditableTextBlock, OutlineItem, PageAnnotation, PageObjects,
     PageText, PdfColor, PdfFontFamily, PdfRect, PdfTextAlign, RasterImage, ReaderTheme,
-    RenderQuality, TextBoxEdit, TextHit, TextPoint, TextSelection, group_page_text_blocks,
+    RenderQuality, TextBoxEdit, TextHit, TextPoint, TextSelection, UserBookmark,
+    group_page_text_blocks,
 };
 use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
@@ -60,7 +65,7 @@ use crate::editor::{
 };
 use crate::paths::Paths;
 use crate::stats::{ReadingSession, summarize_stats};
-use crate::tabs::{Tab, TabPosition, Tabs};
+use crate::tabs::{JumpHistory, JumpPoint, Tab, TabPosition, Tabs};
 use woffices_ui::messages;
 use woffices_ui::reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasOutput, FIND_INPUT_ID, FindAction, FindState,
@@ -350,6 +355,14 @@ pub struct WofficesApp {
     current_path: Option<PathBuf>,
     /// Pestañas del lector; solo la activa tiene documento abierto.
     tabs: Tabs,
+    /// Historial de saltos (`Alt+←` / `Alt+→`) de la pestaña activa.
+    jump_history: JumpHistory,
+    /// Historiales de saltos conservados por ruta al cambiar de pestaña.
+    jump_histories: HashMap<PathBuf, JumpHistory>,
+    /// Marcadores personales del documento abierto.
+    bookmarks: Vec<UserBookmark>,
+    /// Secuencia interna para generar identificadores únicos de marcador.
+    next_bookmark_seq: u64,
     current_page: usize,
     total_pages: usize,
     page_sizes: Vec<Vec2>,
@@ -431,6 +444,10 @@ pub struct WofficesApp {
     pending_page_op_dialog: Option<PendingPageOpDialog>,
     /// Diálogo para extraer un rango de páginas a un PDF nuevo.
     extract_pages_dialog: Option<ExtractPagesDialog>,
+    /// Diálogo de firmas reutilizables (trazo libre o PNG local).
+    signature_dialog: editor_ui::signatures::SignatureDialogState,
+    /// Diálogo activo de utilidades PDF (marca de agua, numeración, compresión).
+    pdf_utility_dialog: Option<editor_ui::signatures::PdfUtilityDialog>,
     overwrite_reply_seq: u64,
     /// `true` cuando está visible la barra contextual de edición sobre el lector.
     edit_mode: bool,
@@ -438,6 +455,12 @@ pub struct WofficesApp {
     edit_tool: EditorTool,
     /// Operación de edición seleccionada en el lienzo para mover/redimensionar/borrar.
     selected_edit_id: Option<u64>,
+    /// Conjunto de operaciones seleccionadas (incluye `selected_edit_id` como principal).
+    selected_edit_ids: Vec<u64>,
+    /// Líneas guía magnéticas activas durante un arrastre `(page, vertical, pos_pdf)`.
+    snap_guides: Vec<(usize, bool, f32)>,
+    /// Marquesina activa de multiselección en modo edición `(page, start_screen, end_screen)`.
+    edit_marquee: Option<(usize, egui::Pos2, egui::Pos2)>,
     /// Arrastre activo (mover o redimensionar) sobre un overlay seleccionado.
     overlay_drag: Option<OverlayDrag>,
     /// Cuadro de texto con foco de escritura directa sobre la página.
@@ -560,6 +583,12 @@ pub struct WofficesApp {
     print_dialog: print_ui::PrintDialogState,
     /// Identificador incremental de trabajos de impresión.
     next_print_job_id: u64,
+    /// Estado del diálogo guiado de resolución de duplicados (BLAKE3).
+    duplicates_dialog: duplicates::DuplicatesDialogState,
+    /// Listas de lectura ordenadas cargadas desde la tabla `collections`.
+    reading_lists: Vec<woffices_core::Collection>,
+    /// Etiquetas creadas manualmente desde la barra lateral (persisten con 0 PDFs).
+    custom_tags: Vec<String>,
     records: Vec<DocumentRecord>,
     /// Página guardada por documento, para «Continuar en la página n».
     reading_pages: HashMap<String, u32>,
@@ -568,6 +597,8 @@ pub struct WofficesApp {
     counts: LibraryCounts,
     /// Consulta con la que se calculó `visible`; si cambia, se vuelve a pedir.
     active_filter: DocumentFilter,
+    /// Lista de lectura con la que se calculó `visible`.
+    active_reading_list: Option<String>,
     library_view: LibraryView,
     import_status: Option<String>,
     import_sender: Sender<ImportEvent>,
@@ -720,6 +751,7 @@ impl WofficesApp {
         }
 
         let saved_searches = load_saved_searches(&paths.data_dir);
+        let custom_tags = load_custom_tags(&paths.data_dir);
         let mut app = Self {
             requests,
             responses,
@@ -729,6 +761,10 @@ impl WofficesApp {
             error_message: None,
             current_path: None,
             tabs: Tabs::default(),
+            jump_history: JumpHistory::default(),
+            jump_histories: HashMap::new(),
+            bookmarks: Vec::new(),
+            next_bookmark_seq: 1,
             current_page: 0,
             total_pages: 0,
             page_sizes: Vec::new(),
@@ -777,10 +813,15 @@ impl WofficesApp {
             pending_overwrite: None,
             pending_page_op_dialog: None,
             extract_pages_dialog: None,
+            signature_dialog: editor_ui::signatures::SignatureDialogState::default(),
+            pdf_utility_dialog: None,
             overwrite_reply_seq: 1,
             edit_mode: false,
             edit_tool: EditorTool::Select,
             selected_edit_id: None,
+            selected_edit_ids: Vec::new(),
+            snap_guides: Vec::new(),
+            edit_marquee: None,
             overlay_drag: None,
             active_text_box: None,
             show_content_borders: true,
@@ -866,11 +907,15 @@ impl WofficesApp {
             pending_clear_missing: None,
             print_dialog: print_ui::PrintDialogState::from_config(&config.print),
             next_print_job_id: 0,
+            duplicates_dialog: duplicates::DuplicatesDialogState::default(),
+            reading_lists: Vec::new(),
+            custom_tags,
             records: Vec::new(),
             reading_pages: HashMap::new(),
             visible: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
+            active_reading_list: None,
             library_view: LibraryView {
                 saved_searches: saved_searches.clone(),
                 ingest_paused: config.ingest.paused,
@@ -1023,11 +1068,18 @@ impl WofficesApp {
         if let Some(prev_path) = self.current_path.take() {
             let prev_draft = std::mem::take(&mut self.edit_draft);
             self.edit_drafts.store(&prev_path, prev_draft);
+            let prev_history = std::mem::take(&mut self.jump_history);
+            self.jump_histories.insert(prev_path, prev_history);
         }
         let target_key = path.to_path_buf();
         self.edit_draft = self.edit_drafts.take(&target_key);
+        self.jump_history = self.jump_histories.remove(&target_key).unwrap_or_default();
+        self.bookmarks.clear();
         self.edit_text = None;
         self.selected_edit_id = None;
+        self.selected_edit_ids.clear();
+        self.snap_guides.clear();
+        self.edit_marquee = None;
         self.overlay_drag = None;
         self.active_text_box = None;
         self.cached_text_blocks.clear();
@@ -1084,6 +1136,7 @@ impl WofficesApp {
             .map(|record| record.id.clone());
         self.reading_session
             .reset_for(self.current_document_id.clone());
+        self.reload_bookmarks();
         self.last_stats_flush = Instant::now();
         // La posición de la pestaña manda; si no hay, la última lectura del
         // catálogo. El ajuste `restore_position` desactiva las dos.
@@ -1212,6 +1265,7 @@ impl WofficesApp {
             if self.tabs.close(index).is_some() {
                 if let Some(path) = closed_path.as_ref() {
                     self.edit_drafts.remove(path);
+                    self.jump_histories.remove(path);
                 }
                 self.persist_tabs();
             }
@@ -1220,6 +1274,7 @@ impl WofficesApp {
         self.save_reading_state();
         if let Some(path) = self.current_path.as_ref() {
             self.edit_drafts.remove(path);
+            self.jump_histories.remove(path);
         }
         if self.tabs.close(index).is_none() {
             self.open_generation += 1;
@@ -1227,6 +1282,8 @@ impl WofficesApp {
             self.screen = Screen::Library;
             self.current_path = None;
             self.current_document_id = None;
+            self.jump_history.clear();
+            self.bookmarks.clear();
             self.total_pages = 0;
             self.page_views.clear();
             self.page_color_samples.clear();
@@ -1244,6 +1301,9 @@ impl WofficesApp {
             self.edit_draft.clear();
             self.edit_text = None;
             self.selected_edit_id = None;
+            self.selected_edit_ids.clear();
+            self.snap_guides.clear();
+            self.edit_marquee = None;
             self.overlay_drag = None;
             self.active_text_box = None;
             self.cached_text_blocks.clear();
@@ -1367,6 +1427,7 @@ impl WofficesApp {
         match catalog.list_documents() {
             Ok(records) => {
                 let mut counts = library_counts(&records);
+                merge_custom_tags(&mut counts.tags, &self.custom_tags);
                 counts.folders = build_folder_tree(&self.library_roots, &records);
                 for record in &records {
                     if record.status == DocumentStatus::Ready {
@@ -1380,6 +1441,13 @@ impl WofficesApp {
                     let summary = summarize_stats(&stats_list);
                     counts.reading_pages_total = summary.total_pages_read;
                     counts.reading_seconds_total = summary.total_seconds;
+                }
+                self.reading_lists = catalog.list_collections().unwrap_or_default();
+                counts.reading_lists =
+                    reading_lists::summarize_reading_lists(&self.reading_lists, &records);
+                if let Ok(groups) = catalog.find_duplicate_groups() {
+                    counts.duplicate_groups = groups.len();
+                    counts.duplicate_docs = groups.iter().map(|g| g.documents.len()).sum();
                 }
                 self.counts = counts;
                 self.all_documents = records
@@ -1406,12 +1474,18 @@ impl WofficesApp {
             return;
         };
         match catalog.query(&query) {
-            Ok(records) => {
+            Ok(mut records) => {
+                if let Some(list_id) = self.library_view.reading_list.as_deref()
+                    && let Some(list) = self.reading_lists.iter().find(|l| l.id == list_id)
+                {
+                    reading_lists::order_records_by_list(&mut records, &list.document_ids);
+                }
                 self.visible = records
                     .iter()
                     .map(|record| to_library_document(record, self.page_for(&record.id)))
                     .collect();
                 self.active_filter = query;
+                self.active_reading_list = self.library_view.reading_list.clone();
             }
             Err(error) => self.catalog_error = Some(error.to_string()),
         }
@@ -1801,15 +1875,59 @@ impl WofficesApp {
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
+            PaletteAction::ExportTextMarkdown => {
+                let id = self.current_document_id.clone();
+                let stem = self
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("documento")
+                    .to_owned();
+                self.export_document_text_dialog(id.as_deref(), &stem, false);
+            }
+            PaletteAction::ExportTextJson => {
+                let id = self.current_document_id.clone();
+                let stem = self
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("documento")
+                    .to_owned();
+                self.export_document_text_dialog(id.as_deref(), &stem, true);
+            }
+            PaletteAction::ExportAnnotationsMarkdown => self.export_annotations_dialog(false),
+            PaletteAction::ExportAnnotationsJson => self.export_annotations_dialog(true),
             PaletteAction::Print => self.open_print_dialog(),
             PaletteAction::ExtractPages => self.open_extract_pages_dialog(),
             PaletteAction::MergePdfs => self.start_merge_pdfs_dialog(),
+            PaletteAction::PdfFromImages => self.start_pdf_from_images_dialog(),
+            PaletteAction::WatermarkPdf => {
+                self.pdf_utility_dialog = Some(editor_ui::signatures::PdfUtilityDialog::Watermark(
+                    woffices_pdf_edit::WatermarkOptions::default(),
+                ));
+            }
+            PaletteAction::PageNumbersPdf => {
+                self.pdf_utility_dialog =
+                    Some(editor_ui::signatures::PdfUtilityDialog::PageNumbers(
+                        woffices_pdf_edit::PageNumberOptions::default(),
+                    ));
+            }
+            PaletteAction::CompressPdfImages => {
+                self.pdf_utility_dialog =
+                    Some(editor_ui::signatures::PdfUtilityDialog::CompressImages { quality: 72 });
+            }
+            PaletteAction::ResolveDuplicates => {
+                self.screen = Screen::Library;
+                self.open_duplicates_dialog();
+            }
             PaletteAction::ToggleRead => {
                 if let Some(id) = self.current_document_id.clone() {
                     self.toggle_read(&id, true);
                 }
             }
-            PaletteAction::GotoPage(page) => self.goto_page(page),
+            PaletteAction::GotoPage(page) => self.goto_page_recorded(page),
             PaletteAction::Open(id) => self.open_document_by_id(&id),
         }
     }
@@ -2508,11 +2626,39 @@ impl WofficesApp {
         );
     }
 
+    /// Crea una etiqueta persistente desde la barra lateral y la aplica a la selección si la hay.
+    fn create_tag(&mut self, raw_tag: &str) {
+        let tag = raw_tag.trim();
+        if tag.is_empty() {
+            return;
+        }
+        let mut custom_changed = false;
+        if !self
+            .custom_tags
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(tag))
+        {
+            self.custom_tags.push(tag.to_owned());
+            save_custom_tags(&self.data_dir, &self.custom_tags);
+            custom_changed = true;
+        }
+        let selected_ids = self.library_view.selection.clone();
+        if !selected_ids.is_empty() {
+            self.bulk_add_tag(&selected_ids, tag);
+        } else if custom_changed {
+            self.refresh_library();
+        }
+    }
+
     /// Renombra una etiqueta en todo el catálogo (`RF-ORG-01`), evitando duplicados.
     fn rename_tag(&mut self, old: &str, new_raw: &str) {
         let new_tag = new_raw.trim();
         if new_tag.is_empty() || old == new_tag {
             return;
+        }
+        let custom_changed = rename_tag_in_vec(&mut self.custom_tags, old, new_tag);
+        if custom_changed {
+            save_custom_tags(&self.data_dir, &self.custom_tags);
         }
         let ids: Vec<String> = self
             .records
@@ -2525,6 +2671,9 @@ impl WofficesApp {
             |record| rename_tag_in_vec(&mut record.tags, old, new_tag),
             true,
         );
+        if custom_changed && ids.is_empty() {
+            self.refresh_library();
+        }
         if self
             .library_view
             .tag
@@ -2538,6 +2687,13 @@ impl WofficesApp {
 
     /// Elimina una etiqueta de todo el catálogo (`RF-ORG-01`) sin borrar los PDFs.
     fn delete_tag(&mut self, target: &str) {
+        let before = self.custom_tags.len();
+        self.custom_tags
+            .retain(|tag| !tag.eq_ignore_ascii_case(target));
+        let custom_changed = self.custom_tags.len() != before;
+        if custom_changed {
+            save_custom_tags(&self.data_dir, &self.custom_tags);
+        }
         let ids: Vec<String> = self
             .records
             .iter()
@@ -2545,6 +2701,9 @@ impl WofficesApp {
             .map(|record| record.id.clone())
             .collect();
         self.bulk_remove_tag(&ids, target);
+        if custom_changed && ids.is_empty() {
+            self.refresh_library();
+        }
         if self
             .library_view
             .tag
@@ -3096,15 +3255,47 @@ impl WofficesApp {
         self.scroll_spring.target().unwrap_or(self.scroll_offset).y
     }
 
+    /// Indica si hay una capa, menú contextual o diálogo modal abierto sobre el lector.
+    fn reader_modal_open(&self) -> bool {
+        self.overlays.any_open()
+            || self.context_menu.is_some()
+            || self.edit_text.is_some()
+            || self.sticky_note_draft.is_some()
+            || self.pending_overwrite_confirm
+            || self.pending_page_op_dialog.is_some()
+            || self.extract_pages_dialog.is_some()
+            || self.signature_dialog.open
+            || self.pdf_utility_dialog.is_some()
+            || self.pending_close_tab.is_some()
+            || self.pending_close_app
+            || self.pending_redaction_fallback.is_some()
+    }
+
     /// Convierte los eventos de rueda o *touchpad* interceptados en `raw_input_hook`
     /// en impulsos del resorte.
     fn capture_canvas_wheel(&mut self, ctx: &egui::Context, scroll_to: bool) {
+        if self.reader_modal_open() {
+            // No borrar `smooth_scroll_delta`: la paleta Ctrl+K y los diálogos
+            // necesitan la rueda del ratón aunque estén abiertos sobre el lector.
+            self.pending_wheel_events.clear();
+            return;
+        }
         let ctrl = ctx.input(|input| input.modifiers.ctrl || input.modifiers.command);
         let now_secs = ctx.input(|input| input.time);
-        // Evita que la rueda con Ctrl también desplace el ScrollArea.
-        ctx.input_mut(|input| {
-            input.smooth_scroll_delta = Vec2::ZERO;
-        });
+        let pointer_on_canvas = ctx
+            .input(|input| input.pointer.hover_pos())
+            .is_some_and(|pos| {
+                self.canvas_rect.contains(pos)
+                    && !ctx
+                        .layer_id_at(pos)
+                        .is_some_and(|layer| layer.order != egui::Order::Background)
+            });
+        if ctrl || pointer_on_canvas {
+            // Evita que la rueda sobre el lienzo (o con Ctrl para zoom) también desplace el ScrollArea.
+            ctx.input_mut(|input| {
+                input.smooth_scroll_delta = Vec2::ZERO;
+            });
+        }
         let wheel_events = std::mem::take(&mut self.pending_wheel_events);
         if ctrl {
             self.scroll_spring.stop();
@@ -3204,6 +3395,410 @@ impl WofficesApp {
         self.maybe_mark_current_doc_read();
     }
 
+    pub(super) fn current_jump_point(&self) -> JumpPoint {
+        JumpPoint {
+            page: self.current_page,
+            scroll_y: self.scroll_offset.y,
+        }
+    }
+
+    pub(super) fn record_jump_origin(&mut self) {
+        if self.total_pages > 0 {
+            self.jump_history.push(self.current_jump_point());
+        }
+    }
+
+    pub(super) fn goto_page_recorded(&mut self, page: usize) {
+        if page >= self.total_pages {
+            return;
+        }
+        if page != self.current_page {
+            self.record_jump_origin();
+        }
+        self.goto_page(page);
+    }
+
+    fn jump_to_point(&mut self, target: JumpPoint) {
+        if self.total_pages == 0 {
+            return;
+        }
+        let page = target.page.min(self.total_pages - 1);
+        self.current_page = page;
+        self.page_input = (page + 1).to_string();
+        self.ensure_row_layout();
+        let fallback_y = self.page_top(page, self.zoom);
+        let target_y = if target.scroll_y.is_finite() && target.scroll_y >= 0.0 {
+            target.scroll_y
+        } else {
+            fallback_y
+        };
+        let clamped = self.clamp_scroll_offset(egui::vec2(self.scroll_offset.x, target_y));
+        self.scroll_spring.stop();
+        self.desired_scroll_offset = Some(egui::vec2(0.0, clamped.y));
+        self.mark_interacted();
+    }
+
+    fn history_back(&mut self) {
+        let current = self.current_jump_point();
+        if let Some(target) = self.jump_history.go_back(current) {
+            self.jump_to_point(target);
+        }
+    }
+
+    fn history_forward(&mut self) {
+        let current = self.current_jump_point();
+        if let Some(target) = self.jump_history.go_forward(current) {
+            self.jump_to_point(target);
+        }
+    }
+
+    pub(super) fn reload_bookmarks(&mut self) {
+        self.bookmarks.clear();
+        let (Some(catalog), Some(doc_id)) =
+            (self.catalog.as_ref(), self.current_document_id.as_deref())
+        else {
+            return;
+        };
+        match catalog.list_bookmarks(doc_id) {
+            Ok(list) => self.bookmarks = list,
+            Err(error) => {
+                self.show_toast(format!("No se pudieron cargar los marcadores: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn current_page_is_bookmarked(&self) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|bm| bm.page as usize == self.current_page)
+    }
+
+    fn make_bookmark(&mut self, document_id: String) -> UserBookmark {
+        let seq = self.next_bookmark_seq;
+        self.next_bookmark_seq = self.next_bookmark_seq.wrapping_add(1);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let label = if woffices_ui::is_english() {
+            format!("Page {}", self.current_page + 1)
+        } else {
+            format!("Página {}", self.current_page + 1)
+        };
+        UserBookmark {
+            id: format!("bm-{stamp}-{seq}"),
+            document_id,
+            page: u32::try_from(self.current_page).unwrap_or(u32::MAX),
+            scroll_y: self.scroll_offset.y.max(0.0),
+            label,
+            created_at: crate::clock::now_rfc3339(),
+        }
+    }
+
+    pub(super) fn add_bookmark_on_current_page(&mut self) {
+        let (Some(catalog), Some(doc_id)) =
+            (self.catalog.clone(), self.current_document_id.clone())
+        else {
+            self.show_toast(woffices_ui::tr(
+                "Importa este PDF a la biblioteca para guardar marcadores.",
+                "Import this PDF into the library to save bookmarks.",
+            ));
+            return;
+        };
+        let bookmark = self.make_bookmark(doc_id);
+        let id = bookmark.id.clone();
+        let label = bookmark.label.clone();
+        if let Err(error) = catalog.upsert_bookmark(&bookmark) {
+            self.show_toast(format!("No se pudo guardar el marcador: {error}"));
+            return;
+        }
+        self.reload_bookmarks();
+        self.outline_state.editing_bookmark_id = Some(id);
+        self.outline_state.editing_bookmark_draft = label;
+        self.outline_state.focus_bookmark_input = true;
+        self.sidebar_open = true;
+        self.outline_state.tab = OutlineTab::Bookmarks;
+    }
+
+    fn toggle_bookmark_on_current_page(&mut self) {
+        let (Some(catalog), Some(doc_id)) =
+            (self.catalog.clone(), self.current_document_id.clone())
+        else {
+            self.show_toast(woffices_ui::tr(
+                "Importa este PDF a la biblioteca para guardar marcadores.",
+                "Import this PDF into the library to save bookmarks.",
+            ));
+            return;
+        };
+        let existing_ids: Vec<String> = self
+            .bookmarks
+            .iter()
+            .filter(|bm| bm.page as usize == self.current_page)
+            .map(|bm| bm.id.clone())
+            .collect();
+        if !existing_ids.is_empty() {
+            for id in existing_ids {
+                if let Err(error) = catalog.delete_bookmark(&id) {
+                    self.show_toast(format!("No se pudo quitar el marcador: {error}"));
+                    return;
+                }
+            }
+            self.reload_bookmarks();
+            self.show_toast(woffices_ui::tr(
+                "Marcador quitado de esta página.",
+                "Bookmark removed from this page.",
+            ));
+            return;
+        }
+        let bookmark = self.make_bookmark(doc_id);
+        if let Err(error) = catalog.upsert_bookmark(&bookmark) {
+            self.show_toast(format!("No se pudo guardar el marcador: {error}"));
+            return;
+        }
+        self.reload_bookmarks();
+        self.show_toast(woffices_ui::tr(
+            "Marcador añadido en esta página.",
+            "Bookmark added on this page.",
+        ));
+    }
+
+    pub(super) fn rename_bookmark(&mut self, id: &str, raw_label: &str) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        let Some(mut bm) = self.bookmarks.iter().find(|bm| bm.id == id).cloned() else {
+            return;
+        };
+        let clean = raw_label.trim();
+        bm.label = if clean.is_empty() {
+            if woffices_ui::is_english() {
+                format!("Page {}", bm.page + 1)
+            } else {
+                format!("Página {}", bm.page + 1)
+            }
+        } else {
+            clean.to_owned()
+        };
+        if let Err(error) = catalog.upsert_bookmark(&bm) {
+            self.show_toast(format!("No se pudo renombrar el marcador: {error}"));
+            return;
+        }
+        self.reload_bookmarks();
+    }
+
+    pub(super) fn delete_bookmark_by_id(&mut self, id: &str) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        if let Err(error) = catalog.delete_bookmark(id) {
+            self.show_toast(format!("No se pudo eliminar el marcador: {error}"));
+            return;
+        }
+        self.reload_bookmarks();
+    }
+
+    pub(super) fn export_annotations_dialog(&mut self, as_json: bool) {
+        if self.document_annotations.is_empty() && self.bookmarks.is_empty() {
+            self.show_toast(woffices_ui::tr(
+                "No hay notas, marcas ni marcadores para exportar.",
+                "There are no notes, markups, or bookmarks to export.",
+            ));
+            return;
+        }
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or("documento");
+        let (title, author) = self
+            .current_document_id
+            .as_deref()
+            .and_then(|id| self.records.iter().find(|r| r.id == id))
+            .map_or_else(
+                || (stem.to_owned(), None),
+                |r| (r.title.clone(), r.author.clone()),
+            );
+        let (ext, filter_name, suffix) = if as_json {
+            ("json", "JSON", "notas")
+        } else {
+            ("md", "Markdown", "notas")
+        };
+        let Some(target) = rfd::FileDialog::new()
+            .set_title(if as_json {
+                woffices_ui::tr(
+                    "Exportar anotaciones y marcadores (JSON)",
+                    "Export annotations and bookmarks (JSON)",
+                )
+            } else {
+                woffices_ui::tr(
+                    "Exportar anotaciones y marcadores (Markdown)",
+                    "Export annotations and bookmarks (Markdown)",
+                )
+            })
+            .set_file_name(format!("{stem} ({suffix}).{ext}"))
+            .add_filter(filter_name, &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        let meta = annotations_export::ExportDocMeta {
+            title: &title,
+            author: author.as_deref(),
+            page_count: self.total_pages,
+            exported_at: &crate::clock::now_rfc3339(),
+        };
+        let mut quotes = HashMap::new();
+        for annot in &self.document_annotations {
+            if annot.kind == AnnotationKind::Note {
+                continue;
+            }
+            if let Some(page_text) = self.page_texts.get(&annot.page)
+                && let Some(quote) =
+                    annotations_export::extract_quoted_text(page_text, annot.bounds)
+            {
+                quotes.insert((annot.page, annot.annot_index), quote);
+            }
+        }
+        let encoded = if as_json {
+            match annotations_export::export_annotations_json(
+                meta,
+                &self.document_annotations,
+                &self.bookmarks,
+                &quotes,
+            ) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.show_toast(format!("No se pudo generar JSON: {error}"));
+                    return;
+                }
+            }
+        } else {
+            annotations_export::export_annotations_markdown(
+                meta,
+                &self.document_annotations,
+                &self.bookmarks,
+                &quotes,
+                woffices_ui::is_english(),
+            )
+        };
+        match annotations_export::write_text_atomic(&target, &encoded) {
+            Ok(()) => self.show_toast(if woffices_ui::is_english() {
+                format!("Exported to {}", target.display())
+            } else {
+                format!("Exportado en {}", target.display())
+            }),
+            Err(error) => self.show_toast(format!("No se pudo guardar el archivo: {error}")),
+        }
+    }
+
+    pub(super) fn export_document_text_dialog(
+        &mut self,
+        doc_id: Option<&str>,
+        stem_fallback: &str,
+        as_json: bool,
+    ) {
+        let mut pages: Vec<(u32, String)> = doc_id
+            .and_then(|id| {
+                self.texts
+                    .as_ref()
+                    .and_then(|ts| ts.document_pages(id).ok())
+            })
+            .unwrap_or_default();
+        if pages.is_empty() && doc_id == self.current_document_id.as_deref() {
+            let mut loaded: Vec<(usize, String)> = self
+                .page_texts
+                .iter()
+                .filter_map(|(&page, text)| {
+                    if text.chars.is_empty() {
+                        return None;
+                    }
+                    let reconstructed = text.text_between(0, usize::MAX);
+                    let trimmed = reconstructed.trim();
+                    (!trimmed.is_empty()).then(|| (page, trimmed.to_owned()))
+                })
+                .collect();
+            loaded.sort_by_key(|(page, _)| *page);
+            pages = loaded
+                .into_iter()
+                .map(|(page, text)| (u32::try_from(page).unwrap_or(u32::MAX), text))
+                .collect();
+        }
+        if pages.is_empty() {
+            self.show_toast(woffices_ui::tr(
+                "Este PDF no tiene texto extraído todavía o es un escaneo.",
+                "This PDF has no extracted text yet or is a scan.",
+            ));
+            return;
+        }
+
+        let record = doc_id.and_then(|id| self.records.iter().find(|r| r.id == id));
+        let title = record.map_or_else(|| stem_fallback.to_owned(), |r| r.title.clone());
+        let author = record.and_then(|r| r.author.clone());
+        let page_count = record.map_or_else(
+            || {
+                if doc_id == self.current_document_id.as_deref() {
+                    self.total_pages
+                } else {
+                    pages.len()
+                }
+            },
+            |r| r.page_count as usize,
+        );
+        let stem = record
+            .and_then(|r| Path::new(&r.path).file_stem().and_then(|s| s.to_str()))
+            .unwrap_or(stem_fallback);
+        let (ext, filter_name) = if as_json {
+            ("json", "JSON")
+        } else {
+            ("md", "Markdown")
+        };
+        let Some(target) = rfd::FileDialog::new()
+            .set_title(if as_json {
+                woffices_ui::tr("Exportar texto completo (JSON)", "Export full text (JSON)")
+            } else {
+                woffices_ui::tr(
+                    "Exportar texto completo (Markdown)",
+                    "Export full text (Markdown)",
+                )
+            })
+            .set_file_name(format!("{stem} (texto).{ext}"))
+            .add_filter(filter_name, &[ext])
+            .save_file()
+        else {
+            return;
+        };
+
+        let meta = annotations_export::ExportDocMeta {
+            title: &title,
+            author: author.as_deref(),
+            page_count,
+            exported_at: &crate::clock::now_rfc3339(),
+        };
+        let encoded = if as_json {
+            match annotations_export::export_document_text_json(meta, &pages) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.show_toast(format!("No se pudo generar JSON: {error}"));
+                    return;
+                }
+            }
+        } else {
+            annotations_export::export_document_text_markdown(
+                meta,
+                &pages,
+                woffices_ui::is_english(),
+            )
+        };
+        match annotations_export::write_text_atomic(&target, &encoded) {
+            Ok(()) => self.show_toast(if woffices_ui::is_english() {
+                format!("Full text exported to {}", target.display())
+            } else {
+                format!("Texto completo exportado en {}", target.display())
+            }),
+            Err(error) => self.show_toast(format!("No se pudo guardar el archivo: {error}")),
+        }
+    }
+
     /// Abre la barra de búsqueda o la cierra si ya estaba abierta.
     fn toggle_find(&mut self) {
         if self.find.open {
@@ -3294,18 +3889,19 @@ impl WofficesApp {
         if hit.page >= self.total_pages {
             return;
         }
-
-        self.current_page = hit.page;
-        self.page_input = (hit.page + 1).to_string();
         let top = self.page_top(hit.page, self.zoom);
         let whole = self.total_content_height(self.zoom);
         let max_offset = (whole - self.viewport_height).max(0.0);
         // La coincidencia queda a un tercio de la ventana, no pegada al borde.
-        let target = top + hit.y * self.zoom - self.viewport_height * 0.3;
-        self.desired_scroll_offset = Some(egui::vec2(
-            self.scroll_offset.x,
-            target.clamp(0.0, max_offset),
-        ));
+        let target = (top + hit.y * self.zoom - self.viewport_height * 0.3).clamp(0.0, max_offset);
+        if hit.page != self.current_page
+            || (target - self.scroll_offset.y).abs() > self.viewport_height * 0.5
+        {
+            self.record_jump_origin();
+        }
+        self.current_page = hit.page;
+        self.page_input = (hit.page + 1).to_string();
+        self.desired_scroll_offset = Some(egui::vec2(self.scroll_offset.x, target));
         self.mark_interacted();
     }
 
@@ -3444,7 +4040,12 @@ impl WofficesApp {
     }
 
     fn handle_text_drag(&mut self, drag: TextDrag) {
-        if self.edit_mode && self.edit_tool != EditorTool::Highlight {
+        if self.edit_mode
+            && !matches!(
+                self.edit_tool,
+                EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
+            )
+        {
             return;
         }
         let Some(index) = self
@@ -3472,7 +4073,12 @@ impl WofficesApp {
 
     /// Selecciona la palabra o el renglón de un doble o triple clic.
     fn handle_text_click(&mut self, click: TextClick) {
-        if self.edit_mode && self.edit_tool != EditorTool::Highlight {
+        if self.edit_mode
+            && !matches!(
+                self.edit_tool,
+                EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
+            )
+        {
             return;
         }
         let Some(text) = self.page_texts.get(&click.page) else {
@@ -3968,12 +4574,15 @@ impl WofficesApp {
 
     fn undo_edit(&mut self) {
         if self.edit_draft.undo() {
+            self.selected_edit_ids
+                .retain(|id| self.edit_draft.find(*id).is_some());
             if self
                 .selected_edit_id
                 .is_some_and(|id| self.edit_draft.find(id).is_none())
             {
-                self.selected_edit_id = None;
+                self.selected_edit_id = self.selected_edit_ids.last().copied();
                 self.overlay_drag = None;
+                self.snap_guides.clear();
             }
             self.show_toast(woffices_ui::tr(
                 "Último cambio deshecho.",
@@ -3984,12 +4593,15 @@ impl WofficesApp {
 
     fn redo_edit(&mut self) {
         if self.edit_draft.redo() {
+            self.selected_edit_ids
+                .retain(|id| self.edit_draft.find(*id).is_some());
             if self
                 .selected_edit_id
                 .is_some_and(|id| self.edit_draft.find(id).is_none())
             {
-                self.selected_edit_id = None;
+                self.selected_edit_id = self.selected_edit_ids.last().copied();
                 self.overlay_drag = None;
+                self.snap_guides.clear();
             }
             self.show_toast(woffices_ui::tr("Cambio rehecho.", "Change redone."));
         }
@@ -4374,7 +4986,37 @@ impl WofficesApp {
                         close = true;
                     }
                     if has_selection {
-                        // Para texto no se ofrecen «Tapar» ni «Eliminar»: se edita directamente en el sitio.
+                        ui.separator();
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::HIGHLIGHTER,
+                            woffices_ui::tr("Resaltar", "Highlight"),
+                            None,
+                            true,
+                        ) {
+                            self.apply_markup_to_selection(woffices_core::MarkupKind::Highlight);
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::TEXT_UNDERLINE,
+                            woffices_ui::tr("Subrayar", "Underline"),
+                            None,
+                            true,
+                        ) {
+                            self.apply_markup_to_selection(woffices_core::MarkupKind::Underline);
+                            close = true;
+                        }
+                        if woffices_ui::context_menu_item(
+                            ui,
+                            woffices_ui::icons::TEXT_STRIKETHROUGH,
+                            woffices_ui::tr("Tachar", "Strike out"),
+                            None,
+                            true,
+                        ) {
+                            self.apply_markup_to_selection(woffices_core::MarkupKind::StrikeOut);
+                            close = true;
+                        }
                     } else if has_object_selection {
                         ui.separator();
                         if has_image_selection
@@ -5087,6 +5729,9 @@ impl WofficesApp {
 
         let mut toggle_two_page = false;
         let mut open_print = false;
+        let mut history_back = false;
+        let mut history_forward = false;
+        let mut toggle_bookmark = false;
 
         ctx.input(|input| {
             if self.total_pages == 0 {
@@ -5136,6 +5781,20 @@ impl WofficesApp {
             }
             if input.modifiers.ctrl && input.key_pressed(egui::Key::P) && !editing_text {
                 open_print = true;
+            }
+            if input.modifiers.ctrl
+                && !input.modifiers.shift
+                && !input.modifiers.alt
+                && input.key_pressed(egui::Key::B)
+                && !editing_text
+            {
+                toggle_bookmark = true;
+            }
+            if input.modifiers.alt && input.key_pressed(egui::Key::ArrowLeft) {
+                history_back = true;
+            }
+            if input.modifiers.alt && input.key_pressed(egui::Key::ArrowRight) {
+                history_forward = true;
             }
 
             // `Ctrl+C` llega como `Event::Copy`, no como tecla: lo traduce así
@@ -5213,24 +5872,27 @@ impl WofficesApp {
                 self.mark_interacted();
             }
 
-            if (input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::PageDown))
+            if !input.modifiers.alt
+                && (input.key_pressed(egui::Key::ArrowRight)
+                    || input.key_pressed(egui::Key::PageDown))
                 && self.current_page + 1 < self.total_pages
             {
                 let page = self.current_page + 1;
                 self.goto_page(page);
             }
-            if (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::PageUp))
+            if !input.modifiers.alt
+                && (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::PageUp))
                 && self.current_page > 0
             {
                 let page = self.current_page - 1;
                 self.goto_page(page);
             }
             if input.key_pressed(egui::Key::Home) && self.current_page > 0 {
-                self.goto_page(0);
+                self.goto_page_recorded(0);
             }
             if input.key_pressed(egui::Key::End) && self.current_page + 1 < self.total_pages {
                 let page = self.total_pages - 1;
-                self.goto_page(page);
+                self.goto_page_recorded(page);
             }
         });
 
@@ -5257,6 +5919,14 @@ impl WofficesApp {
         }
         if open_print {
             self.open_print_dialog();
+        }
+        if history_back {
+            self.history_back();
+        } else if history_forward {
+            self.history_forward();
+        }
+        if toggle_bookmark {
+            self.toggle_bookmark_on_current_page();
         }
         if consume_wheel {
             // Evita que la rueda con Ctrl también desplace el ScrollArea.
@@ -5414,6 +6084,9 @@ impl WofficesApp {
                 self.screen = Screen::Library;
                 self.refresh_library();
             }
+            ToolbarAction::HistoryBack => self.history_back(),
+            ToolbarAction::HistoryForward => self.history_forward(),
+            ToolbarAction::ToggleBookmark => self.toggle_bookmark_on_current_page(),
             ToolbarAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             ToolbarAction::ToggleFind => self.toggle_find(),
             ToolbarAction::PrevPage => {
@@ -5428,13 +6101,13 @@ impl WofficesApp {
                     self.goto_page(page);
                 }
             }
-            ToolbarAction::FirstPage => self.goto_page(0),
+            ToolbarAction::FirstPage => self.goto_page_recorded(0),
             ToolbarAction::LastPage => {
                 if self.total_pages > 0 {
-                    self.goto_page(self.total_pages - 1);
+                    self.goto_page_recorded(self.total_pages - 1);
                 }
             }
-            ToolbarAction::SetPage(page) => self.goto_page(page),
+            ToolbarAction::SetPage(page) => self.goto_page_recorded(page),
             ToolbarAction::ZoomIn => {
                 let zoom = self.zoom + 0.15;
                 self.set_zoom(zoom, None);
@@ -5490,16 +6163,7 @@ impl WofficesApp {
 
 impl eframe::App for WofficesApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.screen != Screen::Reader
-            || self.total_pages == 0
-            || self.overlays.any_open()
-            || self.context_menu.is_some()
-            || self.edit_text.is_some()
-            || self.pending_close_tab.is_some()
-            || self.pending_close_app
-            || self.extract_pages_dialog.is_some()
-            || self.pending_redaction_fallback.is_some()
-        {
+        if self.screen != Screen::Reader || self.total_pages == 0 || self.reader_modal_open() {
             self.pending_wheel_events.clear();
             return;
         }

@@ -6,7 +6,7 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, TextureHandle,
     Vec2,
 };
-use woffices_core::{AnnotationKind, OutlineItem, PageAnnotation};
+use woffices_core::{AnnotationKind, OutlineItem, PageAnnotation, UserBookmark};
 
 use crate::i18n::tr;
 use crate::icons;
@@ -25,6 +25,7 @@ pub enum OutlineTab {
     Chapters,
     Pages,
     Annotations,
+    Bookmarks,
 }
 
 /// Filtro de clase dentro de la pestaña de anotaciones guardadas.
@@ -51,10 +52,16 @@ pub struct OutlineState {
     pub annotations_loading: bool,
     /// Filtro activo en la pestaña `Notas`.
     pub annotation_filter: AnnotationFilter,
+    /// Identificador del marcador actualmente en edición de etiqueta.
+    pub editing_bookmark_id: Option<String>,
+    /// Borrador de texto para el renombrado inline del marcador.
+    pub editing_bookmark_draft: String,
+    /// Solicita enfocar el campo de renombrado en el siguiente frame.
+    pub focus_bookmark_input: bool,
 }
 
 /// Acción devuelta por el panel lateral de índice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OutlineAction {
     /// Navega a la página indicada (base 0).
     SelectPage(usize),
@@ -72,6 +79,18 @@ pub enum OutlineAction {
     OpenAnnotation { page: usize, annot_index: usize },
     /// Solicita eliminar la anotación guardada del PDF (copia nueva o `.bak`).
     DeleteAnnotation { page: usize, annot_index: usize },
+    /// Salta a un marcador personal conservando su desplazamiento vertical.
+    JumpBookmark { page: usize, scroll_y: f32 },
+    /// Crea un marcador personal en la página y desplazamiento actuales.
+    AddBookmark,
+    /// Actualiza la etiqueta de un marcador personal existente.
+    RenameBookmark { id: String, label: String },
+    /// Elimina un marcador personal.
+    DeleteBookmark { id: String },
+    /// Exporta anotaciones y marcadores a Markdown.
+    ExportAnnotationsMarkdown,
+    /// Exporta anotaciones y marcadores a JSON estructurado.
+    ExportAnnotationsJson,
 }
 
 /// Dibuja el panel de índice simple (compatibilidad directa).
@@ -84,12 +103,16 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
         edited_pages: HashSet::new(),
         annotations_loading: false,
         annotation_filter: AnnotationFilter::All,
+        editing_bookmark_id: None,
+        editing_bookmark_draft: String::new(),
+        focus_bookmark_input: false,
     };
     let empty_views = HashMap::new();
     let empty_thumbnails = HashMap::new();
     match render_outline_panel(
         ui,
         &mut state,
+        &[],
         &[],
         &[],
         total_pages,
@@ -102,7 +125,7 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
     }
 }
 
-/// Dibuja el panel derecho de índice con pestañas `Capítulos`, `Páginas` y `Notas`.
+/// Dibuja el panel derecho de índice con pestañas `Capítulos`, `Páginas`, `Notas` y `Marcadores`.
 #[expect(
     clippy::too_many_arguments,
     reason = "la vista del panel lateral recibe los datos prestados del lector sin clonarlos"
@@ -112,6 +135,7 @@ pub fn render_outline_panel(
     state: &mut OutlineState,
     outline: &[OutlineItem],
     annotations: &[PageAnnotation],
+    bookmarks: &[UserBookmark],
     total_pages: usize,
     current_page: usize,
     page_views: &HashMap<usize, PageView>,
@@ -158,7 +182,7 @@ pub fn render_outline_panel(
             });
 
             ui.add_space(6.0);
-            segmented_outline_tabs(ui, state, outline.len(), annotations.len());
+            segmented_outline_tabs(ui, state, outline.len(), annotations.len(), bookmarks.len());
             crate::theme::hairline_divider_spaced(ui, 6.0);
         });
 
@@ -172,35 +196,47 @@ pub fn render_outline_panel(
             return;
         }
 
-        match state.tab {
+        let tab_action = match state.tab {
             OutlineTab::Chapters => {
                 if outline.is_empty() {
                     render_no_chapters(ui, state);
+                    None
                 } else {
-                    action = render_chapters_list(ui, outline, current_page).or(action);
+                    render_chapters_list(ui, outline, current_page)
                 }
             }
-            OutlineTab::Pages => {
-                action = render_pages_list(
-                    ui,
-                    PagesListCtx {
-                        state,
-                        total_pages,
-                        current_page,
-                        page_views,
-                        page_thumbnails,
-                        enable_page_actions,
-                    },
-                )
-                .or(action);
-            }
+            OutlineTab::Pages => render_pages_list(
+                ui,
+                PagesListCtx {
+                    state,
+                    total_pages,
+                    current_page,
+                    page_views,
+                    page_thumbnails,
+                    enable_page_actions,
+                },
+            ),
             OutlineTab::Annotations => {
-                action = render_annotations_list(ui, state, annotations).or(action);
+                render_annotations_list(ui, state, annotations, !bookmarks.is_empty())
             }
+            OutlineTab::Bookmarks => render_bookmarks_list(ui, state, bookmarks, current_page),
+        };
+        if tab_action.is_some() {
+            action = tab_action;
         }
     });
 
     action
+}
+
+fn format_tab_badge(base: &str, count: usize) -> String {
+    if count == 0 {
+        base.to_owned()
+    } else if count < 100 {
+        format!("{base} {count}")
+    } else {
+        format!("{base} 99+")
+    }
 }
 
 fn segmented_outline_tabs(
@@ -208,9 +244,10 @@ fn segmented_outline_tabs(
     state: &mut OutlineState,
     chapter_count: usize,
     annot_count: usize,
+    bookmark_count: usize,
 ) {
     let width = ui.available_width();
-    let third = ((width - 10.0) / 3.0).max(52.0);
+    let quarter = ((width - 12.0) / 4.0).max(40.0);
     egui::Frame::none()
         .fill(Theme::bg_subtle())
         .rounding(Rounding::same(RADIUS_CONTROL))
@@ -218,47 +255,57 @@ fn segmented_outline_tabs(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let chapters_label = if chapter_count > 0 {
-                    format!("{} ({chapter_count})", tr("Índ.", "Idx."))
-                } else {
-                    tr("Capítulos", "Chapters").to_owned()
-                };
+                let chapters_label = format_tab_badge(tr("Índ.", "Idx."), chapter_count);
                 if tab_pill(
                     ui,
                     &chapters_label,
+                    tr("Capítulos del PDF", "PDF outline"),
                     state.tab == OutlineTab::Chapters,
-                    third,
+                    quarter,
                 ) {
                     state.tab = OutlineTab::Chapters;
                 }
                 if tab_pill(
                     ui,
-                    tr("Páginas", "Pages"),
+                    tr("Págs.", "Pages"),
+                    tr("Miniaturas de páginas", "Page thumbnails"),
                     state.tab == OutlineTab::Pages,
-                    third,
+                    quarter,
                 ) {
                     state.tab = OutlineTab::Pages;
                 }
-                let notes_label = if annot_count > 0 {
-                    format!("{} ({annot_count})", tr("Notas", "Notes"))
-                } else {
-                    tr("Notas", "Notes").to_owned()
-                };
+                let notes_label = format_tab_badge(tr("Notas", "Notes"), annot_count);
                 if tab_pill(
                     ui,
                     &notes_label,
+                    tr("Notas y resaltados", "Notes and highlights"),
                     state.tab == OutlineTab::Annotations,
-                    third,
+                    quarter,
                 ) {
                     state.tab = OutlineTab::Annotations;
+                }
+                let bmks_label = format_tab_badge(tr("Marc.", "Bmks"), bookmark_count);
+                if tab_pill(
+                    ui,
+                    &bmks_label,
+                    tr("Marcadores personales", "Personal bookmarks"),
+                    state.tab == OutlineTab::Bookmarks,
+                    quarter,
+                ) {
+                    state.tab = OutlineTab::Bookmarks;
                 }
             });
         });
 }
 
-fn tab_pill(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
+fn tab_pill(ui: &mut egui::Ui, label: &str, tooltip: &str, active: bool, width: f32) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, tooltip)
+    });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if active {
@@ -279,7 +326,7 @@ fn tab_pill(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
             rect.center(),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(11.0),
+            FontId::proportional(10.5),
             if active {
                 Theme::text_primary()
             } else {
@@ -874,12 +921,14 @@ fn render_annotations_list(
     ui: &mut egui::Ui,
     state: &mut OutlineState,
     annotations: &[PageAnnotation],
+    has_bookmarks: bool,
 ) -> Option<OutlineAction> {
     let notes_count = annotations
         .iter()
         .filter(|a| a.kind == AnnotationKind::Note)
         .count();
     let markups_count = annotations.len().saturating_sub(notes_count);
+    let mut action = None;
 
     crate::theme::scroll_gutter(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -904,6 +953,31 @@ fn render_annotations_list(
                 }
             }
         });
+        let can_export = !annotations.is_empty() || has_bookmarks;
+        ui.add_space(4.0);
+        ui.add_enabled_ui(can_export, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                if ghost_button(ui, format!("{} MD", icons::FILE_TEXT), false)
+                    .on_hover_text(tr(
+                        "Exportar notas, marcas y marcadores a Markdown",
+                        "Export notes, markups and bookmarks to Markdown",
+                    ))
+                    .clicked()
+                {
+                    action = Some(OutlineAction::ExportAnnotationsMarkdown);
+                }
+                if ghost_button(ui, format!("{} JSON", icons::ARROW_SQUARE_OUT), false)
+                    .on_hover_text(tr(
+                        "Exportar notas, marcas y marcadores a JSON",
+                        "Export notes, markups and bookmarks to JSON",
+                    ))
+                    .clicked()
+                {
+                    action = Some(OutlineAction::ExportAnnotationsJson);
+                }
+            });
+        });
     });
     ui.add_space(6.0);
 
@@ -916,7 +990,7 @@ fn render_annotations_list(
                     .color(Theme::text_muted()),
             );
         });
-        return None;
+        return action;
     }
 
     let filtered: Vec<&PageAnnotation> = annotations
@@ -947,10 +1021,8 @@ fn render_annotations_list(
                 .color(Theme::text_secondary()),
             );
         });
-        return None;
+        return action;
     }
-
-    let mut action = None;
     egui::ScrollArea::vertical()
         .id_salt("outline_annotations_scroll")
         .auto_shrink([false, false])
@@ -1101,6 +1173,221 @@ fn render_annotations_list(
     action
 }
 
+fn render_bookmarks_list(
+    ui: &mut egui::Ui,
+    state: &mut OutlineState,
+    bookmarks: &[UserBookmark],
+    current_page: usize,
+) -> Option<OutlineAction> {
+    let mut action = None;
+    crate::theme::scroll_gutter(ui, |ui| {
+        let add_label = format!("{}  {}", icons::PLUS, tr("Añadir marcador", "Add bookmark"));
+        let add_resp = ghost_button(ui, add_label, false).on_hover_text(tr(
+            "Guarda un marcador en la página actual (Ctrl B)",
+            "Save a bookmark on the current page (Ctrl B)",
+        ));
+        if add_resp.clicked() {
+            action = Some(OutlineAction::AddBookmark);
+        }
+    });
+    ui.add_space(6.0);
+
+    if bookmarks.is_empty() {
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(tr(
+                    "Sin marcadores personales.\nPulsa Ctrl B para marcar esta página.",
+                    "No personal bookmarks yet.\nPress Ctrl B to bookmark this page.",
+                ))
+                .size(11.5)
+                .color(Theme::text_secondary()),
+            );
+        });
+        return action;
+    }
+
+    let mut clear_edit = false;
+    egui::ScrollArea::vertical()
+        .id_salt("outline_bookmarks_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            crate::theme::scroll_gutter(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+                for bm in bookmarks {
+                    let is_current = bm.page as usize == current_page;
+                    let is_editing = state.editing_bookmark_id.as_deref() == Some(bm.id.as_str());
+                    let page_label = if crate::i18n::is_english() {
+                        format!("Page {}", bm.page + 1)
+                    } else {
+                        format!("Pág. {}", bm.page + 1)
+                    };
+                    let frame = egui::Frame::none()
+                        .fill(if is_current {
+                            Theme::accent_subtle()
+                        } else {
+                            Theme::bg_subtle()
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if is_current {
+                                Theme::accent().gamma_multiply(0.55)
+                            } else {
+                                Theme::border_subtle()
+                            },
+                        ))
+                        .rounding(Rounding::same(RADIUS_CONTROL))
+                        .inner_margin(egui::Margin::symmetric(9.0, 7.0));
+                    let card_resp = frame.show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icons::BOOKMARK_SIMPLE).size(12.5).color(
+                                if is_current {
+                                    Theme::accent_text()
+                                } else {
+                                    Theme::text_secondary()
+                                },
+                            ));
+                            ui.label(RichText::new(&page_label).size(10.0).monospace().color(
+                                if is_current {
+                                    Theme::accent_text()
+                                } else {
+                                    Theme::text_muted()
+                                },
+                            ));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let delete_label = tr("Eliminar marcador", "Delete bookmark");
+                                let delete_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::TRASH)
+                                                .size(11.5)
+                                                .color(Theme::danger()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(delete_label);
+                                delete_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        delete_label,
+                                    )
+                                });
+                                if delete_resp.clicked() {
+                                    if is_editing {
+                                        clear_edit = true;
+                                    }
+                                    action =
+                                        Some(OutlineAction::DeleteBookmark { id: bm.id.clone() });
+                                }
+
+                                let edit_label = tr("Renombrar marcador", "Rename bookmark");
+                                let edit_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::PENCIL_SIMPLE)
+                                                .size(11.5)
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(edit_label);
+                                edit_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        edit_label,
+                                    )
+                                });
+                                if edit_resp.clicked() {
+                                    state.editing_bookmark_id = Some(bm.id.clone());
+                                    state.editing_bookmark_draft.clone_from(&bm.label);
+                                    state.focus_bookmark_input = true;
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+                        if is_editing {
+                            let input_id = egui::Id::new(("bookmark_rename_input", &bm.id));
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut state.editing_bookmark_draft)
+                                    .id(input_id)
+                                    .desired_width(ui.available_width())
+                                    .char_limit(80)
+                                    .hint_text(tr("Etiqueta del marcador", "Bookmark label")),
+                            );
+                            if state.focus_bookmark_input {
+                                edit.request_focus();
+                                state.focus_bookmark_input = false;
+                            }
+                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if esc {
+                                clear_edit = true;
+                            } else if enter || edit.lost_focus() {
+                                action = Some(OutlineAction::RenameBookmark {
+                                    id: bm.id.clone(),
+                                    label: state.editing_bookmark_draft.clone(),
+                                });
+                                clear_edit = true;
+                            }
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    Theme::semibold(&bm.label, 11.5).color(Theme::text_primary()),
+                                )
+                                .wrap()
+                                .truncate(),
+                            );
+                        }
+                    });
+                    if !is_editing {
+                        let row_a11y = format!("{} · {page_label}", bm.label);
+                        let row_interact = ui
+                            .interact(
+                                card_resp.response.rect,
+                                egui::Id::new(("outline_bookmark_row", &bm.id)),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if row_interact.has_focus() {
+                            paint_focus_ring(
+                                ui.painter(),
+                                card_resp.response.rect,
+                                Rounding::same(RADIUS_CONTROL),
+                            );
+                        }
+                        row_interact.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                row_a11y.clone(),
+                            )
+                        });
+                        if action.is_none() && row_interact.clicked() {
+                            action = Some(OutlineAction::JumpBookmark {
+                                page: bm.page as usize,
+                                scroll_y: bm.scroll_y,
+                            });
+                        }
+                    }
+                }
+            });
+        });
+
+    if clear_edit {
+        state.editing_bookmark_id = None;
+        state.editing_bookmark_draft.clear();
+        state.focus_bookmark_input = false;
+    }
+
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,8 +1431,17 @@ mod tests {
         };
         let _ = ctx.run(raw.take(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let act =
-                    render_outline_panel(ui, &mut state, &[], &annotations, 3, 0, &views, &thumbs);
+                let act = render_outline_panel(
+                    ui,
+                    &mut state,
+                    &[],
+                    &annotations,
+                    &[],
+                    3,
+                    0,
+                    &views,
+                    &thumbs,
+                );
                 assert_eq!(act, None);
             });
         });
@@ -1175,7 +1471,8 @@ mod tests {
             let mut got = None;
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    got = render_outline_panel(ui, &mut state, &[], &[], 4, 0, &views, &thumbs);
+                    got =
+                        render_outline_panel(ui, &mut state, &[], &[], &[], 4, 0, &views, &thumbs);
                 });
             });
             got
@@ -1208,5 +1505,58 @@ mod tests {
             matches!(act, Some(OutlineAction::MovePage { from: 0, to }) if to > 0),
             "se esperaba MovePage desde página 0, se obtuvo {act:?}"
         );
+    }
+
+    #[test]
+    fn outline_panel_renders_bookmarks_tab_within_panel_width() {
+        let ctx = egui::Context::default();
+        let mut state = OutlineState {
+            tab: OutlineTab::Bookmarks,
+            initialized_for_doc: true,
+            ..OutlineState::default()
+        };
+        let bookmarks = vec![UserBookmark {
+            id: "bm-1".to_owned(),
+            document_id: "doc-1".to_owned(),
+            page: 2,
+            scroll_y: 120.0,
+            label: "Definiciones clave".to_owned(),
+            created_at: "2026-12-29T12:00:00Z".to_owned(),
+        }];
+        let views = HashMap::new();
+        let thumbs = HashMap::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(252.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let act = render_outline_panel(
+                    ui,
+                    &mut state,
+                    &[],
+                    &[],
+                    &bookmarks,
+                    5,
+                    2,
+                    &views,
+                    &thumbs,
+                );
+                assert_eq!(act, None);
+            });
+        });
+        for clipped in output.shapes {
+            if let egui::Shape::Text(text) = clipped.shape {
+                assert!(
+                    text.visual_bounding_rect().max.x <= 253.0,
+                    "texto «{}» se sale del panel derecho: {} > 253.0",
+                    text.galley.job.text,
+                    text.visual_bounding_rect().max.x
+                );
+            }
+        }
     }
 }

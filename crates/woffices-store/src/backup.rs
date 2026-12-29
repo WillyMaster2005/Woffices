@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use woffices_core::{Collection, UserBookmark};
 
 use crate::error::StoreError;
 use crate::schema::{CatalogStore, ReadingStateRecord};
@@ -27,6 +28,54 @@ pub struct CatalogBackup {
     /// Fichas de metadatos y progreso de lectura por documento.
     #[serde(default)]
     pub documents: Vec<DocumentBackup>,
+    /// Marcadores personales del lector asociados por hash y ruta.
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkBackup>,
+    /// Listas de lectura (colecciones ordenadas) asociadas por hash y ruta.
+    #[serde(default)]
+    pub collections: Vec<CollectionBackup>,
+}
+
+/// Referencia portable a un documento dentro de una lista de lectura.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentRefBackup {
+    /// Hash BLAKE3 del documento en el origen.
+    pub content_hash: String,
+    /// Ruta original del documento (respaldo si el hash cambió).
+    pub path: String,
+}
+
+/// Lista de lectura exportada dentro de un [`CatalogBackup`], conservando el orden.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionBackup {
+    /// Identificador estable de la lista.
+    pub id: String,
+    /// Nombre visible de la lista.
+    pub name: String,
+    /// Documentos en orden manual de lectura.
+    #[serde(default)]
+    pub documents: Vec<DocumentRefBackup>,
+    /// Instante de creación en RFC 3339.
+    pub created_at: String,
+}
+
+/// Marcador personal exportado dentro de un [`CatalogBackup`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BookmarkBackup {
+    /// Identificador estable del marcador.
+    pub id: String,
+    /// Hash BLAKE3 del documento en el origen.
+    pub content_hash: String,
+    /// Ruta original del documento (respaldo si el hash cambió).
+    pub path: String,
+    /// Página (base 0).
+    pub page: u32,
+    /// Desplazamiento vertical guardado.
+    pub scroll_y: f32,
+    /// Etiqueta del marcador.
+    pub label: String,
+    /// Instante de creación en RFC 3339.
+    pub created_at: String,
 }
 
 /// Metadatos curados por el usuario y progreso de un documento.
@@ -97,6 +146,51 @@ impl CatalogStore {
             .map(|state| (state.document_id.clone(), state))
             .collect();
 
+        let doc_lookup: HashMap<String, (String, String)> = records
+            .iter()
+            .map(|r| (r.id.clone(), (r.content_hash.clone(), r.path.clone())))
+            .collect();
+        let bookmarks = self
+            .list_all_bookmarks()?
+            .into_iter()
+            .filter_map(|bm| {
+                let (content_hash, path) = doc_lookup.get(&bm.document_id)?;
+                Some(BookmarkBackup {
+                    id: bm.id,
+                    content_hash: content_hash.clone(),
+                    path: path.clone(),
+                    page: bm.page,
+                    scroll_y: bm.scroll_y,
+                    label: bm.label,
+                    created_at: bm.created_at,
+                })
+            })
+            .collect();
+
+        let collections = self
+            .list_collections()?
+            .into_iter()
+            .map(|col| {
+                let documents = col
+                    .document_ids
+                    .into_iter()
+                    .filter_map(|doc_id| {
+                        let (content_hash, path) = doc_lookup.get(&doc_id)?;
+                        Some(DocumentRefBackup {
+                            content_hash: content_hash.clone(),
+                            path: path.clone(),
+                        })
+                    })
+                    .collect();
+                CollectionBackup {
+                    id: col.id,
+                    name: col.name,
+                    documents,
+                    created_at: col.created_at,
+                }
+            })
+            .collect();
+
         let documents = records
             .into_iter()
             .map(|record| {
@@ -126,6 +220,8 @@ impl CatalogStore {
             exported_at,
             saved_searches,
             documents,
+            bookmarks,
+            collections,
         })
     }
 
@@ -231,6 +327,79 @@ impl CatalogStore {
             }
         }
 
+        let mut existing_bookmarks: std::collections::HashSet<String> = self
+            .list_all_bookmarks()?
+            .into_iter()
+            .map(|bm| bm.id)
+            .collect();
+        for bm in &backup.bookmarks {
+            let matched_idx = (!bm.content_hash.is_empty())
+                .then(|| by_hash.get(&bm.content_hash).copied())
+                .flatten()
+                .or_else(|| by_path.get(&bm.path.to_lowercase()).copied());
+            let Some(idx) = matched_idx else {
+                continue;
+            };
+            if existing_bookmarks.contains(&bm.id) {
+                continue;
+            }
+            let target_id = &records[idx].id;
+            let imported = UserBookmark {
+                id: bm.id.clone(),
+                document_id: target_id.clone(),
+                page: bm.page,
+                scroll_y: bm.scroll_y,
+                label: bm.label.clone(),
+                created_at: bm.created_at.clone(),
+            };
+            self.upsert_bookmark(&imported)?;
+            existing_bookmarks.insert(bm.id.clone());
+        }
+
+        let mut existing_collections = self.list_collections()?;
+        for col in &backup.collections {
+            let resolved_ids: Vec<String> = col
+                .documents
+                .iter()
+                .filter_map(|doc_ref| {
+                    let matched_idx = (!doc_ref.content_hash.is_empty())
+                        .then(|| by_hash.get(&doc_ref.content_hash).copied())
+                        .flatten()
+                        .or_else(|| by_path.get(&doc_ref.path.to_lowercase()).copied())?;
+                    Some(records[matched_idx].id.clone())
+                })
+                .collect();
+            if let Some(target) = existing_collections.iter_mut().find(|existing| {
+                existing.id == col.id || existing.name.eq_ignore_ascii_case(&col.name)
+            }) {
+                let mut changed = false;
+                for doc_id in resolved_ids {
+                    if !target.document_ids.iter().any(|known| known == &doc_id) {
+                        target.document_ids.push(doc_id);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.upsert_collection(target)?;
+                }
+            } else {
+                let mut deduped = Vec::with_capacity(resolved_ids.len());
+                for doc_id in resolved_ids {
+                    if !deduped.iter().any(|known| known == &doc_id) {
+                        deduped.push(doc_id);
+                    }
+                }
+                let created = Collection {
+                    id: col.id.clone(),
+                    name: col.name.clone(),
+                    document_ids: deduped,
+                    created_at: col.created_at.clone(),
+                };
+                self.upsert_collection(&created)?;
+                existing_collections.push(created);
+            }
+        }
+
         Ok(report)
     }
 }
@@ -326,6 +495,16 @@ mod tests {
                 updated_at: "2026-12-24T12:00:00Z".to_owned(),
             })
             .expect("save state");
+        store_a
+            .upsert_bookmark(&UserBookmark {
+                id: "bm-1".to_owned(),
+                document_id: "a-1".to_owned(),
+                page: 14,
+                scroll_y: 320.0,
+                label: "Punto clave".to_owned(),
+                created_at: "2026-12-24T12:01:00Z".to_owned(),
+            })
+            .expect("save bookmark");
 
         let mut doc2 = make_record("a-2", r"C:\docs\guia.pdf", "hash-guia-viejo");
         doc2.tags = vec!["Trabajo".to_owned()];
@@ -334,6 +513,19 @@ mod tests {
         let mut doc3 = make_record("a-3", r"C:\docs\solo-origen.pdf", "hash-ausente");
         doc3.favorite = true;
         store_a.upsert_document(&doc3).expect("upsert doc3");
+        store_a
+            .upsert_collection(&Collection {
+                id: "list-1".to_owned(),
+                name: "Plan de estudio".to_owned(),
+                document_ids: vec!["a-2".to_owned(), "a-1".to_owned()],
+                created_at: "2026-12-24T12:05:00Z".to_owned(),
+            })
+            .expect("save collection");
+        assert!(
+            store_a
+                .move_collection_document("list-1", "a-1", -1)
+                .expect("move up")
+        );
 
         let backup = store_a
             .export_backup(
@@ -385,6 +577,20 @@ mod tests {
             .expect("get b-2")
             .expect("exists");
         assert_eq!(loaded2.tags, vec!["Trabajo"]);
+
+        let imported_bms = store_b.list_bookmarks("b-1").expect("bookmarks");
+        assert_eq!(imported_bms.len(), 1);
+        assert_eq!(imported_bms[0].label, "Punto clave");
+        assert_eq!(imported_bms[0].page, 14);
+
+        let imported_lists = store_b.list_collections().expect("collections");
+        assert_eq!(imported_lists.len(), 1);
+        assert_eq!(imported_lists[0].name, "Plan de estudio");
+        // Se conserva el orden tras mover a-1 arriba antes de exportar.
+        assert_eq!(
+            imported_lists[0].document_ids,
+            vec!["b-1".to_owned(), "b-2".to_owned()]
+        );
     }
 
     #[test]

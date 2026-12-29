@@ -962,3 +962,49 @@ fn group_page_text_blocks_splits_bullets_and_font_weight_changes() {
     );
     assert_eq!(blocks[2].text, "• Press Prog + Arturia");
 }
+
+#[test]
+fn move_z_order_remove_many_and_commit_replace_many_undo_atomically() {
+    let mut draft = EditDraft::new();
+    let cover = |x: f32| EditOperation::CoverRect {
+        page: 0,
+        rect: PdfRect::new(x, 10.0, 40.0, 20.0),
+        color: PdfColor::white(),
+        rotation_deg: 0.0,
+    };
+    let a = draft.push_with_id(cover(10.0));
+    let b = draft.push_with_id(cover(60.0));
+    let c = draft.push_with_id(cover(110.0));
+
+    assert!(draft.move_z_order(a, ZOrderAction::BringForward));
+    assert_eq!(draft.ids(), &[b, a, c]);
+    assert!(draft.move_z_order(a, ZOrderAction::BringToFront));
+    assert_eq!(draft.ids(), &[b, c, a]);
+    assert!(draft.move_z_order(a, ZOrderAction::SendToBack));
+    assert_eq!(draft.ids(), &[a, b, c]);
+    assert!(!draft.move_z_order(a, ZOrderAction::SendToBack));
+
+    assert!(draft.undo());
+    assert_eq!(draft.ids(), &[b, c, a]);
+    assert!(draft.redo());
+    assert_eq!(draft.ids(), &[a, b, c]);
+
+    let a_before = draft.find(a).expect("a").1.clone();
+    let b_before = draft.find(b).expect("b").1.clone();
+    let a_after = cover(20.0);
+    let b_after = cover(70.0);
+    assert!(draft.commit_replace_many(&[
+        (a, a_before.clone(), a_after.clone()),
+        (b, b_before.clone(), b_after.clone()),
+    ]));
+    assert_eq!(draft.find(a).expect("a").1, &a_after);
+    assert_eq!(draft.find(b).expect("b").1, &b_after);
+    assert!(draft.undo());
+    assert_eq!(draft.find(a).expect("a").1, &a_before);
+    assert_eq!(draft.find(b).expect("b").1, &b_before);
+
+    assert_eq!(draft.remove_many(&[a, c]), 2);
+    assert_eq!(draft.ids(), &[b]);
+    assert!(draft.undo());
+    assert_eq!(draft.ids(), &[a, b, c]);
+}

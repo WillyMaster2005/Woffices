@@ -1,7 +1,7 @@
-//! Escritura de anotaciones estándar PDF (`/Annot`: `/Highlight` y `/Text`).
+//! Escritura de anotaciones estándar PDF (`/Annot`: `/Highlight`, `/Underline`, `/StrikeOut` y `/Text`).
 //!
 //! Genera diccionarios compatibles con ISO 32000-1 para que Adobe Acrobat,
-//! Chrome, Edge y macOS Preview muestren los resaltados y notas correctamente.
+//! Chrome, Edge y macOS Preview muestren los marcados y notas correctamente.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub enum AnnotationOperation {
     Delete { page: usize, annot_index: usize },
 }
 
-/// Aplana anotaciones `/Highlight` y `/Text` en el contenido de cada página
+/// Aplana anotaciones `/Highlight`, `/Underline`, `/StrikeOut` y `/Text` en el contenido de cada página
 /// y guarda en una copia nueva (`source != target`), conservando `/Widget` y `/Link`.
 ///
 /// # Errors
@@ -154,6 +154,22 @@ fn flatten_annotations_in_doc(doc: &mut Document, target: &Path) -> Result<usize
                         name
                     };
                     if append_highlight_ops(&mut ops, dict, color, &gs_name) {
+                        flattened_here += 1;
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                b"Underline" => {
+                    let color = annot_rgb(dict, [0.15, 0.45, 0.90]);
+                    if append_line_markup_ops(&mut ops, dict, color, false) {
+                        flattened_here += 1;
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                b"StrikeOut" => {
+                    let color = annot_rgb(dict, [0.85, 0.22, 0.22]);
+                    if append_line_markup_ops(&mut ops, dict, color, true) {
                         flattened_here += 1;
                     } else {
                         kept.push(entry);
@@ -353,6 +369,76 @@ fn append_highlight_ops(
             ],
         ));
         ops.push(Operation::new("f", vec![]));
+        drew = true;
+    }
+
+    if drew {
+        ops.push(Operation::new("Q", vec![]));
+        true
+    } else {
+        ops.truncate(start_len);
+        false
+    }
+}
+
+fn append_line_markup_ops(
+    ops: &mut Vec<Operation>,
+    dict: &lopdf::Dictionary,
+    color: [f32; 3],
+    strikeout: bool,
+) -> bool {
+    let start_len = ops.len();
+    ops.push(Operation::new("q", vec![]));
+    ops.push(Operation::new(
+        "RG",
+        vec![
+            Object::Real(color[0]),
+            Object::Real(color[1]),
+            Object::Real(color[2]),
+        ],
+    ));
+
+    let mut drew = false;
+    if let Ok(quads) = dict.get(b"QuadPoints").and_then(Object::as_array)
+        && quads.len() >= 8
+    {
+        for chunk in quads.as_chunks::<8>().0 {
+            let vals: Option<Vec<f32>> = chunk.iter().map(|v| v.as_float().ok()).collect();
+            if let Some(q) = vals {
+                // Orden ISO 32000-1: UL(0,1), UR(2,3), LL(4,5), LR(6,7).
+                let h = ((q[1] - q[5]).abs()).max(1.0);
+                let stroke_w = (h * 0.08).clamp(0.8, 2.5);
+                let t = if strikeout { 0.45 } else { 0.08 };
+                let x_left = q[4] + (q[0] - q[4]) * t;
+                let y_left = q[5] + (q[1] - q[5]) * t;
+                let x_right = q[6] + (q[2] - q[6]) * t;
+                let y_right = q[7] + (q[3] - q[7]) * t;
+                ops.push(Operation::new("w", vec![Object::Real(stroke_w)]));
+                ops.push(Operation::new(
+                    "m",
+                    vec![Object::Real(x_left), Object::Real(y_left)],
+                ));
+                ops.push(Operation::new(
+                    "l",
+                    vec![Object::Real(x_right), Object::Real(y_right)],
+                ));
+                ops.push(Operation::new("S", vec![]));
+                drew = true;
+            }
+        }
+    }
+    if !drew && let Some([x0, y0, x1, y1]) = annot_rect(dict) {
+        let h = (y1 - y0).max(1.0);
+        let stroke_w = (h * 0.08).clamp(0.8, 2.5);
+        let y = if strikeout {
+            y0 + h * 0.45
+        } else {
+            y0 + h * 0.08
+        };
+        ops.push(Operation::new("w", vec![Object::Real(stroke_w)]));
+        ops.push(Operation::new("m", vec![Object::Real(x0), Object::Real(y)]));
+        ops.push(Operation::new("l", vec![Object::Real(x1), Object::Real(y)]));
+        ops.push(Operation::new("S", vec![]));
         drew = true;
     }
 
@@ -619,6 +705,18 @@ pub(crate) fn add_highlight_annot(
     rects: &[PdfRect],
     color: PdfColor,
 ) {
+    add_markup_annot(doc, page_id, page_box, rects, color, b"Highlight");
+}
+
+/// Añade una anotación de marcado (`/Highlight`, `/Underline` o `/StrikeOut`) con `QuadPoints`.
+pub(crate) fn add_markup_annot(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page_box: PageBox,
+    rects: &[PdfRect],
+    color: PdfColor,
+    subtype: &[u8],
+) {
     let user_rects: Vec<UserRect> = rects
         .iter()
         .copied()
@@ -648,9 +746,13 @@ pub(crate) fn add_highlight_annot(
         quad_points.push(Object::Real(u.y0));
     }
 
-    let annot = dictionary! {
+    let opacity = if subtype == b"Highlight" {
+        HIGHLIGHT_OPACITY
+    } else {
+        1.0
+    };
+    let mut annot = dictionary! {
         "Type" => "Annot",
-        "Subtype" => "Highlight",
         "Rect" => vec![
             Object::Real(union.x0),
             Object::Real(union.y0),
@@ -663,10 +765,11 @@ pub(crate) fn add_highlight_annot(
             Object::Real(color.g.clamp(0.0, 1.0)),
             Object::Real(color.b.clamp(0.0, 1.0)),
         ],
-        "CA" => Object::Real(HIGHLIGHT_OPACITY),
+        "CA" => Object::Real(opacity),
         "F" => ANNOT_FLAG_PRINT,
         "T" => encode_pdf_text_utf16be("Woffices"),
     };
+    annot.set("Subtype", Object::Name(subtype.to_vec()));
     let annot_id = doc.add_object(Object::Dictionary(annot));
     push_page_annot(doc, page_id, annot_id);
 }
@@ -932,5 +1035,99 @@ mod tests {
         assert!(decoded.operations.iter().any(|op| op.operator == "B"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adds_and_flattens_underline_and_strikeout_annotations() {
+        let mut doc = Document::with_version("1.5");
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Contents" => content_id,
+        });
+        let pages_id = doc.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        });
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let page_box = PageBox {
+            llx: 0.0,
+            lly: 0.0,
+            width: 200.0,
+            height: 200.0,
+            rotation: 0,
+        };
+        add_markup_annot(
+            &mut doc,
+            page_id,
+            page_box,
+            &[PdfRect::new(20.0, 40.0, 100.0, 12.0)],
+            PdfColor::rgba(0.1, 0.4, 0.9, 1.0),
+            b"Underline",
+        );
+        add_markup_annot(
+            &mut doc,
+            page_id,
+            page_box,
+            &[PdfRect::new(20.0, 70.0, 80.0, 12.0)],
+            PdfColor::rgba(0.85, 0.2, 0.2, 1.0),
+            b"StrikeOut",
+        );
+
+        let p_dict = doc.get_dictionary(page_id).expect("page dict");
+        let annots = p_dict
+            .get(b"Annots")
+            .and_then(Object::as_array)
+            .expect("annots array");
+        assert_eq!(annots.len(), 2);
+        let subtypes: Vec<&[u8]> = annots
+            .iter()
+            .map(|entry| {
+                let id = entry.as_reference().expect("ref");
+                doc.get_dictionary(id)
+                    .expect("dict")
+                    .get(b"Subtype")
+                    .and_then(Object::as_name)
+                    .expect("subtype")
+            })
+            .collect();
+        assert_eq!(
+            subtypes,
+            vec![b"Underline".as_slice(), b"StrikeOut".as_slice()]
+        );
+        for entry in annots {
+            let id = entry.as_reference().expect("ref");
+            let d = doc.get_dictionary(id).expect("dict");
+            let qp = d
+                .get(b"QuadPoints")
+                .and_then(Object::as_array)
+                .expect("QuadPoints");
+            assert_eq!(qp.len(), 8);
+        }
+
+        let count = flatten_annotations_in_doc(&mut doc, Path::new("dummy.pdf")).expect("flatten");
+        assert_eq!(count, 2);
+        assert!(
+            doc.get_dictionary(page_id)
+                .expect("dict")
+                .get(b"Annots")
+                .is_err()
+        );
+        let raw_content = doc.get_page_content(page_id).expect("content");
+        let decoded = Content::decode(&raw_content).expect("decode");
+        assert_eq!(
+            decoded
+                .operations
+                .iter()
+                .filter(|op| op.operator == "S")
+                .count(),
+            2
+        );
     }
 }

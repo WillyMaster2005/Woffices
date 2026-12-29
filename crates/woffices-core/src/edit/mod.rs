@@ -522,6 +522,17 @@ pub enum EditOperation {
         /// Color RGB del resaltado.
         color: PdfColor,
     },
+    /// Marcado estándar PDF (`/Highlight`, `/Underline` o `/StrikeOut`).
+    TextMarkup {
+        /// Índice de página, base 0.
+        page: usize,
+        /// Rectángulos a marcar en puntos PDF (origen arriba-izquierda).
+        rects: Vec<PdfRect>,
+        /// Clase de anotación de marcado.
+        kind: MarkupKind,
+        /// Color RGB de la anotación.
+        color: PdfColor,
+    },
     /// Nota adhesiva estándar PDF (`/Annot /Subtype /Text`).
     StickyNote {
         /// Índice de página, base 0.
@@ -533,6 +544,42 @@ pub enum EditOperation {
         /// Color RGB de la anotación.
         color: PdfColor,
     },
+}
+
+/// Tipo de anotación de marcado de texto según ISO 32000-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkupKind {
+    /// Resaltado translúcido (`/Subtype /Highlight`).
+    Highlight,
+    /// Subrayado inferior (`/Subtype /Underline`).
+    Underline,
+    /// Tachado central (`/Subtype /StrikeOut`).
+    StrikeOut,
+}
+
+impl MarkupKind {
+    /// Nombre del subtipo PDF (`/Highlight`, `/Underline` o `/StrikeOut`).
+    #[must_use]
+    pub const fn pdf_subtype(self) -> &'static [u8] {
+        match self {
+            Self::Highlight => b"Highlight",
+            Self::Underline => b"Underline",
+            Self::StrikeOut => b"StrikeOut",
+        }
+    }
+}
+
+/// Movimiento de profundidad (orden Z) para una operación del borrador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZOrderAction {
+    /// Sube un nivel respecto a la siguiente operación.
+    BringForward,
+    /// Baja un nivel respecto a la operación anterior.
+    SendBackward,
+    /// Coloca al frente (se aplica al final).
+    BringToFront,
+    /// Coloca detrás (se aplica primero).
+    SendToBack,
 }
 
 /// Dónde se dibuja una imagen existente transformada ([`EditOperation::TransformImage`]).
@@ -718,6 +765,122 @@ impl EditDraft {
             id: removed_id,
             op,
         });
+        self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    /// Elimina múltiples operaciones por ID como un único paso de deshacer.
+    pub fn remove_many(&mut self, target_ids: &[u64]) -> usize {
+        if target_ids.is_empty() {
+            return 0;
+        }
+        let before: Vec<(u64, EditOperation)> = self
+            .ids
+            .iter()
+            .copied()
+            .zip(self.operations.iter().cloned())
+            .collect();
+        let mut next_ids = Vec::with_capacity(self.ids.len());
+        let mut next_ops = Vec::with_capacity(self.operations.len());
+        let mut removed = 0_usize;
+        for (id, op) in before.iter().cloned() {
+            if target_ids.contains(&id) {
+                removed += 1;
+            } else {
+                next_ids.push(id);
+                next_ops.push(op);
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        let after: Vec<(u64, EditOperation)> = next_ids
+            .iter()
+            .copied()
+            .zip(next_ops.iter().cloned())
+            .collect();
+        self.ids = next_ids;
+        self.operations = next_ops;
+        self.undo_stack
+            .push(DraftAction::ReplaceAll { before, after });
+        self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
+        removed
+    }
+
+    /// Registra varios reemplazos completados (p. ej. mover una multiselección)
+    /// como un único paso de deshacer.
+    pub fn commit_replace_many(&mut self, updates: &[(u64, EditOperation, EditOperation)]) -> bool {
+        let any_changed = updates.iter().any(|(_, before, after)| before != after);
+        if !any_changed {
+            return false;
+        }
+        let mut before: Vec<(u64, EditOperation)> = self
+            .ids
+            .iter()
+            .copied()
+            .zip(self.operations.iter().cloned())
+            .collect();
+        for (id, prev_op, _) in updates {
+            if let Some((_, slot)) = before.iter_mut().find(|(cand, _)| cand == id) {
+                *slot = prev_op.clone();
+            }
+        }
+        for (id, _, after_op) in updates {
+            if let Some(pos) = self.ids.iter().position(|cand| cand == id) {
+                self.operations[pos] = after_op.clone();
+            }
+        }
+        let after: Vec<(u64, EditOperation)> = self
+            .ids
+            .iter()
+            .copied()
+            .zip(self.operations.iter().cloned())
+            .collect();
+        self.undo_stack
+            .push(DraftAction::ReplaceAll { before, after });
+        self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    /// Reordena la profundidad Z de `id` registrando el cambio para deshacer/rehacer.
+    pub fn move_z_order(&mut self, id: u64, action: ZOrderAction) -> bool {
+        let Some(index) = self.ids.iter().position(|&candidate| candidate == id) else {
+            return false;
+        };
+        let len = self.ids.len();
+        if len < 2 {
+            return false;
+        }
+        let target_index = match action {
+            ZOrderAction::BringForward => (index + 1).min(len - 1),
+            ZOrderAction::SendBackward => index.saturating_sub(1),
+            ZOrderAction::BringToFront => len - 1,
+            ZOrderAction::SendToBack => 0,
+        };
+        if target_index == index {
+            return false;
+        }
+        let before: Vec<(u64, EditOperation)> = self
+            .ids
+            .iter()
+            .copied()
+            .zip(self.operations.iter().cloned())
+            .collect();
+        let moved_id = self.ids.remove(index);
+        let moved_op = self.operations.remove(index);
+        self.ids.insert(target_index, moved_id);
+        self.operations.insert(target_index, moved_op);
+        let after: Vec<(u64, EditOperation)> = self
+            .ids
+            .iter()
+            .copied()
+            .zip(self.operations.iter().cloned())
+            .collect();
+        self.undo_stack
+            .push(DraftAction::ReplaceAll { before, after });
         self.redo_stack.clear();
         self.revision = self.revision.wrapping_add(1);
         true

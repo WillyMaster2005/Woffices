@@ -16,11 +16,12 @@ pub mod schema;
 pub mod texts;
 
 pub use backup::{
-    BACKUP_VERSION, BackupImportReport, CatalogBackup, DocumentBackup, ReadingStateBackup,
-    decode_backup_json, encode_backup_json,
+    BACKUP_VERSION, BackupImportReport, BookmarkBackup, CatalogBackup, DocumentBackup,
+    ReadingStateBackup, decode_backup_json, encode_backup_json,
 };
 pub use error::StoreError;
 pub use schema::{
-    CatalogStore, DocumentRecord, ReadingStateRecord, ReadingStatsRecord, SCHEMA_VERSION,
+    CatalogStore, DocumentRecord, DuplicateGroup, ReadingStateRecord, ReadingStatsRecord,
+    SCHEMA_VERSION,
 };
 pub use texts::{TextStatsRecord, TextStore};
