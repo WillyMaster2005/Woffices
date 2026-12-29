@@ -32,7 +32,7 @@ $env:CARGO_TARGET_DIR = Join-Path $project "target-release"
 
 Push-Location $project
 try {
-    cargo build --release -p woffices
+    cargo build --release -p woffices --features embedded-pdfium
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release falló (exit=$LASTEXITCODE)" }
 } finally {
     Pop-Location

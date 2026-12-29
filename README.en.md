@@ -103,7 +103,7 @@ Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/rele
 | :--- | :--- |
 | `WofficesDocs-0.14.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
 | `WofficesDocs-0.14.0-x64.msi` | Per-user installer (no admin required), Start Menu shortcuts, native toast `AUMID`, and opt-in `.pdf` association. |
-| `woffices.exe` | Standalone executable (requires `pdfium.dll` next to the binary; single-file embedding is opt-in via `--features embedded-pdfium`). |
+| `woffices.exe` | Standalone executable with embedded PDFium (extracts to `%LOCALAPPDATA%\Woffices\Docs\runtime\` when `pdfium.dll` is not next to the binary). |
 
 <details>
 <summary><strong>Main shortcuts</strong></summary>

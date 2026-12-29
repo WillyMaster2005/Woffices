@@ -104,7 +104,7 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 | :--- | :--- |
 | `WofficesDocs-0.14.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
 | `WofficesDocs-0.14.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
-| `woffices.exe` | Ejecutable suelto (requiere `pdfium.dll` junto al binario; el modo un solo archivo es opt-in con `--features embedded-pdfium`). |
+| `woffices.exe` | Ejecutable único con PDFium embebido (se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\` si no hay `pdfium.dll` junto al binario). |
 
 1. **Importar:** añade carpetas desde el recorrido inicial, **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
 2. **Buscar y abrir:** escribe en la barra superior o pulsa `Ctrl + K` para abrir la paleta de comandos.

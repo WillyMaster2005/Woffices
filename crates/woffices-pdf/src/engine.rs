@@ -472,7 +472,7 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
     }
 
     // 4. Biblioteca instalada en el sistema.
-    let system_err = match Pdfium::bind_to_system_library() {
+    let _system_err = match Pdfium::bind_to_system_library() {
         Ok(bindings) => return Ok(bindings),
         Err(error) => error.to_string(),
     };
@@ -481,12 +481,12 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
     #[cfg(feature = "embedded-pdfium")]
     {
         let temp_dll = ensure_embedded_dll()?;
-        return try_bind_pdfium(&temp_dll).map_err(|error| PdfError::Init(error.to_string()));
+        try_bind_pdfium(&temp_dll).map_err(|error| PdfError::Init(error.to_string()))
     }
 
     #[cfg(not(feature = "embedded-pdfium"))]
     Err(PdfError::Init(format!(
-        "no se encontró pdfium.dll junto a woffices.exe ni en el sistema ({system_err})"
+        "no se encontró pdfium.dll junto a woffices.exe ni en el sistema ({_system_err})"
     )))
 }
 
