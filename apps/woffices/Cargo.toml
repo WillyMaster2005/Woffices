@@ -1,10 +1,11 @@
 [package]
 name = "woffices"
-description = "Aplicación de escritorio de Woffices Docs."
+description = "Local-first PDF library, reader, and editor (WIP) for Windows 10/11 x64."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 embedded-pdfium = ["woffices-pdf/embedded-pdfium"]

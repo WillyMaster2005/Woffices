@@ -25,6 +25,11 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 </p>
 
 <p>
+  <strong>Español</strong> ·
+  <a href="README.en.md">English</a>
+</p>
+
+<p>
   <a href="#descarga-e-inicio-rápido"><strong>Descargar</strong></a> ·
   <a href="#características">Características</a> ·
   <a href="#rendimiento-verificado">Rendimiento</a> ·
@@ -46,7 +51,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 | Principio | Qué significa en la práctica |
 | :--- | :--- |
 | **Tus archivos siguen siendo tuyos** | Referencia los PDFs donde ya están; el catálogo usa hashes **BLAKE3** para detectar movimientos y duplicados sin copiar archivos. |
-| **Velocidad nativa, cero Electron** | Ejecutable único de ~27 MB (con PDFium embebido), sin WebView ni servicios en segundo plano. |
+| **Velocidad nativa, cero Electron** | Sin WebView ni servicios en segundo plano; PDFium aislado en proceso hijo (`pdfium.dll` junto al exe, o embebido opt-in). |
 | **Privacidad por diseño** | Sin cuenta, sin nube, sin telemetría y sin sockets de red. Diagnósticos y reportes de fallo redactan `<home>`. |
 | **Fiabilidad comprobada en código** | `0` `.unwrap()` / `.expect()` / `panic!` en producción (`deny` en el workspace), `unsafe` confinado exclusivamente a `woffices-pdf` y fronteras verificadas en CI. |
 
@@ -99,7 +104,7 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 | :--- | :--- |
 | `WofficesDocs-0.14.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
 | `WofficesDocs-0.14.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
-| `woffices.exe` | Binario único con PDFium embebido (se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\`). |
+| `woffices.exe` | Ejecutable suelto (requiere `pdfium.dll` junto al binario; el modo un solo archivo es opt-in con `--features embedded-pdfium`). |
 
 1. **Importar:** añade carpetas desde el recorrido inicial, **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.
 2. **Buscar y abrir:** escribe en la barra superior o pulsa `Ctrl + K` para abrir la paleta de comandos.

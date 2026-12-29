@@ -1,0 +1,170 @@
+<div align="center">
+
+<img src="assets/logo-woffices.png" alt="Woffices Docs" width="96" />
+
+# Woffices Docs
+
+**Local-first PDF library, reader, and editor (WIP) for Windows 10/11 x64.**
+
+References your PDFs in place — never copies or uploads them, with no account, cloud, required network, or telemetry.  
+Native desktop UI built with **Rust + egui**, with live **English / Spanish** localization (follows your Windows language by default).
+
+<p>
+  <a href="README.md">Español</a> ·
+  <strong>English</strong>
+</p>
+
+<p>
+  <a href="https://github.com/WillyMaster2005/Woffices/releases/latest">
+    <img src="https://img.shields.io/github/v/release/WillyMaster2005/Woffices?style=flat-square&label=release&color=2563eb" alt="Latest release" />
+  </a>
+  <a href="https://github.com/WillyMaster2005/Woffices/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/WillyMaster2005/Woffices/ci.yml?style=flat-square&label=CI" alt="CI status" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1e293b?style=flat-square" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Rust-2024%20%C2%B7%20MSRV%201.100-c2410c?style=flat-square" alt="Rust 2024 MSRV 1.100" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square" alt="MIT license" />
+  </a>
+  <img src="https://img.shields.io/badge/privacy-offline%20%C2%B7%20no%20telemetry-15803d?style=flat-square" alt="Offline, no telemetry" />
+</p>
+
+<p>
+  <a href="#download--quick-start"><strong>Download</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#verified-performance">Performance</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+</div>
+
+---
+
+> **Status (`0.14.0`):** Functional beta on **Windows 10/11 x64** with milestones **M1–M4 complete** and **M5 packaging** verified (portable ZIP, per-user MSI, SHA-256 checksums, `cargo-deny` license checks, boundary checks in CI, and benchmarks up to `100,000` documents).
+>
+> **WIP & signing notes:** Built-in **PDF editing** is still in development — use **Save a copy…** before replacing originals. Binaries are currently **unsigned** (Authenticode signing is pending for 1.0). Native Windows GDI printing was verified end-to-end against `Microsoft Print to PDF` and has not yet been tested on physical printers.
+
+## Why Woffices Docs?
+
+A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit, and Calibre** for managing and reading local PDF collections.
+
+| Principle | In practice |
+| :--- | :--- |
+| **Your files stay yours** | References PDFs in their original folders; uses **BLAKE3** hashes to track moved files and find duplicates without copying PDFs. |
+| **Native speed, no Electron** | No WebView, no background daemon; PDFium runs isolated in a child process so a malformed PDF cannot crash the app. |
+| **Private by design** | Zero accounts, zero cloud, zero telemetry, zero network sockets. Diagnostics and crash reports redact `<home>`. |
+| **Checked in code** | Zero `.unwrap()` / `.expect()` / `panic!` in production (`deny` workspace lint), `unsafe` restricted solely to `woffices-pdf`, architectural boundaries enforced in CI. |
+
+## Features
+
+### Library & Search
+- **Background indexing & reconciliation** with **BLAKE3** hashing, metadata/cover extraction via PDFium, and live folder watching (`notify`, ignores network paths).
+- **Flexible organization:** real folder tree, combinable filters, **tags** with inline `+` creation and bulk actions, **Reading Lists** (manual order, progress bar, **Continue list**, **Open in tabs**, **Merge PDF**, and JSON backup), **BLAKE3 duplicate resolver** (with optional Recycle Bin confirmation), favorites, read/unread state, and saved searches.
+- **Safe missing-file recovery:** **Relocate file…** (preserving tags and progress) and catalog-only removal without deleting files on disk.
+- **Instant full-text search** powered by **Tantivy** (`texts.redb` compressed with **LZ4**) with highlighted snippets.
+- **Portable JSON backup** of metadata, tags, reading progress, personal bookmarks, and reading lists.
+
+### Reader, Printing & Annotations
+- **Fluid reading:** PDFium isolated in a child process, virtualized continuous scroll, jump history (`Alt + ← / →`), personal bookmarks (`Ctrl + B`), multi-tab bar, two-page spread, and 4 sheet themes (*Light*, *Soft dark*, *Inverted dark*, *Sepia*) with optional image color preservation.
+- **Sidebar (`I`):** **Outline**, **Pages** (thumbnails + drag-and-drop reordering), **Notes** (sticky notes, highlight, underline, strikeout, quoted snippets, Markdown/JSON export), and **Bookmarks**.
+- **Native Windows GDI printing (`Ctrl + P`):** page ranges, orientation, scaling, copies, duplex, 300 DPI image fallback, and saved defaults.
+- **Offline PDF utilities:** export current page as PNG, export full extracted text (Markdown/JSON), extract page ranges, merge PDFs, PDF from images (PNG/JPEG), text watermark, page numbers, and JPEG image compression.
+
+### PDF Editor (WIP)
+- Text boxes, PNG/JPEG images, highlight/underline/strikeout, sticky notes, page operations, reusable **signatures** (freehand drawing or PNG), and bounded redaction.
+- Free rotation for text boxes/images/objects, **smart snap guides** (`Alt` disables), precision `X/Y/W/H/°` & Z-order inspector, marquee multi-selection, live single-page preview, and **7 embedded SIL OFL 1.1 fonts**.
+- Safety badge on pages containing risky constructs (`Type3`, inline images, or `Type0` without `/ToUnicode`) and confirmation before closing with unsaved edits.
+
+### Accessibility & Compliance
+- Full keyboard navigation with visible focus rings, **AccessKit** labels, WCAG AA/AAA contrast tests, and built-in **Third-party licenses** viewer.
+- Opt-in `.pdf` association on Windows without touching `UserChoice`.
+- Redacted diagnostics via `woffices --diagnose --out report.txt`.
+
+## Verified Performance
+
+Measured in **release** using `bench.exe` (Windows x64):
+
+| Benchmark | Result | Target | Status |
+| :--- | ---: | ---: | :---: |
+| `blake3_hash (100 MB)` | **`1,386 MB/s`** | `>= 400 MB/s` | PASS |
+| `snippet_100kb (p95)` | **`11.6 us`** | `<= 1.00 ms` | PASS |
+| `catalog_filter_10k (p95)` | **`20.80 ms`** | `<= 30.00 ms` | PASS |
+| `catalog_insert_batch (1000 -> 10k)` | **`147.21 ms`** | `<= 2.00 s` | PASS |
+| `index_rebuild_texts (10k synthetic 2-page docs)` | **`229.05 ms`** | `<= 5 min` | PASS |
+| `search_query_p95 (50,000 docs)` | **`16.14 ms`** | `<= 80.00 ms` | PASS |
+| `search_query_p95 (100,000 docs, 30,806 docs/s)` | **`32.49 ms`** | `<= 80.00 ms` | PASS |
+
+## Download & Quick Start
+
+Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/releases/latest) (all artifacts ship with `.sha256` checksums):
+
+| Artifact | Recommended use |
+| :--- | :--- |
+| `WofficesDocs-0.14.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
+| `WofficesDocs-0.14.0-x64.msi` | Per-user installer (no admin required), Start Menu shortcuts, native toast `AUMID`, and opt-in `.pdf` association. |
+| `woffices.exe` | Standalone executable (requires `pdfium.dll` next to the binary; single-file embedding is opt-in via `--features embedded-pdfium`). |
+
+<details>
+<summary><strong>Main shortcuts</strong></summary>
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + K` | Command palette |
+| `F1` | Keyboard shortcuts dialog |
+| `I` | Sidebar (*Outline / Pages / Notes / Bookmarks*) |
+| `Ctrl + B` | Toggle bookmark on current page |
+| `Alt + ←` / `Alt + →` | Jump history back / forward |
+| `Ctrl + P` | Print document |
+| `Ctrl + F` | Search inside document |
+| `Ctrl + O` | Import folder (library) / open PDF (reader) |
+| `D` | Two-page spread |
+| `F11` | Immersive fullscreen reading |
+| `Esc` | Close overlay/panel or return to library |
+
+</details>
+
+## Architecture
+
+Strict hexagonal workspace (9 crates), enforced in CI via `scripts/check-boundaries.ps1`:
+
+```mermaid
+flowchart LR
+    APP["apps/woffices<br/>composition · CLI · config"]
+    UI["woffices-ui<br/>egui · theme · i18n · AccessKit"]
+    CORE["woffices-core<br/>pure domain & errors"]
+    PDF["woffices-pdf<br/>PDFium child process · GDI print (sole unsafe)"]
+    EDIT["woffices-pdf-edit<br/>lopdf · pure Rust"]
+    STORE["woffices-store<br/>redb + LZ4"]
+    SEARCH["woffices-search<br/>Tantivy full-text"]
+    IMPORT["woffices-import<br/>BLAKE3 · notify · reconcile"]
+
+    APP --> UI
+    APP --> PDF
+    APP --> EDIT
+    APP --> STORE
+    APP --> SEARCH
+    APP --> IMPORT
+    UI --> CORE
+    PDF --> CORE
+    EDIT --> CORE
+    STORE --> CORE
+    SEARCH --> CORE
+    IMPORT --> CORE
+```
+
+## Build from Source
+
+Requires Rust stable (`1.100+`, edition 2024) on Windows x64 and `pdfium.dll` in the workspace root (included in the repository):
+
+```powershell
+cargo fmt --all --check
+.\scripts\check-boundaries.ps1
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p woffices
+```
+
+## License
+
+Licensed under the [MIT License](LICENSE). Third-party notices and embedded SIL OFL 1.1 font licenses live in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and `licenses/`.

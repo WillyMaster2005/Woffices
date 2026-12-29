@@ -709,7 +709,7 @@ pub fn render_reader_hud(
             .show(ctx, |ui| {
                 hud_pill_frame().show(ui, |ui| {
                     ui.label(
-                        RichText::new("Abriendo documento…")
+                        RichText::new(tr("Abriendo documento…", "Opening document…"))
                             .size(11.5)
                             .color(Theme::text_secondary()),
                     );

@@ -707,14 +707,17 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
         if shown >= MAX_DOCUMENT_SUGGESTIONS {
             break;
         }
-        let author = doc.author.as_deref().unwrap_or("Sin autor");
+        let author = doc
+            .author
+            .as_deref()
+            .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
         let haystack = format!("{} {author} {}", doc.title, doc.path).to_lowercase();
         if !needle.is_empty() && !haystack.contains(&needle) {
             continue;
         }
         shown += 1;
         items.push(Item {
-            group: "DOCUMENTOS",
+            group: tr("DOCUMENTOS", "DOCUMENTS"),
             action: PaletteAction::Open(doc.id.clone()),
             icon: icons::FILE_PDF,
             label: if crate::i18n::is_english() {
@@ -722,7 +725,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             } else {
                 format!("Abrir «{}»", doc.title)
             },
-            subtitle: format!("{author} · {} páginas", doc.page_count),
+            subtitle: if crate::i18n::is_english() {
+                format!("{author} · {} pages", doc.page_count)
+            } else {
+                format!("{author} · {} páginas", doc.page_count)
+            },
             keys: "",
         });
     }
@@ -903,10 +910,17 @@ pub fn render_palette(
                                             ui.add_space(18.0);
                                             ui.vertical_centered(|ui| {
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Sin comandos para «{}»",
-                                                        state.query.trim()
-                                                    ))
+                                                    RichText::new(if crate::i18n::is_english() {
+                                                        format!(
+                                                            "No commands for “{}”",
+                                                            state.query.trim()
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Sin comandos para «{}»",
+                                                            state.query.trim()
+                                                        )
+                                                    })
                                                     .size(11.5)
                                                     .color(Theme::text_secondary()),
                                                 );
@@ -927,18 +941,22 @@ pub fn render_palette(
                             ui.add_space(16.0);
                             keycap(ui, "↑");
                             keycap(ui, "↓");
-                            ui.label(RichText::new("mover").size(10.0).color(Theme::text_muted()));
+                            ui.label(
+                                RichText::new(tr("mover", "move"))
+                                    .size(10.0)
+                                    .color(Theme::text_muted()),
+                            );
                             ui.add_space(8.0);
                             keycap(ui, "Enter");
                             ui.label(
-                                RichText::new("ejecutar")
+                                RichText::new(tr("ejecutar", "run"))
                                     .size(10.0)
                                     .color(Theme::text_muted()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(16.0);
                                 ui.label(
-                                    RichText::new("Paleta de comandos")
+                                    RichText::new(tr("Paleta de comandos", "Command palette"))
                                         .size(10.0)
                                         .color(Theme::text_muted()),
                                 );
@@ -1711,5 +1729,68 @@ mod tests {
             active_y.is_some_and(|y| y > 80.0 && y < footer_y - 16.0),
             "ArrowDown debe mantener visible «{target_label}» dentro de la paleta (y={active_y:?}, footer_y={footer_y})"
         );
+    }
+
+    #[test]
+    fn palette_renders_english_labels_and_footer_when_locale_is_en() {
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let docs = [LibraryDocument {
+            id: "d1".to_owned(),
+            title: "Guide".to_owned(),
+            author: None,
+            path: r"C:\docs\guide.pdf".to_owned(),
+            page_count: 12,
+            size_bytes: 1024,
+            status: woffices_core::DocumentStatus::Ready,
+            favorite: false,
+            last_opened_at: None,
+            added_at: "2026-12-29T00:00:00Z".to_owned(),
+            tags: Vec::new(),
+            reading_page: None,
+            scanned: false,
+            failure: None,
+            read: false,
+            content_hash: "abc".to_owned(),
+        }];
+        let list = items("Guide", &docs, PaletteContext::default());
+        assert!(list.iter().any(|item| {
+            item.group == "DOCUMENTS" && item.subtitle == "Unknown author · 12 pages"
+        }));
+
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let mut state = PaletteState {
+            open: true,
+            query: "zzzz-no-match".to_owned(),
+            active: 0,
+        };
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1280.0, 720.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let _ = ctx.run(input(), |ctx| {
+            render_palette(ctx, &mut state, &docs, PaletteContext::default());
+        });
+        let out = ctx.run(input(), |ctx| {
+            render_palette(ctx, &mut state, &docs, PaletteContext::default());
+        });
+        let texts: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Command palette", "move", "run", "No commands for"] {
+            assert!(
+                texts.iter().any(|t| t.contains(expected)),
+                "missing English string «{expected}» in palette: {texts:?}"
+            );
+        }
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
     }
 }

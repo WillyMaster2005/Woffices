@@ -119,11 +119,11 @@ pub enum Density {
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     /// Español.
-    #[default]
     Es,
     /// Inglés.
     En,
     /// Sigue al sistema operativo.
+    #[default]
     System,
 }
 

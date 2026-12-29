@@ -43,6 +43,7 @@ Copy-Item -Path $pdfium -Destination (Join-Path $stage "pdfium.dll") -Force
 Copy-Item -Path (Join-Path $project "LICENSE") -Destination (Join-Path $stage "LICENSE") -Force
 Copy-Item -Path (Join-Path $project "THIRD_PARTY_LICENSES.md") -Destination (Join-Path $stage "THIRD_PARTY_LICENSES.md") -Force
 Copy-Item -Path (Join-Path $project "README.md") -Destination (Join-Path $stage "README.md") -Force
+Copy-Item -Path (Join-Path $project "README.en.md") -Destination (Join-Path $stage "README.en.md") -Force
 
 Get-ChildItem -Path (Join-Path $project "licenses") -File | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination (Join-Path $licensesOut $_.Name) -Force
