@@ -195,7 +195,19 @@ Decisiones:
 - **Serif solo en contenido editorial.** Georgia está en Windows y no requiere descarga. Da temperatura sin coste de arranque.
 - **Sans del sistema para la interfaz.** Segoe UI Variable mantiene la app integrada en Windows y resuelve bien el escalado.
 - **Mono para rutas y atajos.** Cascadia Mono aporta precisión técnica y evita ambigüedad en rutas.
-- **Sin fuentes externas.** El MVP no descarga tipografías ni depende de la red.
+- **Sin fuentes externas en tiempo de ejecución.** La app no descarga tipografías ni depende de la red.
+
+### 5.1 Personalidades tipográficas de interfaz (`[ui].font`)
+
+Además de la base nativa de Windows (`Sistema`), **Ajustes → Apariencia** ofrece tres personalidades tipográficas exclusivamente para la interfaz (no afectan a las fuentes disponibles en el editor PDF):
+
+| Preset | Títulos (`display` / `display-bold`) | Interfaz (`Proportional` / `ui-semibold` / `ui-bold`) | Monoespaciada |
+| :--- | :--- | :--- | :--- |
+| **`Moderna`** (`modern`, *predeterminado*) | `Inter` SemiBold / Bold (OFL) | `Inter` Regular / SemiBold / Bold (OFL) | `JetBrains Mono` Regular (OFL) |
+| **`Editorial`** (`editorial`) | `Lora` Regular / Bold (OFL) | `Open Sans` Regular / Bold (OFL) | `JetBrains Mono` Regular (OFL) |
+| **`Sistema`** (`system`) | `Georgia` Regular / Bold | `Segoe UI Variable` / `Segoe UI` + `seguisb` / `segoeuib` | `Cascadia Mono` / `Consolas` |
+
+Como `egui 0.29` no sintetiza negrita con `.strong()`, la aplicación registra familias explícitas (`SERIF_FAMILY`, `DISPLAY_BOLD_FAMILY`, `UI_SEMIBOLD_FAMILY`, `UI_BOLD_FAMILY`) con respaldo de los iconos Phosphor en `crates/woffices-ui/src/icons.rs`. `Inter` (`assets/fonts/Inter-{Regular,SemiBold,Bold}.ttf`, SIL OFL 1.1) se embebe solo en `apps/woffices` para no exponerla en `woffices-core` ni en el editor PDF; al cargarla en memoria se enmascara el rango PUA (`U+E000..=U+F8FF`) en su tabla `cmap` para que sus 307 glifos PUA en colisión no sombreen los iconos Phosphor.
 
 Las versalitas se construyen con mayúsculas, `letter-spacing` y tamaño reducido; no se usa `font-variant: small-caps` porque su render varía entre sistemas.
 

@@ -286,7 +286,15 @@ impl WofficesApp {
         if let Some(sample) =
             PageColorSample::from_rgba(data.image.width, data.image.height, &data.image.rgba)
         {
-            self.page_color_samples.insert(page, sample);
+            let is_light = self.page_theme == woffices_core::ReaderTheme::Light;
+            let already_light = self
+                .page_color_samples
+                .get(&page)
+                .is_some_and(|(theme, _)| *theme == woffices_core::ReaderTheme::Light);
+            if is_light || !already_light {
+                self.page_color_samples
+                    .insert(page, (self.page_theme, sample));
+            }
         }
         let pixels = data.image.width * data.image.height;
         let bands = pixels.div_ceil(BAND_PIXELS).clamp(1, MAX_BANDS);

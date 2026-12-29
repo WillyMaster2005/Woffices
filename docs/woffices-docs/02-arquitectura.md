@@ -268,7 +268,7 @@ Criterio de migración completada: el binario `woffices` abre un PDF por CLI con
 
 | Tema | Estado | Disparador para decidir |
 | :--- | :--- | :--- |
-| Aislamiento de PDFium en proceso hijo | Diferido (ADR-0007) | p95 de render > 50 ms durante ingesta o crash reproducible |
+| Aislamiento de PDFium en proceso hijo | Implementado ([ADR-0021](adr/0021-aislamiento-pdfium-proceso-hijo.md)) | Supervisores interactivo y en segundo plano con `--pdf-worker` |
 | Pool de lectura SQLite | 2 conexiones | Contención medida en `store.query` > 2 ms p95 |
 | Almacenar texto también en SQLite | No (ADR-0010) | Reconstrucción de índice demasiado lenta o necesidad de exportar texto |
 | Crates de i18n | `fluent-bundle` | Si el coste de integración supera el beneficio, `rust-i18n` |

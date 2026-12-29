@@ -220,8 +220,6 @@ impl Default for LibraryView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryAction {
     Open(String),
-    /// Abre el documento en una pestaña nueva del lector.
-    OpenInNewTab(String),
     Import,
     /// Marca o desmarca el documento como favorito.
     ToggleFavorite(String),
@@ -653,14 +651,9 @@ fn topbar_primary_button(
         visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
         visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
         visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
-        let button = egui::Button::new(
-            RichText::new(label)
-                .size(12.5)
-                .strong()
-                .color(Color32::WHITE),
-        )
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+        let button = egui::Button::new(Theme::semibold(label, 12.5).color(Color32::WHITE))
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
         let min_size = if square_icon {
             Vec2::splat(CONTROL_HEIGHT)
         } else {
@@ -786,9 +779,7 @@ fn render_topbar_theme_menu(
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new(tr("APARIENCIA", "APPEARANCE"))
-                            .size(9.5)
-                            .strong()
+                        Theme::semibold(tr("APARIENCIA", "APPEARANCE"), 9.5)
                             .color(Theme::text_muted()),
                     );
                 });
@@ -1417,18 +1408,9 @@ fn header_title_block(
                 }
             });
         } else if let Some(eyebrow) = eyebrow {
-            ui.label(
-                RichText::new(eyebrow)
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
+            ui.label(Theme::semibold(eyebrow, 9.5).color(Theme::text_muted()));
         }
-        ui.label(
-            Theme::display(title, 26.0)
-                .strong()
-                .color(Theme::text_primary()),
-        );
+        ui.label(Theme::display_bold(title, 26.0).color(Theme::text_primary()));
         ui.label(
             RichText::new(subtitle)
                 .size(11.5)
@@ -1907,13 +1889,7 @@ fn document_card(
         // Título de hasta 2 líneas limpias antes de truncar.
         let title_text = ellipsize_two_lines(&doc.title, 44);
         text_ui.add(
-            egui::Label::new(
-                RichText::new(title_text)
-                    .size(12.5)
-                    .strong()
-                    .color(Theme::text_primary()),
-            )
-            .wrap(),
+            egui::Label::new(Theme::semibold(title_text, 12.5).color(Theme::text_primary())).wrap(),
         );
 
         let author = doc
@@ -2229,13 +2205,7 @@ fn document_context_menu(
     ui.set_max_width(260.0);
     ui.add_space(2.0);
     ui.add(
-        egui::Label::new(
-            RichText::new(&doc.title)
-                .size(11.0)
-                .strong()
-                .color(Theme::text_muted()),
-        )
-        .truncate(),
+        egui::Label::new(Theme::semibold(&doc.title, 11.0).color(Theme::text_muted())).truncate(),
     );
     ui.add_space(2.0);
     crate::theme::hairline_divider_spaced(ui, 4.0);
@@ -2249,16 +2219,6 @@ fn document_context_menu(
         true,
     ) {
         *action = Some(LibraryAction::Open(doc.id.clone()));
-        close = true;
-    }
-    if crate::theme::context_menu_item(
-        ui,
-        icons::PLUS,
-        tr("Abrir en pestaña nueva", "Open in new tab"),
-        None,
-        true,
-    ) {
-        *action = Some(LibraryAction::OpenInNewTab(doc.id.clone()));
         close = true;
     }
     if crate::theme::context_menu_item(
@@ -2435,12 +2395,7 @@ fn tags_field(
     action: &mut Option<LibraryAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr("ETIQUETAS", "TAGS"))
-                .size(9.5)
-                .strong()
-                .color(Theme::text_muted()),
-        );
+        ui.label(Theme::semibold(tr("ETIQUETAS", "TAGS"), 9.5).color(Theme::text_muted()));
         if !document.tags.is_empty() {
             ui.label(
                 RichText::new(document.tags.len().to_string())
@@ -2691,13 +2646,8 @@ fn list_row(
             );
         }
         ui.add(
-            egui::Label::new(
-                RichText::new(&doc.title)
-                    .size(12.5)
-                    .strong()
-                    .color(Theme::text_primary()),
-            )
-            .truncate(),
+            egui::Label::new(Theme::semibold(&doc.title, 12.5).color(Theme::text_primary()))
+                .truncate(),
         );
     });
     text_ui.add(
@@ -2768,12 +2718,13 @@ fn render_empty_library(
         ui.add_space(ui.available_height() * 0.22);
         if !query.is_empty() && !library_is_empty {
             ui.label(
-                RichText::new(tr(
-                    "Sin coincidencias en título o autor",
-                    "No matches in title or author",
-                ))
-                .size(19.0)
-                .strong()
+                Theme::display_bold(
+                    tr(
+                        "Sin coincidencias en título o autor",
+                        "No matches in title or author",
+                    ),
+                    19.0,
+                )
                 .color(Theme::text_primary()),
             );
             ui.add_space(6.0);
@@ -2788,13 +2739,14 @@ fn render_empty_library(
             );
             ui.add_space(18.0);
             let deep = egui::Button::new(
-                RichText::new(if crate::i18n::is_english() {
-                    format!("{}  Search “{query}” in content", icons::MAGNIFYING_GLASS)
-                } else {
-                    format!("{}  Buscar «{query}» en contenido", icons::MAGNIFYING_GLASS)
-                })
-                .size(13.0)
-                .strong()
+                Theme::semibold(
+                    if crate::i18n::is_english() {
+                        format!("{}  Search “{query}” in content", icons::MAGNIFYING_GLASS)
+                    } else {
+                        format!("{}  Buscar «{query}» en contenido", icons::MAGNIFYING_GLASS)
+                    },
+                    13.0,
+                )
                 .color(Color32::WHITE),
             )
             .fill(Theme::accent_fill())
@@ -2814,16 +2766,17 @@ fn render_empty_library(
             return;
         }
         ui.label(
-            RichText::new(if library_is_empty {
-                tr("Tu biblioteca está en calma", "Your library is quiet")
-            } else {
-                tr(
-                    "No hay documentos en este filtro",
-                    "No documents match this filter",
-                )
-            })
-            .size(19.0)
-            .strong()
+            Theme::display_bold(
+                if library_is_empty {
+                    tr("Tu biblioteca está en calma", "Your library is quiet")
+                } else {
+                    tr(
+                        "No hay documentos en este filtro",
+                        "No documents match this filter",
+                    )
+                },
+                20.0,
+            )
             .color(Theme::text_primary()),
         );
         ui.add_space(6.0);
@@ -2852,12 +2805,7 @@ fn render_empty_library(
                 tr("Importar carpeta", "Import folder")
             )
         };
-        let import = egui::Button::new(
-            RichText::new(label)
-                .size(13.0)
-                .strong()
-                .color(Color32::WHITE),
-        )
+        let import = egui::Button::new(Theme::semibold(label, 13.0).color(Color32::WHITE))
         .fill(Theme::accent_fill())
         .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
         if ui.add_enabled(!importing, import).clicked() {

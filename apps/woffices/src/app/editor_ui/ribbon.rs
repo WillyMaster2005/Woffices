@@ -69,6 +69,7 @@ impl WofficesApp {
             });
 
         let mut close_mode = false;
+        let mut select_clicked = false;
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_save = false;
@@ -118,13 +119,20 @@ impl WofficesApp {
                                 ),
                                 select_active,
                             )
-                            .on_hover_text(woffices_ui::tr(
-                                "Haz clic en cualquier párrafo punteado para editarlo en el sitio",
-                                "Click any dashed paragraph to edit it in place",
-                            ))
+                            .on_hover_text(if select_active {
+                                woffices_ui::tr(
+                                    "Modo activo: haz clic en cualquier párrafo punteado para editarlo en el sitio",
+                                    "Active mode: click any dashed paragraph to edit it in place",
+                                )
+                            } else {
+                                woffices_ui::tr(
+                                    "Volver a editar párrafos en el sitio",
+                                    "Return to editing paragraphs in place",
+                                )
+                            })
                             .clicked()
                             {
-                                self.edit_tool = EditorTool::Select;
+                                select_clicked = true;
                             }
                             ribbon_status_pill(
                                 ui,
@@ -412,12 +420,10 @@ impl WofficesApp {
                                         && ui
                                             .add(
                                                 egui::Button::new(
-                                                    egui::RichText::new(woffices_ui::tr(
-                                                        "Guardar…",
-                                                        "Save…",
-                                                    ))
-                                                    .size(11.5)
-                                                    .strong()
+                                                    Theme::semibold(
+                                                        woffices_ui::tr("Guardar…", "Save…"),
+                                                        11.5,
+                                                    )
                                                     .color(egui::Color32::WHITE),
                                                 )
                                                 .fill(Theme::accent_fill())
@@ -511,6 +517,19 @@ impl WofficesApp {
                                 "edit_font_family_popup",
                                 &mut style_actions.next_family,
                             );
+                            if self.active_text_box.is_some()
+                                && let Some(reason) = &self.active_box_approx_font
+                            {
+                                ribbon_status_pill(
+                                    ui,
+                                    woffices_ui::icons::INFO,
+                                    woffices_ui::tr("Aprox.", "Approx."),
+                                    Theme::warning(),
+                                    0.12,
+                                    0.45,
+                                )
+                                .on_hover_text(reason);
+                            }
                             self.render_font_size_picker(
                                 ui,
                                 active_style.font_size,
@@ -732,6 +751,38 @@ impl WofficesApp {
             .is_some_and(|(_, op)| matches!(op, EditOperation::TextBox(_)));
         self.apply_text_style_actions(active_style, style_actions, !editing_existing_textbox, true);
 
+        if select_clicked {
+            let was_select = self.edit_tool == EditorTool::Select;
+            self.edit_tool = EditorTool::Select;
+            if !was_select {
+                self.show_content_borders = true;
+            } else if !self.show_content_borders {
+                self.show_content_borders = true;
+                self.show_toast(woffices_ui::tr(
+                    "Bordes de párrafos editables visibles. Haz clic en cualquier párrafo punteado.",
+                    "Editable paragraph borders shown. Click any dashed paragraph.",
+                ));
+            } else if self
+                .cached_text_blocks
+                .get(&self.current_page)
+                .is_some_and(|blocks| !blocks.is_empty())
+            {
+                self.show_toast(woffices_ui::tr(
+                    "Modo «Editar texto» activo: haz clic en cualquier párrafo punteado para editarlo.",
+                    "'Edit text' mode active: click any dashed paragraph to edit it.",
+                ));
+            } else if self.page_texts.contains_key(&self.current_page) {
+                self.show_toast(woffices_ui::tr(
+                    "Esta página no tiene texto editable (posible escaneo). Usa «+ Texto» para añadir un cuadro.",
+                    "This page has no editable text (possible scan). Use '+ Text' to add a box.",
+                ));
+            } else {
+                self.show_toast(woffices_ui::tr(
+                    "Analizando el texto de esta página…",
+                    "Analyzing text on this page…",
+                ));
+            }
+        }
         if do_insert_image {
             self.insert_image_dialog();
         }
@@ -868,10 +919,11 @@ impl WofficesApp {
             |ui| {
                 ui.set_min_width(270.0);
                 ui.label(
-                    egui::RichText::new(woffices_ui::tr("CAMBIOS SIN GUARDAR", "UNSAVED CHANGES"))
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
+                    Theme::semibold(
+                        woffices_ui::tr("CAMBIOS SIN GUARDAR", "UNSAVED CHANGES"),
+                        9.5,
+                    )
+                    .color(Theme::text_muted()),
                 );
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
@@ -996,7 +1048,7 @@ pub(super) fn ribbon_status_pill(
                         .wrap_mode(egui::TextWrapMode::Extend),
                 );
                 ui.add(
-                    egui::Label::new(egui::RichText::new(label).size(10.5).strong().color(color))
+                    egui::Label::new(Theme::semibold(label, 10.5).color(color))
                         .wrap_mode(egui::TextWrapMode::Extend),
                 );
             });

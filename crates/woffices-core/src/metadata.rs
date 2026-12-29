@@ -2,7 +2,7 @@
 ///
 /// Es la información mínima que la biblioteca necesita para mostrar una
 /// tarjeta honesta antes de que el documento se lea por primera vez.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
     /// Número de páginas del documento.
     pub page_count: u32,

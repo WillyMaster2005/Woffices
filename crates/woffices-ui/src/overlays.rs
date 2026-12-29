@@ -652,9 +652,7 @@ pub fn render_palette(
                                         ui.horizontal(|ui| {
                                             ui.add_space(16.0);
                                             ui.label(
-                                                RichText::new(item.group)
-                                                    .size(9.5)
-                                                    .strong()
+                                                Theme::semibold(item.group, 9.5)
                                                     .color(Theme::text_muted()),
                                             );
                                         });
@@ -931,9 +929,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new(tr("Atajos de teclado", "Keyboard shortcuts"))
-                                    .size(19.0)
-                                    .strong()
+                                Theme::bold(tr("Atajos de teclado", "Keyboard shortcuts"), 19.0)
                                     .color(Theme::text_primary()),
                             );
                             ui.label(
@@ -976,10 +972,11 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                             for group in SHORTCUT_GROUPS {
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(shortcut_group_title(group.title).to_uppercase())
-                                        .size(9.5)
-                                        .strong()
-                                        .color(Theme::text_muted()),
+                                    Theme::semibold(
+                                        shortcut_group_title(group.title).to_uppercase(),
+                                        9.5,
+                                    )
+                                    .color(Theme::text_muted()),
                                 );
                                 ui.add_space(4.0);
                                 for (label, keys) in group.rows {
@@ -994,9 +991,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(tr("Entendido", "Got it"))
-                                        .size(12.0)
-                                        .strong()
+                                    Theme::semibold(tr("Entendido", "Got it"), 12.0)
                                         .color(Color32::WHITE),
                                 )
                                 .fill(Theme::accent_fill())
@@ -1050,12 +1045,13 @@ pub fn render_licenses_dialog(
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new(tr(
-                                    "Licencias y avisos de terceros",
-                                    "Licenses and third-party notices",
-                                ))
-                                .size(19.0)
-                                .strong()
+                                Theme::bold(
+                                    tr(
+                                        "Licencias y avisos de terceros",
+                                        "Licenses and third-party notices",
+                                    ),
+                                    19.0,
+                                )
                                 .color(Theme::text_primary()),
                             );
                             ui.label(
@@ -1097,10 +1093,11 @@ pub fn render_licenses_dialog(
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(tr("WOFFICES DOCS (MIT)", "WOFFICES DOCS (MIT)"))
-                                    .size(9.5)
-                                    .strong()
-                                    .color(Theme::text_muted()),
+                                Theme::semibold(
+                                    tr("WOFFICES DOCS (MIT)", "WOFFICES DOCS (MIT)"),
+                                    9.5,
+                                )
+                                .color(Theme::text_muted()),
                             );
                             ui.add_space(4.0);
                             egui::Frame::none()
@@ -1122,12 +1119,10 @@ pub fn render_licenses_dialog(
                                 });
                             ui.add_space(12.0);
                             ui.label(
-                                RichText::new(tr(
-                                    "COMPONENTES DE TERCEROS",
-                                    "THIRD-PARTY COMPONENTS",
-                                ))
-                                .size(9.5)
-                                .strong()
+                                Theme::semibold(
+                                    tr("COMPONENTES DE TERCEROS", "THIRD-PARTY COMPONENTS"),
+                                    9.5,
+                                )
                                 .color(Theme::text_muted()),
                             );
                             ui.add_space(4.0);
@@ -1156,9 +1151,7 @@ pub fn render_licenses_dialog(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(tr("Cerrar", "Close"))
-                                        .size(12.0)
-                                        .strong()
+                                    Theme::semibold(tr("Cerrar", "Close"), 12.0)
                                         .color(Color32::WHITE),
                                 )
                                 .fill(Theme::accent_fill())

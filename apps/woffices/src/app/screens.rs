@@ -25,6 +25,7 @@ impl WofficesApp {
         self.handle_shortcuts(ctx);
         self.sync_find(ctx);
         self.drain_preview_events();
+        self.drain_live_font_events(ctx);
         self.pump_preview_sync(ctx);
 
         let has_document = self.total_pages > 0;
@@ -72,6 +73,7 @@ impl WofficesApp {
                             current_page: self.current_page,
                             total_pages: self.total_pages,
                             current_theme: self.page_theme,
+                            preserve_images: self.preserve_images_for_theme(self.page_theme),
                             sidebar_open: self.sidebar_open,
                             find_open: self.find.open,
                             fullscreen: self.fullscreen,
@@ -367,6 +369,7 @@ impl WofficesApp {
         self.pump_text_requests();
         self.render_edit_mode_bar(ctx);
         self.sync_detected_text_blocks();
+        self.ensure_live_pdf_fonts_for_visible_pages(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Theme::bg_reader()))
@@ -384,11 +387,8 @@ impl WofficesApp {
                         })
                         .unwrap_or_default();
                     self.sync_edit_image_textures(ctx);
-                    let edit_img_ids: HashMap<u64, egui::TextureId> = self
-                        .edit_image_textures
-                        .iter()
-                        .map(|(&id, handle)| (id, handle.id()))
-                        .collect();
+                    self.refresh_edit_img_ids_cache();
+                    self.refresh_live_font_keys_cache();
                     let preview_tex_ids: HashMap<usize, egui::TextureId> = self
                         .preview_page_ready
                         .iter()
@@ -429,8 +429,9 @@ impl WofficesApp {
                             show_content_borders: self.edit_mode && self.show_content_borders,
                             detected_blocks: &self.cached_text_blocks,
                             hovered_block: self.hovered_block,
-                            image_textures: &edit_img_ids,
+                            image_textures: &self.edit_img_ids_cache,
                             preview_textures: &preview_tex_ids,
+                            live_font_keys: &self.live_font_keys_cache,
                         },
                     );
                     self.scroll_offset = output.scroll_offset;
@@ -498,17 +499,18 @@ impl WofficesApp {
                             |ui| {
                                 ui.set_max_width(280.0);
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} {}",
-                                        woffices_ui::icons::NOTE,
-                                        if woffices_ui::is_english() {
-                                            format!("Note · p. {}", note_page + 1)
-                                        } else {
-                                            format!("Nota · p. {}", note_page + 1)
-                                        }
-                                    ))
-                                    .size(11.0)
-                                    .strong()
+                                    Theme::semibold(
+                                        format!(
+                                            "{} {}",
+                                            woffices_ui::icons::NOTE,
+                                            if woffices_ui::is_english() {
+                                                format!("Note · p. {}", note_page + 1)
+                                            } else {
+                                                format!("Nota · p. {}", note_page + 1)
+                                            }
+                                        ),
+                                        11.0,
+                                    )
                                     .color(Theme::accent_text()),
                                 );
                                 ui.add_space(2.0);
@@ -729,7 +731,6 @@ impl WofficesApp {
             continue_reading,
         ) {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
-            Some(LibraryAction::OpenInNewTab(id)) => self.open_document_in_new_tab(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
             Some(LibraryAction::ToggleRead(id)) => self.toggle_read(&id, false),

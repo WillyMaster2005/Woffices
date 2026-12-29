@@ -1,5 +1,5 @@
 /// Tamaño de una página en puntos PDF, sin zoom.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PageSize {
     pub width: f32,
     pub height: f32,
@@ -13,7 +13,7 @@ impl PageSize {
 }
 
 /// Entrada del índice de capítulos (marcador) de un documento PDF.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OutlineItem {
     pub title: String,
     /// Índice de la página destino (base 0), si el marcador apunta a una página.
@@ -23,7 +23,7 @@ pub struct OutlineItem {
 }
 
 /// Información obtenida al abrir un documento.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DocumentInfo {
     pub total_pages: usize,
     pub page_sizes: Vec<PageSize>,
@@ -52,7 +52,7 @@ pub struct RasterImage {
 /// Las coordenadas están en puntos PDF con el origen arriba a la izquierda,
 /// igual que la imagen renderizada: así el lienzo solo tiene que multiplicar
 /// por el zoom.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextHit {
     /// Índice de la página, desde cero.
     pub page: usize,
@@ -64,7 +64,7 @@ pub struct TextHit {
 
 /// Sugerencia de fuente del sistema Windows para reducir el salto visual al
 /// editar párrafos PDF cuya fuente original se intenta conservar.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SystemFontHint {
     Calibri,
     SegoeUi,
@@ -99,7 +99,7 @@ impl SystemFontHint {
 }
 
 /// Estilo tipográfico extraído de la fuente del PDF para conservar tamaño, peso y color al editar.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct TextStyle {
     /// Tamaño real escalado en puntos PDF (`0.0` si no está disponible).
     pub font_size: f32,
@@ -121,7 +121,7 @@ pub struct TextStyle {
 ///
 /// El origen está arriba a la izquierda, igual que la imagen rasterizada y que
 /// [`TextHit`], para que la UI solo tenga que multiplicar por el zoom.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextChar {
     /// Carácter Unicode; puede ser un espacio o un salto de línea.
     pub ch: char,
@@ -147,12 +147,21 @@ pub struct TextBlock {
 ///
 /// Se usa para seleccionar y copiar. Una hoja escaneada sin OCR no tiene
 /// capa de texto y devuelve una lista vacía.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PageText {
     pub chars: Vec<TextChar>,
+    /// Nombres `/BaseFont` únicos de la página; indexados por `TextStyle::font_id - 1`.
+    pub font_names: Vec<String>,
 }
 
 impl PageText {
+    /// Nombre de la fuente PDF asociada a un `font_id` (1-based) de `TextStyle`.
+    #[must_use]
+    pub fn font_name(&self, font_id: u32) -> Option<&str> {
+        let idx = usize::try_from(font_id.checked_sub(1)?).ok()?;
+        self.font_names.get(idx).map(String::as_str)
+    }
+
     /// Índice del carácter más cercano a un punto, en puntos PDF.
     ///
     /// La distancia vertical pesa más que la horizontal: al arrastrar importa
@@ -454,7 +463,7 @@ impl TextSelection {
 
 /// Página rasterizada lista para dibujar.
 /// Clase de objeto visible dentro de una página PDF.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum PageObjectKind {
     /// Imagen raster embebida.
     Image,
@@ -469,7 +478,7 @@ pub enum PageObjectKind {
 }
 
 /// Objeto visible de una página, con bounds en coordenadas PDF (origen arriba-izquierda).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PageObject {
     /// Índice local estable dentro de la página (orden de enumeración).
     pub index: usize,
@@ -483,7 +492,7 @@ pub struct PageObject {
 }
 
 /// Clase de anotación estándar PDF leída de un documento.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum AnnotationKind {
     /// Nota adhesiva (`/Annot /Text`).
     #[default]
@@ -497,7 +506,7 @@ pub enum AnnotationKind {
 }
 
 /// Anotación leída de una página PDF (nota adhesiva o marcado de texto).
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PageAnnotation {
     /// Índice de página (base 0).
     pub page: usize,
@@ -514,7 +523,7 @@ pub struct PageAnnotation {
 }
 
 /// Objetos visibles de una página.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PageObjects {
     pub items: Vec<PageObject>,
     /// Notas adhesivas (`/Annot /Text`) con contenido legible en la página.
@@ -575,6 +584,7 @@ mod tests {
                 ch('c', 40.0, 0.0, 10.0, 10.0),
                 ch('d', 0.0, 20.0, 10.0, 10.0),
             ],
+            font_names: Vec::new(),
         }
     }
 
@@ -647,6 +657,7 @@ mod tests {
                 ch('\n', 25.0, 0.0, 0.0, 10.0),
                 ch('c', 0.0, 20.0, 10.0, 10.0),
             ],
+            font_names: Vec::new(),
         };
         // El salto que trae el PDF se ignora y queda uno solo, sin espacio final.
         assert_eq!(text.text_between(0, 4), "ab\nc");
@@ -676,6 +687,7 @@ mod tests {
                 ch('B', 10.0, 25.0, 6.0, 10.0),
                 ch('C', 16.0, 25.0, 6.0, 10.0),
             ],
+            font_names: Vec::new(),
         };
         let boxes = text.selection_boxes(0, 3);
         assert_eq!(boxes.len(), 2);
@@ -693,6 +705,7 @@ mod tests {
                 ch('O', 10.0, 40.0, 7.0, 12.0),
                 ch('k', 17.0, 40.0, 6.0, 12.0),
             ],
+            font_names: Vec::new(),
         };
 
         let blocks = page.text_blocks();

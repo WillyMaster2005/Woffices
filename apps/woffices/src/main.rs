@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         }
     };
 
-    if !matches!(command, Command::Help)
+    if !matches!(command, Command::Help | Command::PdfWorker)
         && let Ok(paths) = Paths::resolve()
     {
         crash::install(paths.data_dir);
@@ -45,6 +45,8 @@ fn main() -> ExitCode {
 
     let outcome = match command {
         Command::Help => cli::print_usage(),
+        Command::PdfWorker => woffices_pdf::run_pdf_worker_stdio()
+            .map_err(|error| cli::CliError::Gui(error.to_string())),
         Command::OpenGui { path } => run_gui(path),
         Command::Import(folder) => cli::run_import(&folder),
         Command::Search(query) => cli::run_search(&query),

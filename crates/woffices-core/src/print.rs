@@ -3,7 +3,7 @@
 use crate::CoreError;
 
 /// Orientación de salida seleccionada para el trabajo de impresión.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PrintOrientation {
     /// Adapta cada página automáticamente según su proporción frente a la hoja.
     #[default]
@@ -15,7 +15,7 @@ pub enum PrintOrientation {
 }
 
 /// Modo de escalado sobre el área imprimible de la hoja.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PrintScale {
     /// Ajusta la página manteniendo su proporción dentro del área imprimible.
     #[default]
@@ -37,7 +37,7 @@ pub enum PrintRangeMode {
 }
 
 /// Modo de impresión a doble cara (si el controlador de la impresora lo admite).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PrintDuplex {
     /// Una sola cara (por defecto).
     #[default]
@@ -58,7 +58,7 @@ pub struct PrinterInfo {
 }
 
 /// Especificación completa de un trabajo de impresión local.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrintJob {
     /// Nombre de la impresora de destino.
     pub printer_name: String,

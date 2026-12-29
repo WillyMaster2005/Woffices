@@ -8,6 +8,34 @@ mod ribbon;
 
 use super::*;
 
+/// Fuente TrueType extraída de un PDF y registrada en `egui` para edición en vivo.
+pub(in crate::app) struct LivePdfFont {
+    pub(in crate::app) family_key: String,
+    pub(in crate::app) clean_name_lower: String,
+    pub(in crate::app) ttf_bytes: Vec<u8>,
+    pub(in crate::app) covered_chars: HashSet<char>,
+    pub(in crate::app) is_subset: bool,
+}
+
+/// Resultado de la extracción de fuentes `FontFile2` fuera del hilo de UI.
+pub(in crate::app) enum LiveFontEvent {
+    Extracted {
+        generation: u64,
+        path: PathBuf,
+        batch: Vec<(usize, Vec<woffices_pdf_edit::ExtractedPdfFont>)>,
+    },
+    Failed {
+        generation: u64,
+    },
+}
+
+fn hash_str_key(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl WofficesApp {
     pub(in crate::app) fn save_edit_copy(&mut self) {
         if self.saving_edit_copy {
@@ -197,6 +225,7 @@ impl WofficesApp {
         self.preview_revision = self.preview_revision.wrapping_add(1);
         self.preview_last_draft_rev = self.edit_draft.revision();
         self.preview_last_theme = self.page_theme;
+        self.preview_last_preserve_images = self.preserve_images_for_theme(self.page_theme);
         self.preview_last_zoom = self.zoom;
         self.preview_last_ppp = self.pixels_per_point;
         self.preview_debounce_at = None;
@@ -236,6 +265,7 @@ impl WofficesApp {
                         zoom: self.zoom,
                         pixels_per_point: self.pixels_per_point,
                         theme: self.page_theme,
+                        preserve_images: self.preserve_images_for_theme(self.page_theme),
                         quality: RenderQuality::Sharp,
                         generation: self.generation,
                         revision,
@@ -306,7 +336,9 @@ impl WofficesApp {
         let draft_changed = draft_rev != self.preview_last_draft_rev;
         let zoom_changed = (self.zoom - self.preview_last_zoom).abs() > 0.01;
         let ppp_changed = (self.pixels_per_point - self.preview_last_ppp).abs() > 0.01;
-        let theme_changed = self.page_theme != self.preview_last_theme;
+        let effective_preserve = self.preserve_images_for_theme(self.page_theme);
+        let theme_changed = self.page_theme != self.preview_last_theme
+            || effective_preserve != self.preview_last_preserve_images;
         let dirty_pages = if draft_changed
             || zoom_changed
             || ppp_changed
@@ -324,6 +356,7 @@ impl WofficesApp {
             self.preview_last_zoom = self.zoom;
             self.preview_last_ppp = self.pixels_per_point;
             self.preview_last_theme = self.page_theme;
+            self.preview_last_preserve_images = effective_preserve;
             if zoom_changed || ppp_changed || theme_changed {
                 self.preview_page_ready.clear();
                 self.preview_failed_pages.clear();
@@ -510,6 +543,216 @@ impl WofficesApp {
                     self.edit_image_textures.insert(id, handle);
                 }
             }
+        }
+    }
+
+    /// Drena resultados de extracción asíncrona de fuentes TrueType del PDF.
+    pub(in crate::app) fn drain_live_font_events(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+        while let Ok(event) = self.live_font_receiver.try_recv() {
+            match event {
+                LiveFontEvent::Extracted {
+                    generation,
+                    path,
+                    batch,
+                } => {
+                    self.live_font_in_flight = false;
+                    if generation != self.open_generation
+                        || self.current_path.as_ref() != Some(&path)
+                    {
+                        continue;
+                    }
+                    for (_page, extracted) in batch {
+                        for font in extracted {
+                            let key = font.pdf_name.to_ascii_lowercase();
+                            let should_replace = self.live_pdf_fonts.get(&key).is_none_or(|prev| {
+                                font.covered_chars.len() > prev.covered_chars.len()
+                            });
+                            if !should_replace {
+                                continue;
+                            }
+                            let family_key = format!(
+                                "pdf-live-{:x}",
+                                hash_str_key(&format!("{}:{}", path.to_string_lossy(), key))
+                            );
+                            self.live_pdf_fonts.insert(
+                                key,
+                                LivePdfFont {
+                                    family_key,
+                                    clean_name_lower: font.clean_name.to_ascii_lowercase(),
+                                    ttf_bytes: font.ttf_bytes,
+                                    covered_chars: font.covered_chars,
+                                    is_subset: font.is_subset,
+                                },
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+                LiveFontEvent::Failed { generation } => {
+                    if generation == self.open_generation {
+                        self.live_font_in_flight = false;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.live_pdf_fonts_rev = self.live_pdf_fonts_rev.wrapping_add(1);
+            self.reinstall_fonts_with_live_pdf(ctx);
+        }
+    }
+
+    /// Programa en segundo plano la extracción `FontFile2` de las páginas visibles
+    /// (cargando el documento `lopdf` una sola vez por lote) sin bloquear la UI.
+    pub(in crate::app) fn ensure_live_pdf_fonts_for_visible_pages(&mut self, ctx: &egui::Context) {
+        if !self.edit_mode || self.live_font_in_flight {
+            return;
+        }
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let pages: Vec<usize> = self
+            .edit_page_rects
+            .iter()
+            .map(|&(page, _)| page)
+            .filter(|page| !self.live_pdf_fonts_loaded_pages.contains(page))
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        let queued_pages = pages.clone();
+        let generation = self.open_generation;
+        let sender = self.live_font_sender.clone();
+        let repaint_ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("woffices-live-fonts".to_owned())
+            .spawn(move || {
+                let event = match woffices_pdf_edit::extract_pages_fonts(&path, &pages) {
+                    Ok(batch) => LiveFontEvent::Extracted {
+                        generation,
+                        path,
+                        batch,
+                    },
+                    Err(_) => LiveFontEvent::Failed { generation },
+                };
+                let _ = sender.send(event);
+                repaint_ctx.request_repaint();
+            });
+        if spawned.is_ok() {
+            self.live_pdf_fonts_loaded_pages.extend(queued_pages);
+            self.live_font_in_flight = true;
+        }
+    }
+
+    fn find_live_pdf_font(&self, source_name: &str) -> Option<&LivePdfFont> {
+        let lower = source_name
+            .trim()
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if let Some(exact) = self.live_pdf_fonts.get(&lower) {
+            return Some(exact);
+        }
+        let clean = woffices_core::clean_pdf_font_name(&lower).to_ascii_lowercase();
+        self.live_pdf_fonts
+            .values()
+            .filter(|entry| entry.clean_name_lower == clean)
+            .max_by_key(|entry| entry.covered_chars.len())
+    }
+
+    /// Devuelve la familia `egui` real extraída del PDF solo si cubre el 100 %
+    /// de los caracteres visibles del cuadro (evita mezclar dos fuentes en vivo).
+    ///
+    /// El segundo valor explica brevemente el motivo cuando se usa aproximación.
+    pub(in crate::app) fn resolve_live_pdf_font(
+        &self,
+        tb: &TextBoxEdit,
+    ) -> (Option<&str>, Option<String>) {
+        if !tb.preserve_original_font || !tb.spans.is_empty() {
+            return (None, None);
+        }
+        let Some(src_name) = tb.source_font_name.as_deref() else {
+            return (None, None);
+        };
+        let clean = woffices_core::clean_pdf_font_name(src_name);
+        let Some(entry) = self.find_live_pdf_font(src_name) else {
+            let msg = if woffices_ui::is_english() {
+                format!("Approximate live font: “{clean}” is not embedded as usable TrueType.")
+            } else {
+                format!(
+                    "Fuente aproximada en vivo: «{clean}» no está embebida como TrueType utilizable."
+                )
+            };
+            return (None, Some(msg));
+        };
+        let missing = tb
+            .text
+            .chars()
+            .find(|ch| !ch.is_whitespace() && !entry.covered_chars.contains(ch));
+        if let Some(ch) = missing {
+            let kind = if entry.is_subset {
+                woffices_ui::tr("subconjunto", "subset")
+            } else {
+                woffices_ui::tr("fuente", "font")
+            };
+            let msg = if woffices_ui::is_english() {
+                format!("Approximate live font: “{ch}” is missing from the PDF {kind} “{clean}”.")
+            } else {
+                format!(
+                    "Fuente aproximada en vivo: «{ch}» no existe en el {kind} «{clean}» del PDF."
+                )
+            };
+            return (None, Some(msg));
+        }
+        (Some(entry.family_key.as_str()), None)
+    }
+
+    /// Actualiza la caché de familias vivas por `op_id` solo si cambió el borrador
+    /// o el conjunto de fuentes extraídas.
+    pub(in crate::app) fn refresh_live_font_keys_cache(&mut self) {
+        if !self.edit_mode || self.live_pdf_fonts.is_empty() {
+            if !self.live_font_keys_cache.is_empty() {
+                self.live_font_keys_cache.clear();
+            }
+            self.live_font_keys_cache_stamp = (u64::MAX, u64::MAX);
+            return;
+        }
+        let stamp = (self.edit_draft.revision(), self.live_pdf_fonts_rev);
+        if self.live_font_keys_cache_stamp == stamp {
+            return;
+        }
+        self.live_font_keys_cache.clear();
+        for (&id, op) in self
+            .edit_draft
+            .ids()
+            .iter()
+            .zip(self.edit_draft.operations())
+        {
+            if let EditOperation::TextBox(tb) = op
+                && let (Some(key), _) = self.resolve_live_pdf_font(tb)
+            {
+                self.live_font_keys_cache.insert(id, key.to_owned());
+            }
+        }
+        self.live_font_keys_cache_stamp = stamp;
+    }
+
+    /// Actualiza la caché de `TextureId` por `op_id` solo si cambiaron las texturas.
+    pub(in crate::app) fn refresh_edit_img_ids_cache(&mut self) {
+        let up_to_date = self.edit_img_ids_cache.len() == self.edit_image_textures.len()
+            && self.edit_img_ids_cache.iter().all(|(id, tex)| {
+                self.edit_image_textures
+                    .get(id)
+                    .is_some_and(|handle| handle.id() == *tex)
+            });
+        if up_to_date {
+            return;
+        }
+        self.edit_img_ids_cache.clear();
+        for (&id, handle) in &self.edit_image_textures {
+            self.edit_img_ids_cache.insert(id, handle.id());
         }
     }
 
@@ -1179,9 +1422,7 @@ pub(super) fn render_text_color_picker(
             ui.set_min_width(136.0);
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
             ui.label(
-                egui::RichText::new(woffices_ui::tr("COLOR DE TEXTO", "TEXT COLOR"))
-                    .size(9.5)
-                    .strong()
+                Theme::semibold(woffices_ui::tr("COLOR DE TEXTO", "TEXT COLOR"), 9.5)
                     .color(Theme::text_muted()),
             );
             for row in TEXT_COLOR_PRESETS.chunks(4) {
@@ -1276,10 +1517,16 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
 
     std::mem::discriminant(op).hash(hasher);
     match op {
-        EditOperation::CoverRect { page, rect, color } => {
+        EditOperation::CoverRect {
+            page,
+            rect,
+            color,
+            rotation_deg,
+        } => {
             page.hash(hasher);
             hash_rect(*rect, hasher);
             hash_color(*color, hasher);
+            hash_f32(*rotation_deg, hasher);
         }
         EditOperation::RedactRect { page, rect } => {
             page.hash(hasher);
@@ -1306,6 +1553,7 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
             family,
             bold,
             italic,
+            rotation_deg,
         } => {
             page.hash(hasher);
             hash_f32(*x, hasher);
@@ -1316,6 +1564,7 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
             std::mem::discriminant(family).hash(hasher);
             bold.hash(hasher);
             italic.hash(hasher);
+            hash_f32(*rotation_deg, hasher);
         }
         EditOperation::TextBox(tb) => {
             tb.page.hash(hasher);
@@ -1353,6 +1602,8 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
                 .map(woffices_core::SystemFontHint::index)
                 .hash(hasher);
             tb.preserve_original_font.hash(hasher);
+            tb.source_font_name.hash(hasher);
+            hash_f32(tb.rotation_deg, hasher);
         }
         EditOperation::InsertImage {
             page,
@@ -1360,10 +1611,12 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
         } => {
             page.hash(hasher);
             hash_rect(*rect, hasher);
             hash_pixels(pixels, *pixel_width, *pixel_height, hasher);
+            hash_f32(*rotation_deg, hasher);
         }
         EditOperation::TransformImage {
             page,
@@ -1374,6 +1627,7 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
             flip_y,
             replacement,
             layer,
+            rotation_deg,
         } => {
             page.hash(hasher);
             hash_rect(*original_rect, hasher);
@@ -1386,6 +1640,7 @@ fn hash_edit_operation(op: &EditOperation, hasher: &mut impl std::hash::Hasher) 
                 hash_pixels(&repl.pixels, repl.pixel_width, repl.pixel_height, hasher);
             }
             std::mem::discriminant(layer).hash(hasher);
+            hash_f32(*rotation_deg, hasher);
         }
         EditOperation::Highlight { page, rects, color } => {
             page.hash(hasher);
@@ -1433,6 +1688,7 @@ mod tests {
             flip_y: false,
             replacement: None,
             layer: woffices_core::ImageLayer::BehindText,
+            rotation_deg: 0.0,
         };
         let img_front = EditOperation::TransformImage {
             page: 0,
@@ -1443,6 +1699,7 @@ mod tests {
             flip_y: false,
             replacement: None,
             layer: woffices_core::ImageLayer::Front,
+            rotation_deg: 0.0,
         };
         assert_ne!(hash_op(&img_behind), hash_op(&img_front));
         assert_eq!(hash_op(&img_behind), hash_op(&img_behind));
@@ -1468,6 +1725,8 @@ mod tests {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: true,
+            source_font_name: Some("BIIIXA+Supply-Light".to_owned()),
+            rotation_deg: 0.0,
         });
         let mut tb_b_inner = match tb_a.clone() {
             EditOperation::TextBox(t) => t,
@@ -1476,5 +1735,25 @@ mod tests {
         tb_b_inner.text.push_str(" ty");
         let tb_b = EditOperation::TextBox(tb_b_inner);
         assert_ne!(hash_op(&tb_a), hash_op(&tb_b));
+    }
+
+    #[test]
+    fn clean_name_matching_finds_lowercased_subset_key() {
+        let mut live = HashMap::new();
+        live.insert(
+            "biiixa+supply-light".to_owned(),
+            LivePdfFont {
+                family_key: "pdf-live-test".to_owned(),
+                clean_name_lower: "supply-light".to_owned(),
+                ttf_bytes: Vec::new(),
+                covered_chars: ['S', 'u', 'p', 'l', 'y'].into_iter().collect(),
+                is_subset: true,
+            },
+        );
+        let source = "Supply-Light";
+        let lower = source.trim().trim_start_matches('/').to_ascii_lowercase();
+        let clean = woffices_core::clean_pdf_font_name(&lower).to_ascii_lowercase();
+        let matched = live.values().find(|entry| entry.clean_name_lower == clean);
+        assert!(matched.is_some());
     }
 }

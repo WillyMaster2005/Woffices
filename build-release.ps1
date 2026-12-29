@@ -1,4 +1,4 @@
-# Compilación release reproducible en Windows cuando la toolchain windows-gnu
+﻿# Compilación release reproducible en Windows cuando la toolchain windows-gnu
 # no incluye un `as` funcional. Compila un sustituto de dlltool, usa rust-lld
 # como linker y copia el resultado a dist\.
 
@@ -32,5 +32,8 @@ try {
 }
 
 $exe = Join-Path $env:CARGO_TARGET_DIR "release\woffices.exe"
+$pdfium = Join-Path $project "pdfium.dll"
+if (-not (Test-Path $pdfium)) { throw "Falta pdfium.dll en la raíz del workspace: $pdfium" }
 Copy-Item -Path $exe -Destination (Join-Path $dist "woffices.exe") -Force
-Write-Host "Ejecutable listo: $(Join-Path $dist 'woffices.exe')"
+Copy-Item -Path $pdfium -Destination (Join-Path $dist "pdfium.dll") -Force
+Write-Host "Ejecutable y runtime listos: $(Join-Path $dist 'woffices.exe') (+ pdfium.dll)"

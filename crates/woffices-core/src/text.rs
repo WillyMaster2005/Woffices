@@ -19,7 +19,7 @@ pub const SCANNED_MIN_TOTAL_CHARS: u64 = 100;
 pub const SCANNED_SPARSE_PAGE_CHARS: u32 = 20;
 
 /// Texto normalizado extraído de una página individual.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedPage {
     /// Índice de página (base 0).
     pub page: u32,
@@ -44,7 +44,7 @@ impl ExtractedPage {
 }
 
 /// Resultado completo de extraer metadatos y texto de un documento PDF.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedDocument {
     /// Metadatos básicos del archivo.
     pub metadata: DocumentMetadata,

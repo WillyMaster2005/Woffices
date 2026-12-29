@@ -643,6 +643,99 @@ pub(crate) struct RemovedTextMeta {
     pub(crate) original_chars: std::collections::HashSet<char>,
 }
 
+/// Busca la metadata de una fuente en los recursos de la página por `/BaseFont`
+/// (exacto o sin prefijo `ABCDEF+`), permitiendo que cajas duplicadas
+/// (`original_rect = None`) reutilicen la fuente original del PDF al guardar.
+///
+/// Si coexisten varias entradas con el mismo `/BaseFont` (p. ej. un subconjunto
+/// `Type0` pequeño junto a una `TrueType` amplia con el mismo nombre), elige la
+/// que cubra todos los caracteres de `required_text` (y a igualdad, la más completa).
+pub(crate) fn find_font_meta_by_base_name(
+    doc: &Document,
+    page_id: ObjectId,
+    target_name: &str,
+    required_text: &str,
+) -> Option<RemovedTextMeta> {
+    let target_trimmed = target_name.trim().trim_start_matches('/');
+    if target_trimmed.is_empty() {
+        return None;
+    }
+    let target_clean = woffices_core::clean_pdf_font_name(target_trimmed).to_ascii_lowercase();
+    let target_lower = target_trimmed.to_ascii_lowercase();
+
+    let mut candidates: Vec<(bool, usize, RemovedTextMeta)> = Vec::new();
+    let mut current = Some(page_id);
+    while let Some(id) = current {
+        let Ok(page_dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if let Some(fonts_dict) = page_dict
+            .get(b"Resources")
+            .ok()
+            .and_then(|o| dict_at(doc, o))
+            .and_then(|res| res.get(b"Font").ok())
+            .and_then(|o| dict_at(doc, o))
+        {
+            for (res_name, val) in fonts_dict.iter() {
+                let Some(font_dict) = dict_at(doc, val) else {
+                    continue;
+                };
+                let Ok(bf_bytes) = font_dict.get(b"BaseFont").and_then(Object::as_name) else {
+                    continue;
+                };
+                let bf = String::from_utf8_lossy(bf_bytes);
+                let bf_trimmed = bf.trim_start_matches('/');
+                let is_exact = bf_trimmed.to_ascii_lowercase() == target_lower;
+                let is_clean = woffices_core::clean_pdf_font_name(bf_trimmed).to_ascii_lowercase()
+                    == target_clean;
+                if !is_exact && !is_clean {
+                    continue;
+                }
+                let font = FontInfo::from_dict(doc, font_dict);
+                let original_chars: std::collections::HashSet<char> = font
+                    .encoding
+                    .code_to_char_pairs()
+                    .into_iter()
+                    .map(|(_, ch)| ch)
+                    .filter(|ch| !ch.is_whitespace())
+                    .collect();
+                let covered_count = required_text
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace() && original_chars.contains(ch))
+                    .count();
+                let meta = RemovedTextMeta {
+                    font_name: Some(res_name.clone()),
+                    font_y_flipped: font.is_y_flipped(),
+                    encoding: font.encoding.clone(),
+                    widths: font.simple_widths(),
+                    is_type0_or_subset: font.is_type0() || font.is_subset || font.is_type3(),
+                    is_bold: font.is_bold,
+                    is_italic: font.is_italic,
+                    original_chars,
+                };
+                candidates.push((is_exact, covered_count, meta));
+            }
+        }
+        current = page_dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+
+    let req_total = required_text
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .count();
+    candidates
+        .into_iter()
+        .max_by_key(|(is_exact, covered_count, meta)| {
+            (
+                *covered_count == req_total,
+                *is_exact,
+                *covered_count,
+                meta.original_chars.len(),
+            )
+        })
+        .map(|(_, _, meta)| meta)
+}
+
 /// Elimina realmente del contenido PDF los glifos cuyo centro cae dentro de cada
 /// rectángulo de `rects`, soportando `Type1`, `TrueType`, `Type0/CID` y `Type3`
 /// (p. ej. Chrome/Skia) además de `Form XObjects`.
@@ -1098,6 +1191,8 @@ pub(crate) struct ImageTransform<'a> {
     pub(crate) target: UserRect,
     /// Giros de 90° en sentido horario (`0..=3`) respecto a pantalla.
     pub(crate) quarter_turns: u8,
+    /// Rotación horaria libre en grados respecto a pantalla (además de `quarter_turns`).
+    pub(crate) rotation_deg: f32,
     /// Espejo horizontal en pantalla (aplicado tras rotar).
     pub(crate) flip_x: bool,
     /// Espejo vertical en pantalla (aplicado tras rotar).
@@ -1138,8 +1233,15 @@ impl ImageTransform<'_> {
             0.0,
         );
         let scale = Matrix::new(pre_w / orig_w, 0.0, 0.0, pre_h / orig_h, 0.0, 0.0);
+        let free_rot = if self.rotation_deg.is_finite() && self.rotation_deg.abs() > 0.01 {
+            let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+            Matrix::new(cos, -sin, sin, cos, 0.0, 0.0)
+        } else {
+            Matrix::IDENTITY
+        };
         Some(
             Matrix::translate(new_cx, new_cy)
+                .mul(free_rot)
                 .mul(flip)
                 .mul(rot)
                 .mul(scale)

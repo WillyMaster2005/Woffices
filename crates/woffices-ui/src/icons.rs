@@ -19,7 +19,22 @@ pub use egui_phosphor::regular::{
     TEXT_SUBSCRIPT, TEXT_SUPERSCRIPT, TEXT_T_SLASH, TEXT_UNDERLINE, TRASH, WARNING, X, X_CIRCLE,
 };
 
-/// Añade la fuente de iconos a las definiciones del anfitrión.
+/// Añade la fuente de iconos a las definiciones del anfitrión, incluidas las
+/// familias tipográficas de peso (`display`, `display-bold`, `ui-semibold` y `ui-bold`).
 pub fn install(fonts: &mut egui::FontDefinitions) {
     egui_phosphor::add_to_fonts(fonts, egui_phosphor::Variant::Regular);
+    for family_name in [
+        crate::theme::SERIF_FAMILY,
+        crate::theme::DISPLAY_BOLD_FAMILY,
+        crate::theme::UI_SEMIBOLD_FAMILY,
+        crate::theme::UI_BOLD_FAMILY,
+    ] {
+        if let Some(keys) = fonts
+            .families
+            .get_mut(&egui::FontFamily::Name(family_name.into()))
+            && !keys.iter().any(|k| k == "phosphor")
+        {
+            keys.insert(keys.len().min(1), "phosphor".to_owned());
+        }
+    }
 }

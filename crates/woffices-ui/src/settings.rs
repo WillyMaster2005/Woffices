@@ -111,8 +111,10 @@ pub enum UiThemePreference {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum UiFontPreference {
     /// Fuentes OFL embebidas (`Lora` + `Open Sans` + `JetBrains Mono`).
-    #[default]
     Editorial,
+    /// Fuentes OFL neo-grotescas embebidas (`Inter` + `JetBrains Mono`, predeterminado).
+    #[default]
+    Modern,
     /// Fuentes nativas del sistema (`Georgia` + `Segoe UI` + `Cascadia Mono`).
     System,
 }
@@ -168,6 +170,8 @@ impl ZoomPreference {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SettingsModel {
     pub page_theme: ReaderTheme,
+    pub preserve_images_in_dark: bool,
+    pub preserve_images_in_sepia: bool,
     pub ui_theme: UiThemePreference,
     pub ui_font: UiFontPreference,
     pub language: LanguagePreference,
@@ -189,8 +193,10 @@ impl Default for SettingsModel {
     fn default() -> Self {
         Self {
             page_theme: ReaderTheme::DarkSoft,
+            preserve_images_in_dark: true,
+            preserve_images_in_sepia: false,
             ui_theme: UiThemePreference::System,
-            ui_font: UiFontPreference::Editorial,
+            ui_font: UiFontPreference::Modern,
             language: LanguagePreference::Es,
             accent: AccentPreset::Ink,
             density: DensityPreference::Comfortable,
@@ -280,14 +286,11 @@ pub fn render_settings(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(tr("CONFIGURACIÓN", "CONFIGURATION"))
-                            .size(9.5)
-                            .strong()
+                        Theme::semibold(tr("CONFIGURACIÓN", "CONFIGURATION"), 9.5)
                             .color(Theme::text_muted()),
                     );
                     ui.label(
-                        Theme::display(tr("Ajustes", "Settings"), 24.0)
-                            .strong()
+                        Theme::display_bold(tr("Ajustes", "Settings"), 24.0)
                             .color(Theme::text_primary()),
                     );
                     ui.label(
@@ -377,10 +380,7 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
             let panel = card_frame.show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.label(
-                    RichText::new(tr("SECCIONES", "SECTIONS"))
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
+                    Theme::semibold(tr("SECCIONES", "SECTIONS"), 9.5).color(Theme::text_muted()),
                 );
                 ui.add_space(8.0);
                 for section in SettingsSection::ALL {
@@ -456,11 +456,7 @@ fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) 
 }
 
 fn section_head(ui: &mut egui::Ui, title: &str, description: &str) {
-    ui.label(
-        Theme::display(title, 22.0)
-            .strong()
-            .color(Theme::text_primary()),
-    );
+    ui.label(Theme::display_bold(title, 22.0).color(Theme::text_primary()));
     ui.add_space(2.0);
     ui.add(
         egui::Label::new(
@@ -495,12 +491,7 @@ fn setting_row(
     let stacked = ui.available_width() < 560.0;
     if stacked {
         ui.vertical(|ui| {
-            ui.label(
-                RichText::new(title)
-                    .size(11.5)
-                    .strong()
-                    .color(Theme::text_primary()),
-            );
+            ui.label(Theme::semibold(title, 11.5).color(Theme::text_primary()));
             ui.add(
                 egui::Label::new(
                     RichText::new(description)
@@ -522,12 +513,7 @@ fn setting_row(
                 Vec2::new(label_width, 0.0),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    ui.label(
-                        RichText::new(title)
-                            .size(11.5)
-                            .strong()
-                            .color(Theme::text_primary()),
-                    );
+                    ui.label(Theme::semibold(title, 11.5).color(Theme::text_primary()));
                     ui.add(
                         egui::Label::new(
                             RichText::new(description)
@@ -1082,9 +1068,7 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
 
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("Tema de la interfaz", "Interface theme"))
-                .size(11.5)
-                .strong()
+            Theme::semibold(tr("Tema de la interfaz", "Interface theme"), 11.5)
                 .color(Theme::text_primary()),
         );
         ui.add(
@@ -1107,14 +1091,15 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
             ui,
             tr("Tipografía de interfaz", "Interface typography"),
             tr(
-                "Editorial usa las fuentes OFL embebidas; Sistema usa las nativas de Windows.",
-                "Editorial uses embedded OFL fonts; System uses native Windows fonts.",
+                "Moderna unifica la interfaz en Inter; Editorial combina serif y sans; Sistema usa las nativas de Windows.",
+                "Modern unifies the UI in Inter; Editorial pairs serif and sans; System uses native Windows fonts.",
             ),
             |ui| {
                 if let Some(font) = segmented(
                     ui,
                     model.ui_font,
                     &[
+                        (UiFontPreference::Modern, tr("Moderna", "Modern")),
                         (UiFontPreference::Editorial, "Editorial"),
                         (UiFontPreference::System, tr("Sistema", "System")),
                     ],
@@ -1125,14 +1110,16 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
         );
         let sample_meta = match model.ui_font {
             UiFontPreference::Editorial => "Lora · Open Sans · JetBrains Mono",
+            UiFontPreference::Modern => "Inter · JetBrains Mono",
             UiFontPreference::System => "Georgia · Segoe UI · Cascadia Mono",
         };
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                Theme::display(tr("Biblioteca y lectura", "Library and reading"), 14.0)
+                Theme::display_bold(tr("Biblioteca y lectura", "Library and reading"), 15.0)
                     .color(Theme::text_primary()),
             );
+            ui.label(Theme::semibold(tr("Título", "Heading"), 11.5).color(Theme::text_secondary()));
             ui.label(
                 RichText::new(sample_meta)
                     .monospace()
@@ -1252,9 +1239,7 @@ fn library(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("CARPETAS VIGILADAS", "WATCHED FOLDERS"))
-                .size(9.5)
-                .strong()
+            Theme::semibold(tr("CARPETAS VIGILADAS", "WATCHED FOLDERS"), 9.5)
                 .color(Theme::text_muted()),
         );
         ui.add_space(6.0);
@@ -1420,9 +1405,7 @@ fn library(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("PATRONES EXCLUIDOS", "EXCLUDED PATTERNS"))
-                .size(9.5)
-                .strong()
+            Theme::semibold(tr("PATRONES EXCLUIDOS", "EXCLUDED PATTERNS"), 9.5)
                 .color(Theme::text_muted()),
         );
         ui.add_space(4.0);
@@ -1566,6 +1549,33 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
             .size(10.0)
             .color(Theme::text_muted()),
         );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            tr(
+                "Conservar imágenes en modo oscuro",
+                "Preserve images in dark mode",
+            ),
+            tr(
+                "Mantiene los colores originales de fotos, capturas y gráficos en Oscuro suave y Oscuro invertido. Las páginas escaneadas y diagramas monocromos se siguen invirtiendo para evitar deslumbrar.",
+                "Keeps original colors for photos, screenshots, and charts in Dark Soft and Dark Inverted. Scanned pages and monochrome diagrams remain inverted to prevent glare.",
+            ),
+            |ui| {
+                toggle(ui, &mut model.preserve_images_in_dark);
+            },
+        );
+        crate::theme::hairline_divider(ui);
+        setting_row(
+            ui,
+            tr("Conservar imágenes en sepia", "Preserve images in sepia"),
+            tr(
+                "Evita tintar de sepia fotos, capturas y gráficos en color. Los escaneos completos y diagramas monocromos conservan el tono cálido del papel.",
+                "Skips the sepia tint on color photos, screenshots, and charts. Full-page scans and monochrome diagrams keep the warm paper tone.",
+            ),
+            |ui| {
+                toggle(ui, &mut model.preserve_images_in_sepia);
+            },
+        );
     });
 
     card(ui, |ui| {
@@ -1599,13 +1609,14 @@ fn index(
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(if crate::i18n::is_english() {
-                        format!("{} documents", counts.all)
-                    } else {
-                        format!("{} documentos", counts.all)
-                    })
-                    .size(15.0)
-                    .strong()
+                    Theme::bold(
+                        if crate::i18n::is_english() {
+                            format!("{} documents", counts.all)
+                        } else {
+                            format!("{} documentos", counts.all)
+                        },
+                        15.0,
+                    )
                     .color(Theme::text_primary()),
                 );
                 ui.label(
@@ -1680,9 +1691,7 @@ fn index(
 
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("BÚSQUEDA POR CONTENIDO", "FULL-TEXT SEARCH"))
-                .size(9.5)
-                .strong()
+            Theme::semibold(tr("BÚSQUEDA POR CONTENIDO", "FULL-TEXT SEARCH"), 9.5)
                 .color(Theme::text_muted()),
         );
         ui.add(
@@ -1710,10 +1719,11 @@ fn index(
     ui.add_space(12.0);
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("ESTADÍSTICAS LOCALES DE LECTURA", "LOCAL READING STATS"))
-                .size(9.5)
-                .strong()
-                .color(Theme::text_muted()),
+            Theme::semibold(
+                tr("ESTADÍSTICAS LOCALES DE LECTURA", "LOCAL READING STATS"),
+                9.5,
+            )
+            .color(Theme::text_muted()),
         );
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -1743,10 +1753,7 @@ fn index(
                     .color(Theme::warning()),
                 );
                 let confirm = egui::Button::new(
-                    RichText::new(tr("Sí, reiniciar", "Yes, reset"))
-                        .size(11.5)
-                        .strong()
-                        .color(Color32::WHITE),
+                    Theme::semibold(tr("Sí, reiniciar", "Yes, reset"), 11.5).color(Color32::WHITE),
                 )
                 .fill(Theme::danger_fill())
                 .stroke(Stroke::NONE)
@@ -1815,9 +1822,7 @@ fn index(
     ui.add_space(12.0);
     card(ui, |ui| {
         ui.label(
-            RichText::new(tr("RESPALDO PORTABLE", "PORTABLE BACKUP"))
-                .size(9.5)
-                .strong()
+            Theme::semibold(tr("RESPALDO PORTABLE", "PORTABLE BACKUP"), 9.5)
                 .color(Theme::text_muted()),
         );
         ui.add_space(4.0);
@@ -1929,10 +1934,11 @@ fn shortcuts(ui: &mut egui::Ui) {
     card(ui, |ui| {
         for group in SHORTCUT_GROUPS {
             ui.label(
-                RichText::new(crate::overlays::shortcut_group_title(group.title).to_uppercase())
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
+                Theme::semibold(
+                    crate::overlays::shortcut_group_title(group.title).to_uppercase(),
+                    9.5,
+                )
+                .color(Theme::text_muted()),
             );
             ui.add_space(4.0);
             for (label, keys) in group.rows {
@@ -1987,9 +1993,7 @@ fn file_association(ui: &mut egui::Ui, state: &SettingsState, action: &mut Optio
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("{badge_icon}  {badge_text}"))
-                        .size(12.0)
-                        .strong()
+                    Theme::semibold(format!("{badge_icon}  {badge_text}"), 12.0)
                         .color(badge_color),
                 );
                 ui.add(
@@ -2096,12 +2100,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 ui.add_space(4.0);
             }
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Woffices Docs")
-                        .size(16.0)
-                        .strong()
-                        .color(Theme::text_primary()),
-                );
+                ui.label(Theme::bold("Woffices Docs", 16.0).color(Theme::text_primary()));
                 ui.label(
                     RichText::new(if crate::i18n::is_english() {
                         format!("Version {} · native app", env!("CARGO_PKG_VERSION"))
@@ -2122,12 +2121,7 @@ fn about(ui: &mut egui::Ui, action: &mut Option<SettingsAction>) {
                 "Free, no account, no subscription. No cloud or telemetry.",
             ),
             |ui| {
-                ui.label(
-                    RichText::new("Local-first")
-                        .size(10.0)
-                        .strong()
-                        .color(Theme::success()),
-                );
+                ui.label(Theme::semibold("Local-first", 10.0).color(Theme::success()));
             },
         );
         crate::theme::hairline_divider(ui);

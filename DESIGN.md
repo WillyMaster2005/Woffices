@@ -53,8 +53,10 @@ Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent
 
 ## 3. Tipografía y ritmo
 - Personalidad tipográfica (`[ui].font`):
-  - **`Editorial`** *(predeterminado)*: fuentes SIL OFL 1.1 embebidas (`Lora` para títulos, `Open Sans` para interfaz y `JetBrains Mono` para metadatos y rutas), con las del sistema como respaldo.
-  - **`Sistema`**: fuentes nativas de Windows (`Georgia`, `Segoe UI Variable` / `Segoe UI` y `Cascadia Mono` / `Consolas`).
+  - **`Moderna`** (`modern`, *predeterminado*): estética neo-grotesca unificada con `Inter` estática SIL OFL 1.1 (`Regular` / `SemiBold` / `Bold`, exclusiva para la UI — no se expone en el editor PDF) y `JetBrains Mono` para metadatos y rutas.
+  - **`Editorial`** (`editorial`): fuentes SIL OFL 1.1 embebidas (`Lora` Regular/Bold para títulos, `Open Sans` Regular/Bold para interfaz y `JetBrains Mono` para metadatos y rutas), con las del sistema como respaldo.
+  - **`Sistema`**: fuentes nativas de Windows (`Georgia` Regular/Bold, `Segoe UI Variable` / `Segoe UI` con pesos estáticos `SemiBold` / `Bold`, y `Cascadia Mono` / `Consolas`).
+- Familias de peso real (`SERIF_FAMILY`, `DISPLAY_BOLD_FAMILY`, `UI_SEMIBOLD_FAMILY`, `UI_BOLD_FAMILY`): `egui 0.29` no sintetiza negrita con `.strong()`, por lo que los títulos y encabezados usan `Theme::display_bold`, `Theme::semibold` y `Theme::bold` con respaldo automático del icono Phosphor.
 - Grilla base: 4 / 8 / 16 px.
 - Espaciado de ítems: 8 px; padding de botón: 10 × 6 px (igual en los dos temas).
 - Rounding: escala armónica `4 / 8 / 10 / 14 / 18 / 999 px` (`RADIUS_XS`, `RADIUS_SM`, `RADIUS_CONTROL`, `RADIUS_CARD`, `RADIUS_PANEL`, `RADIUS_PILL`) compartida en ambos temas.

@@ -5082,6 +5082,8 @@ name = "woffices-pdf"
 version = "0.13.0"
 dependencies = [
  "pdfium-render",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "woffices-core",
 ]

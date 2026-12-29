@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+embedded-pdfium = ["woffices-pdf/embedded-pdfium"]
+
 [dependencies]
 woffices-core.workspace = true
 woffices-pdf.workspace = true

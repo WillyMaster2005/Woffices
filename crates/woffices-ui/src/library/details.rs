@@ -33,10 +33,7 @@ pub(super) fn render_details(
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tr("DETALLES", "DETAILS"))
-                        .size(10.0)
-                        .strong()
-                        .color(Theme::text_muted()),
+                    Theme::semibold(tr("DETALLES", "DETAILS"), 10.0).color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if crate::theme::close_icon_button(
@@ -98,8 +95,7 @@ pub(super) fn render_details(
                                 ui.set_max_width(text_width);
                                 ui.add(
                                     egui::Label::new(
-                                        Theme::display(&selected.title, 17.5)
-                                            .strong()
+                                        Theme::display_bold(&selected.title, 17.5)
                                             .color(Theme::text_primary()),
                                     )
                                     .wrap(),
@@ -180,13 +176,14 @@ pub(super) fn render_details(
                                 ui.set_max_width(progress_inner_w);
                                 ui.horizontal(|ui| {
                                     let link = egui::Link::new(
-                                        RichText::new(if crate::i18n::is_english() {
-                                            format!("Continue on page {page}")
-                                        } else {
-                                            format!("Continuar en la página {page}")
-                                        })
-                                        .size(12.0)
-                                        .strong()
+                                        Theme::semibold(
+                                            if crate::i18n::is_english() {
+                                                format!("Continue on page {page}")
+                                            } else {
+                                                format!("Continuar en la página {page}")
+                                            },
+                                            12.0,
+                                        )
                                         .color(Theme::accent_text()),
                                     );
                                     if ui
@@ -245,18 +242,6 @@ pub(super) fn render_details(
                         ),
                     ) {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
-                    }
-                    ui.add_space(8.0);
-                    if crate::theme::panel_secondary_button(
-                        ui,
-                        content_width,
-                        &format!(
-                            "{}  {}",
-                            icons::PLUS,
-                            tr("Abrir en pestaña nueva", "Open in new tab")
-                        ),
-                    ) {
-                        *action = Some(LibraryAction::OpenInNewTab(selected.id.clone()));
                     }
 
                     ui.add_space(8.0);
@@ -401,9 +386,7 @@ pub(super) fn render_details(
                             .show(ui, |ui| {
                                 ui.set_width((content_width - 20.0).max(120.0));
                                 ui.label(
-                                    RichText::new(tr("TÍTULO", "TITLE"))
-                                        .size(9.0)
-                                        .strong()
+                                    Theme::semibold(tr("TÍTULO", "TITLE"), 9.0)
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(2.0);
@@ -413,9 +396,7 @@ pub(super) fn render_details(
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(tr("AUTOR", "AUTHOR"))
-                                        .size(9.0)
-                                        .strong()
+                                    Theme::semibold(tr("AUTOR", "AUTHOR"), 9.0)
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(2.0);
@@ -439,9 +420,7 @@ pub(super) fn render_details(
                                     let save_btn = ui.add_enabled(
                                         can_save,
                                         egui::Button::new(
-                                            RichText::new(tr("Guardar", "Save"))
-                                                .size(11.5)
-                                                .strong()
+                                            Theme::semibold(tr("Guardar", "Save"), 11.5)
                                                 .color(Color32::WHITE),
                                         )
                                         .fill(Theme::accent_fill())
@@ -536,9 +515,7 @@ pub(super) fn render_details(
                     crate::theme::hairline_divider(ui);
 
                     ui.label(
-                        RichText::new(tr("INFORMACIÓN", "DETAILS"))
-                            .size(9.5)
-                            .strong()
+                        Theme::semibold(tr("INFORMACIÓN", "DETAILS"), 9.5)
                             .color(Theme::text_muted()),
                     );
                     ui.add_space(8.0);
@@ -581,12 +558,7 @@ pub(super) fn render_details(
                     });
 
                     ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(tr("RUTA", "PATH"))
-                            .size(9.0)
-                            .strong()
-                            .color(Theme::text_muted()),
-                    );
+                    ui.label(Theme::semibold(tr("RUTA", "PATH"), 9.0).color(Theme::text_muted()));
                     ui.add_space(4.0);
                     let path_inner_w = (content_width - 20.0).max(120.0);
                     egui::Frame::none()
@@ -614,9 +586,7 @@ pub(super) fn render_details(
                     if !selected.content_hash.is_empty() {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new(tr("HASH BLAKE3", "BLAKE3 HASH"))
-                                .size(9.0)
-                                .strong()
+                            Theme::semibold(tr("HASH BLAKE3", "BLAKE3 HASH"), 9.0)
                                 .color(Theme::text_muted()),
                         );
                         ui.add_space(4.0);
@@ -740,13 +710,14 @@ pub(super) fn render_bulk_details(
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if crate::i18n::is_english() {
-                        format!("{} DOCUMENTS", selected.len())
-                    } else {
-                        format!("{} DOCUMENTOS", selected.len())
-                    })
-                    .size(10.0)
-                    .strong()
+                    Theme::semibold(
+                        if crate::i18n::is_english() {
+                            format!("{} DOCUMENTS", selected.len())
+                        } else {
+                            format!("{} DOCUMENTOS", selected.len())
+                        },
+                        10.0,
+                    )
                     .color(Theme::text_muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -762,7 +733,7 @@ pub(super) fn render_bulk_details(
             ui.add_space(14.0);
             content_width = ui.available_width().max(180.0);
             ui.label(
-                Theme::display(
+                Theme::display_bold(
                     if crate::i18n::is_english() {
                         format!(
                             "{} selected",
@@ -776,7 +747,6 @@ pub(super) fn render_bulk_details(
                     },
                     18.5,
                 )
-                .strong()
                 .color(Theme::text_primary()),
             );
             ui.add_space(12.0);
@@ -803,9 +773,7 @@ pub(super) fn render_bulk_details(
             crate::theme::hairline_divider(ui);
 
             ui.label(
-                RichText::new(tr("ACCIONES EN LOTE", "BULK ACTIONS"))
-                    .size(9.5)
-                    .strong()
+                Theme::semibold(tr("ACCIONES EN LOTE", "BULK ACTIONS"), 9.5)
                     .color(Theme::text_muted()),
             );
             ui.add_space(6.0);
@@ -866,12 +834,7 @@ pub(super) fn render_bulk_details(
 
             crate::theme::hairline_divider(ui);
 
-            ui.label(
-                RichText::new(tr("ETIQUETAS", "TAGS"))
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
+            ui.label(Theme::semibold(tr("ETIQUETAS", "TAGS"), 9.5).color(Theme::text_muted()));
             ui.add_space(6.0);
             let mut remove_tag = None;
             ui.horizontal_wrapped(|ui| {

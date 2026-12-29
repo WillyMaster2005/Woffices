@@ -41,6 +41,8 @@ pub enum ToolbarAction {
     FitWidth,
     /// Cambia el filtro de papel de las hojas.
     ChangeTheme(ReaderTheme),
+    /// Activa o desactiva la preservación de imágenes en color en modos oscuros.
+    TogglePreserveImages,
     /// Alterna el modo lectura inmersivo en pantalla completa (`F11`).
     ToggleFullscreen,
     /// Alterna entre vista de 1 página y vista de 2 páginas lado a lado (`D`).
@@ -69,6 +71,7 @@ pub struct ToolbarState<'a> {
     pub current_page: usize,
     pub total_pages: usize,
     pub current_theme: ReaderTheme,
+    pub preserve_images: bool,
     pub sidebar_open: bool,
     pub find_open: bool,
     pub fullscreen: bool,
@@ -83,6 +86,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         current_page,
         total_pages,
         current_theme,
+        preserve_images,
         sidebar_open,
         find_open,
         fullscreen,
@@ -148,8 +152,14 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 action = Some(ToolbarAction::ToggleSidebar);
             }
 
-            if let Some(next_theme) = paper_theme_popover(ui, current_theme, narrow) {
-                action = Some(ToolbarAction::ChangeTheme(next_theme));
+            match paper_theme_popover(ui, current_theme, preserve_images, narrow) {
+                Some(PaperMenuEvent::Theme(next_theme)) => {
+                    action = Some(ToolbarAction::ChangeTheme(next_theme));
+                }
+                Some(PaperMenuEvent::TogglePreserveImages) => {
+                    action = Some(ToolbarAction::TogglePreserveImages);
+                }
+                None => {}
             }
 
             if !narrow {
@@ -246,9 +256,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(meta.title)
-                                            .size(12.5)
-                                            .strong()
+                                        Theme::semibold(meta.title, 12.5)
                                             .color(Theme::text_primary()),
                                     )
                                     .truncate(),
@@ -263,10 +271,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                         } else {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(meta.title)
-                                        .size(12.5)
-                                        .strong()
-                                        .color(Theme::text_primary()),
+                                    Theme::semibold(meta.title, 12.5).color(Theme::text_primary()),
                                 )
                                 .truncate(),
                             );
@@ -298,12 +303,18 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
     action
 }
 
+enum PaperMenuEvent {
+    Theme(ReaderTheme),
+    TogglePreserveImages,
+}
+
 /// Botón compacto con muestra circular del color del papel y menú desplegable.
 fn paper_theme_popover(
     ui: &mut egui::Ui,
     current: ReaderTheme,
+    preserve_images: bool,
     compact: bool,
-) -> Option<ReaderTheme> {
+) -> Option<PaperMenuEvent> {
     let mut chosen = None;
     let (paper_fill, paper_border) = paper_swatch(current);
     let label = short_theme_label(current);
@@ -382,7 +393,7 @@ fn paper_theme_popover(
         .on_hover_text(tr("Apariencia del papel", "Paper appearance"));
 
     if is_open {
-        const MENU_WIDTH: f32 = 196.0;
+        const MENU_WIDTH: f32 = 216.0;
         let anchor = egui::pos2(response.rect.right(), response.rect.bottom() + 6.0);
         let mut close_menu = false;
         let area_resp = egui::Area::new(popup_id.with("area"))
@@ -398,9 +409,7 @@ fn paper_theme_popover(
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"))
-                                .size(9.5)
-                                .strong()
+                            Theme::semibold(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"), 9.5)
                                 .color(Theme::text_muted()),
                         );
                     });
@@ -463,9 +472,80 @@ fn paper_theme_popover(
                         }
                         if row_resp.clicked() {
                             if !active {
-                                chosen = Some(variant);
+                                chosen = Some(PaperMenuEvent::Theme(variant));
                             }
                             close_menu = true;
+                        }
+                    }
+                    if !matches!(current, ReaderTheme::Light) {
+                        crate::theme::hairline_divider_spaced(ui, 4.0);
+                        let (toggle_rect, toggle_resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 32.0),
+                            egui::Sense::click(),
+                        );
+                        let hover_tip = if matches!(current, ReaderTheme::Sepia) {
+                            tr(
+                                "Conserva colores de fotos y capturas en modo Sepia (los escaneos completos y diagramas monocromos mantienen el tono cálido).",
+                                "Keeps colors of photos and screenshots in Sepia mode (full-page scans and monochrome diagrams keep the warm tone).",
+                            )
+                        } else {
+                            tr(
+                                "Conserva colores de fotos y capturas en Oscuro suave y Oscuro invertido (los escaneos completos se siguen invirtiendo).",
+                                "Keeps colors of photos and screenshots in Dark Soft and Dark Inverted (full-page scans remain inverted).",
+                            )
+                        };
+                        let toggle_resp = toggle_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(hover_tip);
+                        let toggle_label = tr("Conservar imágenes", "Preserve images");
+                        toggle_resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                true,
+                                preserve_images,
+                                toggle_label,
+                            )
+                        });
+                        if ui.is_rect_visible(toggle_rect) {
+                            let p = ui.painter();
+                            let rounding = Rounding::same(RADIUS_SM);
+                            if toggle_resp.hovered() {
+                                p.rect_filled(toggle_rect, rounding, Theme::bg_hover());
+                            }
+                            if toggle_resp.has_focus() {
+                                paint_focus_ring(p, toggle_rect, rounding);
+                            }
+                            let icon_color = if preserve_images {
+                                Theme::accent_text()
+                            } else {
+                                Theme::text_muted()
+                            };
+                            p.text(
+                                egui::pos2(toggle_rect.left() + 14.0, toggle_rect.center().y),
+                                egui::Align2::CENTER_CENTER,
+                                icons::IMAGE,
+                                egui::FontId::proportional(13.0),
+                                icon_color,
+                            );
+                            p.text(
+                                egui::pos2(toggle_rect.left() + 28.0, toggle_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                toggle_label,
+                                egui::FontId::proportional(11.5),
+                                Theme::text_primary(),
+                            );
+                            if preserve_images {
+                                p.text(
+                                    egui::pos2(toggle_rect.right() - 12.0, toggle_rect.center().y),
+                                    egui::Align2::CENTER_CENTER,
+                                    icons::CHECK,
+                                    egui::FontId::proportional(12.0),
+                                    icon_color,
+                                );
+                            }
+                        }
+                        if toggle_resp.clicked() {
+                            chosen = Some(PaperMenuEvent::TogglePreserveImages);
                         }
                     }
                 });
@@ -806,6 +886,7 @@ mod tests {
                         current_page: 0,
                         total_pages: 13,
                         current_theme: ReaderTheme::Light,
+                        preserve_images: true,
                         sidebar_open: true,
                         find_open: false,
                         fullscreen: false,

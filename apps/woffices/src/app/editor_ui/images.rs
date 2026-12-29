@@ -47,6 +47,7 @@ impl WofficesApp {
             pixels: rgba.into_raw(),
             pixel_width: pw,
             pixel_height: ph,
+            rotation_deg: 0.0,
         });
         self.selected_edit_id = Some(id);
         self.show_toast(woffices_ui::tr(
@@ -197,6 +198,7 @@ impl WofficesApp {
             flip_y: false,
             replacement: None,
             layer: woffices_core::ImageLayer::BehindText,
+            rotation_deg: 0.0,
         });
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [image.width, image.height],
@@ -231,6 +233,7 @@ impl WofficesApp {
                 flip_y,
                 replacement,
                 layer,
+                rotation_deg,
             } => {
                 let cx = rect.x + rect.width * 0.5;
                 let cy = rect.y + rect.height * 0.5;
@@ -249,6 +252,7 @@ impl WofficesApp {
                     flip_y,
                     replacement: replacement.clone(),
                     layer,
+                    rotation_deg,
                 };
                 let after = EditOperation::TransformImage {
                     page,
@@ -259,6 +263,7 @@ impl WofficesApp {
                     flip_y,
                     replacement,
                     layer,
+                    rotation_deg,
                 };
                 self.edit_draft.commit_replace(img_id, before, after);
                 self.show_toast(woffices_ui::tr("Imagen rotada 90°.", "Image rotated 90°."));
@@ -269,6 +274,7 @@ impl WofficesApp {
                 pixels,
                 pixel_width,
                 pixel_height,
+                rotation_deg,
             } => {
                 let Some((rot_pixels, new_w, new_h)) =
                     rotate_rgba_90_cw(&pixels, pixel_width, pixel_height)
@@ -293,6 +299,7 @@ impl WofficesApp {
                     pixels,
                     pixel_width,
                     pixel_height,
+                    rotation_deg,
                 };
                 let after = EditOperation::InsertImage {
                     page,
@@ -300,6 +307,7 @@ impl WofficesApp {
                     pixels: rot_pixels,
                     pixel_width: new_w,
                     pixel_height: new_h,
+                    rotation_deg,
                 };
                 self.edit_image_textures.remove(&img_id);
                 self.edit_draft.commit_replace(img_id, before, after);
@@ -323,6 +331,7 @@ impl WofficesApp {
                 flip_y,
                 replacement,
                 layer,
+                rotation_deg,
             } => {
                 let before = EditOperation::TransformImage {
                     page,
@@ -333,6 +342,7 @@ impl WofficesApp {
                     flip_y,
                     replacement: replacement.clone(),
                     layer,
+                    rotation_deg,
                 };
                 let after = EditOperation::TransformImage {
                     page,
@@ -343,6 +353,7 @@ impl WofficesApp {
                     flip_y: if horizontal { flip_y } else { !flip_y },
                     replacement,
                     layer,
+                    rotation_deg,
                 };
                 self.edit_draft.commit_replace(img_id, before, after);
                 self.show_toast(if horizontal {
@@ -363,6 +374,7 @@ impl WofficesApp {
                 pixels,
                 pixel_width,
                 pixel_height,
+                rotation_deg,
             } => {
                 let Some(flipped) =
                     crate::editor::flip_rgba(&pixels, pixel_width, pixel_height, horizontal)
@@ -379,6 +391,7 @@ impl WofficesApp {
                     pixels,
                     pixel_width,
                     pixel_height,
+                    rotation_deg,
                 };
                 let after = EditOperation::InsertImage {
                     page,
@@ -386,6 +399,7 @@ impl WofficesApp {
                     pixels: flipped,
                     pixel_width,
                     pixel_height,
+                    rotation_deg,
                 };
                 self.edit_image_textures.remove(&img_id);
                 self.edit_draft.commit_replace(img_id, before, after);
@@ -444,7 +458,12 @@ impl WofficesApp {
             return;
         }
         let after = match before.clone() {
-            EditOperation::InsertImage { page, rect, .. } => {
+            EditOperation::InsertImage {
+                page,
+                rect,
+                rotation_deg,
+                ..
+            } => {
                 let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
                 EditOperation::InsertImage {
                     page,
@@ -452,6 +471,7 @@ impl WofficesApp {
                     pixels: rgba.into_raw(),
                     pixel_width: pw,
                     pixel_height: ph,
+                    rotation_deg,
                 }
             }
             EditOperation::TransformImage {
@@ -462,6 +482,7 @@ impl WofficesApp {
                 flip_x,
                 flip_y,
                 layer,
+                rotation_deg,
                 ..
             } => {
                 let next_h = (rect.width * (ph as f32 / pw as f32)).max(12.0);
@@ -478,6 +499,7 @@ impl WofficesApp {
                         pixel_height: ph,
                     })),
                     layer,
+                    rotation_deg,
                 }
             }
             other => other,
@@ -510,11 +532,13 @@ impl WofficesApp {
                         .color(Theme::warning()),
                 );
                 ui.label(
-                    egui::RichText::new(woffices_ui::tr(
-                        "Hay texto dentro del área de esta imagen.",
-                        "There is text inside this image's area.",
-                    ))
-                    .strong()
+                    Theme::bold(
+                        woffices_ui::tr(
+                            "Hay texto dentro del área de esta imagen.",
+                            "There is text inside this image's area.",
+                        ),
+                        13.0,
+                    )
                     .color(Theme::text_primary()),
                 );
             });
@@ -537,11 +561,10 @@ impl WofficesApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new(woffices_ui::tr(
-                                "Continuar de todos modos",
-                                "Continue anyway",
-                            ))
-                            .strong()
+                            Theme::semibold(
+                                woffices_ui::tr("Continuar de todos modos", "Continue anyway"),
+                                12.5,
+                            )
                             .color(egui::Color32::WHITE),
                         )
                         .fill(Theme::accent_fill())
@@ -648,9 +671,7 @@ impl WofficesApp {
                         ui.horizontal(|ui| {
                             ui.add_space(10.0);
                             ui.label(
-                                egui::RichText::new(woffices_ui::tr("CAPA", "LAYER"))
-                                    .size(9.5)
-                                    .strong()
+                                Theme::semibold(woffices_ui::tr("CAPA", "LAYER"), 9.5)
                                     .color(Theme::text_muted()),
                             );
                         });
@@ -771,6 +792,7 @@ impl WofficesApp {
                 flip_x,
                 flip_y,
                 replacement,
+                rotation_deg,
                 ..
             } = op_snap.clone()
         {
@@ -784,6 +806,7 @@ impl WofficesApp {
                 flip_y,
                 replacement,
                 layer: target_layer,
+                rotation_deg,
             };
             self.edit_draft.commit_replace(img_id, before, after);
             self.show_toast(match target_layer {

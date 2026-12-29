@@ -418,9 +418,7 @@ impl WofficesApp {
                 // Impresora
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(woffices_ui::tr("Impresora", "Printer"))
-                            .size(12.0)
-                            .strong()
+                        Theme::semibold(woffices_ui::tr("Impresora", "Printer"), 12.0)
                             .color(Theme::text_primary()),
                     );
                     let selected_label = self
@@ -493,9 +491,7 @@ impl WofficesApp {
                 // Páginas
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(woffices_ui::tr("Páginas", "Pages"))
-                        .size(12.0)
-                        .strong()
+                    Theme::semibold(woffices_ui::tr("Páginas", "Pages"), 12.0)
                         .color(Theme::text_primary()),
                 );
                 ui.horizontal(|ui| {
@@ -553,9 +549,7 @@ impl WofficesApp {
                             self.print_dialog.copies.saturating_sub(1).max(1);
                     }
                     ui.label(
-                        egui::RichText::new(format!("{}", self.print_dialog.copies))
-                            .size(12.0)
-                            .strong()
+                        Theme::semibold(format!("{}", self.print_dialog.copies), 12.0)
                             .color(Theme::text_primary()),
                     );
                     if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false).clicked() {
@@ -708,12 +702,14 @@ impl WofficesApp {
                         .add_enabled(
                             can_print,
                             egui::Button::new(
-                                egui::RichText::new(format!(
-                                    "{} {}",
-                                    woffices_ui::icons::PRINTER,
-                                    woffices_ui::tr("Imprimir", "Print")
-                                ))
-                                .strong()
+                                Theme::semibold(
+                                    format!(
+                                        "{} {}",
+                                        woffices_ui::icons::PRINTER,
+                                        woffices_ui::tr("Imprimir", "Print")
+                                    ),
+                                    12.5,
+                                )
                                 .color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill())

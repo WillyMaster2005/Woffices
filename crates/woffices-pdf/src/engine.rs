@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pdfium_render::prelude::*;
 use woffices_core::{
@@ -11,7 +12,7 @@ use woffices_core::{
 };
 
 use crate::error::PdfError;
-use crate::filters::apply_page_theme;
+use crate::filters::{ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme_with_images};
 
 /// Factor de calidad de la pasada rápida (vista previa inmediata).
 ///
@@ -36,6 +37,7 @@ const MAX_TEXT_HITS: usize = 500;
 /// Tamaño máximo de un PDF temporal en memoria para vista previa de edición (128 MiB).
 const MAX_PREVIEW_PDF_BYTES: usize = 128 * 1024 * 1024;
 
+#[cfg(feature = "embedded-pdfium")]
 const EMBEDDED_PDFIUM_DLL: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pdfium.dll"));
 
@@ -52,6 +54,8 @@ pub enum RenderRequest {
         /// `page_points * zoom * pixels_per_point` para verse nítida en pantalla.
         pixels_per_point: f32,
         theme: ReaderTheme,
+        /// Conserva los colores originales de fotos/capturas en modos oscuros.
+        preserve_images: bool,
         quality: RenderQuality,
         generation: u64,
     },
@@ -74,6 +78,7 @@ pub enum RenderRequest {
         max_width: u32,
         max_height: u32,
         theme: ReaderTheme,
+        preserve_images: bool,
         generation: u64,
     },
     /// Extrae la capa de texto de una página para seleccionar y copiar.
@@ -116,6 +121,7 @@ pub enum RenderRequest {
         zoom: f32,
         pixels_per_point: f32,
         theme: ReaderTheme,
+        preserve_images: bool,
         quality: RenderQuality,
         generation: u64,
         revision: u64,
@@ -294,6 +300,7 @@ pub enum RenderResponse {
 /// Usa `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<ver>-<hash>\` para que los
 /// limpiadores de `%TEMP%` no borren la DLL en uso, y cae a `%TEMP%` solo si
 /// `LOCALAPPDATA` no está definido.
+#[cfg(feature = "embedded-pdfium")]
 fn embedded_dll_dir(checksum: u64) -> PathBuf {
     let leaf = format!("pdfium-{}-{checksum:08x}", env!("CARGO_PKG_VERSION"));
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
@@ -307,6 +314,7 @@ fn embedded_dll_dir(checksum: u64) -> PathBuf {
 }
 
 /// Checksum FNV-1a de 64 bits para verificar la extracción sin dependencias extra.
+#[cfg(feature = "embedded-pdfium")]
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &byte in bytes {
@@ -318,6 +326,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Extrae la DLL embebida a un directorio único por versión y checksum, de forma
 /// atómica, evitando sobrescribir una DLL en uso.
+#[cfg(feature = "embedded-pdfium")]
 fn ensure_embedded_dll() -> Result<PathBuf, PdfError> {
     let expected_len = EMBEDDED_PDFIUM_DLL.len();
     let expected_hash = fnv1a_64(EMBEDDED_PDFIUM_DLL);
@@ -355,12 +364,62 @@ fn ensure_embedded_dll() -> Result<PathBuf, PdfError> {
     Ok(dest)
 }
 
+/// Máximo de páginas cuyos metadatos/regiones de imagen se recuerdan por documento abierto.
+const MAX_IMAGE_CACHE_PAGES: usize = 12;
+/// Tope de memoria para overlays `SMask` cacheados dentro de una misma página (16 MiB).
+const MAX_IMAGE_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+struct CachedPageImages {
+    /// `false` si la página no tiene ningún objeto de imagen relevante (evita iterarla de nuevo).
+    has_images: bool,
+    /// Índices de objetos de imagen ya verificados como opacos (evita extraer bitmap en `Sharp`).
+    opaque_object_indices: HashSet<usize>,
+    /// Regiones y overlays exactos para el último tamaño `(width, height)` renderizado.
+    exact: Option<((usize, usize), Vec<ImageRegion>)>,
+}
+
+#[derive(Default)]
+struct ImageRegionCache {
+    order: VecDeque<usize>,
+    entries: HashMap<usize, CachedPageImages>,
+}
+
+impl ImageRegionCache {
+    fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+    }
+
+    fn get(&mut self, page_index: usize) -> Option<CachedPageImages> {
+        let entry = self.entries.get(&page_index)?.clone();
+        self.touch(page_index);
+        Some(entry)
+    }
+
+    fn insert(&mut self, page_index: usize, entry: CachedPageImages) {
+        self.entries.insert(page_index, entry);
+        self.touch(page_index);
+        while self.order.len() > MAX_IMAGE_CACHE_PAGES {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        }
+    }
+
+    fn touch(&mut self, page_index: usize) {
+        self.order.retain(|&p| p != page_index);
+        self.order.push_back(page_index);
+    }
+}
+
 pub struct PdfEngine {
     // Box::leak nos da un préstamo 'static para que PdfDocument pueda vivir
     // en el mismo struct sin autorreferencia. Compartimos una única instancia
     // de PDFium por proceso: FPDF_InitLibrary no debe llamarse dos veces.
     pdfium: &'static Pdfium,
     current_doc: Option<PdfDocument<'static>>,
+    image_region_cache: Mutex<ImageRegionCache>,
 }
 
 // Una sola inicialización de PDFium por proceso, incluso con tests en paralelo.
@@ -380,27 +439,55 @@ fn try_bind_pdfium(path: &Path) -> Result<Box<dyn PdfiumLibraryBindings>, Pdfium
 }
 
 fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
-    let local_name = Pdfium::pdfium_platform_library_name_at_path("./");
-    let mut bindings = try_bind_pdfium(Path::new(&local_name))
-        .or_else(|_| try_bind_pdfium(Path::new("pdfium.dll")))
-        .or_else(|_| {
-            if let Ok(exe_path) = std::env::current_exe()
-                && let Some(parent) = exe_path.parent()
-            {
-                let dll = parent.join("pdfium.dll");
-                if dll.exists() {
-                    return try_bind_pdfium(&dll);
-                }
-            }
-            Pdfium::bind_to_system_library()
-        });
-
-    if bindings.is_err() {
-        let temp_dll = ensure_embedded_dll()?;
-        bindings = try_bind_pdfium(&temp_dll);
+    // 1. Preferimos `pdfium.dll` junto al ejecutable para evitar DLL hijacking desde CWD
+    //    y mantener el binario libre del payload embebido por defecto.
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(parent) = exe_path.parent()
+    {
+        let dll = parent.join("pdfium.dll");
+        if dll.is_file()
+            && let Ok(bindings) = try_bind_pdfium(&dll)
+        {
+            return Ok(bindings);
+        }
     }
 
-    bindings.map_err(|error| PdfError::Init(error.to_string()))
+    // 2. Respaldo en el directorio de trabajo actual (p. ej. `cargo test` en raíz).
+    let local_name = Pdfium::pdfium_platform_library_name_at_path("./");
+    if let Ok(bindings) = try_bind_pdfium(Path::new(&local_name))
+        .or_else(|_| try_bind_pdfium(Path::new("pdfium.dll")))
+    {
+        return Ok(bindings);
+    }
+
+    // 3. En desarrollo/pruebas, localiza `pdfium.dll` en la raíz del workspace.
+    #[cfg(debug_assertions)]
+    {
+        let workspace_dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pdfium.dll");
+        if workspace_dll.is_file()
+            && let Ok(bindings) = try_bind_pdfium(&workspace_dll)
+        {
+            return Ok(bindings);
+        }
+    }
+
+    // 4. Biblioteca instalada en el sistema.
+    let system_err = match Pdfium::bind_to_system_library() {
+        Ok(bindings) => return Ok(bindings),
+        Err(error) => error.to_string(),
+    };
+
+    // 5. Extracción embebida únicamente si se compiló con `--features embedded-pdfium`.
+    #[cfg(feature = "embedded-pdfium")]
+    {
+        let temp_dll = ensure_embedded_dll()?;
+        return try_bind_pdfium(&temp_dll).map_err(|error| PdfError::Init(error.to_string()));
+    }
+
+    #[cfg(not(feature = "embedded-pdfium"))]
+    Err(PdfError::Init(format!(
+        "no se encontró pdfium.dll junto a woffices.exe ni en el sistema ({system_err})"
+    )))
 }
 
 const MAX_OUTLINE_DEPTH: usize = 8;
@@ -455,12 +542,16 @@ impl PdfEngine {
         Ok(Self {
             pdfium,
             current_doc: None,
+            image_region_cache: Mutex::new(ImageRegionCache::default()),
         })
     }
 
     /// Cierra el documento abierto liberando el descriptor de archivo en disco.
     pub fn close_document(&mut self) {
         self.current_doc = None;
+        if let Ok(mut cache) = self.image_region_cache.lock() {
+            cache.clear();
+        }
     }
 
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) -> Result<DocumentInfo, PdfError> {
@@ -482,6 +573,9 @@ impl PdfEngine {
             .map(|rect| PageSize::new(rect.width().value, rect.height().value))
             .collect();
         let outline = extract_outline(&doc);
+        if let Ok(mut cache) = self.image_region_cache.lock() {
+            cache.clear();
+        }
         self.current_doc = Some(doc);
 
         Ok(DocumentInfo {
@@ -520,6 +614,7 @@ impl PdfEngine {
         zoom: f32,
         pixels_per_point: f32,
         theme: ReaderTheme,
+        preserve_images: bool,
         quality: RenderQuality,
     ) -> Result<RenderedPage, PdfError> {
         let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
@@ -533,17 +628,42 @@ impl PdfEngine {
             });
         }
 
-        let page = pages
+        let mut page = pages
             .get(page_index as u16)
             .map_err(|error| PdfError::Page {
                 page: page_index + 1,
                 detail: error.to_string(),
             })?;
 
-        render_pdf_page(&page, page_index, zoom, pixels_per_point, theme, quality)
+        let cached = self
+            .image_region_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.get(page_index));
+        let (rendered, updated_cache) = render_pdf_page(
+            doc,
+            &mut page,
+            page_index,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            quality,
+            cached,
+        )?;
+        if let Some(entry) = updated_cache
+            && let Ok(mut c) = self.image_region_cache.lock()
+        {
+            c.insert(page_index, entry);
+        }
+        Ok(rendered)
     }
 
     /// Renderiza una página de un PDF en memoria sin reemplazar el documento abierto.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "la vista previa en memoria recibe bytes, vista, tema, preservación de imágenes y calidad"
+    )]
     pub fn render_page_from_bytes(
         &self,
         pdf_bytes: Vec<u8>,
@@ -551,6 +671,7 @@ impl PdfEngine {
         zoom: f32,
         pixels_per_point: f32,
         theme: ReaderTheme,
+        preserve_images: bool,
         quality: RenderQuality,
     ) -> Result<RenderedPage, PdfError> {
         if pdf_bytes.len() > MAX_PREVIEW_PDF_BYTES {
@@ -573,13 +694,24 @@ impl PdfEngine {
                 total: total_pages,
             });
         }
-        let page = pages
+        let mut page = pages
             .get(target_idx as u16)
             .map_err(|error| PdfError::Page {
                 page: page_index + 1,
                 detail: error.to_string(),
             })?;
-        render_pdf_page(&page, page_index, zoom, pixels_per_point, theme, quality)
+        let (rendered, _) = render_pdf_page(
+            &doc,
+            &mut page,
+            page_index,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            quality,
+            None,
+        )?;
+        Ok(rendered)
     }
     /// Busca `query` en el texto del documento abierto.
     ///
@@ -677,6 +809,7 @@ impl PdfEngine {
         let mut char_font_ids: Vec<usize> = Vec::new();
         let mut font_ids: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
+        let mut font_names: Vec<String> = Vec::new();
         let mut font_stats: Vec<FontAdvanceStats> = Vec::new();
         for ch in text.chars().iter() {
             let Some(value) = ch.unicode_char() else {
@@ -708,7 +841,8 @@ impl PdfEngine {
             if width <= 0.0 && !value.is_whitespace() {
                 continue;
             }
-            let font_name = ch.font_name().to_ascii_lowercase();
+            let raw_font_name = ch.font_name();
+            let font_name = raw_font_name.to_ascii_lowercase();
             let is_monospace = ch.font_is_fixed_pitch()
                 || font_name.contains("mono")
                 || font_name.contains("courier")
@@ -800,6 +934,7 @@ impl PdfEngine {
             } else {
                 let idx = font_stats.len();
                 font_stats.push(FontAdvanceStats::default());
+                font_names.push(raw_font_name.trim_start_matches('/').to_owned());
                 font_ids.insert(font_name, idx);
                 idx
             };
@@ -842,7 +977,7 @@ impl PdfEngine {
             }
         }
 
-        Ok(PageText { chars })
+        Ok(PageText { chars, font_names })
     }
 
     /// Enumera objetos visibles de una pagina (imagenes, XObjects, trazados, etc.).
@@ -928,8 +1063,14 @@ impl PdfEngine {
         theme: ReaderTheme,
     ) -> Result<RasterImage, PdfError> {
         let clamped_zoom = target_scale.clamp(0.25, 4.0);
-        let rendered =
-            self.render_page(page_index, clamped_zoom, 1.0, theme, RenderQuality::Sharp)?;
+        let rendered = self.render_page(
+            page_index,
+            clamped_zoom,
+            1.0,
+            theme,
+            false,
+            RenderQuality::Sharp,
+        )?;
         let page_w = (rendered.display_width / clamped_zoom).max(1.0);
         let page_h = (rendered.display_height / clamped_zoom).max(1.0);
         let img_w = rendered.image.width.max(1);
@@ -1026,12 +1167,15 @@ impl PdfEngine {
             .load_pdf_from_file(path, None)
             .map_err(|error| PdfError::Open(error.to_string()))?;
 
-        let page = doc.pages().get(0).map_err(|error| PdfError::Page {
+        let mut page = doc.pages().get(0).map_err(|error| PdfError::Page {
             page: 1,
             detail: error.to_string(),
         })?;
 
-        render_page_miniature(&page, 1, max_width, max_height, theme)
+        let (img, _) = render_page_miniature(
+            &doc, &mut page, 1, max_width, max_height, theme, false, None,
+        )?;
+        Ok(img)
     }
 
     /// Renderiza una miniatura de una página del documento abierto en el lector.
@@ -1041,6 +1185,7 @@ impl PdfEngine {
         max_width: u32,
         max_height: u32,
         theme: ReaderTheme,
+        preserve_images: bool,
     ) -> Result<RasterImage, PdfError> {
         let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
         let pages = doc.pages();
@@ -1052,14 +1197,34 @@ impl PdfEngine {
             });
         }
         let page_number = page_index + 1;
-        let page = pages
+        let mut page = pages
             .get(page_index as u16)
             .map_err(|error| PdfError::Page {
                 page: page_number,
                 detail: error.to_string(),
             })?;
 
-        render_page_miniature(&page, page_number, max_width, max_height, theme)
+        let cached = self
+            .image_region_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.get(page_index));
+        let (img, updated_cache) = render_page_miniature(
+            doc,
+            &mut page,
+            page_number,
+            max_width,
+            max_height,
+            theme,
+            preserve_images,
+            cached,
+        )?;
+        if let Some(entry) = updated_cache
+            && let Ok(mut c) = self.image_region_cache.lock()
+        {
+            c.insert(page_index, entry);
+        }
+        Ok(img)
     }
 
     /// Extrae metadatos y texto normalizado de todas las páginas de `path` sin
@@ -1093,15 +1258,158 @@ impl PdfEngine {
     }
 }
 
+/// Recolecta las regiones de objetos `Image` en píxeles junto con su bitmap
+/// RGBA procesado (`SMask`/alfa real de PDFium) cuando la imagen tiene
+/// transparencia y está alineada a los ejes.
+///
+/// Desactiva temporalmente la regeneración automática de contenido de
+/// `pdfium-render` 0.8.37: `get_processed_bitmap_with_size` transforma el
+/// objeto en memoria y dispara `FPDFPage_GenerateContent()` antes de restaurar
+/// la matriz, lo que corrompe la escala/posición al recargar la página.
+fn collect_image_regions(
+    doc: &PdfDocument<'_>,
+    page: &mut PdfPage<'_>,
+    img_w: usize,
+    img_h: usize,
+    cached: Option<CachedPageImages>,
+) -> (Vec<ImageRegion>, CachedPageImages) {
+    if let Some(ref entry) = cached {
+        if !entry.has_images {
+            return (Vec::new(), entry.clone());
+        }
+        if let Some(((cw, ch), ref regions)) = entry.exact
+            && cw == img_w
+            && ch == img_h
+        {
+            return (regions.clone(), entry.clone());
+        }
+    }
+
+    let mut opaque_object_indices = cached
+        .as_ref()
+        .map(|entry| entry.opaque_object_indices.clone())
+        .unwrap_or_default();
+
+    let prev_strategy = page.content_regeneration_strategy();
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+
+    let page_w = page.width().value.max(1.0);
+    let page_h = page.height().value.max(1.0);
+    let page_area = img_w.saturating_mul(img_h);
+    let mut regions = Vec::new();
+    let mut overlay_bytes = 0_usize;
+    for (obj_idx, object) in page.objects().iter().enumerate() {
+        if object.object_type() != PdfPageObjectType::Image {
+            continue;
+        }
+        let Ok(bounds) = object.bounds() else {
+            continue;
+        };
+        let x = bounds.left().value;
+        let y = page_h - bounds.top().value;
+        let width = bounds.width().value;
+        let height = bounds.height().value;
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            continue;
+        }
+        let (x0, y0, x1, y1) = crop_bounds_for_region(
+            PdfRect::new(x, y, width, height),
+            page_w,
+            page_h,
+            img_w,
+            img_h,
+        );
+        let rw = x1.saturating_sub(x0);
+        let rh = y1.saturating_sub(y0);
+        if rw < 4 || rh < 4 {
+            continue;
+        }
+        // Evitamos extraer bitmaps de escaneos/fondos de página completa.
+        if rw.saturating_mul(rh).saturating_mul(4) >= page_area.saturating_mul(3) {
+            continue;
+        }
+        let known_opaque = opaque_object_indices.contains(&obj_idx);
+        let overlay = if known_opaque {
+            None
+        } else {
+            object.as_image_object().and_then(|img| {
+                let m = img.matrix().ok()?;
+                let axis_aligned =
+                    m.b().abs() < 1e-4 && m.c().abs() < 1e-4 && m.a() > 0.0 && m.d() > 0.0;
+                if !axis_aligned {
+                    opaque_object_indices.insert(obj_idx);
+                    return None;
+                }
+                let target_w = i32::try_from(rw).ok()?;
+                let target_h = i32::try_from(rh).ok()?;
+                let bmp = img
+                    .get_processed_bitmap_with_size(doc, target_w, target_h)
+                    .ok()?;
+                let bw = bmp.width() as usize;
+                let bh = bmp.height() as usize;
+                if bw == 0 || bh == 0 {
+                    opaque_object_indices.insert(obj_idx);
+                    return None;
+                }
+                // `as_rgba_bytes` normaliza BGRA -> RGBA cuando reverse_byte_order es false.
+                let bytes = bmp.as_rgba_bytes();
+                let (chunks, _) = bytes.as_chunks::<4>();
+                if chunks.len() < bw.saturating_mul(bh) {
+                    return None;
+                }
+                let has_alpha = chunks.iter().any(|p| p[3] < 255);
+                if has_alpha {
+                    overlay_bytes = overlay_bytes.saturating_add(bytes.len());
+                    Some(ImageOverlay {
+                        width: bw,
+                        height: bh,
+                        rgba: bytes,
+                    })
+                } else {
+                    opaque_object_indices.insert(obj_idx);
+                    None
+                }
+            })
+        };
+        regions.push(ImageRegion {
+            rect: ImagePixelRect::new(x0, y0, x1, y1),
+            overlay,
+        });
+    }
+
+    page.set_content_regeneration_strategy(prev_strategy);
+    let has_images = !regions.is_empty();
+    let exact = (overlay_bytes <= MAX_IMAGE_CACHE_BYTES).then(|| ((img_w, img_h), regions.clone()));
+    let next_cache = CachedPageImages {
+        has_images,
+        opaque_object_indices,
+        exact,
+    };
+    (regions, next_cache)
+}
+
 /// Renderiza una página ya abierta con el ajuste de calidad/HiDPI y el tema.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recibe documento para extraer máscaras alfa reales (`SMask`), página, caché y opciones de render"
+)]
 fn render_pdf_page(
-    page: &PdfPage<'_>,
+    doc: &PdfDocument<'_>,
+    page: &mut PdfPage<'_>,
     page_index: usize,
     zoom: f32,
     pixels_per_point: f32,
     theme: ReaderTheme,
+    preserve_images: bool,
     quality: RenderQuality,
-) -> Result<RenderedPage, PdfError> {
+    cached_images: Option<CachedPageImages>,
+) -> Result<(RenderedPage, Option<CachedPageImages>), PdfError> {
     let base_width = page.width().value.max(1.0);
     let base_height = page.height().value.max(1.0);
     let clamped_zoom = zoom.clamp(0.25, 4.0);
@@ -1128,27 +1436,52 @@ fn render_pdf_page(
         })?;
 
     let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
-    apply_page_theme(&mut rgba, theme);
+    drop(bitmap);
+    let (image_regions, updated_cache) = if preserve_images && !matches!(theme, ReaderTheme::Light)
+    {
+        let (regions, next_cache) = collect_image_regions(doc, page, width, height, cached_images);
+        (regions, Some(next_cache))
+    } else {
+        (Vec::new(), None)
+    };
+    apply_page_theme_with_images(
+        &mut rgba,
+        width,
+        height,
+        theme,
+        preserve_images,
+        &image_regions,
+    );
 
-    Ok(RenderedPage {
-        image: RasterImage {
-            width,
-            height,
-            rgba,
+    Ok((
+        RenderedPage {
+            image: RasterImage {
+                width,
+                height,
+                rgba,
+            },
+            display_width: base_width * clamped_zoom,
+            display_height: base_height * clamped_zoom,
         },
-        display_width: base_width * clamped_zoom,
-        display_height: base_height * clamped_zoom,
-    })
+        updated_cache,
+    ))
 }
 
 /// Renderiza una página como miniatura con el tema de lectura aplicado.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recibe documento, página, dimensiones, tema, preservación de imágenes y caché opcional"
+)]
 fn render_page_miniature(
-    page: &PdfPage<'_>,
+    doc: &PdfDocument<'_>,
+    page: &mut PdfPage<'_>,
     page_number: usize,
     max_width: u32,
     max_height: u32,
     theme: ReaderTheme,
-) -> Result<RasterImage, PdfError> {
+    preserve_images: bool,
+    cached_images: Option<CachedPageImages>,
+) -> Result<(RasterImage, Option<CachedPageImages>), PdfError> {
     let base_width = page.width().value.max(1.0);
     let base_height = page.height().value.max(1.0);
     let scale_w = (max_width.max(1) as f32) / base_width;
@@ -1167,13 +1500,31 @@ fn render_page_miniature(
         })?;
 
     let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
-    apply_page_theme(&mut rgba, theme);
-
-    Ok(RasterImage {
+    drop(bitmap);
+    let (image_regions, updated_cache) = if preserve_images && !matches!(theme, ReaderTheme::Light)
+    {
+        let (regions, next_cache) = collect_image_regions(doc, page, width, height, cached_images);
+        (regions, Some(next_cache))
+    } else {
+        (Vec::new(), None)
+    };
+    apply_page_theme_with_images(
+        &mut rgba,
         width,
         height,
-        rgba,
-    })
+        theme,
+        preserve_images,
+        &image_regions,
+    );
+
+    Ok((
+        RasterImage {
+            width,
+            height,
+            rgba,
+        },
+        updated_cache,
+    ))
 }
 
 /// Convierte un `PdfBitmap` a RGBA8.
@@ -1353,377 +1704,419 @@ pub fn spawn_render_worker(
                     },
                 };
 
-                match request {
-                    RenderRequest::CloseDocument { reply_id } => {
-                        if let Some(engine) = &mut engine {
-                            engine.close_document();
-                        }
-                        let _ = responses.send(RenderResponse::DocumentClosed { reply_id });
-                    }
-                    RenderRequest::PrintDocument {
-                        path,
-                        pdf_bytes,
-                        job,
-                        cancel,
-                        job_id,
-                    } => {
-                        let loaded_dll = LOADED_PDFIUM_PATH.get().map(PathBuf::as_path);
-                        let source_bytes = match pdf_bytes {
-                            Some(bytes) => Ok(bytes),
-                            None => std::fs::read(&path).map_err(|err| {
-                                PdfError::Print(format!("no se pudo leer el PDF: {err}"))
-                            }),
-                        };
-                        let result = source_bytes.and_then(|bytes| {
-                            let mut on_progress = |done: usize, total: usize| {
-                                let _ = responses.send(RenderResponse::PrintProgress {
-                                    job_id,
-                                    done,
-                                    total,
-                                });
-                            };
-                            crate::print_pdf_bytes(
-                                loaded_dll,
-                                &bytes,
-                                &job,
-                                &cancel,
-                                &mut on_progress,
-                            )
-                        });
-                        let response = match result {
-                            Ok(pages_printed) => RenderResponse::PrintFinished {
-                                job_id,
-                                pages_printed,
-                            },
-                            Err(PdfError::PrintCancelled) => {
-                                RenderResponse::PrintCancelled { job_id }
-                            }
-                            Err(err) => RenderResponse::PrintFailed {
-                                job_id,
-                                message: err.to_string(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::Open {
-                        path,
-                        generation: request_generation,
-                    } => {
-                        let result = match &mut engine {
-                            Some(engine) => engine.open_file(&path),
-                            None => Err(PdfError::Init(
-                                "el motor PDFium no está disponible".to_string(),
-                            )),
-                        };
-
-                        let response = match result {
-                            Ok(info) => RenderResponse::Opened {
-                                generation: request_generation,
-                                info,
-                            },
-                            Err(error) => RenderResponse::Error {
-                                generation: request_generation,
-                                message: error.to_string(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::Probe { document_id, path } => {
-                        let response = match &engine {
-                            Some(engine) => match engine.inspect_file(&path) {
-                                Ok(metadata) => RenderResponse::Probed {
-                                    document_id,
-                                    metadata,
-                                },
-                                Err(error) => RenderResponse::ProbeFailed {
-                                    document_id,
-                                    message: error.to_string(),
-                                },
-                            },
-                            None => RenderResponse::ProbeFailed {
-                                document_id,
-                                message: "el motor PDFium no está disponible".to_string(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::Thumbnail {
-                        document_id,
-                        path,
-                        max_width,
-                        max_height,
-                        theme,
-                    } => {
-                        let response = match &engine {
-                            Some(engine) => {
-                                match engine.render_thumbnail(&path, max_width, max_height, theme) {
-                                    Ok(image) => RenderResponse::Thumbnail { document_id, image },
-                                    Err(_) => RenderResponse::ThumbnailFailed { document_id },
-                                }
-                            }
-                            None => RenderResponse::ThumbnailFailed { document_id },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::PageThumbnail {
-                        page,
-                        max_width,
-                        max_height,
-                        theme,
-                        generation: request_generation,
-                    } => {
-                        if request_generation != current_generation.load(Ordering::Relaxed) {
-                            let _ = responses.send(RenderResponse::PageThumbnailFailed {
-                                generation: request_generation,
-                                page,
-                            });
-                            continue;
-                        }
-                        let response = match &engine {
-                            Some(engine) => match engine
-                                .render_page_thumbnail(page, max_width, max_height, theme)
-                            {
-                                Ok(image) => RenderResponse::PageThumbnail {
-                                    generation: request_generation,
-                                    page,
-                                    image,
-                                },
-                                Err(_) => RenderResponse::PageThumbnailFailed {
-                                    generation: request_generation,
-                                    page,
-                                },
-                            },
-                            None => RenderResponse::PageThumbnailFailed {
-                                generation: request_generation,
-                                page,
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::Text {
-                        page,
-                        generation: request_generation,
-                    } => {
-                        let text = match &engine {
-                            Some(engine) => engine.page_text(page).unwrap_or_default(),
-                            None => PageText::default(),
-                        };
-                        let _ = responses.send(RenderResponse::Text {
-                            generation: request_generation,
-                            page,
-                            text,
-                        });
-                    }
-                    RenderRequest::PageObjects {
-                        page,
-                        generation: request_generation,
-                    } => {
-                        let objects = match &engine {
-                            Some(engine) => engine.page_objects(page).unwrap_or_default(),
-                            None => PageObjects::default(),
-                        };
-                        let _ = responses.send(RenderResponse::PageObjects {
-                            generation: request_generation,
-                            page,
-                            objects,
-                        });
-                    }
-                    RenderRequest::DocumentAnnotations {
-                        generation: request_generation,
-                    } => {
-                        let annotations = match &engine {
-                            Some(engine)
-                                if request_generation
-                                    == current_generation.load(Ordering::Relaxed) =>
-                            {
-                                engine.document_annotations().unwrap_or_default()
-                            }
-                            _ => Vec::new(),
-                        };
-                        let _ = responses.send(RenderResponse::DocumentAnnotations {
-                            generation: request_generation,
-                            annotations,
-                        });
-                    }
-                    RenderRequest::ExtractImage {
-                        page,
-                        object_index,
-                        generation: request_generation,
-                    } => {
-                        let response = match &engine {
-                            Some(engine) => match engine.extract_page_image(page, object_index) {
-                                Ok(image) => RenderResponse::ExtractedImage {
-                                    generation: request_generation,
-                                    page,
-                                    object_index,
-                                    image,
-                                },
-                                Err(error) => RenderResponse::ExtractImageFailed {
-                                    generation: request_generation,
-                                    page,
-                                    object_index,
-                                    message: error.to_string(),
-                                },
-                            },
-                            None => RenderResponse::ExtractImageFailed {
-                                generation: request_generation,
-                                page,
-                                object_index,
-                                message: "el motor PDFium no está disponible".to_owned(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::ExportRegion {
-                        page,
-                        rect,
-                        scale,
-                        theme,
-                        generation: request_generation,
-                    } => {
-                        let response = match &engine {
-                            Some(engine) => match engine.render_region(page, rect, scale, theme) {
-                                Ok(image) => RenderResponse::ExportedRegion {
-                                    generation: request_generation,
-                                    page,
-                                    rect,
-                                    image,
-                                },
-                                Err(error) => RenderResponse::ExportRegionFailed {
-                                    generation: request_generation,
-                                    page,
-                                    rect,
-                                    message: error.to_string(),
-                                },
-                            },
-                            None => RenderResponse::ExportRegionFailed {
-                                generation: request_generation,
-                                page,
-                                rect,
-                                message: "el motor PDFium no está disponible".to_owned(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::Find {
-                        query,
-                        generation,
-                        search_id,
-                    } => {
-                        let hits = match &engine {
-                            Some(engine) => engine
-                                .find_text(&query, || {
-                                    search_generation.load(Ordering::Relaxed) == search_id
-                                })
-                                .unwrap_or_default(),
-                            None => Vec::new(),
-                        };
-                        let _ = responses.send(RenderResponse::Found {
-                            generation,
-                            query,
-                            hits,
-                        });
-                    }
-                    RenderRequest::Render {
-                        page,
-                        zoom,
-                        pixels_per_point,
-                        theme,
-                        quality,
-                        generation: request_generation,
-                    } => {
-                        // Descartamos trabajos de una generación ya superada o de
-                        // páginas que salieron de pantalla mientras esperaban en la cola.
-                        let is_stale =
-                            request_generation != current_generation.load(Ordering::Relaxed) || {
-                                let packed = visible_range.load(Ordering::Relaxed);
-                                let first = packed >> 32;
-                                let last = packed & 0xffff_ffff;
-                                (page as i64) < first || (page as i64) > last
-                            };
-
-                        if is_stale {
-                            let _ = responses.send(RenderResponse::Cancelled {
-                                generation: request_generation,
-                                page,
-                                quality,
-                            });
-                            continue;
-                        }
-
-                        let result = match &engine {
-                            Some(engine) => {
-                                engine.render_page(page, zoom, pixels_per_point, theme, quality)
-                            }
-                            None => Err(PdfError::Init(
-                                "el motor PDFium no está disponible".to_string(),
-                            )),
-                        };
-
-                        let response = match result {
-                            Ok(data) => RenderResponse::Rendered {
-                                generation: request_generation,
-                                page,
-                                quality,
-                                data,
-                            },
-                            Err(error) => RenderResponse::Error {
-                                generation: request_generation,
-                                message: error.to_string(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::RenderPreviewPage {
-                        pdf_bytes,
-                        page,
-                        zoom,
-                        pixels_per_point,
-                        theme,
-                        quality,
-                        generation: request_generation,
-                        revision,
-                    } => {
-                        if request_generation != current_generation.load(Ordering::Relaxed) {
-                            continue;
-                        }
-                        let response = match &engine {
-                            Some(engine) => match engine.render_page_from_bytes(
-                                pdf_bytes,
-                                page,
-                                zoom,
-                                pixels_per_point,
-                                theme,
-                                quality,
-                            ) {
-                                Ok(data) => RenderResponse::PreviewRendered {
-                                    generation: request_generation,
-                                    revision,
-                                    page,
-                                    data,
-                                },
-                                Err(error) => RenderResponse::PreviewFailed {
-                                    generation: request_generation,
-                                    revision,
-                                    page,
-                                    message: error.to_string(),
-                                },
-                            },
-                            None => RenderResponse::PreviewFailed {
-                                generation: request_generation,
-                                revision,
-                                page,
-                                message: "el motor PDFium no está disponible".to_owned(),
-                            },
-                        };
-                        let _ = responses.send(response);
-                    }
-                    RenderRequest::ExtractText { .. } => {}
-                }
+                handle_render_request(
+                    &mut engine,
+                    request,
+                    &responses,
+                    &current_generation,
+                    &visible_range,
+                    &search_generation,
+                );
             }
         })
         .map(|_handle| ())
         .map_err(|error| PdfError::Thread(error.to_string()))
+}
+
+/// Ejecuta una única petición de [`RenderRequest`] sobre el propietario de PDFium.
+///
+/// Reutilizada tanto por el worker en proceso ([`spawn_render_worker`]) como por
+/// el proceso hijo aislado (`--pdf-worker`).
+pub(crate) fn handle_render_request(
+    engine: &mut Option<PdfEngine>,
+    request: RenderRequest,
+    responses: &Sender<RenderResponse>,
+    current_generation: &AtomicU64,
+    visible_range: &AtomicI64,
+    search_generation: &AtomicU64,
+) {
+    match request {
+        RenderRequest::CloseDocument { reply_id } => {
+            if let Some(engine) = engine.as_mut() {
+                engine.close_document();
+            }
+            let _ = responses.send(RenderResponse::DocumentClosed { reply_id });
+        }
+        RenderRequest::PrintDocument {
+            path,
+            pdf_bytes,
+            job,
+            cancel,
+            job_id,
+        } => {
+            let loaded_dll = LOADED_PDFIUM_PATH.get().map(PathBuf::as_path);
+            let source_bytes = match pdf_bytes {
+                Some(bytes) => Ok(bytes),
+                None => std::fs::read(&path)
+                    .map_err(|err| PdfError::Print(format!("no se pudo leer el PDF: {err}"))),
+            };
+            let result = source_bytes.and_then(|bytes| {
+                let mut on_progress = |done: usize, total: usize| {
+                    let _ = responses.send(RenderResponse::PrintProgress {
+                        job_id,
+                        done,
+                        total,
+                    });
+                };
+                crate::print_pdf_bytes(loaded_dll, &bytes, &job, &cancel, &mut on_progress)
+            });
+            let response = match result {
+                Ok(pages_printed) => RenderResponse::PrintFinished {
+                    job_id,
+                    pages_printed,
+                },
+                Err(PdfError::PrintCancelled) => RenderResponse::PrintCancelled { job_id },
+                Err(err) => RenderResponse::PrintFailed {
+                    job_id,
+                    message: err.to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::Open {
+            path,
+            generation: request_generation,
+        } => {
+            let result = match engine.as_mut() {
+                Some(engine) => engine.open_file(&path),
+                None => Err(PdfError::Init(
+                    "el motor PDFium no está disponible".to_string(),
+                )),
+            };
+
+            let response = match result {
+                Ok(info) => RenderResponse::Opened {
+                    generation: request_generation,
+                    info,
+                },
+                Err(error) => RenderResponse::Error {
+                    generation: request_generation,
+                    message: error.to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::Probe { document_id, path } => {
+            let response = match &engine {
+                Some(engine) => match engine.inspect_file(&path) {
+                    Ok(metadata) => RenderResponse::Probed {
+                        document_id,
+                        metadata,
+                    },
+                    Err(error) => RenderResponse::ProbeFailed {
+                        document_id,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::ProbeFailed {
+                    document_id,
+                    message: "el motor PDFium no está disponible".to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::Thumbnail {
+            document_id,
+            path,
+            max_width,
+            max_height,
+            theme,
+        } => {
+            let response = match &engine {
+                Some(engine) => {
+                    match engine.render_thumbnail(&path, max_width, max_height, theme) {
+                        Ok(image) => RenderResponse::Thumbnail { document_id, image },
+                        Err(_) => RenderResponse::ThumbnailFailed { document_id },
+                    }
+                }
+                None => RenderResponse::ThumbnailFailed { document_id },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::PageThumbnail {
+            page,
+            max_width,
+            max_height,
+            theme,
+            preserve_images,
+            generation: request_generation,
+        } => {
+            if request_generation != current_generation.load(Ordering::Relaxed) {
+                let _ = responses.send(RenderResponse::PageThumbnailFailed {
+                    generation: request_generation,
+                    page,
+                });
+                return;
+            }
+            let response = match &engine {
+                Some(engine) => match engine.render_page_thumbnail(
+                    page,
+                    max_width,
+                    max_height,
+                    theme,
+                    preserve_images,
+                ) {
+                    Ok(image) => RenderResponse::PageThumbnail {
+                        generation: request_generation,
+                        page,
+                        image,
+                    },
+                    Err(_) => RenderResponse::PageThumbnailFailed {
+                        generation: request_generation,
+                        page,
+                    },
+                },
+                None => RenderResponse::PageThumbnailFailed {
+                    generation: request_generation,
+                    page,
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::Text {
+            page,
+            generation: request_generation,
+        } => {
+            let text = match &engine {
+                Some(engine) => engine.page_text(page).unwrap_or_default(),
+                None => PageText::default(),
+            };
+            let _ = responses.send(RenderResponse::Text {
+                generation: request_generation,
+                page,
+                text,
+            });
+        }
+        RenderRequest::PageObjects {
+            page,
+            generation: request_generation,
+        } => {
+            let objects = match &engine {
+                Some(engine) => engine.page_objects(page).unwrap_or_default(),
+                None => PageObjects::default(),
+            };
+            let _ = responses.send(RenderResponse::PageObjects {
+                generation: request_generation,
+                page,
+                objects,
+            });
+        }
+        RenderRequest::DocumentAnnotations {
+            generation: request_generation,
+        } => {
+            let annotations = match &engine {
+                Some(engine)
+                    if request_generation == current_generation.load(Ordering::Relaxed) =>
+                {
+                    engine.document_annotations().unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            let _ = responses.send(RenderResponse::DocumentAnnotations {
+                generation: request_generation,
+                annotations,
+            });
+        }
+        RenderRequest::ExtractImage {
+            page,
+            object_index,
+            generation: request_generation,
+        } => {
+            let response = match &engine {
+                Some(engine) => match engine.extract_page_image(page, object_index) {
+                    Ok(image) => RenderResponse::ExtractedImage {
+                        generation: request_generation,
+                        page,
+                        object_index,
+                        image,
+                    },
+                    Err(error) => RenderResponse::ExtractImageFailed {
+                        generation: request_generation,
+                        page,
+                        object_index,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::ExtractImageFailed {
+                    generation: request_generation,
+                    page,
+                    object_index,
+                    message: "el motor PDFium no está disponible".to_owned(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::ExportRegion {
+            page,
+            rect,
+            scale,
+            theme,
+            generation: request_generation,
+        } => {
+            let response = match &engine {
+                Some(engine) => match engine.render_region(page, rect, scale, theme) {
+                    Ok(image) => RenderResponse::ExportedRegion {
+                        generation: request_generation,
+                        page,
+                        rect,
+                        image,
+                    },
+                    Err(error) => RenderResponse::ExportRegionFailed {
+                        generation: request_generation,
+                        page,
+                        rect,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::ExportRegionFailed {
+                    generation: request_generation,
+                    page,
+                    rect,
+                    message: "el motor PDFium no está disponible".to_owned(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::Find {
+            query,
+            generation,
+            search_id,
+        } => {
+            let hits = match &engine {
+                Some(engine) => engine
+                    .find_text(&query, || {
+                        search_generation.load(Ordering::Relaxed) == search_id
+                    })
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let _ = responses.send(RenderResponse::Found {
+                generation,
+                query,
+                hits,
+            });
+        }
+        RenderRequest::Render {
+            page,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            quality,
+            generation: request_generation,
+        } => {
+            // Descartamos trabajos de una generación ya superada o de
+            // páginas que salieron de pantalla mientras esperaban en la cola.
+            let is_stale = request_generation != current_generation.load(Ordering::Relaxed) || {
+                let packed = visible_range.load(Ordering::Relaxed);
+                let first = packed >> 32;
+                let last = packed & 0xffff_ffff;
+                (page as i64) < first || (page as i64) > last
+            };
+
+            if is_stale {
+                let _ = responses.send(RenderResponse::Cancelled {
+                    generation: request_generation,
+                    page,
+                    quality,
+                });
+                return;
+            }
+
+            let result = match &engine {
+                Some(engine) => engine.render_page(
+                    page,
+                    zoom,
+                    pixels_per_point,
+                    theme,
+                    preserve_images,
+                    quality,
+                ),
+                None => Err(PdfError::Init(
+                    "el motor PDFium no está disponible".to_string(),
+                )),
+            };
+
+            let response = match result {
+                Ok(data) => RenderResponse::Rendered {
+                    generation: request_generation,
+                    page,
+                    quality,
+                    data,
+                },
+                Err(error) => RenderResponse::Error {
+                    generation: request_generation,
+                    message: error.to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::RenderPreviewPage {
+            pdf_bytes,
+            page,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            quality,
+            generation: request_generation,
+            revision,
+        } => {
+            if request_generation != current_generation.load(Ordering::Relaxed) {
+                return;
+            }
+            let response = match &engine {
+                Some(engine) => match engine.render_page_from_bytes(
+                    pdf_bytes,
+                    page,
+                    zoom,
+                    pixels_per_point,
+                    theme,
+                    preserve_images,
+                    quality,
+                ) {
+                    Ok(data) => RenderResponse::PreviewRendered {
+                        generation: request_generation,
+                        revision,
+                        page,
+                        data,
+                    },
+                    Err(error) => RenderResponse::PreviewFailed {
+                        generation: request_generation,
+                        revision,
+                        page,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::PreviewFailed {
+                    generation: request_generation,
+                    revision,
+                    page,
+                    message: "el motor PDFium no está disponible".to_owned(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::ExtractText { document_id, path } => {
+            let response = match engine.as_ref() {
+                Some(eng) => match eng.extract_document_text(&path) {
+                    Ok(extracted) => RenderResponse::ExtractedText {
+                        document_id,
+                        extracted,
+                    },
+                    Err(error) => RenderResponse::ExtractFailed {
+                        document_id,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::ExtractFailed {
+                    document_id,
+                    message: "el motor PDFium no está disponible".to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+    }
 }
 
 fn extract_page_annotations(
@@ -1890,7 +2283,14 @@ mod tests {
         );
 
         let rendered = engine
-            .render_page(0, 1.0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Sharp)
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::DarkSoft,
+                true,
+                RenderQuality::Sharp,
+            )
             .expect("Should render dark page");
         assert!(rendered.image.width > 0 && rendered.image.height > 0);
         assert_eq!(
@@ -1900,7 +2300,14 @@ mod tests {
         assert!(rendered.display_width > 0.0 && rendered.display_height > 0.0);
 
         let inverted = engine
-            .render_page(0, 1.0, 1.0, ReaderTheme::DarkInverted, RenderQuality::Sharp)
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::DarkInverted,
+                true,
+                RenderQuality::Sharp,
+            )
             .expect("Should render inverted");
         assert_eq!(inverted.image.rgba.len(), rendered.image.rgba.len());
 
@@ -1911,6 +2318,7 @@ mod tests {
                     1.0,
                     1.0,
                     ReaderTheme::Light,
+                    true,
                     RenderQuality::Fast
                 )
                 .is_err()
@@ -1987,7 +2395,14 @@ mod tests {
         // El documento abierto sigue siendo el del lector.
         assert!(
             engine
-                .render_page(0, 1.0, 1.0, ReaderTheme::DarkSoft, RenderQuality::Fast)
+                .render_page(
+                    0,
+                    1.0,
+                    1.0,
+                    ReaderTheme::DarkSoft,
+                    true,
+                    RenderQuality::Fast
+                )
                 .is_ok()
         );
 
@@ -2062,7 +2477,7 @@ mod tests {
             for zoom in [0.5_f32, 1.0, 2.0] {
                 let start = std::time::Instant::now();
                 let page = engine
-                    .render_page(0, zoom, 1.0, ReaderTheme::DarkSoft, quality)
+                    .render_page(0, zoom, 1.0, ReaderTheme::DarkSoft, true, quality)
                     .expect("Should render");
                 println!(
                     "{quality:?} zoom {zoom:.1}: {}x{} en {:?}",
@@ -2094,7 +2509,7 @@ mod tests {
         );
 
         let last = engine
-            .render_page(2, 1.0, 1.0, ReaderTheme::Light, RenderQuality::Sharp)
+            .render_page(2, 1.0, 1.0, ReaderTheme::Light, true, RenderQuality::Sharp)
             .expect("Should render last page");
         assert_eq!(
             last.image.rgba.len(),

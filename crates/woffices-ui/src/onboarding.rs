@@ -185,14 +185,10 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                     }
                     ui.vertical(|ui| {
                         ui.label(
-                            Theme::display("Woffices", 20.0)
-                                .strong()
-                                .color(Theme::text_primary()),
+                            Theme::display_bold("Woffices", 20.0).color(Theme::text_primary()),
                         );
                         ui.label(
-                            RichText::new(tr("Documentos", "Documents"))
-                                .size(10.0)
-                                .strong()
+                            Theme::semibold(tr("Documentos", "Documents"), 10.0)
                                 .color(Theme::text_muted()),
                         );
                     });
@@ -201,15 +197,14 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                 ui.add_space(24.0);
                 ui.add(
                     egui::Label::new(
-                        Theme::display(
+                        Theme::display_bold(
                             tr(
                                 "Tu biblioteca documental, en calma.",
                                 "Your document library, calmly organized.",
                             ),
                             26.0,
                         )
-                            .strong()
-                            .color(Theme::text_primary()),
+                        .color(Theme::text_primary()),
                     )
                     .wrap(),
                 );
@@ -276,12 +271,7 @@ fn feature(ui: &mut egui::Ui, title: &str, body: &str) {
         );
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(title)
-                    .size(11.5)
-                    .strong()
-                    .color(Theme::text_primary()),
-            );
+            ui.label(Theme::semibold(title, 11.5).color(Theme::text_primary()));
             ui.add(
                 egui::Label::new(
                     RichText::new(body)
@@ -377,12 +367,7 @@ fn step_dots(ui: &mut egui::Ui, step: OnboardingStep) {
                 ui.painter()
                     .circle_stroke(center, 3.0, Stroke::new(1.0_f32, color));
             }
-            ui.label(
-                RichText::new(format!("{} {}", index + 1, label))
-                    .size(11.0)
-                    .strong()
-                    .color(text),
-            );
+            ui.label(Theme::semibold(format!("{} {}", index + 1, label), 11.0).color(text));
         }
     });
 }
@@ -393,11 +378,10 @@ fn folders_step(
     action: &mut Option<OnboardingAction>,
 ) {
     ui.label(
-        Theme::display(
+        Theme::display_bold(
             tr("¿Dónde están tus documentos?", "Where are your documents?"),
             24.0,
         )
-        .strong()
         .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
@@ -513,17 +497,18 @@ fn folders_step(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let enabled = selected > 0;
             let scan = egui::Button::new(
-                RichText::new(format!(
-                    "{}  {}",
-                    icons::MAGNIFYING_GLASS,
-                    if enabled {
-                        "Escanear carpetas"
-                    } else {
-                        "Elige una carpeta"
-                    }
-                ))
-                .size(12.0)
-                .strong()
+                Theme::semibold(
+                    format!(
+                        "{}  {}",
+                        icons::MAGNIFYING_GLASS,
+                        if enabled {
+                            "Escanear carpetas"
+                        } else {
+                            "Elige una carpeta"
+                        }
+                    ),
+                    12.0,
+                )
                 .color(if enabled {
                     Color32::WHITE
                 } else {
@@ -631,11 +616,10 @@ fn indexing_step(
     action: &mut Option<OnboardingAction>,
 ) {
     ui.label(
-        Theme::display(
+        Theme::display_bold(
             tr("Preparando la biblioteca", "Preparing your library"),
             24.0,
         )
-        .strong()
         .color(Theme::text_primary()),
     );
     ui.add_space(8.0);
@@ -656,12 +640,10 @@ fn indexing_step(
         ui.add(egui::Spinner::new().size(30.0));
         ui.add_space(12.0);
         ui.label(
-            RichText::new(tr(
-                "Indexando en segundo plano…",
-                "Indexing in the background…",
-            ))
-            .size(13.0)
-            .strong()
+            Theme::semibold(
+                tr("Indexando en segundo plano…", "Indexing in the background…"),
+                13.0,
+            )
             .color(Theme::text_primary()),
         );
         ui.add_space(4.0);
@@ -732,8 +714,7 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
     ui.add_space(14.0);
     ui.vertical_centered(|ui| {
         ui.label(
-            Theme::display(tr("Tu biblioteca está lista", "Your library is ready"), 24.0)
-                .strong()
+            Theme::display_bold(tr("Tu biblioteca está lista", "Your library is ready"), 24.0)
                 .color(Theme::text_primary()),
         );
         ui.add_space(6.0);
@@ -818,13 +799,14 @@ fn ready_step(ui: &mut egui::Ui, state: &OnboardingState, action: &mut Option<On
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let enter = egui::Button::new(
-                RichText::new(format!(
-                    "{}  {}",
-                    icons::HOUSE,
-                    tr("Abrir la biblioteca", "Open library")
-                ))
-                .size(12.0)
-                .strong()
+                Theme::semibold(
+                    format!(
+                        "{}  {}",
+                        icons::HOUSE,
+                        tr("Abrir la biblioteca", "Open library")
+                    ),
+                    12.0,
+                )
                 .color(Color32::WHITE),
             )
             .fill(Theme::accent_fill())
@@ -846,12 +828,7 @@ fn stat(ui: &mut egui::Ui, width: f32, value: &str, label: &str) {
             ui.set_width(width.min(170.0));
             ui.vertical(|ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(value)
-                            .size(18.0)
-                            .strong()
-                            .color(Theme::text_primary()),
-                    );
+                    ui.label(Theme::bold(value, 18.0).color(Theme::text_primary()));
                     ui.add(
                         egui::Label::new(
                             RichText::new(label).size(10.0).color(Theme::text_muted()),

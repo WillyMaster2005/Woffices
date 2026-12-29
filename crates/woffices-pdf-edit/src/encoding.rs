@@ -256,6 +256,49 @@ impl FontEncoding {
         matches!(self.kind, EncodingKind::ToUnicode { .. })
     }
 
+    /// Pares `(código, char)` disponibles para reconstruir `cmap` Unicode o validar glifos.
+    pub(crate) fn code_to_char_pairs(&self) -> Vec<(u32, char)> {
+        match &self.kind {
+            EncodingKind::Simple {
+                base, overrides, ..
+            } => {
+                let mut out = Vec::with_capacity(224);
+                for byte in 0x20_u8..=0xFF {
+                    let ch = overrides
+                        .get(&byte)
+                        .and_then(|text| {
+                            let mut chars = text.chars();
+                            let ch = chars.next()?;
+                            chars.next().is_none().then_some(ch)
+                        })
+                        .or_else(|| match base {
+                            BaseEncoding::WinAnsi => decode_winansi_byte(byte),
+                            BaseEncoding::MacRoman => Some(decode_macroman_byte(byte)),
+                        });
+                    if let Some(ch) = ch {
+                        out.push((u32::from(byte), ch));
+                    }
+                }
+                out
+            }
+            EncodingKind::ToUnicode { decode_map, .. } => {
+                let mut out = Vec::with_capacity(decode_map.len());
+                for (code_bytes, text) in decode_map {
+                    let mut chars = text.chars();
+                    let (Some(ch), None) = (chars.next(), chars.next()) else {
+                        continue;
+                    };
+                    let code = code_bytes
+                        .iter()
+                        .fold(0_u32, |acc, &b| (acc << 8) | u32::from(b));
+                    out.push((code, ch));
+                }
+                out
+            }
+            EncodingKind::RawTwoByte => Vec::new(),
+        }
+    }
+
     /// Formato de cadena PDF preferido al reescribir operadores con esta fuente.
     pub(crate) fn string_format(&self) -> StringFormat {
         if self.code_len() > 1 {

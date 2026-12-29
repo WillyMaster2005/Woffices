@@ -131,9 +131,9 @@ cargo run -p woffices -- sample.pdf
 ```
 
 Requisitos locales: toolchain estable de Rust y `pdfium.dll` x64 en la raíz del
-workspace (se embebe en el binario y se extrae a
-`%LOCALAPPDATA%\Woffices\Docs\runtime\` en tiempo de ejecución, con respaldo
-en `%TEMP%`).
+workspace (por defecto viaja junto a `woffices.exe` y se empaqueta en `dist\`,
+ZIP y MSI/Inno; el modo un solo archivo es opt-in con `--features embedded-pdfium`,
+que extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\` con respaldo en `%TEMP%`).
 
 ## 8. Estado de la migración
 

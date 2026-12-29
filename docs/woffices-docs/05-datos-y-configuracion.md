@@ -282,7 +282,10 @@ ignore_network_paths = true
 theme = "system"          # system | dark | light
 density = "comfortable"   # comfortable | compact
 language = "es"           # es | en | system
-page_theme = "dark-soft"  # original | dark-soft | dark-invert | sepia
+page_theme = "dark-soft"          # original | dark-soft | dark-invert | sepia
+font = "modern"                   # modern | editorial | system
+preserve_images_in_dark = true    # conserva colores de fotos/capturas en modos oscuros
+preserve_images_in_sepia = false  # conserva colores de fotos/capturas en modo sepia
 start_view = "recent"
 
 [search]

@@ -148,6 +148,7 @@ impl EditTextDraft {
                     page,
                     rect,
                     color: self.bg_color,
+                    rotation_deg: 0.0,
                 }),
                 ReplaceMode::Redact => ops.push(EditOperation::RedactRect { page, rect }),
                 ReplaceMode::Native => {}
@@ -163,6 +164,7 @@ impl EditTextDraft {
             family: self.font_family,
             bold: self.bold,
             italic: self.italic,
+            rotation_deg: 0.0,
         });
         ops
     }
@@ -340,6 +342,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
             family,
             bold,
             italic,
+            rotation_deg,
         } => Some(EditOperation::AddText {
             page: *page,
             x: x + DUPLICATE_OFFSET_PT,
@@ -350,6 +353,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
             family: *family,
             bold: *bold,
             italic: *italic,
+            rotation_deg: *rotation_deg,
         }),
         EditOperation::InsertImage {
             page,
@@ -357,6 +361,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
         } => Some(EditOperation::InsertImage {
             page: *page,
             rect: PdfRect::new(
@@ -368,6 +373,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
             pixels: pixels.clone(),
             pixel_width: *pixel_width,
             pixel_height: *pixel_height,
+            rotation_deg: *rotation_deg,
         }),
         EditOperation::StickyNote {
             page,
@@ -385,7 +391,12 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
             contents: contents.clone(),
             color: *color,
         }),
-        EditOperation::CoverRect { page, rect, color } => Some(EditOperation::CoverRect {
+        EditOperation::CoverRect {
+            page,
+            rect,
+            color,
+            rotation_deg,
+        } => Some(EditOperation::CoverRect {
             page: *page,
             rect: PdfRect::new(
                 rect.x + DUPLICATE_OFFSET_PT,
@@ -394,6 +405,7 @@ pub fn duplicate_edit_operation(op: &EditOperation) -> Option<EditOperation> {
                 rect.height,
             ),
             color: *color,
+            rotation_deg: *rotation_deg,
         }),
         EditOperation::RedactRect { .. }
         | EditOperation::ReplaceText { .. }
@@ -471,6 +483,37 @@ pub fn transform_edit_operation(
     transform_edit_operation_with_handle(before, delta_pdf, resize, None, aspect_ratio)
 }
 
+/// Devuelve la rotación horaria en grados si la operación soporta giro libre.
+#[must_use]
+pub fn edit_op_rotation_deg(op: &EditOperation) -> Option<f32> {
+    match op {
+        EditOperation::TextBox(tb) => Some(tb.rotation_deg),
+        EditOperation::CoverRect { rotation_deg, .. }
+        | EditOperation::AddText { rotation_deg, .. }
+        | EditOperation::InsertImage { rotation_deg, .. }
+        | EditOperation::TransformImage { rotation_deg, .. } => Some(*rotation_deg),
+        _ => None,
+    }
+}
+
+/// Actualiza la rotación horaria en grados de una operación si soporta giro libre.
+pub fn set_edit_op_rotation_deg(op: &mut EditOperation, deg: f32) -> bool {
+    match op {
+        EditOperation::TextBox(tb) => {
+            tb.rotation_deg = deg;
+            true
+        }
+        EditOperation::CoverRect { rotation_deg, .. }
+        | EditOperation::AddText { rotation_deg, .. }
+        | EditOperation::InsertImage { rotation_deg, .. }
+        | EditOperation::TransformImage { rotation_deg, .. } => {
+            *rotation_deg = deg;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Desplaza o redimensiona una operación soportando los 8 tiradores de [`EditOperation::TextBox`].
 #[must_use]
 pub fn transform_edit_operation_with_handle(
@@ -485,13 +528,20 @@ pub fn transform_edit_operation_with_handle(
     }
     match before.clone() {
         EditOperation::TextBox(mut tb) => {
-            tb.rect = transform_textbox_rect(tb.rect, delta_pdf, box_handle);
+            tb.rect =
+                transform_textbox_rect_rotated(tb.rect, tb.rotation_deg, delta_pdf, box_handle);
             EditOperation::TextBox(tb)
         }
-        EditOperation::CoverRect { page, rect, color } => EditOperation::CoverRect {
+        EditOperation::CoverRect {
             page,
-            rect: transform_rect(rect, delta_pdf, resize, None),
+            rect,
             color,
+            rotation_deg,
+        } => EditOperation::CoverRect {
+            page,
+            rect: transform_rect_rotated(rect, rotation_deg, delta_pdf, resize, None),
+            color,
+            rotation_deg,
         },
         EditOperation::RedactRect { page, rect } => EditOperation::RedactRect {
             page,
@@ -514,12 +564,14 @@ pub fn transform_edit_operation_with_handle(
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
         } => EditOperation::InsertImage {
             page,
-            rect: transform_rect(rect, delta_pdf, resize, aspect_ratio),
+            rect: transform_rect_rotated(rect, rotation_deg, delta_pdf, resize, aspect_ratio),
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
         },
         EditOperation::TransformImage {
             page,
@@ -530,15 +582,17 @@ pub fn transform_edit_operation_with_handle(
             flip_y,
             replacement,
             layer,
+            rotation_deg,
         } => EditOperation::TransformImage {
             page,
             original_rect,
-            rect: transform_rect(rect, delta_pdf, resize, aspect_ratio),
+            rect: transform_rect_rotated(rect, rotation_deg, delta_pdf, resize, aspect_ratio),
             quarter_turns,
             flip_x,
             flip_y,
             replacement,
             layer,
+            rotation_deg,
         },
         EditOperation::StickyNote {
             page,
@@ -565,9 +619,13 @@ pub fn transform_edit_operation_with_handle(
             family,
             bold,
             italic,
+            rotation_deg,
         } => {
             if resize {
-                let next_size = (font_size + delta_pdf.y * 0.4).clamp(6.0, 72.0);
+                let rad = rotation_deg.to_radians();
+                let (sin, cos) = rad.sin_cos();
+                let local_dy = -delta_pdf.x * sin + delta_pdf.y * cos;
+                let next_size = (font_size + local_dy * 0.4).clamp(6.0, 72.0);
                 EditOperation::AddText {
                     page,
                     x,
@@ -578,6 +636,7 @@ pub fn transform_edit_operation_with_handle(
                     family,
                     bold,
                     italic,
+                    rotation_deg,
                 }
             } else {
                 EditOperation::AddText {
@@ -590,11 +649,79 @@ pub fn transform_edit_operation_with_handle(
                     family,
                     bold,
                     italic,
+                    rotation_deg,
                 }
             }
         }
         other => other,
     }
+}
+
+/// Calcula el ángulo horario en grados `[0, 360)` al arrastrar el asa de rotación.
+///
+/// Con `snap_15` (`Shift`) encaja a múltiplos de `15°`; sin él ofrece un imán
+/// suave de `±2.5°` hacia `0°`, `90°`, `180°` y `270°`.
+#[must_use]
+pub fn rotate_textbox_deg(
+    center_screen: egui::Pos2,
+    pointer_screen: egui::Pos2,
+    snap_15: bool,
+) -> f32 {
+    let raw_rad = (pointer_screen.y - center_screen.y).atan2(pointer_screen.x - center_screen.x)
+        + std::f32::consts::FRAC_PI_2;
+    if !raw_rad.is_finite() {
+        return 0.0;
+    }
+    let mut deg = raw_rad.to_degrees().rem_euclid(360.0);
+    if snap_15 {
+        deg = (deg / 15.0).round() * 15.0;
+    } else {
+        for cardinal in [0.0_f32, 90.0, 180.0, 270.0, 360.0] {
+            if (deg - cardinal).abs() <= 2.5 {
+                deg = cardinal;
+                break;
+            }
+        }
+    }
+    deg = deg.rem_euclid(360.0);
+    if deg >= 359.99 { 0.0 } else { deg }
+}
+
+fn transform_textbox_rect_rotated(
+    rect: PdfRect,
+    rotation_deg: f32,
+    delta: egui::Vec2,
+    handle: Option<BoxHandle>,
+) -> PdfRect {
+    if matches!(
+        handle,
+        None | Some(BoxHandle::Border | BoxHandle::None | BoxHandle::Rotate)
+    ) || !rotation_deg.is_finite()
+        || rotation_deg.abs() <= 0.01
+    {
+        return transform_textbox_rect(rect, delta, handle);
+    }
+    let rad = rotation_deg.to_radians();
+    let (sin, cos) = rad.sin_cos();
+    let local_delta = egui::vec2(
+        delta.x * cos + delta.y * sin,
+        -delta.x * sin + delta.y * cos,
+    );
+    let old_cx = rect.x + rect.width * 0.5;
+    let old_cy = rect.y + rect.height * 0.5;
+    let resized = transform_textbox_rect(rect, local_delta, handle);
+    let new_local_cx = resized.x + resized.width * 0.5;
+    let new_local_cy = resized.y + resized.height * 0.5;
+    let ldcx = new_local_cx - old_cx;
+    let ldcy = new_local_cy - old_cy;
+    let world_cx = old_cx + ldcx * cos - ldcy * sin;
+    let world_cy = old_cy + ldcx * sin + ldcy * cos;
+    PdfRect::new(
+        (world_cx - resized.width * 0.5).max(0.0),
+        (world_cy - resized.height * 0.5).max(0.0),
+        resized.width,
+        resized.height,
+    )
 }
 
 fn transform_textbox_rect(rect: PdfRect, delta: egui::Vec2, handle: Option<BoxHandle>) -> PdfRect {
@@ -792,6 +919,8 @@ pub fn textbox_from_detected_block(
         letter_spacing: 0.0,
         font_hint: block.font_hint,
         preserve_original_font: true,
+        source_font_name: block.source_font_name.clone(),
+        rotation_deg: 0.0,
     })
 }
 
@@ -823,9 +952,41 @@ pub fn textbox_only_height_changed(initial: &EditOperation, current: &EditOperat
         && (a.letter_spacing - b.letter_spacing).abs() < 0.01
         && a.font_hint == b.font_hint
         && a.preserve_original_font == b.preserve_original_font
+        && (a.rotation_deg - b.rotation_deg).abs() < 0.01
 }
 
 pub use woffices_ui::reader::align_galley_rows;
+
+fn transform_rect_rotated(
+    rect: PdfRect,
+    rotation_deg: f32,
+    delta: egui::Vec2,
+    resize: bool,
+    aspect_ratio: Option<f32>,
+) -> PdfRect {
+    if !resize || !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+        return transform_rect(rect, delta, resize, aspect_ratio);
+    }
+    let rad = rotation_deg.to_radians();
+    let (sin, cos) = rad.sin_cos();
+    let local_delta = egui::vec2(
+        delta.x * cos + delta.y * sin,
+        -delta.x * sin + delta.y * cos,
+    );
+    let resized = transform_rect(rect, local_delta, true, aspect_ratio);
+    let old_cx = rect.x + rect.width * 0.5;
+    let old_cy = rect.y + rect.height * 0.5;
+    let ldcx = (resized.x + resized.width * 0.5) - old_cx;
+    let ldcy = (resized.y + resized.height * 0.5) - old_cy;
+    let world_cx = old_cx + ldcx * cos - ldcy * sin;
+    let world_cy = old_cy + ldcx * sin + ldcy * cos;
+    PdfRect::new(
+        (world_cx - resized.width * 0.5).max(0.0),
+        (world_cy - resized.height * 0.5).max(0.0),
+        resized.width,
+        resized.height,
+    )
+}
 
 fn transform_rect(
     rect: PdfRect,
@@ -1358,6 +1519,7 @@ mod tests {
             page: 0,
             rect: PdfRect::new(1.0, 2.0, 10.0, 10.0),
             color: PdfColor::white(),
+            rotation_deg: 0.0,
         });
         store.store(&a, draft_a);
 
@@ -1382,6 +1544,7 @@ mod tests {
             page: 0,
             rect: PdfRect::new(0.0, 0.0, 10.0, 10.0),
             color: PdfColor::white(),
+            rotation_deg: 0.0,
         });
         let mut draft_b = EditDraft::new();
         draft_b.push(EditOperation::RedactRect {
@@ -1446,6 +1609,7 @@ mod tests {
             pixels: vec![0; 4],
             pixel_width: 1,
             pixel_height: 1,
+            rotation_deg: 0.0,
         };
         assert!(matches!(
             transform_edit_operation(&img, egui::vec2(15.0, -5.0), false, None),
@@ -1521,6 +1685,7 @@ mod tests {
             italic: false,
             color: PdfColor::black(),
             font_hint: None,
+            source_font_name: None,
         };
         let op = textbox_from_detected_block(&block, Some(260.0), PdfColor::white());
         let EditOperation::TextBox(mut tb) = op.clone() else {
@@ -1731,6 +1896,7 @@ mod tests {
                     family: PdfFontFamily::Helvetica,
                     bold: false,
                     italic: false,
+                    rotation_deg: 0.0,
                 }],
             )
             .expect("render page 1 preview");
@@ -1743,6 +1909,7 @@ mod tests {
                 1.0,
                 1.0,
                 woffices_core::ReaderTheme::Light,
+                true,
                 woffices_core::RenderQuality::Sharp,
             )
             .expect("render mini-pdf in pdfium");
@@ -1795,12 +1962,15 @@ mod tests {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
+            source_font_name: Some("BIIIXA+Supply-Light".to_owned()),
+            rotation_deg: 0.0,
         });
         let dup = duplicate_edit_operation(&tb).expect("textbox duplicable");
         assert!(matches!(
             dup,
             EditOperation::TextBox(t)
                 if t.original_rect.is_none()
+                    && t.source_font_name.as_deref() == Some("BIIIXA+Supply-Light")
                     && (t.rect.x - 22.0).abs() < 0.01
                     && (t.rect.y - 32.0).abs() < 0.01
         ));
@@ -1815,6 +1985,7 @@ mod tests {
             family: PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         };
         assert!(matches!(
             duplicate_edit_operation(&add_text),
@@ -1850,8 +2021,104 @@ mod tests {
             page: 0,
             rect: PdfRect::new(0.0, 0.0, 10.0, 10.0),
             color: PdfColor::white(),
+            rotation_deg: 0.0,
         };
         assert!(!edit_operation_summary(&cover).is_empty());
+    }
+
+    #[test]
+    fn rotate_applies_to_images_cover_and_add_text() {
+        let mut img = EditOperation::InsertImage {
+            page: 0,
+            rect: PdfRect::new(20.0, 30.0, 100.0, 50.0),
+            pixels: vec![0; 4],
+            pixel_width: 1,
+            pixel_height: 1,
+            rotation_deg: 0.0,
+        };
+        assert!(set_edit_op_rotation_deg(&mut img, 45.0));
+        assert_eq!(edit_op_rotation_deg(&img), Some(45.0));
+        // Redimensionar una imagen rotada 90° preserva su proporción y gira delta al eje local.
+        let _ = set_edit_op_rotation_deg(&mut img, 90.0);
+        let resized = transform_edit_operation_with_handle(
+            &img,
+            egui::vec2(0.0, 20.0),
+            true,
+            None,
+            Some(2.0),
+        );
+        assert!(matches!(
+            resized,
+            EditOperation::InsertImage { rect, rotation_deg, .. }
+                if (rect.width - 120.0).abs() < 0.01
+                    && (rect.height - 60.0).abs() < 0.01
+                    && (rotation_deg - 90.0).abs() < 0.01
+        ));
+
+        let mut cover = EditOperation::CoverRect {
+            page: 0,
+            rect: PdfRect::new(0.0, 0.0, 40.0, 20.0),
+            color: PdfColor::white(),
+            rotation_deg: 0.0,
+        };
+        assert!(set_edit_op_rotation_deg(&mut cover, 30.0));
+        assert_eq!(edit_op_rotation_deg(&cover), Some(30.0));
+
+        let mut add = EditOperation::AddText {
+            page: 0,
+            x: 10.0,
+            y: 20.0,
+            text: "Hola".to_owned(),
+            font_size: 12.0,
+            color: PdfColor::black(),
+            family: PdfFontFamily::Helvetica,
+            bold: false,
+            italic: false,
+            rotation_deg: 0.0,
+        };
+        assert!(set_edit_op_rotation_deg(&mut add, 15.0));
+        assert_eq!(edit_op_rotation_deg(&add), Some(15.0));
+
+        let redact = EditOperation::RedactRect {
+            page: 0,
+            rect: PdfRect::new(0.0, 0.0, 20.0, 10.0),
+        };
+        assert_eq!(edit_op_rotation_deg(&redact), None);
+    }
+
+    #[test]
+    fn rotate_textbox_deg_maps_positions_snaps_cardinals_and_shift_15() {
+        let center = egui::pos2(100.0, 100.0);
+        // Arriba -> 0°
+        assert!((rotate_textbox_deg(center, egui::pos2(100.0, 50.0), false)).abs() < 0.01);
+        // Derecha -> 90°
+        assert!((rotate_textbox_deg(center, egui::pos2(150.0, 100.0), false) - 90.0).abs() < 0.01);
+        // Abajo -> 180°
+        assert!((rotate_textbox_deg(center, egui::pos2(100.0, 150.0), false) - 180.0).abs() < 0.01);
+        // Izquierda -> 270°
+        assert!((rotate_textbox_deg(center, egui::pos2(50.0, 100.0), false) - 270.0).abs() < 0.01);
+        // Imán suave cerca de 90° (91.5° -> 90°).
+        let near_90 = egui::pos2(
+            center.x + 50.0 * 1.5_f32.to_radians().cos(),
+            center.y + 50.0 * 1.5_f32.to_radians().sin(),
+        );
+        assert!((rotate_textbox_deg(center, near_90, false) - 90.0).abs() < 0.01);
+        // Shift encaja a múltiplos de 15° (diagonal derecha-abajo ~135°).
+        assert!((rotate_textbox_deg(center, egui::pos2(140.0, 142.0), true) - 135.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn transform_textbox_rect_rotated_widens_along_local_axis() {
+        let rect = PdfRect::new(100.0, 100.0, 80.0, 20.0);
+        // Con rotación 90° CW, arrastrar Right hacia abajo (+y) ensancha el cuadro en vez de ignorarlo.
+        let widened = transform_textbox_rect_rotated(
+            rect,
+            90.0,
+            egui::vec2(0.0, 20.0),
+            Some(BoxHandle::Right),
+        );
+        assert!((widened.width - 100.0).abs() < 0.01);
+        assert!((widened.height - 20.0).abs() < 0.01);
     }
 
     fn minimal_two_page_pdf() -> Vec<u8> {

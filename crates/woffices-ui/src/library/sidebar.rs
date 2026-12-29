@@ -14,8 +14,14 @@ pub(super) fn render_sidebar(
         SIDEBAR_WIDTH
     };
     let margin_x = if rail { 8.0 } else { 14.0 };
+    let rail_radius = if rail {
+        crate::theme::RADIUS_CARD
+    } else {
+        crate::theme::RADIUS_PANEL
+    };
     let card_frame = if rail {
-        crate::theme::floating_panel_frame(egui::Margin::symmetric(margin_x, 16.0))
+        crate::theme::floating_panel_frame(egui::Margin::symmetric(margin_x, 14.0))
+            .rounding(Rounding::same(rail_radius))
     } else {
         // Borde derecho estrecho + `scroll_gutter` en el contenido: la barra de
         // scroll se apoya en la pared de la tarjeta y nunca pisa los contadores.
@@ -23,7 +29,7 @@ pub(super) fn render_sidebar(
             left: 14.0,
             right: 4.0,
             top: 16.0,
-            bottom: 16.0,
+            bottom: 14.0,
         })
     };
 
@@ -47,91 +53,7 @@ pub(super) fn render_sidebar(
                 ui.spacing_mut().item_spacing.y = 3.0;
 
                 if rail {
-                    ui.vertical_centered(|ui| {
-                        if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
-                            ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(30.0)));
-                        }
-                        if !narrow_window {
-                            ui.add_space(6.0);
-                            if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                                .on_hover_text(tr("Expandir barra lateral", "Expand sidebar"))
-                                .clicked()
-                            {
-                                view.sidebar_collapsed = false;
-                            }
-                        }
-                    });
-                    ui.add_space(16.0);
-                    for scope in SCOPES {
-                        let selected = view.filter == scope
-                            && view.status.is_none()
-                            && !view.only_scanned
-                            && view.folder.is_none()
-                            && view.tag.is_none();
-                        let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
-                        if sidebar_rail_item(
-                            ui,
-                            scope_icon(scope),
-                            selected,
-                            Theme::text_secondary(),
-                        )
-                        .on_hover_text(tip)
-                        .clicked()
-                        {
-                            view.filter = scope;
-                            view.status = None;
-                            view.only_scanned = false;
-                            view.folder = None;
-                            view.tag = None;
-                        }
-                    }
-                    crate::theme::hairline_divider_spaced(ui, 6.0);
-                    for (status, icon, label, count) in [
-                        (
-                            DocumentStatus::Failed,
-                            icons::X_CIRCLE,
-                            tr("Fallidos", "Failed"),
-                            counts.failed,
-                        ),
-                        (
-                            DocumentStatus::Missing,
-                            icons::WARNING,
-                            tr("Faltantes", "Missing"),
-                            counts.missing,
-                        ),
-                    ] {
-                        let selected = view.status == Some(status);
-                        let color = if count > 0 {
-                            Theme::danger()
-                        } else {
-                            Theme::text_muted()
-                        };
-                        if sidebar_rail_item(ui, icon, selected, color)
-                            .on_hover_text(format!("{label} ({count})"))
-                            .clicked()
-                        {
-                            view.only_scanned = false;
-                            view.folder = None;
-                            view.status = if selected { None } else { Some(status) };
-                        }
-                    }
-                    let scanned_color = if counts.scanned > 0 {
-                        Theme::warning()
-                    } else {
-                        Theme::text_muted()
-                    };
-                    if sidebar_rail_item(ui, icons::FILE_TEXT, view.only_scanned, scanned_color)
-                        .on_hover_text(format!(
-                            "{} ({})",
-                            tr("Sin texto", "No text"),
-                            counts.scanned
-                        ))
-                        .clicked()
-                    {
-                        view.status = None;
-                        view.folder = None;
-                        view.only_scanned = !view.only_scanned;
-                    }
+                    render_rail(ui, view, counts, narrow_window);
                     return;
                 }
 
@@ -142,15 +64,13 @@ pub(super) fn render_sidebar(
                             ui.add_space(4.0);
                         }
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(
-                                Theme::display("Woffices", 20.0)
-                                    .strong()
-                                    .color(Theme::text_primary()),
+                                Theme::display_bold("Woffices", 20.0).color(Theme::text_primary()),
                             );
                             ui.label(
                                 RichText::new(tr("Documentos", "Documents"))
-                                    .size(10.0)
-                                    .strong()
+                                    .size(10.5)
                                     .color(Theme::text_muted()),
                             );
                         });
@@ -170,9 +90,9 @@ pub(super) fn render_sidebar(
 
                 ui.add_space(18.0);
                 let footer_reserve = if counts.indexing_total > counts.indexing_done {
-                    82.0
+                    84.0
                 } else {
-                    54.0
+                    56.0
                 };
                 let nav_height = (ui.available_height() - footer_reserve).max(60.0);
                 egui::ScrollArea::vertical()
@@ -183,9 +103,7 @@ pub(super) fn render_sidebar(
                         crate::theme::scroll_gutter(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
-                                RichText::new(tr("BIBLIOTECA", "LIBRARY"))
-                                    .size(9.5)
-                                    .strong()
+                                Theme::semibold(tr("BIBLIOTECA", "LIBRARY"), 9.5)
                                     .color(Theme::text_muted()),
                             );
                             ui.add_space(6.0);
@@ -203,22 +121,17 @@ pub(super) fn render_sidebar(
                                     counts.for_scope(scope),
                                     selected,
                                     Theme::text_secondary(),
+                                    false,
                                 )
                                 .clicked()
                                 {
-                                    view.filter = scope;
-                                    view.status = None;
-                                    view.only_scanned = false;
-                                    view.folder = None;
-                                    view.tag = None;
+                                    apply_scope_filter(view, scope);
                                 }
                             }
 
                             ui.add_space(22.0);
                             ui.label(
-                                RichText::new(tr("ESTADO", "STATUS"))
-                                    .size(9.5)
-                                    .strong()
+                                Theme::semibold(tr("ESTADO", "STATUS"), 9.5)
                                     .color(Theme::text_muted()),
                             );
                             ui.add_space(6.0);
@@ -242,10 +155,10 @@ pub(super) fn render_sidebar(
                                 } else {
                                     Theme::text_muted()
                                 };
-                                if sidebar_row(ui, icon, label, count, selected, color).clicked() {
-                                    view.only_scanned = false;
-                                    view.folder = None;
-                                    view.status = if selected { None } else { Some(status) };
+                                if sidebar_row(ui, icon, label, count, selected, color, true)
+                                    .clicked()
+                                {
+                                    apply_status_filter(view, status, selected);
                                 }
                             }
                             let scanned_color = if counts.scanned > 0 {
@@ -260,12 +173,11 @@ pub(super) fn render_sidebar(
                                 counts.scanned,
                                 view.only_scanned,
                                 scanned_color,
+                                true,
                             )
                             .clicked()
                             {
-                                view.status = None;
-                                view.folder = None;
-                                view.only_scanned = !view.only_scanned;
+                                apply_scanned_filter(view);
                             }
 
                             if !counts.folders.is_empty() {
@@ -275,9 +187,7 @@ pub(super) fn render_sidebar(
                             if !counts.tags.is_empty() {
                                 ui.add_space(22.0);
                                 ui.label(
-                                    RichText::new(tr("ETIQUETAS", "TAGS"))
-                                        .size(9.5)
-                                        .strong()
+                                    Theme::semibold(tr("ETIQUETAS", "TAGS"), 9.5)
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(6.0);
@@ -339,10 +249,10 @@ pub(super) fn render_sidebar(
                                         *count,
                                         selected,
                                         Theme::text_secondary(),
+                                        false,
                                     );
                                     if resp.clicked() {
-                                        view.folder = None;
-                                        view.tag = if selected { None } else { Some(tag.clone()) };
+                                        apply_tag_filter(view, tag, selected);
                                     }
                                     resp.context_menu(|ui| {
                                         ui.set_min_width(224.0);
@@ -413,12 +323,10 @@ pub(super) fn render_sidebar(
                                 }
                             }
 
-                            if !rail && !view.saved_searches.is_empty() {
+                            if !view.saved_searches.is_empty() {
                                 ui.add_space(16.0);
                                 ui.label(
-                                    RichText::new(tr("GUARDADAS", "SAVED"))
-                                        .size(9.5)
-                                        .strong()
+                                    Theme::semibold(tr("GUARDADAS", "SAVED"), 9.5)
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(6.0);
@@ -480,12 +388,25 @@ pub(super) fn render_sidebar(
                                             egui::FontId::proportional(12.0),
                                             text_color,
                                         );
-                                        let shown = ellipsize_two_lines(query, 20);
-                                        painter.text(
-                                            egui::pos2(rect.left() + 26.0, rect.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            shown,
+                                        let text_left = rect.left() + 26.0;
+                                        let text_right = if hovered {
+                                            remove_rect.left() - 4.0
+                                        } else {
+                                            rect.right() - 8.0
+                                        };
+                                        let galley = layout_ellipsized(
+                                            painter,
+                                            query,
                                             egui::FontId::proportional(11.5),
+                                            text_color,
+                                            (text_right - text_left).max(20.0),
+                                        );
+                                        painter.galley(
+                                            egui::pos2(
+                                                text_left,
+                                                rect.center().y - galley.size().y * 0.5,
+                                            ),
+                                            galley,
                                             text_color,
                                         );
                                         if hovered {
@@ -517,20 +438,29 @@ pub(super) fn render_sidebar(
 
                 crate::theme::scroll_gutter(ui, |ui| {
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        ui.label(
-                            RichText::new(concat!(env!("CARGO_PKG_VERSION"), " · win-x64"))
-                                .size(10.0)
-                                .color(Theme::text_muted()),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(tr(
-                                "Local-first · sin telemetría",
-                                "Local-first · no telemetry",
-                            ))
-                            .size(10.0)
-                            .color(Theme::text_muted()),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(
+                                    RichText::new(tr(
+                                        "Local-first · sin telemetría",
+                                        "Local-first · no telemetry",
+                                    ))
+                                    .size(10.0)
+                                    .color(Theme::text_muted()),
+                                );
+                                ui.label(
+                                    RichText::new(concat!(env!("CARGO_PKG_VERSION"), " · win-x64"))
+                                        .size(10.0)
+                                        .color(Theme::text_muted().gamma_multiply(0.8)),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if sidebar_icon_action(ui, icons::GEAR, tr("Ajustes", "Settings")) {
+                                    *action = Some(LibraryAction::OpenSettings);
+                                }
+                            });
+                        });
                         if counts.indexing_total > counts.indexing_done {
                             ui.add_space(10.0);
                             let ratio = (counts.indexing_done as f32
@@ -576,12 +506,285 @@ pub(super) fn render_sidebar(
                     });
                 });
             });
-            crate::theme::paint_top_highlight(
-                ui.painter(),
-                panel.response.rect,
-                crate::theme::RADIUS_PANEL,
-            );
+            crate::theme::paint_top_highlight(ui.painter(), panel.response.rect, rail_radius);
         });
+}
+
+fn apply_scope_filter(view: &mut LibraryView, scope: DocumentScope) {
+    view.filter = scope;
+    view.status = None;
+    view.only_scanned = false;
+    view.folder = None;
+    view.tag = None;
+}
+
+fn apply_status_filter(view: &mut LibraryView, status: DocumentStatus, already_selected: bool) {
+    view.only_scanned = false;
+    view.folder = None;
+    view.tag = None;
+    view.status = if already_selected { None } else { Some(status) };
+}
+
+fn apply_scanned_filter(view: &mut LibraryView) {
+    view.status = None;
+    view.folder = None;
+    view.tag = None;
+    view.only_scanned = !view.only_scanned;
+}
+
+fn apply_tag_filter(view: &mut LibraryView, tag: &str, already_selected: bool) {
+    view.folder = None;
+    view.status = None;
+    view.only_scanned = false;
+    view.tag = if already_selected {
+        None
+    } else {
+        Some(tag.to_owned())
+    };
+}
+
+/// Dibuja la barra vertical de selección dentro de una fila redondeada.
+fn paint_active_indicator(painter: &egui::Painter, rect: Rect, pad_y: f32) {
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.left() + 2.0, rect.top() + pad_y),
+            Vec2::new(2.5, (rect.height() - pad_y * 2.0).max(6.0)),
+        ),
+        Rounding::same(crate::theme::RADIUS_PILL),
+        Theme::accent(),
+    );
+}
+
+/// Maqueta texto en una sola línea truncando por ancho real en píxeles.
+fn layout_ellipsized(
+    painter: &egui::Painter,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(8.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Botón cuadrado discreto para acciones secundarias del sidebar (`+`, Ajustes).
+fn sidebar_icon_action(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let rounding = Rounding::same(crate::theme::RADIUS_SM);
+        if resp.hovered() {
+            painter.rect_filled(rect, rounding, Theme::bg_hover());
+        }
+        if resp.has_focus() {
+            crate::theme::paint_focus_ring(painter, rect, rounding);
+        }
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::proportional(12.5),
+            if resp.hovered() {
+                Theme::text_primary()
+            } else {
+                Theme::text_muted()
+            },
+        );
+    }
+    resp.clicked()
+}
+
+fn render_rail(
+    ui: &mut egui::Ui,
+    view: &mut LibraryView,
+    counts: &LibraryCounts,
+    narrow_window: bool,
+) {
+    ui.vertical_centered(|ui| {
+        if let Some(logo) = crate::logo::logo_texture(ui.ctx()) {
+            ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(30.0)));
+        }
+    });
+    if !narrow_window {
+        ui.add_space(6.0);
+        if sidebar_rail_item(
+            ui,
+            icons::SIDEBAR_SIMPLE,
+            false,
+            Theme::text_secondary(),
+            None,
+        )
+        .on_hover_text(tr("Expandir barra lateral", "Expand sidebar"))
+        .clicked()
+        {
+            view.sidebar_collapsed = false;
+        }
+    }
+    ui.add_space(12.0);
+    for scope in SCOPES {
+        let selected = view.filter == scope
+            && view.status.is_none()
+            && !view.only_scanned
+            && view.folder.is_none()
+            && view.tag.is_none();
+        let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
+        if sidebar_rail_item(
+            ui,
+            scope_icon(scope),
+            selected,
+            Theme::text_secondary(),
+            None,
+        )
+        .on_hover_text(tip)
+        .clicked()
+        {
+            apply_scope_filter(view, scope);
+        }
+    }
+    crate::theme::hairline_divider_spaced(ui, 6.0);
+    for (status, icon, label, count) in [
+        (
+            DocumentStatus::Failed,
+            icons::X_CIRCLE,
+            tr("Fallidos", "Failed"),
+            counts.failed,
+        ),
+        (
+            DocumentStatus::Missing,
+            icons::WARNING,
+            tr("Faltantes", "Missing"),
+            counts.missing,
+        ),
+    ] {
+        let selected = view.status == Some(status);
+        let color = if count > 0 {
+            Theme::danger()
+        } else {
+            Theme::text_muted()
+        };
+        let badge = (count > 0).then_some((count, Theme::danger()));
+        if sidebar_rail_item(ui, icon, selected, color, badge)
+            .on_hover_text(format!("{label} ({count})"))
+            .clicked()
+        {
+            apply_status_filter(view, status, selected);
+        }
+    }
+    let scanned_color = if counts.scanned > 0 {
+        Theme::warning()
+    } else {
+        Theme::text_muted()
+    };
+    let scanned_badge = (counts.scanned > 0).then_some((counts.scanned, Theme::warning()));
+    if sidebar_rail_item(
+        ui,
+        icons::FILE_TEXT,
+        view.only_scanned,
+        scanned_color,
+        scanned_badge,
+    )
+    .on_hover_text(format!(
+        "{} ({})",
+        tr("Sin texto", "No text"),
+        counts.scanned
+    ))
+    .clicked()
+    {
+        apply_scanned_filter(view);
+    }
+
+    let has_folder = !counts.folders.is_empty() || view.folder.is_some();
+    let has_tag = !counts.tags.is_empty() || view.tag.is_some();
+    if has_folder || has_tag {
+        crate::theme::hairline_divider_spaced(ui, 6.0);
+        if has_folder {
+            let active = view.folder.is_some();
+            let tip = match view.folder.as_deref() {
+                Some(path) if narrow_window => format!("{}: {path}", tr("Carpeta", "Folder")),
+                Some(path) => format!(
+                    "{}: {path} — {}",
+                    tr("Carpeta activa", "Active folder"),
+                    tr("clic para expandir", "click to expand")
+                ),
+                None if narrow_window => tr("Carpetas", "Folders").to_owned(),
+                None => tr("Carpetas (clic para expandir)", "Folders (click to expand)").to_owned(),
+            };
+            if sidebar_rail_item(ui, icons::FOLDER, active, Theme::text_secondary(), None)
+                .on_hover_text(tip)
+                .clicked()
+                && !narrow_window
+            {
+                view.sidebar_collapsed = false;
+            }
+        }
+        if has_tag {
+            let active = view.tag.is_some();
+            let tip = match view.tag.as_deref() {
+                Some(tag) if narrow_window => format!("{}: {tag}", tr("Etiqueta", "Tag")),
+                Some(tag) => format!(
+                    "{}: {tag} — {}",
+                    tr("Etiqueta activa", "Active tag"),
+                    tr("clic para expandir", "click to expand")
+                ),
+                None if narrow_window => tr("Etiquetas", "Tags").to_owned(),
+                None => tr("Etiquetas (clic para expandir)", "Tags (click to expand)").to_owned(),
+            };
+            if sidebar_rail_item(ui, icons::TAG, active, Theme::text_secondary(), None)
+                .on_hover_text(tip)
+                .clicked()
+                && !narrow_window
+            {
+                view.sidebar_collapsed = false;
+            }
+        }
+    }
+
+    if counts.indexing_total > counts.indexing_done {
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            let ratio =
+                (counts.indexing_done as f32 / counts.indexing_total as f32).clamp(0.05, 1.0);
+            let bar_w = (ui.available_width() - 4.0).max(20.0);
+            let (bar_rect, bar_resp) =
+                ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
+            let tip = if crate::i18n::is_english() {
+                format!(
+                    "Indexing text: {} of {}",
+                    counts.indexing_done, counts.indexing_total
+                )
+            } else {
+                format!(
+                    "Indexando texto: {} de {}",
+                    counts.indexing_done, counts.indexing_total
+                )
+            };
+            let _ = bar_resp.on_hover_text(tip);
+            if ui.is_rect_visible(bar_rect) {
+                let painter = ui.painter();
+                painter.rect_filled(
+                    bar_rect,
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    Theme::bg_subtle(),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        bar_rect.min,
+                        Vec2::new(bar_rect.width() * ratio, bar_rect.height()),
+                    ),
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    Theme::accent(),
+                );
+            }
+        });
+    }
 }
 
 fn sidebar_rail_item(
@@ -589,6 +792,7 @@ fn sidebar_rail_item(
     icon: &str,
     selected: bool,
     icon_color: Color32,
+    badge: Option<(usize, Color32)>,
 ) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), egui::Sense::click());
@@ -604,14 +808,7 @@ fn sidebar_rail_item(
             painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CONTROL), fill);
         }
         if selected {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    egui::pos2(rect.left(), rect.top() + 8.0),
-                    Vec2::new(3.0, rect.height() - 16.0),
-                ),
-                Rounding::same(crate::theme::RADIUS_XS),
-                Theme::accent(),
-            );
+            paint_active_indicator(painter, rect, 8.0);
         }
         let color = if selected {
             Theme::accent_text()
@@ -625,6 +822,34 @@ fn sidebar_rail_item(
             egui::FontId::proportional(15.0),
             color,
         );
+        if let Some((count, badge_color)) = badge {
+            let label = if count > 99 {
+                "99+".to_owned()
+            } else {
+                count.to_string()
+            };
+            let galley = painter.layout_no_wrap(label, Theme::semibold_font(9.0), badge_color);
+            let pill_w = (galley.size().x + 6.0).max(14.0);
+            let pill_rect = Rect::from_center_size(
+                egui::pos2(rect.right() - 6.0, rect.top() + 7.0),
+                Vec2::new(pill_w, 13.0),
+            );
+            painter.rect_filled(
+                pill_rect,
+                Rounding::same(crate::theme::RADIUS_PILL),
+                Theme::bg_card(),
+            );
+            painter.rect_stroke(
+                pill_rect,
+                Rounding::same(crate::theme::RADIUS_PILL),
+                Stroke::new(1.0_f32, badge_color.gamma_multiply(0.75)),
+            );
+            painter.galley(
+                pill_rect.center() - galley.size() * 0.5,
+                galley,
+                badge_color,
+            );
+        }
         if response.has_focus() {
             crate::theme::paint_focus_ring(
                 painter,
@@ -636,16 +861,6 @@ fn sidebar_rail_item(
     response
 }
 
-/// Recorta un texto por caracteres respetando UTF-8.
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// Árbol colapsable de carpetas importadas estilo explorador (`[library].roots`).
 fn render_folders_section(
     ui: &mut egui::Ui,
@@ -655,13 +870,19 @@ fn render_folders_section(
 ) {
     const INDENT_STEP: f32 = 14.0;
     ui.add_space(22.0);
-    ui.label(
-        RichText::new(tr("CARPETAS", "FOLDERS"))
-            .size(9.5)
-            .strong()
-            .color(Theme::text_muted()),
-    );
-    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(Theme::semibold(tr("CARPETAS", "FOLDERS"), 9.5).color(Theme::text_muted()));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if sidebar_icon_action(
+                ui,
+                icons::FOLDER_PLUS,
+                tr("Importar carpeta", "Import folder"),
+            ) {
+                *action = Some(LibraryAction::Import);
+            }
+        });
+    });
+    ui.add_space(4.0);
 
     let active_key = view
         .folder
@@ -687,7 +908,7 @@ fn render_folders_section(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(&node.path);
 
-        let x0 = rect.left() + 8.0;
+        let x0 = rect.left() + 4.0;
         let indent = node.depth as f32 * INDENT_STEP;
         let base_x = x0 + indent;
         let chevron_rect = Rect::from_min_size(
@@ -720,14 +941,7 @@ fn render_folders_section(
                 painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CONTROL), fill);
             }
             if selected {
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        egui::pos2(rect.left(), rect.top() + 6.0),
-                        Vec2::new(3.0, rect.height() - 12.0),
-                    ),
-                    Rounding::same(crate::theme::RADIUS_XS),
-                    Theme::accent(),
-                );
+                paint_active_indicator(painter, rect, 7.0);
             }
             if resp.has_focus() {
                 crate::theme::paint_focus_ring(
@@ -778,7 +992,7 @@ fn render_folders_section(
                 Theme::text_secondary()
             };
             painter.text(
-                egui::pos2(base_x + 17.0, rect.center().y),
+                egui::pos2(base_x + 15.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 icon,
                 egui::FontId::proportional(13.0),
@@ -818,15 +1032,18 @@ fn render_folders_section(
                 Color32::WHITE,
             );
 
-            let text_left = base_x + 35.0;
-            let text_max_w = (pill_rect.left() - 6.0 - text_left).max(24.0);
-            let max_chars = ((text_max_w / 6.6).floor() as usize).max(6);
-            let shown = truncate_chars(&node.label, max_chars);
-            painter.text(
-                egui::pos2(text_left, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                egui::FontId::proportional(12.0),
+            let text_left = base_x + 32.0;
+            let text_max_w = (pill_rect.left() - 6.0 - text_left).max(20.0);
+            let text_size = if node.depth == 0 { 12.5 } else { 12.0 };
+            let font_id = if selected {
+                Theme::semibold_font(text_size)
+            } else {
+                egui::FontId::proportional(text_size)
+            };
+            let galley = layout_ellipsized(painter, &node.label, font_id, text_color, text_max_w);
+            painter.galley(
+                egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
+                galley,
                 text_color,
             );
         }
@@ -909,6 +1126,7 @@ fn sidebar_row(
     count: usize,
     selected: bool,
     text_color: Color32,
+    dim_zero: bool,
 ) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), egui::Sense::click());
@@ -925,14 +1143,7 @@ fn sidebar_row(
             painter.rect_filled(rect, Rounding::same(crate::theme::RADIUS_CONTROL), fill);
         }
         if selected {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    egui::pos2(rect.left(), rect.top() + 7.0),
-                    Vec2::new(3.0, rect.height() - 14.0),
-                ),
-                Rounding::same(crate::theme::RADIUS_XS),
-                Theme::accent(),
-            );
+            paint_active_indicator(painter, rect, 7.5);
         }
         let text = if selected {
             Theme::text_primary()
@@ -946,42 +1157,54 @@ fn sidebar_row(
             egui::FontId::proportional(13.5),
             if selected { Theme::accent_text() } else { text },
         );
-        painter.text(
-            egui::pos2(rect.left() + 30.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(12.5),
-            text,
-        );
 
-        let count_str = count.to_string();
+        let quiet_zero = dim_zero && count == 0 && !selected;
+        let count_color = if selected {
+            Theme::accent_text()
+        } else if quiet_zero {
+            Theme::text_muted().gamma_multiply(0.55)
+        } else {
+            Theme::text_muted()
+        };
         let count_galley = painter.layout_no_wrap(
-            count_str,
+            count.to_string(),
             egui::FontId::monospace(10.5),
-            if selected {
-                Theme::accent_text()
-            } else {
-                Theme::text_muted()
-            },
+            count_color,
         );
         let pill_w = (count_galley.size().x + 10.0).max(20.0);
         let pill_rect = Rect::from_center_size(
             egui::pos2(rect.right() - 6.0 - pill_w * 0.5, rect.center().y),
             Vec2::new(pill_w, 17.0),
         );
-        painter.rect_filled(
-            pill_rect,
-            Rounding::same(crate::theme::RADIUS_PILL),
-            if selected {
-                Theme::bg_card()
-            } else {
-                Theme::bg_subtle()
-            },
-        );
+        if !quiet_zero {
+            painter.rect_filled(
+                pill_rect,
+                Rounding::same(crate::theme::RADIUS_PILL),
+                if selected {
+                    Theme::bg_card()
+                } else {
+                    Theme::bg_subtle()
+                },
+            );
+        }
         painter.galley(
             pill_rect.center() - count_galley.size() * 0.5,
             count_galley,
-            Color32::WHITE,
+            count_color,
+        );
+
+        let text_left = rect.left() + 30.0;
+        let text_max_w = (pill_rect.left() - 6.0 - text_left).max(20.0);
+        let font_id = if selected {
+            Theme::semibold_font(12.5)
+        } else {
+            egui::FontId::proportional(12.5)
+        };
+        let label_galley = layout_ellipsized(painter, label, font_id, text, text_max_w);
+        painter.galley(
+            egui::pos2(text_left, rect.center().y - label_galley.size().y * 0.5),
+            label_galley,
+            text,
         );
         if response.has_focus() {
             crate::theme::paint_focus_ring(
@@ -992,4 +1215,90 @@ fn sidebar_row(
         }
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_filter_helpers_clear_conflicting_filters() {
+        let mut view = LibraryView {
+            tag: Some("Contrato".to_owned()),
+            folder: Some(r"C:\docs".to_owned()),
+            only_scanned: true,
+            ..LibraryView::default()
+        };
+        apply_status_filter(&mut view, DocumentStatus::Failed, false);
+        assert_eq!(view.status, Some(DocumentStatus::Failed));
+        assert!(view.tag.is_none());
+        assert!(view.folder.is_none());
+        assert!(!view.only_scanned);
+
+        view.tag = Some("Factura".to_owned());
+        view.folder = Some(r"C:\docs".to_owned());
+        apply_scanned_filter(&mut view);
+        assert!(view.only_scanned);
+        assert!(view.status.is_none());
+        assert!(view.folder.is_none());
+        assert!(view.tag.is_none());
+
+        view.folder = Some(r"C:\docs".to_owned());
+        view.status = Some(DocumentStatus::Missing);
+        view.only_scanned = true;
+        apply_tag_filter(&mut view, "Manual", false);
+        assert_eq!(view.tag.as_deref(), Some("Manual"));
+        assert!(view.folder.is_none());
+        assert!(view.status.is_none());
+        assert!(!view.only_scanned);
+
+        apply_scope_filter(&mut view, DocumentScope::Favorites);
+        assert_eq!(view.filter, DocumentScope::Favorites);
+        assert!(view.tag.is_none());
+        assert!(view.folder.is_none());
+        assert!(view.status.is_none());
+        assert!(!view.only_scanned);
+    }
+
+    #[test]
+    fn collapsed_rail_shows_status_badge_and_indexing_bar() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let mut view = LibraryView {
+            sidebar_collapsed: true,
+            folder: Some(r"C:\docs".to_owned()),
+            ..LibraryView::default()
+        };
+        let counts = LibraryCounts {
+            all: 10,
+            scanned: 3,
+            indexing_done: 4,
+            indexing_total: 10,
+            tags: vec![("Manual".to_owned(), 2)],
+            ..LibraryCounts::default()
+        };
+        let mut action = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            render_sidebar(ctx, &mut view, &counts, &mut action);
+        });
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"3"),
+            "faltó el badge numérico «3» en el raíl: {texts:?}"
+        );
+    }
 }

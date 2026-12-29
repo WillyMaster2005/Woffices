@@ -11,9 +11,10 @@ $ErrorActionPreference = "Stop"
 $project = Split-Path -Parent $MyInvocation.MyCommand.Path
 $wxs = Join-Path $project "installer\woffices-docs.wxs"
 $exe = Join-Path $project "dist\woffices.exe"
+$pdfium = Join-Path $project "dist\pdfium.dll"
 $dist = Join-Path $project "dist"
 
-if ($BuildRelease -or -not (Test-Path $exe)) {
+if ($BuildRelease -or -not (Test-Path $exe) -or -not (Test-Path $pdfium)) {
     & (Join-Path $project "build-release.ps1")
 }
 

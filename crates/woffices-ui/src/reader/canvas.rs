@@ -169,6 +169,8 @@ pub struct CanvasEditState<'a> {
     pub hovered_block: Option<(usize, PdfRect)>,
     pub image_textures: &'a HashMap<u64, egui::TextureId>,
     pub preview_textures: &'a HashMap<usize, egui::TextureId>,
+    /// Familias `egui` dinámicas (fuentes reales extraídas del PDF) por `id` de overlay.
+    pub live_font_keys: &'a HashMap<u64, String>,
 }
 
 struct SheetFrame<'a> {
@@ -869,6 +871,7 @@ pub fn edit_operation_screen_rect(
 pub enum BoxHandle {
     None,
     Border,
+    Rotate,
     TopLeft,
     Top,
     TopRight,
@@ -877,6 +880,110 @@ pub enum BoxHandle {
     Bottom,
     BottomLeft,
     Left,
+}
+
+/// Longitud en píxeles del tallo vertical entre el borde superior y el asa de rotación.
+pub const ROTATE_STEM_LENGTH: f32 = 24.0;
+/// Radio visual en píxeles del asa circular de rotación.
+pub const ROTATE_HANDLE_RADIUS: f32 = 9.5;
+
+/// Rota `point` en sentido horario (pantalla Y-abajo) alrededor de `center`.
+#[must_use]
+pub fn rotate_point_around(point: egui::Pos2, center: egui::Pos2, angle_rad: f32) -> egui::Pos2 {
+    let (sin, cos) = angle_rad.sin_cos();
+    let dx = point.x - center.x;
+    let dy = point.y - center.y;
+    egui::pos2(
+        center.x + dx * cos - dy * sin,
+        center.y + dx * sin + dy * cos,
+    )
+}
+
+/// Devuelve `(inicio_tallo, centro_asa)` del control circular de rotación.
+#[must_use]
+pub fn edit_textbox_rotate_handle(rect: egui::Rect, rotation_deg: f32) -> (egui::Pos2, egui::Pos2) {
+    let center = rect.center();
+    let top_mid = egui::pos2(center.x, rect.top());
+    let rot_center = egui::pos2(center.x, rect.top() - ROTATE_STEM_LENGTH);
+    if rotation_deg.abs() <= 0.01 {
+        return (top_mid, rot_center);
+    }
+    let angle_rad = rotation_deg.to_radians();
+    (
+        rotate_point_around(top_mid, center, angle_rad),
+        rotate_point_around(rot_center, center, angle_rad),
+    )
+}
+
+/// Rectángulo envolvente en pantalla de un cuadro rotado alrededor de su centro.
+fn rotated_bounding_rect(rect: egui::Rect, rotation_deg: f32) -> egui::Rect {
+    if rotation_deg.abs() <= 0.01 {
+        return rect;
+    }
+    let center = rect.center();
+    let angle_rad = rotation_deg.to_radians();
+    let corners = [
+        rotate_point_around(rect.left_top(), center, angle_rad),
+        rotate_point_around(rect.right_top(), center, angle_rad),
+        rotate_point_around(rect.right_bottom(), center, angle_rad),
+        rotate_point_around(rect.left_bottom(), center, angle_rad),
+    ];
+    egui::Rect::from_points(&corners)
+}
+
+/// Devuelve `true` si `pos` cae dentro de `rect` (expandido) rotado `rotation_deg`.
+#[must_use]
+pub fn textbox_contains_rotated(
+    rect: egui::Rect,
+    rotation_deg: f32,
+    pos: egui::Pos2,
+    expand: f32,
+) -> bool {
+    let local_pos = if rotation_deg.abs() <= 0.01 {
+        pos
+    } else {
+        rotate_point_around(pos, rect.center(), -rotation_deg.to_radians())
+    };
+    rect.expand(expand).contains(local_pos)
+}
+
+/// Cursor apropiado para cada asa o borde de un `TextBox` considerando su rotación.
+#[must_use]
+pub fn box_handle_cursor(handle: BoxHandle, rotation_deg: f32) -> egui::CursorIcon {
+    let base_deg = match handle {
+        BoxHandle::None => return egui::CursorIcon::Default,
+        BoxHandle::Border => return egui::CursorIcon::Move,
+        BoxHandle::Rotate => return egui::CursorIcon::Grab,
+        BoxHandle::Left | BoxHandle::Right => 0.0,
+        BoxHandle::TopLeft | BoxHandle::BottomRight => 45.0,
+        BoxHandle::Top | BoxHandle::Bottom => 90.0,
+        BoxHandle::TopRight | BoxHandle::BottomLeft => 135.0,
+    };
+    let eff = (base_deg + rotation_deg).rem_euclid(180.0);
+    if !(22.5..157.5).contains(&eff) {
+        egui::CursorIcon::ResizeHorizontal
+    } else if eff < 67.5 {
+        egui::CursorIcon::ResizeNwSe
+    } else if eff < 112.5 {
+        egui::CursorIcon::ResizeVertical
+    } else {
+        egui::CursorIcon::ResizeNeSw
+    }
+}
+
+/// Determina qué asa (incluyendo rotación) o borde toca `pos` en un `TextBox` rotado.
+#[must_use]
+pub fn box_handle_at_rotated(rect: egui::Rect, rotation_deg: f32, pos: egui::Pos2) -> BoxHandle {
+    let (_, rot_center) = edit_textbox_rotate_handle(rect, rotation_deg);
+    if pos.distance(rot_center) <= ROTATE_HANDLE_RADIUS + 4.5 {
+        return BoxHandle::Rotate;
+    }
+    let local_pos = if rotation_deg.abs() <= 0.01 {
+        pos
+    } else {
+        rotate_point_around(pos, rect.center(), -rotation_deg.to_radians())
+    };
+    box_handle_at(rect, local_pos)
 }
 
 /// Devuelve los 8 tiradores de esquina y punto medio alrededor de `rect`.
@@ -1014,6 +1121,82 @@ pub fn edit_resize_handle_rect(rect: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(10.0, 10.0))
 }
 
+/// Rectángulo interactivo del asa inferior derecha para un objeto rotado.
+#[must_use]
+pub fn edit_resize_handle_rect_rotated(rect: egui::Rect, rotation_deg: f32) -> egui::Rect {
+    let corner = if rotation_deg.is_finite() && rotation_deg.abs() > 0.01 {
+        rotate_point_around(
+            rect.right_bottom(),
+            rect.center(),
+            rotation_deg.to_radians(),
+        )
+    } else {
+        rect.right_bottom()
+    };
+    egui::Rect::from_center_size(corner, egui::vec2(10.0, 10.0))
+}
+
+/// Dibuja el tallo vertical y el botón circular de rotación encima de `sel_rect`.
+fn paint_rotate_handle(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    sel_rect: egui::Rect,
+    draw_deg: f32,
+) {
+    let accent = Theme::accent();
+    let (stem_start, rot_center) = edit_textbox_rotate_handle(sel_rect, draw_deg);
+    let hovered_rot = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|p| p.distance(rot_center) <= ROTATE_HANDLE_RADIUS + 4.5);
+    painter.line_segment(
+        [stem_start, rot_center],
+        Stroke::new(1.2_f32, accent.gamma_multiply(0.85)),
+    );
+    painter.circle(
+        rot_center,
+        ROTATE_HANDLE_RADIUS,
+        if hovered_rot {
+            Color32::from_rgb(
+                ((u16::from(Color32::WHITE.r()) * 4 + u16::from(accent.r())) / 5) as u8,
+                ((u16::from(Color32::WHITE.g()) * 4 + u16::from(accent.g())) / 5) as u8,
+                ((u16::from(Color32::WHITE.b()) * 4 + u16::from(accent.b())) / 5) as u8,
+            )
+        } else {
+            Color32::WHITE
+        },
+        Stroke::new(if hovered_rot { 1.7_f32 } else { 1.2_f32 }, accent),
+    );
+    painter.text(
+        rot_center,
+        egui::Align2::CENTER_CENTER,
+        crate::icons::ARROW_CLOCKWISE,
+        egui::FontId::proportional(12.0),
+        accent,
+    );
+}
+
+fn paint_rect_outline_rotated(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    rotation_deg: f32,
+    stroke: Stroke,
+) {
+    if !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+        painter.rect_stroke(rect, Rounding::ZERO, stroke);
+        return;
+    }
+    let center = rect.center();
+    let angle_rad = rotation_deg.to_radians();
+    let corners = vec![
+        rotate_point_around(rect.left_top(), center, angle_rad),
+        rotate_point_around(rect.right_top(), center, angle_rad),
+        rotate_point_around(rect.right_bottom(), center, angle_rad),
+        rotate_point_around(rect.left_bottom(), center, angle_rad),
+    ];
+    painter.add(egui::Shape::closed_line(corners, stroke));
+}
+
 fn paint_edit_overlays(
     ui: &egui::Ui,
     page_rect: egui::Rect,
@@ -1033,6 +1216,7 @@ fn paint_edit_overlays(
         hovered_block,
         image_textures: edit_image_textures,
         preview_textures: _,
+        live_font_keys,
     } = edits;
     if !page_rect.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
         return;
@@ -1088,25 +1272,40 @@ fn paint_edit_overlays(
         let op_id = edit_ids.get(idx).copied();
         let is_selected = selected_edit_id.is_some() && op_id == selected_edit_id;
         let mut drawn_rect: Option<egui::Rect> = None;
+        let mut drawn_rotation: f32 = 0.0;
+        let mut drawn_rotatable: bool = false;
         match op {
             EditOperation::CoverRect {
                 page: p,
                 rect,
                 color,
+                rotation_deg,
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
                 if !is_sane_screen_rect(r) {
                     continue;
                 }
-                if !synced_preview && clip.intersects(r) {
-                    painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
-                    painter.rect_stroke(
-                        r,
-                        Rounding::ZERO,
-                        Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
-                    );
+                let vis = rotated_bounding_rect(r, *rotation_deg);
+                if !synced_preview && clip.intersects(vis) {
+                    let outline = Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55));
+                    if rotation_deg.is_finite() && rotation_deg.abs() > 0.01 {
+                        let center = r.center();
+                        let angle_rad = rotation_deg.to_radians();
+                        let pts = vec![
+                            rotate_point_around(r.left_top(), center, angle_rad),
+                            rotate_point_around(r.right_top(), center, angle_rad),
+                            rotate_point_around(r.right_bottom(), center, angle_rad),
+                            rotate_point_around(r.left_bottom(), center, angle_rad),
+                        ];
+                        painter.add(egui::Shape::convex_polygon(pts, pdf_color(*color), outline));
+                    } else {
+                        painter.rect_filled(r, Rounding::ZERO, pdf_color(*color));
+                        painter.rect_stroke(r, Rounding::ZERO, outline);
+                    }
                 }
                 drawn_rect = Some(r);
+                drawn_rotation = *rotation_deg;
+                drawn_rotatable = true;
             }
             EditOperation::RedactRect { page: p, rect } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
@@ -1182,18 +1381,25 @@ fn paint_edit_overlays(
                 family,
                 bold,
                 italic,
+                rotation_deg,
             } if *p == page => {
                 if !x.is_finite() || !y.is_finite() {
                     continue;
                 }
                 let safe_font = finite_clamp(*font_size, 11.0, 6.0, 72.0);
+                let box_rect = edit_operation_screen_rect(origin, op, zoom)
+                    .filter(|r| is_sane_screen_rect(*r));
+                let is_rotated = rotation_deg.is_finite() && rotation_deg.abs() > 0.01;
                 if !synced_preview {
                     let px_size = finite_clamp(safe_font * zoom, 11.0, 6.0, 160.0);
                     let line_step = px_size * 1.2;
                     let font_id = Theme::pdf_editor_font(*family, *bold, *italic, px_size);
                     let synthetic_bold =
                         *bold && !Theme::has_pdf_editor_font(*family, true, *italic);
-                    let fg = pdf_color(*color);
+                    let fg = theme_pdf_color(*color, page_theme);
+                    let pivot = box_rect.map(|r| r.center());
+                    let angle_rad = rotation_deg.to_radians();
+                    let (sin, cos) = angle_rad.sin_cos();
                     for (line_idx, line) in text.split('\n').enumerate() {
                         let pos = origin
                             + egui::vec2(
@@ -1203,21 +1409,47 @@ fn paint_edit_overlays(
                         if !pos.is_finite() {
                             continue;
                         }
-                        painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
-                        if synthetic_bold {
-                            painter.text(
-                                pos + egui::vec2(0.45, 0.0),
-                                egui::Align2::LEFT_TOP,
-                                line,
-                                font_id.clone(),
-                                fg,
+                        if is_rotated && let Some(center) = pivot {
+                            let galley =
+                                painter.layout_no_wrap(line.to_owned(), font_id.clone(), fg);
+                            let rot_pos = rotate_point_around(pos, center, angle_rad);
+                            painter.add(
+                                egui::epaint::TextShape::new(
+                                    rot_pos,
+                                    std::sync::Arc::clone(&galley),
+                                    fg,
+                                )
+                                .with_angle(angle_rad),
                             );
+                            if synthetic_bold {
+                                painter.add(
+                                    egui::epaint::TextShape::new(
+                                        rot_pos + egui::vec2(0.45 * cos, 0.45 * sin),
+                                        galley,
+                                        fg,
+                                    )
+                                    .with_angle(angle_rad),
+                                );
+                            }
+                        } else {
+                            painter.text(pos, egui::Align2::LEFT_TOP, line, font_id.clone(), fg);
+                            if synthetic_bold {
+                                painter.text(
+                                    pos + egui::vec2(0.45, 0.0),
+                                    egui::Align2::LEFT_TOP,
+                                    line,
+                                    font_id.clone(),
+                                    fg,
+                                );
+                            }
                         }
                     }
                 }
-                drawn_rect = edit_operation_screen_rect(origin, op, zoom)
-                    .filter(|r| is_sane_screen_rect(*r));
+                drawn_rect = box_rect;
+                drawn_rotation = *rotation_deg;
+                drawn_rotatable = true;
                 if is_selected
+                    && !is_rotated
                     && (*bold || *italic)
                     && let Some(r) = drawn_rect
                 {
@@ -1244,20 +1476,24 @@ fn paint_edit_overlays(
                 if is_active_typing {
                     // Siempre tapa el texto previo (tanto del PDF original como de
                     // una vista previa ya sincronizada) detrás del TextEdit activo.
+                    let cover_color = theme_pdf_color(tb.bg_color, page_theme);
                     if let Some(orig) = tb.original_rect {
                         let cover = pdf_rect_to_screen(origin, orig, zoom).expand(2.0);
                         if is_sane_screen_rect(cover) && clip.intersects(cover) {
-                            painter.rect_filled(cover, Rounding::ZERO, pdf_color(tb.bg_color));
+                            painter.rect_filled(cover, Rounding::ZERO, cover_color);
                         }
                     }
                     if clip.intersects(r.expand(4.0)) {
-                        painter.rect_filled(r.expand(2.0), Rounding::ZERO, pdf_color(tb.bg_color));
+                        painter.rect_filled(r.expand(2.0), Rounding::ZERO, cover_color);
                     }
-                } else if !synced_preview && clip.intersects(r.expand(4.0)) {
+                } else if !synced_preview
+                    && clip.intersects(rotated_bounding_rect(r, tb.rotation_deg).expand(4.0))
+                {
+                    let cover_color = theme_pdf_color(tb.bg_color, page_theme);
                     if let Some(orig) = tb.original_rect {
                         let cover = pdf_rect_to_screen(origin, orig, zoom).expand(1.5);
                         if is_sane_screen_rect(cover) && clip.intersects(cover) {
-                            painter.rect_filled(cover, Rounding::ZERO, pdf_color(tb.bg_color));
+                            painter.rect_filled(cover, Rounding::ZERO, cover_color);
                         }
                     }
                     {
@@ -1269,33 +1505,52 @@ fn paint_edit_overlays(
                         let spans_match = !tb.spans.is_empty()
                             && tb.spans.iter().map(|s| s.text.len()).sum::<usize>()
                                 == tb.text.len();
+                        let live_font_key = if tb.preserve_original_font && !spans_match {
+                            op_id.and_then(|id| live_font_keys.get(&id).map(String::as_str))
+                        } else {
+                            None
+                        };
                         let active_hint = if tb.preserve_original_font && !spans_match {
                             tb.font_hint
                         } else {
                             None
                         };
-                        let font_id = Theme::pdf_editor_font_hinted(
-                            tb.family,
-                            tb.bold,
-                            tb.italic,
-                            active_hint,
-                            px_size,
-                        );
-                        let synthetic_italic = tb.italic
-                            && !Theme::has_pdf_editor_font_hinted(
-                                tb.family,
-                                tb.bold,
-                                true,
-                                active_hint,
-                            );
-                        let synthetic_bold = tb.bold
-                            && !Theme::has_pdf_editor_font_hinted(
-                                tb.family,
-                                true,
-                                tb.italic,
-                                active_hint,
-                            );
-                        let fg = pdf_color(tb.color);
+                        let (font_id, synthetic_italic, synthetic_bold) =
+                            if let Some(key) = live_font_key {
+                                (
+                                    egui::FontId::new(
+                                        px_size,
+                                        egui::FontFamily::Name(key.to_owned().into()),
+                                    ),
+                                    false,
+                                    false,
+                                )
+                            } else {
+                                (
+                                    Theme::pdf_editor_font_hinted(
+                                        tb.family,
+                                        tb.bold,
+                                        tb.italic,
+                                        active_hint,
+                                        px_size,
+                                    ),
+                                    tb.italic
+                                        && !Theme::has_pdf_editor_font_hinted(
+                                            tb.family,
+                                            tb.bold,
+                                            true,
+                                            active_hint,
+                                        ),
+                                    tb.bold
+                                        && !Theme::has_pdf_editor_font_hinted(
+                                            tb.family,
+                                            true,
+                                            tb.italic,
+                                            active_hint,
+                                        ),
+                                )
+                            };
+                        let fg = theme_pdf_color(tb.color, page_theme);
                         let leading_space = if tb.align == woffices_core::PdfTextAlign::Left {
                             finite_clamp(tb.first_line_indent, 0.0, 0.0, 48.0) * zoom
                         } else {
@@ -1322,7 +1577,7 @@ fn paint_edit_overlays(
                                         span.style.bold,
                                         true,
                                     );
-                                let span_fg = pdf_color(span.style.color);
+                                let span_fg = theme_pdf_color(span.style.color, page_theme);
                                 let span_dec_w = (span_px * 0.065).max(0.7);
                                 let valign = match span.style.script {
                                     woffices_core::PdfTextScript::Normal => egui::Align::BOTTOM,
@@ -1386,7 +1641,38 @@ fn paint_edit_overlays(
                         }
                         let mut galley = painter.layout_job(job);
                         align_galley_rows(&mut galley, box_w, tb.align);
-                        if synthetic_bold && !spans_match {
+                        let is_rotated =
+                            tb.rotation_deg.is_finite() && tb.rotation_deg.abs() > 0.01;
+                        if is_rotated {
+                            let angle_rad = tb.rotation_deg.to_radians();
+                            let pivot = r.center();
+                            let rotated_min = rotate_point_around(r.min, pivot, angle_rad);
+                            if synthetic_bold && !spans_match {
+                                let (sin, cos) = angle_rad.sin_cos();
+                                let bold_shift = egui::vec2(0.45 * cos, 0.45 * sin);
+                                painter.add(
+                                    egui::epaint::TextShape::new(
+                                        rotated_min,
+                                        std::sync::Arc::clone(&galley),
+                                        fg,
+                                    )
+                                    .with_angle(angle_rad),
+                                );
+                                painter.add(
+                                    egui::epaint::TextShape::new(
+                                        rotated_min + bold_shift,
+                                        galley,
+                                        fg,
+                                    )
+                                    .with_angle(angle_rad),
+                                );
+                            } else {
+                                painter.add(
+                                    egui::epaint::TextShape::new(rotated_min, galley, fg)
+                                        .with_angle(angle_rad),
+                                );
+                            }
+                        } else if synthetic_bold && !spans_match {
                             painter.galley(r.min, std::sync::Arc::clone(&galley), fg);
                             painter.galley(r.min + egui::vec2(0.45, 0.0), galley, fg);
                         } else {
@@ -1396,29 +1682,77 @@ fn paint_edit_overlays(
                 }
                 if is_selected || is_active_typing {
                     let sel_rect = r.expand(2.0);
-                    if is_sane_screen_rect(sel_rect) && clip.intersects(sel_rect.expand(8.0)) {
-                        painter.rect_stroke(
-                            sel_rect,
-                            Rounding::ZERO,
-                            Stroke::new(1.5_f32, Theme::accent()),
-                        );
-                        for (_, hrect) in edit_textbox_handles(sel_rect) {
-                            painter.rect(
-                                hrect,
-                                Rounding::same(2.0),
-                                Color32::WHITE,
-                                Stroke::new(1.2_f32, Theme::accent()),
-                            );
+                    let draw_deg = if is_active_typing || !tb.rotation_deg.is_finite() {
+                        0.0
+                    } else {
+                        tb.rotation_deg
+                    };
+                    let vis_bounds = rotated_bounding_rect(sel_rect, draw_deg)
+                        .expand(ROTATE_STEM_LENGTH + ROTATE_HANDLE_RADIUS + 8.0);
+                    if is_sane_screen_rect(sel_rect) && clip.intersects(vis_bounds) {
+                        let accent = Theme::accent();
+                        let center = sel_rect.center();
+                        let angle_rad = draw_deg.to_radians();
+                        let stroke = Stroke::new(1.5_f32, accent);
+                        if draw_deg.abs() <= 0.01 {
+                            painter.rect_stroke(sel_rect, Rounding::ZERO, stroke);
+                            for (_, hrect) in edit_textbox_handles(sel_rect) {
+                                painter.rect(
+                                    hrect,
+                                    Rounding::same(2.0),
+                                    Color32::WHITE,
+                                    Stroke::new(1.2_f32, accent),
+                                );
+                            }
+                        } else {
+                            let corners = vec![
+                                rotate_point_around(sel_rect.left_top(), center, angle_rad),
+                                rotate_point_around(sel_rect.right_top(), center, angle_rad),
+                                rotate_point_around(sel_rect.right_bottom(), center, angle_rad),
+                                rotate_point_around(sel_rect.left_bottom(), center, angle_rad),
+                            ];
+                            painter.add(egui::Shape::closed_line(corners, stroke));
+                            for (_, hrect) in edit_textbox_handles(sel_rect) {
+                                let pts = vec![
+                                    rotate_point_around(hrect.left_top(), center, angle_rad),
+                                    rotate_point_around(hrect.right_top(), center, angle_rad),
+                                    rotate_point_around(hrect.right_bottom(), center, angle_rad),
+                                    rotate_point_around(hrect.left_bottom(), center, angle_rad),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(
+                                    pts,
+                                    Color32::WHITE,
+                                    Stroke::new(1.2_f32, accent),
+                                ));
+                            }
                         }
+                        // Tallo y botón circular de rotación con icono Phosphor Regular.
+                        paint_rotate_handle(ui, painter, sel_rect, draw_deg);
                     }
                 } else if show_content_borders {
-                    draw_dashed_rect(
-                        painter,
-                        r.expand(2.0),
-                        Stroke::new(1.0_f32, sheet_accent(page_theme).gamma_multiply(0.65)),
-                        6.0,
-                        4.0,
-                    );
+                    if tb.rotation_deg.is_finite() && tb.rotation_deg.abs() > 0.01 {
+                        let sel_rect = r.expand(2.0);
+                        let center = sel_rect.center();
+                        let angle_rad = tb.rotation_deg.to_radians();
+                        let corners = vec![
+                            rotate_point_around(sel_rect.left_top(), center, angle_rad),
+                            rotate_point_around(sel_rect.right_top(), center, angle_rad),
+                            rotate_point_around(sel_rect.right_bottom(), center, angle_rad),
+                            rotate_point_around(sel_rect.left_bottom(), center, angle_rad),
+                        ];
+                        painter.add(egui::Shape::closed_line(
+                            corners,
+                            Stroke::new(1.0_f32, sheet_accent(page_theme).gamma_multiply(0.55)),
+                        ));
+                    } else {
+                        draw_dashed_rect(
+                            painter,
+                            r.expand(2.0),
+                            Stroke::new(1.0_f32, sheet_accent(page_theme).gamma_multiply(0.65)),
+                            6.0,
+                            4.0,
+                        );
+                    }
                 }
                 drawn_rect = None;
             }
@@ -1429,14 +1763,16 @@ fn paint_edit_overlays(
                 quarter_turns,
                 flip_x,
                 flip_y,
+                rotation_deg,
                 ..
             } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
                 if !is_sane_screen_rect(r) {
                     continue;
                 }
+                let vis = rotated_bounding_rect(r, *rotation_deg);
                 if !synced_preview
-                    && clip.intersects(r.union(pdf_rect_to_screen(origin, *original_rect, zoom)))
+                    && clip.intersects(vis.union(pdf_rect_to_screen(origin, *original_rect, zoom)))
                 {
                     let orig_r = pdf_rect_to_screen(origin, *original_rect, zoom);
                     if is_sane_screen_rect(orig_r) {
@@ -1445,7 +1781,15 @@ fn paint_edit_overlays(
                     if let Some(id) = op_id
                         && let Some(&tex_id) = edit_image_textures.get(&id)
                     {
-                        paint_rotated_image(painter, tex_id, r, *quarter_turns, *flip_x, *flip_y);
+                        paint_rotated_image(
+                            painter,
+                            tex_id,
+                            r,
+                            *quarter_turns,
+                            *flip_x,
+                            *flip_y,
+                            *rotation_deg,
+                        );
                     } else {
                         painter.rect_filled(
                             r,
@@ -1455,31 +1799,45 @@ fn paint_edit_overlays(
                     }
                 }
                 if is_selected {
-                    painter.rect_stroke(
-                        r.expand(2.0),
-                        Rounding::ZERO,
+                    let sel_rect = r.expand(2.0);
+                    paint_rect_outline_rotated(
+                        painter,
+                        sel_rect,
+                        *rotation_deg,
                         Stroke::new(1.5_f32, Theme::accent()),
                     );
-                    let handle = edit_resize_handle_rect(r.expand(2.0));
+                    let handle = edit_resize_handle_rect_rotated(sel_rect, *rotation_deg);
                     painter.rect_filled(handle, Rounding::same(2.0), Theme::accent());
-                } else if !synced_preview && clip.intersects(r) {
-                    painter.rect_stroke(
+                    paint_rotate_handle(ui, painter, sel_rect, *rotation_deg);
+                } else if !synced_preview && clip.intersects(vis) {
+                    paint_rect_outline_rotated(
+                        painter,
                         r,
-                        Rounding::ZERO,
+                        *rotation_deg,
                         Stroke::new(1.0_f32, Theme::accent().gamma_multiply(0.55)),
                     );
                 }
             }
-            EditOperation::InsertImage { page: p, rect, .. } if *p == page => {
+            EditOperation::InsertImage {
+                page: p,
+                rect,
+                rotation_deg,
+                ..
+            } if *p == page => {
                 let r = pdf_rect_to_screen(origin, *rect, zoom);
                 if !is_sane_screen_rect(r) {
                     continue;
                 }
-                if !synced_preview && clip.intersects(r) {
+                let vis = rotated_bounding_rect(r, *rotation_deg);
+                if !synced_preview && clip.intersects(vis) {
                     if let Some(id) = op_id
                         && let Some(&tex_id) = edit_image_textures.get(&id)
                     {
-                        painter.image(tex_id, r, uv, Color32::WHITE);
+                        if rotation_deg.is_finite() && rotation_deg.abs() > 0.01 {
+                            paint_rotated_image(painter, tex_id, r, 0, false, false, *rotation_deg);
+                        } else {
+                            painter.image(tex_id, r, uv, Color32::WHITE);
+                        }
                     } else {
                         painter.rect_filled(
                             r,
@@ -1487,9 +1845,10 @@ fn paint_edit_overlays(
                             Theme::accent().gamma_multiply(0.12),
                         );
                     }
-                    painter.rect_stroke(
+                    paint_rect_outline_rotated(
+                        painter,
                         r,
-                        Rounding::same(crate::theme::RADIUS_XS),
+                        *rotation_deg,
                         Stroke::new(
                             1.0_f32,
                             Theme::accent().gamma_multiply(if is_selected { 0.95 } else { 0.45 }),
@@ -1497,6 +1856,8 @@ fn paint_edit_overlays(
                     );
                 }
                 drawn_rect = Some(r);
+                drawn_rotation = *rotation_deg;
+                drawn_rotatable = true;
             }
             EditOperation::Highlight {
                 page: p,
@@ -1597,18 +1958,22 @@ fn paint_edit_overlays(
 
         if is_selected && let Some(r) = drawn_rect {
             let sel_rect = r.expand(2.0);
-            painter.rect_stroke(
+            paint_rect_outline_rotated(
+                painter,
                 sel_rect,
-                Rounding::ZERO,
+                drawn_rotation,
                 Stroke::new(1.5_f32, Theme::accent()),
             );
-            let handle = edit_resize_handle_rect(sel_rect);
+            let handle = edit_resize_handle_rect_rotated(sel_rect, drawn_rotation);
             painter.rect(
                 handle,
                 Rounding::same(2.0),
                 Theme::accent_fill(),
                 Stroke::new(1.0_f32, Color32::WHITE),
             );
+            if drawn_rotatable {
+                paint_rotate_handle(ui, painter, sel_rect, drawn_rotation);
+            }
         }
     }
 }
@@ -1674,6 +2039,7 @@ fn paint_rotated_image(
     quarter_turns: u8,
     flip_x: bool,
     flip_y: bool,
+    rotation_deg: f32,
 ) {
     let mut uvs = match quarter_turns % 4 {
         0 => [
@@ -1709,13 +2075,22 @@ fn paint_rotated_image(
         uvs.swap(0, 3);
         uvs.swap(1, 2);
     }
+    let rotated = rotation_deg.is_finite() && rotation_deg.abs() > 0.01;
+    let center = rect.center();
+    let angle_rad = rotation_deg.to_radians();
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
     let mut mesh = egui::Mesh::with_texture(tex_id);
-    for (pos, uv) in [
-        (rect.left_top(), uvs[0]),
-        (rect.right_top(), uvs[1]),
-        (rect.right_bottom(), uvs[2]),
-        (rect.left_bottom(), uvs[3]),
-    ] {
+    for (raw_pos, uv) in corners.into_iter().zip(uvs) {
+        let pos = if rotated {
+            rotate_point_around(raw_pos, center, angle_rad)
+        } else {
+            raw_pos
+        };
         mesh.vertices.push(egui::epaint::Vertex {
             pos,
             uv,
@@ -1742,6 +2117,14 @@ fn pdf_color(color: PdfColor) -> Color32 {
         to_u8(color.b),
         to_u8(color.a),
     )
+}
+
+/// Adapta un color real del PDF al tema de hoja activo para que los overlays y
+/// el cuadro de edición mantengan el mismo contraste que el documento renderizado.
+fn theme_pdf_color(color: PdfColor, theme: ReaderTheme) -> Color32 {
+    let raw = pdf_color(color);
+    let mapped = woffices_core::map_rgb_for_reader_theme([raw.r(), raw.g(), raw.b()], theme);
+    Color32::from_rgba_unmultiplied(mapped[0], mapped[1], mapped[2], raw.a())
 }
 
 #[cfg(test)]
@@ -1885,6 +2268,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
+                        live_font_keys: &super::HashMap::new(),
                     },
                     false,
                     super::ReaderTheme::Light,
@@ -1965,6 +2349,8 @@ mod tests {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: true,
+            source_font_name: None,
+            rotation_deg: 0.0,
         };
         let ops = [
             super::EditOperation::TextBox(tb),
@@ -1999,6 +2385,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
+                        live_font_keys: &super::HashMap::new(),
                     },
                     true,
                     super::ReaderTheme::Light,
@@ -2039,6 +2426,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
+                        live_font_keys: &super::HashMap::new(),
                     },
                     false,
                     super::ReaderTheme::Light,
@@ -2055,5 +2443,46 @@ mod tests {
                 }),
             "RedactRect debe ocultar de forma opaca el objeto mientras sincroniza"
         );
+    }
+
+    #[test]
+    fn box_handle_cursor_and_rotate_hit_test_follow_rotation() {
+        use super::{
+            BoxHandle, box_handle_at_rotated, box_handle_cursor, edit_textbox_rotate_handle,
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(120.0, 40.0));
+        assert_eq!(
+            box_handle_cursor(BoxHandle::Border, 0.0),
+            egui::CursorIcon::Move
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::Rotate, 0.0),
+            egui::CursorIcon::Grab
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::Left, 0.0),
+            egui::CursorIcon::ResizeHorizontal
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::Left, 90.0),
+            egui::CursorIcon::ResizeVertical
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::Top, 0.0),
+            egui::CursorIcon::ResizeVertical
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::TopLeft, 0.0),
+            egui::CursorIcon::ResizeNwSe
+        );
+        assert_eq!(
+            box_handle_cursor(BoxHandle::TopRight, 0.0),
+            egui::CursorIcon::ResizeNeSw
+        );
+        let (_, rot_0) = edit_textbox_rotate_handle(rect, 0.0);
+        assert_eq!(box_handle_at_rotated(rect, 0.0, rot_0), BoxHandle::Rotate);
+        let (_, rot_90) = edit_textbox_rotate_handle(rect, 90.0);
+        assert_eq!(box_handle_at_rotated(rect, 90.0, rot_90), BoxHandle::Rotate);
+        assert!(rot_90.x > rect.center().x);
     }
 }

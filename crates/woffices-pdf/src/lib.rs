@@ -6,9 +6,11 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+mod child_worker;
 pub mod engine;
 pub mod error;
 pub mod filters;
+mod ipc;
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
@@ -16,9 +18,14 @@ pub mod filters;
 )]
 mod print_win32;
 
+pub use child_worker::{
+    PdfWorkerStats, pdf_worker_stats, run_pdf_worker_stdio, spawn_render_worker_process,
+};
 pub use engine::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
 pub use error::PdfError;
-pub use filters::apply_page_theme;
+pub use filters::{
+    ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme, apply_page_theme_with_images,
+};
 
 /// Lista las impresoras disponibles en el sistema operativo.
 ///

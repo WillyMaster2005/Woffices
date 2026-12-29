@@ -49,6 +49,7 @@
 
     <Feature Id="MainFeature" Title="Woffices Docs" Level="1" AllowAbsent="no">
       <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="PdfiumLibrary" />
       <ComponentRef Id="PdfDocumentIcon" />
       <ComponentRef Id="AppLogoPng" />
       <ComponentRef Id="AppDocs" />
@@ -75,6 +76,11 @@
       <Component Id="MainExecutable" Guid="B7F2F0D4-2A83-4B1E-9E2C-5C3A8F1D4B01">
         <File Id="WofficesExe"
               Source="..\dist\woffices.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="PdfiumLibrary" Guid="C9E4A2D1-6B38-4F7A-9C52-8D1E4F2B3A09">
+        <File Id="PdfiumDll"
+              Source="..\dist\pdfium.dll"
               KeyPath="yes" />
       </Component>
       <Component Id="PdfDocumentIcon" Guid="A6E1D9C3-1F72-4A0D-8D1B-4B297E0C3A06">
@@ -138,6 +144,7 @@
         <Directory Id="FontLicensesDir" Name="fonts">
           <Component Id="ThirdPartyFontLicenses" Guid="F8B2C6E1-4D93-4A57-8E21-3C7A5D9B1F22">
             <File Id="Ofl_JetBrainsMono_OFL_txt" Source="..\assets\fonts\JetBrainsMono-OFL.txt" KeyPath="yes" />
+            <File Id="Ofl_Inter_OFL_txt" Source="..\assets\fonts\Inter-OFL.txt" />
             <File Id="Ofl_Lora_OFL_txt" Source="..\assets\fonts\Lora-OFL.txt" />
             <File Id="Ofl_Merriweather_OFL_txt" Source="..\assets\fonts\Merriweather-OFL.txt" />
             <File Id="Ofl_Montserrat_OFL_txt" Source="..\assets\fonts\Montserrat-OFL.txt" />

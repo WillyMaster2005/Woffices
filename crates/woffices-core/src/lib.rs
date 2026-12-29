@@ -21,10 +21,10 @@ pub use document::{DocumentId, DocumentStatus};
 pub use edit::{
     EditDraft, EditOperation, EditableTextBlock, ImageLayer, PdfColor, PdfFontFamily, PdfListKind,
     PdfRect, PdfTextAlign, PdfTextScript, ReplacementImage, TextBoxEdit, TextSpan, TextSpanStyle,
-    apply_style_to_char_range, estimate_text_width, estimate_text_width_with_tracking,
-    group_page_text_blocks, style_at_char_range, sync_text_spans, toggle_list_prefix,
-    wrap_styled_lines, wrap_styled_lines_with_tracking, wrap_text_lines,
-    wrap_text_lines_with_tracking,
+    apply_style_to_char_range, clean_pdf_font_name, estimate_text_width,
+    estimate_text_width_with_tracking, group_page_text_blocks, style_at_char_range,
+    sync_text_spans, toggle_list_prefix, wrap_styled_lines, wrap_styled_lines_with_tracking,
+    wrap_text_lines, wrap_text_lines_with_tracking,
 };
 pub use error::CoreError;
 pub use fonts::{
@@ -50,4 +50,7 @@ pub use text::{
     DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, TextSnippet,
     build_snippet, is_scanned_document, normalize_page_text,
 };
-pub use theme::{AccentPreset, ReaderTheme, RenderQuality};
+pub use theme::{
+    AccentPreset, ReaderTheme, RenderQuality, approx_unmap_rgb_from_reader_theme,
+    map_rgb_for_reader_theme,
+};

@@ -531,7 +531,13 @@ fn selection_rects_include_last_and_single_chars() {
         })
         .collect();
     let mut page_texts = HashMap::new();
-    page_texts.insert(0, PageText { chars });
+    page_texts.insert(
+        0,
+        PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
 
     // Selección completa: incluye la 'L' final (x=10..34, ancho=24).
     let full = TextSelection {

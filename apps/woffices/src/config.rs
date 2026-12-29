@@ -56,8 +56,10 @@ pub enum UiTheme {
 #[serde(rename_all = "lowercase")]
 pub enum UiFont {
     /// Fuentes OFL embebidas: Lora + Open Sans + JetBrains Mono.
-    #[default]
     Editorial,
+    /// Fuentes OFL neo-grotescas embebidas: Inter + JetBrains Mono (predeterminado).
+    #[default]
+    Modern,
     /// Fuentes del sistema Windows: Georgia + Segoe UI + Cascadia Mono.
     System,
 }
@@ -244,8 +246,9 @@ impl Default for Library {
 
 /// Sección `[ui]`.
 ///
-/// Los valores por defecto salen de los `#[default]` de cada enum.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// Los valores por defecto salen de los `#[default]` de cada enum; las
+/// imágenes en modo oscuro se preservan por defecto.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ui {
     /// Tema de la interfaz.
@@ -256,14 +259,35 @@ pub struct Ui {
     pub language: Language,
     /// Tema de la hoja del lector.
     pub page_theme: PageTheme,
+    /// Preserva colores originales de fotos y capturas en modos oscuros de hoja.
+    pub preserve_images_in_dark: bool,
+    /// Preserva colores originales de fotos y capturas en modo sepia.
+    pub preserve_images_in_sepia: bool,
     /// Color de acento de la interfaz.
     pub accent: Accent,
-    /// Familia tipográfica de la interfaz (`editorial` o `system`).
+    /// Familia tipográfica de la interfaz (`modern`, `editorial` o `system`).
     pub font: UiFont,
     /// Vista inicial.
     pub start_view: StartView,
     /// Reduce animaciones de la interfaz.
     pub reduce_motion: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            theme: UiTheme::default(),
+            density: Density::default(),
+            language: Language::default(),
+            page_theme: PageTheme::default(),
+            preserve_images_in_dark: true,
+            preserve_images_in_sepia: false,
+            accent: Accent::default(),
+            font: UiFont::default(),
+            start_view: StartView::default(),
+            reduce_motion: false,
+        }
+    }
 }
 
 /// Sección `[search]`.
@@ -732,11 +756,13 @@ const LIBRARY_KEYS: [&str; 6] = [
     "rescan_interval_minutes",
     "ignore_network_paths",
 ];
-const UI_KEYS: [&str; 8] = [
+const UI_KEYS: [&str; 10] = [
     "theme",
     "density",
     "language",
     "page_theme",
+    "preserve_images_in_dark",
+    "preserve_images_in_sepia",
     "accent",
     "font",
     "start_view",
@@ -1099,6 +1125,26 @@ root = ["C:/docs"]
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(loaded.config.ui.theme, UiTheme::WarmDark);
         assert_eq!(loaded.config.ui.font, UiFont::System);
+    }
+
+    #[test]
+    fn ui_font_defaults_to_modern_and_editorial_round_trips() {
+        let file = TempFile::with("");
+        let mut config = Config::default();
+        assert_eq!(config.ui.font, UiFont::Modern);
+        assert!(config.ui.preserve_images_in_dark);
+        assert!(!config.ui.preserve_images_in_sepia);
+        config.ui.font = UiFont::Editorial;
+        config.ui.preserve_images_in_dark = false;
+        config.ui.preserve_images_in_sepia = true;
+
+        save(file.path(), &config).expect("Should save config");
+        let loaded = load(file.path());
+
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.ui.font, UiFont::Editorial);
+        assert!(!loaded.config.ui.preserve_images_in_dark);
+        assert!(loaded.config.ui.preserve_images_in_sepia);
     }
 
     #[test]

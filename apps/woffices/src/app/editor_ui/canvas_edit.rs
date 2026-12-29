@@ -6,15 +6,18 @@ impl WofficesApp {
     /// Dibuja el `TextEdit` multilínea directamente dentro del cuadro azul activo.
     pub(in crate::app) fn render_active_text_box_editor(&mut self, ctx: &egui::Context) {
         if !self.edit_mode || self.overlay_drag.is_some() {
+            self.active_box_approx_font = None;
             return;
         }
         let Some(active_id) = self.active_text_box.as_ref().map(|a| a.id) else {
+            self.active_box_approx_font = None;
             return;
         };
         let Some((_, EditOperation::TextBox(mut tb))) =
             self.edit_draft.find(active_id).map(|(i, o)| (i, o.clone()))
         else {
             self.active_text_box = None;
+            self.active_box_approx_font = None;
             return;
         };
         let Some((_, page_rect)) = self.edit_page_rects.iter().find(|(p, _)| *p == tb.page) else {
@@ -74,15 +77,25 @@ impl WofficesApp {
         } else {
             0.0
         };
+        let (live_font_key, approx_reason) = self.resolve_live_pdf_font(&tb);
         let active_hint = if tb.preserve_original_font && tb.spans.is_empty() {
             tb.font_hint
         } else {
             None
         };
-        let font_id =
-            Theme::pdf_editor_font_hinted(tb.family, tb.bold, tb.italic, active_hint, px_size);
-        let synthetic_italic =
-            tb.italic && !Theme::has_pdf_editor_font_hinted(tb.family, tb.bold, true, active_hint);
+        let (font_id, synthetic_italic) = if let Some(key) = live_font_key {
+            (
+                egui::FontId::new(px_size, egui::FontFamily::Name(key.to_owned().into())),
+                false,
+            )
+        } else {
+            (
+                Theme::pdf_editor_font_hinted(tb.family, tb.bold, tb.italic, active_hint, px_size),
+                tb.italic
+                    && !Theme::has_pdf_editor_font_hinted(tb.family, tb.bold, true, active_hint),
+            )
+        };
+        self.active_box_approx_font = approx_reason;
         let align = tb.align;
         let leading_space = if align == PdfTextAlign::Left {
             safe_indent
@@ -97,12 +110,10 @@ impl WofficesApp {
             };
             (safe * 255.0).round() as u8
         };
-        let fg = egui::Color32::from_rgba_unmultiplied(
-            to_u8(tb.color.r),
-            to_u8(tb.color.g),
-            to_u8(tb.color.b),
-            255,
-        );
+        let raw_fg = [to_u8(tb.color.r), to_u8(tb.color.g), to_u8(tb.color.b)];
+        let mapped_fg = woffices_core::map_rgb_for_reader_theme(raw_fg, self.page_theme);
+        let fg = egui::Color32::from_rgb(mapped_fg[0], mapped_fg[1], mapped_fg[2]);
+        let active_page_theme = self.page_theme;
         let need_focus = !modal_open
             && self
                 .active_text_box
@@ -152,11 +163,17 @@ impl WofficesApp {
                     );
                     let span_syn_italic = span.style.italic
                         && !Theme::has_pdf_editor_font(span.style.family, span.style.bold, true);
-                    let span_fg = egui::Color32::from_rgba_unmultiplied(
+                    let raw_span_fg = [
                         to_u8(span.style.color.r),
                         to_u8(span.style.color.g),
                         to_u8(span.style.color.b),
-                        255,
+                    ];
+                    let mapped_span_fg =
+                        woffices_core::map_rgb_for_reader_theme(raw_span_fg, active_page_theme);
+                    let span_fg = egui::Color32::from_rgb(
+                        mapped_span_fg[0],
+                        mapped_span_fg[1],
+                        mapped_span_fg[2],
                     );
                     let span_dec_w = (span_px * 0.065).max(0.7);
                     let valign = match span.style.script {
@@ -237,6 +254,18 @@ impl WofficesApp {
                 ui.set_clip_rect(self.canvas_rect.intersect(ui.clip_rect()));
                 ui.set_min_width(box_w);
                 ui.set_max_width(box_w);
+                let visuals = ui.visuals_mut();
+                visuals.text_cursor.stroke = egui::Stroke::new(1.5_f32, fg);
+                let sel_bg = match active_page_theme {
+                    ReaderTheme::DarkSoft | ReaderTheme::DarkInverted => {
+                        egui::Color32::from_rgba_unmultiplied(110, 170, 252, 92)
+                    }
+                    ReaderTheme::Light | ReaderTheme::Sepia => {
+                        egui::Color32::from_rgba_unmultiplied(37, 99, 235, 64)
+                    }
+                };
+                visuals.selection.bg_fill = sel_bg;
+                visuals.selection.stroke = egui::Stroke::new(1.0_f32, fg);
                 let edit = egui::TextEdit::multiline(&mut tb.text)
                     .id(egui::Id::new(("active_tb_input", active_id)))
                     .frame(false)
@@ -505,11 +534,95 @@ impl WofficesApp {
 
         // Actualiza el bloque punteado (o la imagen existente del PDF) bajo el cursor.
         let hover_pos = ctx.pointer_hover_pos();
-        self.hovered_block = hover_pos
-            .filter(|pos| self.canvas_rect.contains(*pos))
-            .and_then(|pos| self.hit_test_detected_block(pos))
-            .map(|b| (b.page, b.rect));
-        if self.hovered_block.is_some() && self.overlay_drag.is_none() {
+        let mut hover_cursor: Option<egui::CursorIcon> = None;
+        if let Some(drag) = &self.overlay_drag {
+            hover_cursor = Some(match drag.box_handle {
+                Some(woffices_ui::reader::BoxHandle::Rotate) => egui::CursorIcon::Grabbing,
+                Some(handle) => {
+                    let deg = crate::editor::edit_op_rotation_deg(&drag.before).unwrap_or(0.0);
+                    woffices_ui::reader::box_handle_cursor(handle, deg)
+                }
+                None if drag.resize => {
+                    let deg = crate::editor::edit_op_rotation_deg(&drag.before).unwrap_or(0.0);
+                    woffices_ui::reader::box_handle_cursor(
+                        woffices_ui::reader::BoxHandle::BottomRight,
+                        deg,
+                    )
+                }
+                None => egui::CursorIcon::Move,
+            });
+        } else if let Some(pos) = hover_pos.filter(|p| self.canvas_rect.contains(*p)) {
+            if let Some(sel_id) = self.selected_edit_id
+                && let Some((_, op)) = self.edit_draft.find(sel_id)
+                && let Some(op_page) = edit_op_page(op)
+                && let Some((_, page_rect)) =
+                    self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
+                && let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
+            {
+                if let EditOperation::TextBox(tb) = op {
+                    let is_typing = self
+                        .active_text_box
+                        .as_ref()
+                        .is_some_and(|a| a.id == sel_id);
+                    let eff_deg = if is_typing { 0.0 } else { tb.rotation_deg };
+                    let handle = woffices_ui::reader::box_handle_at_rotated(
+                        screen_rect.expand(2.0),
+                        eff_deg,
+                        pos,
+                    );
+                    if handle != woffices_ui::reader::BoxHandle::None {
+                        hover_cursor =
+                            Some(woffices_ui::reader::box_handle_cursor(handle, eff_deg));
+                    } else if is_typing
+                        && woffices_ui::reader::textbox_contains_rotated(
+                            screen_rect,
+                            eff_deg,
+                            pos,
+                            0.0,
+                        )
+                    {
+                        hover_cursor = Some(egui::CursorIcon::Text);
+                    }
+                } else {
+                    let rot_deg = crate::editor::edit_op_rotation_deg(op);
+                    let eff_deg = rot_deg.unwrap_or(0.0);
+                    let sel_rect = screen_rect.expand(2.0);
+                    if let Some(deg) = rot_deg {
+                        let (_, rot_center) =
+                            woffices_ui::reader::edit_textbox_rotate_handle(sel_rect, deg);
+                        if pos.distance(rot_center)
+                            <= woffices_ui::reader::ROTATE_HANDLE_RADIUS + 4.5
+                        {
+                            hover_cursor = Some(egui::CursorIcon::Grab);
+                        }
+                    }
+                    if hover_cursor.is_none()
+                        && woffices_ui::reader::edit_resize_handle_rect_rotated(sel_rect, eff_deg)
+                            .expand(4.0)
+                            .contains(pos)
+                    {
+                        hover_cursor = Some(woffices_ui::reader::box_handle_cursor(
+                            woffices_ui::reader::BoxHandle::BottomRight,
+                            eff_deg,
+                        ));
+                    }
+                }
+            }
+            if hover_cursor.is_none() && self.hit_test_edit_overlay(pos).is_some() {
+                hover_cursor = Some(egui::CursorIcon::Move);
+            }
+        }
+        self.hovered_block = if hover_cursor.is_some() || self.overlay_drag.is_some() {
+            None
+        } else {
+            hover_pos
+                .filter(|pos| self.canvas_rect.contains(*pos))
+                .and_then(|pos| self.hit_test_detected_block(pos))
+                .map(|b| (b.page, b.rect))
+        };
+        if let Some(cursor) = hover_cursor {
+            ctx.set_cursor_icon(cursor);
+        } else if self.hovered_block.is_some() && self.overlay_drag.is_none() {
             ctx.set_cursor_icon(egui::CursorIcon::Text);
         } else if self.overlay_drag.is_none()
             && let Some(pos) = hover_pos.filter(|p| self.canvas_rect.contains(*p))
@@ -597,6 +710,45 @@ impl WofficesApp {
 
         if let Some(drag) = self.overlay_drag.clone() {
             if down {
+                if drag.box_handle == Some(woffices_ui::reader::BoxHandle::Rotate)
+                    && let Some(op_page) = edit_op_page(&drag.before)
+                    && let Some((_, page_rect)) =
+                        self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
+                    && let Some(screen_rect) =
+                        edit_operation_screen_rect(page_rect.min, &drag.before, self.zoom)
+                {
+                    let snap_15 = ctx.input(|i| i.modifiers.shift);
+                    let deg = crate::editor::rotate_textbox_deg(
+                        screen_rect.center(),
+                        pointer_pos,
+                        snap_15,
+                    );
+                    let mut next = drag.before.clone();
+                    if crate::editor::set_edit_op_rotation_deg(&mut next, deg) {
+                        self.edit_draft.update_in_place(drag.id, next);
+                    }
+                    let angle_label = format!("{}°", deg.round() as i32);
+                    let badge_painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("edit_rotate_angle_badge"),
+                    ));
+                    let badge_pos = pointer_pos + egui::vec2(14.0, 14.0);
+                    let galley = badge_painter.layout_no_wrap(
+                        angle_label,
+                        egui::FontId::proportional(11.0),
+                        Theme::text_primary(),
+                    );
+                    let pad = egui::vec2(6.0, 3.0);
+                    let pill = egui::Rect::from_min_size(badge_pos, galley.size() + pad * 2.0);
+                    badge_painter.rect(
+                        pill,
+                        egui::Rounding::same(woffices_ui::theme::RADIUS_SM),
+                        Theme::bg_surface(),
+                        egui::Stroke::new(1.0_f32, Theme::accent()),
+                    );
+                    badge_painter.galley(badge_pos + pad, galley, Theme::text_primary());
+                    return;
+                }
                 let delta = (pointer_pos - drag.start_screen) / self.zoom.max(0.1);
                 // Con `Shift` pulsado se redimensionan imágenes de forma libre sin bloquear proporción.
                 let free_image_resize = matches!(
@@ -645,39 +797,64 @@ impl WofficesApp {
         }
 
         if pressed {
-            // Prioridad 1: los 8 tiradores o el borde del TextBox seleccionado.
+            // Prioridad 1: los 8 tiradores, el asa de rotación o el borde del TextBox seleccionado.
             if let Some(sel_id) = self.selected_edit_id
                 && let Some((_, op)) = self.edit_draft.find(sel_id)
-                && matches!(op, EditOperation::TextBox(_))
+                && let EditOperation::TextBox(tb) = op
                 && let Some(op_page) = edit_op_page(op)
                 && let Some((_, page_rect)) =
                     self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
                 && let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
             {
-                let handle = box_handle_at(screen_rect.expand(2.0), pointer_pos);
+                let is_typing = self
+                    .active_text_box
+                    .as_ref()
+                    .is_some_and(|a| a.id == sel_id);
+                let eff_deg = if is_typing { 0.0 } else { tb.rotation_deg };
+                let handle = woffices_ui::reader::box_handle_at_rotated(
+                    screen_rect.expand(2.0),
+                    eff_deg,
+                    pointer_pos,
+                );
                 if handle != woffices_ui::reader::BoxHandle::None {
+                    let before_op = if handle == woffices_ui::reader::BoxHandle::Rotate {
+                        self.commit_active_text_box();
+                        self.selected_edit_id = Some(sel_id);
+                        let Some((_, latest)) = self.edit_draft.find(sel_id) else {
+                            return;
+                        };
+                        latest.clone()
+                    } else {
+                        op.clone()
+                    };
                     self.overlay_drag = Some(OverlayDrag {
                         id: sel_id,
-                        resize: handle != woffices_ui::reader::BoxHandle::Border,
+                        resize: !matches!(
+                            handle,
+                            woffices_ui::reader::BoxHandle::Border
+                                | woffices_ui::reader::BoxHandle::Rotate
+                        ),
                         box_handle: Some(handle),
                         start_screen: pointer_pos,
-                        before: op.clone(),
+                        before: before_op,
                         aspect_ratio: None,
                     });
                     return;
                 }
                 // Clic dentro del TextBox ya activo: dejar que egui::TextEdit mueva el cursor.
-                if self
-                    .active_text_box
-                    .as_ref()
-                    .is_some_and(|a| a.id == sel_id)
-                    && screen_rect.contains(pointer_pos)
+                if is_typing
+                    && woffices_ui::reader::textbox_contains_rotated(
+                        screen_rect,
+                        eff_deg,
+                        pointer_pos,
+                        0.0,
+                    )
                 {
                     return;
                 }
             }
 
-            // Prioridad 2: asa inferior derecha para imágenes, capas y AddText clásico.
+            // Prioridad 2: asa de rotación y asa inferior derecha para imágenes, capas y AddText.
             if let Some(sel_id) = self.selected_edit_id
                 && let Some((_, op)) = self.edit_draft.find(sel_id)
                 && !matches!(op, EditOperation::TextBox(_))
@@ -685,28 +862,50 @@ impl WofficesApp {
                 && let Some((_, page_rect)) =
                     self.edit_page_rects.iter().find(|(p, _)| *p == op_page)
                 && let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
-                && edit_resize_handle_rect(screen_rect.expand(2.0))
+            {
+                let rot_deg = crate::editor::edit_op_rotation_deg(op);
+                let eff_deg = rot_deg.unwrap_or(0.0);
+                let sel_rect = screen_rect.expand(2.0);
+                if let Some(deg) = rot_deg {
+                    let (_, rot_center) =
+                        woffices_ui::reader::edit_textbox_rotate_handle(sel_rect, deg);
+                    if pointer_pos.distance(rot_center)
+                        <= woffices_ui::reader::ROTATE_HANDLE_RADIUS + 4.5
+                    {
+                        self.overlay_drag = Some(OverlayDrag {
+                            id: sel_id,
+                            resize: false,
+                            box_handle: Some(woffices_ui::reader::BoxHandle::Rotate),
+                            start_screen: pointer_pos,
+                            before: op.clone(),
+                            aspect_ratio: None,
+                        });
+                        return;
+                    }
+                }
+                if woffices_ui::reader::edit_resize_handle_rect_rotated(sel_rect, eff_deg)
                     .expand(4.0)
                     .contains(pointer_pos)
-            {
-                let aspect_ratio = match op {
-                    EditOperation::InsertImage { rect, .. }
-                    | EditOperation::TransformImage { rect, .. }
-                        if rect.height > 0.0 =>
-                    {
-                        Some(rect.width / rect.height)
-                    }
-                    _ => None,
-                };
-                self.overlay_drag = Some(OverlayDrag {
-                    id: sel_id,
-                    resize: true,
-                    box_handle: None,
-                    start_screen: pointer_pos,
-                    before: op.clone(),
-                    aspect_ratio,
-                });
-                return;
+                {
+                    let aspect_ratio = match op {
+                        EditOperation::InsertImage { rect, .. }
+                        | EditOperation::TransformImage { rect, .. }
+                            if rect.height > 0.0 =>
+                        {
+                            Some(rect.width / rect.height)
+                        }
+                        _ => None,
+                    };
+                    self.overlay_drag = Some(OverlayDrag {
+                        id: sel_id,
+                        resize: true,
+                        box_handle: None,
+                        start_screen: pointer_pos,
+                        before: op.clone(),
+                        aspect_ratio,
+                    });
+                    return;
+                }
             }
 
             // Prioridad 3: clic en cualquier overlay ya existente.
@@ -787,11 +986,16 @@ impl WofficesApp {
             else {
                 continue;
             };
-            if let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom)
-                && screen_rect.expand(3.0).contains(screen)
-            {
-                let id = ids.get(idx).copied()?;
-                return Some((id, op.clone()));
+            if let Some(screen_rect) = edit_operation_screen_rect(page_rect.min, op, self.zoom) {
+                let hit = if let Some(deg) = crate::editor::edit_op_rotation_deg(op) {
+                    woffices_ui::reader::textbox_contains_rotated(screen_rect, deg, screen, 3.0)
+                } else {
+                    screen_rect.expand(3.0).contains(screen)
+                };
+                if hit {
+                    let id = ids.get(idx).copied()?;
+                    return Some((id, op.clone()));
+                }
             }
         }
         None
@@ -809,6 +1013,7 @@ impl WofficesApp {
                 family,
                 bold,
                 italic,
+                ..
             } => {
                 self.edit_text = Some(EditTextDraft {
                     editing_id: Some(id),
@@ -956,12 +1161,10 @@ impl WofficesApp {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            egui::RichText::new(woffices_ui::tr(
-                                                "Guardar copia…",
-                                                "Save copy…",
-                                            ))
-                                            .size(11.5)
-                                            .strong()
+                                            Theme::semibold(
+                                                woffices_ui::tr("Guardar copia…", "Save copy…"),
+                                                11.5,
+                                            )
                                             .color(egui::Color32::WHITE),
                                         )
                                         .fill(Theme::accent_fill())

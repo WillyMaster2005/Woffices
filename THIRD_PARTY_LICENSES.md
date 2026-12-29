@@ -36,6 +36,7 @@ Todas las fuentes siguientes se embeben **sin modificar** bajo **SIL Open Font L
 
 | Familia | Licencia | Aviso de copyright |
 | :--- | :--- | :--- |
+| Inter *(solo UI)* | `licenses/fonts/Inter-OFL.txt` (SIL OFL 1.1) | Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter). En disco sin modificar; al cargar la UI se enmascara en memoria el rango PUA (`U+E000..=U+F8FF`) para evitar colisiones con Phosphor. |
 | JetBrainsMono | `licenses/fonts/JetBrainsMono-OFL.txt` (SIL OFL 1.1) | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) |
 | Lora | `licenses/fonts/Lora-OFL.txt` (SIL OFL 1.1) | Copyright 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic), with Reserved Font Name "Lora". |
 | Merriweather | `licenses/fonts/Merriweather-OFL.txt` (SIL OFL 1.1) | Copyright 2020 The Merriweather Project Authors (https://github.com/EbenSorkin/Merriweather4) with Reserved Font Name "Merriweather". |

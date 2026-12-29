@@ -275,12 +275,7 @@ fn render_top(
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr("ÁMBITO", "SCOPE"))
-                        .size(9.5)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
+                ui.label(Theme::semibold(tr("ÁMBITO", "SCOPE"), 9.5).color(Theme::text_muted()));
                 ui.add_space(4.0);
 
                 // Control segmentado para ámbitos de búsqueda.
@@ -439,9 +434,7 @@ fn render_preview(
                 ui.set_min_size(ui.available_size());
                 scroll_gutter(ui, |ui| {
                     ui.label(
-                        RichText::new(tr("VISTA PREVIA", "PREVIEW"))
-                            .size(10.0)
-                            .strong()
+                        Theme::semibold(tr("VISTA PREVIA", "PREVIEW"), 10.0)
                             .color(Theme::text_muted()),
                     );
                 });
@@ -518,8 +511,7 @@ fn render_preview(
                                         ui.set_max_width(text_width);
                                         ui.add(
                                             egui::Label::new(
-                                                Theme::display(&doc.title, 17.0)
-                                                    .strong()
+                                                Theme::display_bold(&doc.title, 17.0)
                                                     .color(Theme::text_primary()),
                                             )
                                             .wrap(),
@@ -560,12 +552,10 @@ fn render_preview(
                                         ui.set_max_width(inner_w);
                                         if let Some(page) = item.matched_page {
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "COINCIDENCIA EN PÁGINA {}",
-                                                    page + 1
-                                                ))
-                                                .size(9.0)
-                                                .strong()
+                                                Theme::semibold(
+                                                    format!("COINCIDENCIA EN PÁGINA {}", page + 1),
+                                                    9.0,
+                                                )
                                                 .color(Theme::accent_text()),
                                             );
                                             ui.add_space(4.0);
@@ -657,10 +647,7 @@ fn render_preview(
 
                             ui.add_space(12.0);
                             ui.label(
-                                RichText::new(tr("RUTA", "PATH"))
-                                    .size(9.0)
-                                    .strong()
-                                    .color(Theme::text_muted()),
+                                Theme::semibold(tr("RUTA", "PATH"), 9.0).color(Theme::text_muted()),
                             );
                             ui.add_space(4.0);
                             let path_inner_w = (content_width - 20.0).max(120.0);
@@ -715,11 +702,10 @@ fn render_results(
                 ui.add_space((ui.available_height() * 0.16).max(24.0));
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        Theme::display(
+                        Theme::display_bold(
                             tr("Buscar en la biblioteca", "Search the library"),
                             24.0,
                         )
-                        .strong()
                         .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
@@ -766,9 +752,7 @@ fn render_results(
                             .show(ui, |ui| {
                                 ui.set_width((box_w - 28.0).max(160.0));
                                 ui.label(
-                                    RichText::new(tr("GUARDADAS", "SAVED"))
-                                        .size(9.5)
-                                        .strong()
+                                    Theme::semibold(tr("GUARDADAS", "SAVED"), 9.5)
                                         .color(Theme::text_muted()),
                                 );
                                 ui.add_space(6.0);
@@ -824,9 +808,7 @@ fn render_results(
                                 ui.set_width((box_w - 28.0).max(160.0));
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(tr("RECIENTES", "RECENT"))
-                                            .size(9.5)
-                                            .strong()
+                                        Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
                                             .color(Theme::text_muted()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -882,8 +864,7 @@ fn render_results(
                 });
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        Theme::display("Sin coincidencias", 24.0)
-                            .strong()
+                        Theme::display_bold(tr("Sin coincidencias", "No matches"), 24.0)
                             .color(Theme::text_primary()),
                     );
                     ui.add_space(6.0);
@@ -938,9 +919,7 @@ fn render_results(
                 if !suggestions.is_empty() {
                     ui.add_space(28.0);
                     ui.label(
-                        RichText::new(tr("RECIENTES Y FAVORITOS", "RECENT AND FAVORITES"))
-                            .size(9.5)
-                            .strong()
+                        Theme::semibold(tr("RECIENTES Y FAVORITOS", "RECENT AND FAVORITES"), 9.5)
                             .color(Theme::text_muted()),
                     );
                     ui.add_space(10.0);
@@ -971,12 +950,7 @@ fn render_results(
                 return;
             }
 
-            ui.label(
-                RichText::new(tr("RESULTADOS", "RESULTS"))
-                    .size(9.5)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
+            ui.label(Theme::semibold(tr("RESULTADOS", "RESULTS"), 9.5).color(Theme::text_muted()));
             ui.add_space(8.0);
 
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -1225,10 +1199,7 @@ fn result_row(
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&doc.title)
-                                .size(13.0)
-                                .strong()
-                                .color(Theme::text_primary()),
+                            Theme::semibold(&doc.title, 13.0).color(Theme::text_primary()),
                         )
                         .truncate(),
                     );
@@ -1236,13 +1207,8 @@ fn result_row(
             });
         } else {
             ui.add(
-                egui::Label::new(
-                    RichText::new(&doc.title)
-                        .size(13.0)
-                        .strong()
-                        .color(Theme::text_primary()),
-                )
-                .truncate(),
+                egui::Label::new(Theme::semibold(&doc.title, 13.0).color(Theme::text_primary()))
+                    .truncate(),
             );
         }
     });

@@ -67,6 +67,7 @@ fn applies_overlay_and_writes_new_file() {
             page: 0,
             rect: PdfRect::new(50.0, 50.0, 120.0, 20.0),
             color: PdfColor::white(),
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -78,6 +79,7 @@ fn applies_overlay_and_writes_new_file() {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
     ];
 
@@ -121,6 +123,7 @@ fn inserts_image_overlay() {
         pixels,
         pixel_width: 2,
         pixel_height: 2,
+        rotation_deg: 0.0,
     }];
 
     let report = apply_edits(&source, &out, &ops).expect("debe insertar imagen");
@@ -429,6 +432,7 @@ fn unique_resource_names_do_not_collide_with_existing_f1_or_im1() {
             family: woffices_core::PdfFontFamily::Helvetica,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::InsertImage {
             page: 0,
@@ -436,6 +440,7 @@ fn unique_resource_names_do_not_collide_with_existing_f1_or_im1() {
             pixels: vec![255, 0, 0, 255],
             pixel_width: 1,
             pixel_height: 1,
+            rotation_deg: 0.0,
         },
     ];
     apply_edits(&source, &out, &ops).expect("debe aplicar sin colisión");
@@ -675,6 +680,7 @@ fn applies_styled_multiline_add_text_with_standard_fonts() {
             family: woffices_core::PdfFontFamily::Times,
             bold: true,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -686,6 +692,7 @@ fn applies_styled_multiline_add_text_with_standard_fonts() {
             family: woffices_core::PdfFontFamily::Courier,
             bold: false,
             italic: true,
+            rotation_deg: 0.0,
         },
     ];
 
@@ -806,6 +813,7 @@ fn save_strips_stale_prev_and_xrefstm_so_output_reloads() {
         family: woffices_core::PdfFontFamily::Helvetica,
         bold: false,
         italic: false,
+        rotation_deg: 0.0,
     };
     let mut clean_src = Document::with_version("1.5");
     let pages_id = clean_src.new_object_id();
@@ -902,6 +910,7 @@ fn preview_doc_cache_renders_bytes_in_memory_without_touching_source() {
         family: woffices_core::PdfFontFamily::Helvetica,
         bold: false,
         italic: false,
+        rotation_deg: 0.0,
     }];
     let first = cache
         .render_page_to_bytes(&source, 0, &ops)
@@ -950,6 +959,8 @@ fn applies_textbox_with_origin_cover_reflow_and_alignment() {
         letter_spacing: 0.0,
         font_hint: None,
         preserve_original_font: false,
+        source_font_name: None,
+        rotation_deg: 0.0,
     });
     let report = apply_edits(&source, &out, &[op]).expect("guardar textbox");
     assert_eq!(report.operations_applied, 1);
@@ -1009,6 +1020,8 @@ fn overlay_isolates_unwrapped_negative_scale_ctm_from_chrome_pdf() {
         letter_spacing: 0.0,
         font_hint: None,
         preserve_original_font: false,
+        source_font_name: None,
+        rotation_deg: 0.0,
     });
     apply_edits(&source, &out, &[op]).expect("aplicar overlay");
 
@@ -1133,6 +1146,8 @@ fn textbox_truly_removes_type3_chrome_glyphs_without_white_cover() {
         letter_spacing: 0.0,
         font_hint: None,
         preserve_original_font: false,
+        source_font_name: None,
+        rotation_deg: 0.0,
     });
     apply_edits(&source, &out, &[op]).expect("reemplazar glifos Type3");
 
@@ -1231,6 +1246,7 @@ fn preview_doc_cache_extracts_single_page_from_multipage_pdf() {
                 family: woffices_core::PdfFontFamily::Helvetica,
                 bold: false,
                 italic: false,
+                rotation_deg: 0.0,
             }],
         )
         .expect("render single page preview");
@@ -1325,6 +1341,8 @@ fn textbox_falls_back_to_base14_when_original_font_lacks_glyph_width() {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: true,
+            source_font_name: None,
+            rotation_deg: 0.0,
         })],
     )
     .expect("apply textbox with fallback");
@@ -1416,6 +1434,8 @@ fn textbox_falls_back_to_base14_when_truetype_subset_lacks_new_glyph() {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: true,
+            source_font_name: None,
+            rotation_deg: 0.0,
         })],
     )
     .expect("apply textbox with subset fallback");
@@ -1607,6 +1627,8 @@ fn mixed_spans_emit_distinct_base_fonts_in_pdf() {
             letter_spacing: 0.0,
             font_hint: None,
             preserve_original_font: false,
+            source_font_name: None,
+            rotation_deg: 0.0,
         })],
     )
     .expect("apply mixed spans textbox");
@@ -1697,6 +1719,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::OpenSans,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1708,6 +1731,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::OpenSans,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1719,6 +1743,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::Montserrat,
             bold: true,
             italic: true,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1730,6 +1755,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::Lora,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1741,6 +1767,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::Roboto,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1752,6 +1779,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::Poppins,
             bold: true,
             italic: false,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1763,6 +1791,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::Merriweather,
             bold: false,
             italic: true,
+            rotation_deg: 0.0,
         },
         EditOperation::AddText {
             page: 0,
@@ -1774,6 +1803,7 @@ fn embedded_ofl_fonts_write_truetype_fontfile2_and_deduplicate() {
             family: woffices_core::PdfFontFamily::JetBrainsMono,
             bold: false,
             italic: false,
+            rotation_deg: 0.0,
         },
     ];
 
@@ -1882,6 +1912,8 @@ fn underline_strikethrough_and_justify_emit_vector_and_tw_ops() {
         letter_spacing: 0.0,
         font_hint: None,
         preserve_original_font: false,
+        source_font_name: None,
+        rotation_deg: 0.0,
     })];
     apply_edits(&source, &out, &ops).expect("apply edits");
     let saved = Document::load(&out).expect("load saved");
@@ -1951,6 +1983,8 @@ fn script_and_letter_spacing_emit_tc_and_scaled_font_size() {
         letter_spacing: 1.5,
         font_hint: None,
         preserve_original_font: false,
+        source_font_name: None,
+        rotation_deg: 0.0,
     })];
     apply_edits(&source, &out, &ops).expect("apply edits");
     let saved = Document::load(&out).expect("load saved");

@@ -31,11 +31,10 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(woffices_ui::tr(
-                                    "Guardar copia…",
-                                    "Save copy…",
-                                ))
-                                .strong()
+                                Theme::semibold(
+                                    woffices_ui::tr("Guardar copia…", "Save copy…"),
+                                    12.5,
+                                )
                                 .color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),
@@ -194,8 +193,7 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(woffices_ui::tr("Extraer…", "Extract…"))
-                                    .strong()
+                                Theme::semibold(woffices_ui::tr("Extraer…", "Extract…"), 12.5)
                                     .color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),
@@ -371,9 +369,7 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(save_label)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
+                                Theme::semibold(save_label, 12.5).color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),
                         )
@@ -506,9 +502,7 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(button_label)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
+                                Theme::semibold(button_label, 12.5).color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),
                         )
@@ -808,8 +802,7 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(woffices_ui::tr("Guardar nota", "Save note"))
-                                    .strong()
+                                Theme::semibold(woffices_ui::tr("Guardar nota", "Save note"), 12.5)
                                     .color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),
@@ -899,11 +892,10 @@ impl WofficesApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new(woffices_ui::tr(
-                                "Sobrescribir con .bak",
-                                "Overwrite with .bak",
-                            ))
-                            .strong()
+                            Theme::semibold(
+                                woffices_ui::tr("Sobrescribir con .bak", "Overwrite with .bak"),
+                                12.5,
+                            )
                             .color(egui::Color32::WHITE),
                         )
                         .fill(Theme::danger_fill()),
@@ -967,11 +959,10 @@ impl WofficesApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(woffices_ui::tr(
-                                    "Guardar copia…",
-                                    "Save copy…",
-                                ))
-                                .strong()
+                                Theme::semibold(
+                                    woffices_ui::tr("Guardar copia…", "Save copy…"),
+                                    12.5,
+                                )
                                 .color(egui::Color32::WHITE),
                             )
                             .fill(Theme::accent_fill()),

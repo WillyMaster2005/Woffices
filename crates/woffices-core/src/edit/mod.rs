@@ -7,7 +7,7 @@
 //! de la página, igual que [`crate::TextHit`].
 
 /// Rectángulo en puntos PDF, origen arriba-izquierda.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PdfRect {
     pub x: f32,
     pub y: f32,
@@ -35,7 +35,7 @@ impl PdfRect {
 }
 
 /// Color RGBA en el rango 0.0..=1.0.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PdfColor {
     pub r: f32,
     pub g: f32,
@@ -360,6 +360,8 @@ pub struct EditableTextBlock {
     pub color: PdfColor,
     /// Fuente del sistema coincidente con la original del PDF para evitar salto visual al editar.
     pub font_hint: Option<crate::SystemFontHint>,
+    /// Nombre `/BaseFont` original reportado por el PDF (conserva prefijo `ABCDEF+` si lo hay).
+    pub source_font_name: Option<String>,
 }
 
 /// Cuadro de texto editable (párrafo PDF reemplazado o texto añadido con reflow).
@@ -400,6 +402,23 @@ pub struct TextBoxEdit {
     /// Intenta reutilizar la fuente original exacta del PDF al reemplazar glifos
     /// (se desactiva si el usuario cambia familia, negrita o cursiva en la cinta).
     pub preserve_original_font: bool,
+    /// Nombre `/BaseFont` original del párrafo PDF; se conserva incluso al duplicar
+    /// la caja (`original_rect = None`) para reutilizar la misma fuente en vivo y al guardar.
+    pub source_font_name: Option<String>,
+    /// Rotación horaria en grados alrededor del centro del cuadro (`0.0` = horizontal).
+    pub rotation_deg: f32,
+}
+
+/// Quita `/` inicial y el prefijo de subconjunto `ABCDEF+` de un nombre `/BaseFont` PDF.
+#[must_use]
+pub fn clean_pdf_font_name(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_start_matches('/');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(u8::is_ascii_uppercase) {
+        &trimmed[7..]
+    } else {
+        trimmed
+    }
 }
 
 /// Operación de edición visual sobre una página.
@@ -412,6 +431,8 @@ pub enum EditOperation {
         page: usize,
         rect: PdfRect,
         color: PdfColor,
+        /// Rotación horaria en grados alrededor del centro del rectángulo (`0.0` = horizontal).
+        rotation_deg: f32,
     },
     /// Elimina del PDF el texto y las imágenes bajo el área al guardar la copia.
     ///
@@ -452,6 +473,8 @@ pub enum EditOperation {
         bold: bool,
         /// `true` para estilo inclinado/cursiva.
         italic: bool,
+        /// Rotación horaria en grados alrededor del centro estimado del texto (`0.0` = horizontal).
+        rotation_deg: f32,
     },
     /// Cuadro de texto editable con ajuste de línea (*word-wrap*), alineación e interlineado.
     TextBox(TextBoxEdit),
@@ -466,6 +489,8 @@ pub enum EditOperation {
         pixel_width: u32,
         /// Alto de la imagen en píxeles.
         pixel_height: u32,
+        /// Rotación horaria en grados alrededor del centro de la imagen (`0.0` = horizontal).
+        rotation_deg: f32,
     },
     /// Mueve, redimensiona, rota, voltea o reemplaza sin pérdida una imagen `XObject` existente.
     TransformImage {
@@ -485,6 +510,8 @@ pub enum EditOperation {
         replacement: Option<Box<ReplacementImage>>,
         /// Orden de pintado y recorte al transformar la imagen dentro del PDF.
         layer: ImageLayer,
+        /// Rotación horaria libre en grados aplicada además de `quarter_turns` alrededor del centro.
+        rotation_deg: f32,
     },
     /// Resaltado estándar PDF (`/Annot /Subtype /Highlight`).
     Highlight {
@@ -819,7 +846,12 @@ impl EditDraft {
         let mut converted = 0;
         for op in &mut self.operations {
             if let EditOperation::RedactRect { page, rect } = *op {
-                *op = EditOperation::CoverRect { page, rect, color };
+                *op = EditOperation::CoverRect {
+                    page,
+                    rect,
+                    color,
+                    rotation_deg: 0.0,
+                };
                 converted += 1;
             }
         }
@@ -867,6 +899,7 @@ impl EditDraft {
                     page,
                     rect,
                     color: bg_color,
+                    rotation_deg: 0.0,
                 });
                 self.ids.push(id);
                 self.operations.push(EditOperation::AddText {
@@ -879,6 +912,7 @@ impl EditDraft {
                     family: PdfFontFamily::Helvetica,
                     bold: false,
                     italic: false,
+                    rotation_deg: 0.0,
                 });
                 converted += 1;
             } else {
@@ -1118,6 +1152,7 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
         let mut italic_votes = 0_usize;
         let mut total_styles = 0_usize;
         let mut hint_votes = [0_usize; crate::SystemFontHint::ALL.len()];
+        let mut font_id_votes: Vec<(u32, usize)> = Vec::new();
         let mut first_color = [0_u8, 0, 0];
         let mut has_color = false;
         let mut text = String::new();
@@ -1147,6 +1182,15 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
                 }
                 if let Some(hint) = st.font_hint {
                     hint_votes[hint.index()] += 1;
+                }
+                if st.font_id > 0 {
+                    if let Some((_, count)) =
+                        font_id_votes.iter_mut().find(|(fid, _)| *fid == st.font_id)
+                    {
+                        *count += 1;
+                    } else {
+                        font_id_votes.push((st.font_id, 1));
+                    }
                 }
                 if !has_color {
                     first_color = st.color;
@@ -1208,6 +1252,11 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
             .filter(|(_, votes)| **votes > half && total_styles > 0)
             .max_by_key(|(_, votes)| **votes)
             .map(|(idx, _)| crate::SystemFontHint::ALL[idx]);
+        let source_font_name = font_id_votes
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .and_then(|(fid, _)| page_text.font_name(fid))
+            .map(str::to_owned);
         let color = PdfColor::rgba(
             f32::from(first_color[0]) / 255.0,
             f32::from(first_color[1]) / 255.0,
@@ -1274,6 +1323,7 @@ pub fn group_page_text_blocks(page: usize, page_text: &crate::PageText) -> Vec<E
             italic,
             color,
             font_hint,
+            source_font_name,
         });
         group.clear();
     };

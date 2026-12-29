@@ -8,6 +8,7 @@
 mod annot;
 mod encoding;
 mod error;
+mod font_extract;
 mod pages;
 mod redact;
 mod risks;
@@ -17,6 +18,7 @@ pub use annot::{
     flatten_annotations, flatten_annotations_overwrite,
 };
 pub use error::PdfEditError;
+pub use font_extract::{ExtractedPdfFont, extract_page_fonts, extract_pages_fonts};
 pub use pages::{
     PageOperation, apply_page_operations, apply_page_operations_overwrite, extract_pages,
     merge_pdfs, parse_page_range,
@@ -117,11 +119,62 @@ impl PageBox {
         }
     }
 
-    /// Matriz `Tm` para dibujar texto orientado igual que en el visor.
+    /// Rota un punto con origen arriba-izquierda alrededor de `center` en sentido horario.
+    fn rotate_screen_point(
+        center: (f32, f32),
+        x: f32,
+        top_y: f32,
+        rotation_deg: f32,
+    ) -> (f32, f32) {
+        if !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+            return (x, top_y);
+        }
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let dx = x - center.0;
+        let dy = top_y - center.1;
+        (
+            center.0 + dx * cos - dy * sin,
+            center.1 + dx * sin + dy * cos,
+        )
+    }
+
+    fn rotated_point_to_user(
+        self,
+        center: (f32, f32),
+        x: f32,
+        top_y: f32,
+        rotation_deg: f32,
+    ) -> (f32, f32) {
+        let (rx, ry) = Self::rotate_screen_point(center, x, top_y, rotation_deg);
+        self.point_to_user(rx, ry)
+    }
+
+    /// Matriz `Tm` sin rotación para dibujar texto orientado igual que en el visor.
+    #[cfg(test)]
     fn text_matrix(self, x: f32, top_y: f32) -> [f32; 6] {
+        self.rotated_text_matrix((x, top_y), x, top_y, 0.0)
+    }
+
+    /// Matriz `Tm` para dibujar texto orientado igual que en el visor, aplicando
+    /// opcionalmente una rotación horaria en grados alrededor de `center`.
+    fn rotated_text_matrix(
+        self,
+        center: (f32, f32),
+        x: f32,
+        top_y: f32,
+        rotation_deg: f32,
+    ) -> [f32; 6] {
         let ((rx, ry), (ux, uy)) = self.screen_axes();
-        let (tx, ty) = self.point_to_user(x, top_y);
-        [rx, ry, ux, uy, tx, ty]
+        let (tx, ty) = self.rotated_point_to_user(center, x, top_y, rotation_deg);
+        if !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+            return [rx, ry, ux, uy, tx, ty];
+        }
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let a = rx * cos - ux * sin;
+        let b = ry * cos - uy * sin;
+        let c = rx * sin + ux * cos;
+        let d = ry * sin + uy * cos;
+        [a, b, c, d, tx, ty]
     }
 
     /// Matriz `cm` para dibujar una imagen orientada igual que en el visor.
@@ -136,6 +189,26 @@ impl PageBox {
             tx,
             ty,
         ]
+    }
+
+    /// Matriz `cm` para dibujar una imagen orientada igual que en el visor, con
+    /// rotación horaria opcional en grados alrededor de su centro.
+    fn image_matrix_rotated(self, rect: PdfRect, rotation_deg: f32) -> [f32; 6] {
+        if !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+            return self.image_matrix(rect);
+        }
+        let ((rx, ry), (ux, uy)) = self.screen_axes();
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let dir_rx = rx * cos - ux * sin;
+        let dir_ry = ry * cos - uy * sin;
+        let dir_ux = rx * sin + ux * cos;
+        let dir_uy = ry * sin + uy * cos;
+        let a = dir_rx * rect.width;
+        let b = dir_ry * rect.width;
+        let c = dir_ux * rect.height;
+        let d = dir_uy * rect.height;
+        let (cx, cy) = self.point_to_user(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        [a, b, c, d, cx - 0.5 * (a + c), cy - 0.5 * (b + d)]
     }
 }
 
@@ -358,10 +431,16 @@ impl PreviewDocCache {
 
 fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
     match op.clone() {
-        EditOperation::CoverRect { rect, color, .. } => EditOperation::CoverRect {
+        EditOperation::CoverRect {
+            rect,
+            color,
+            rotation_deg,
+            ..
+        } => EditOperation::CoverRect {
             page: new_page,
             rect,
             color,
+            rotation_deg,
         },
         EditOperation::RedactRect { rect, .. } => EditOperation::RedactRect {
             page: new_page,
@@ -387,6 +466,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             family,
             bold,
             italic,
+            rotation_deg,
             ..
         } => EditOperation::AddText {
             page: new_page,
@@ -398,6 +478,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             family,
             bold,
             italic,
+            rotation_deg,
         },
         EditOperation::TextBox(mut tb) => {
             tb.page = new_page;
@@ -408,6 +489,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
             ..
         } => EditOperation::InsertImage {
             page: new_page,
@@ -415,6 +497,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             pixels,
             pixel_width,
             pixel_height,
+            rotation_deg,
         },
         EditOperation::TransformImage {
             original_rect,
@@ -424,6 +507,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             flip_y,
             replacement,
             layer,
+            rotation_deg,
             ..
         } => EditOperation::TransformImage {
             page: new_page,
@@ -434,6 +518,7 @@ fn remap_operation_page(op: &EditOperation, new_page: usize) -> EditOperation {
             flip_y,
             replacement,
             layer,
+            rotation_deg,
         },
         EditOperation::Highlight { rects, color, .. } => EditOperation::Highlight {
             page: new_page,
@@ -738,6 +823,7 @@ fn apply_page_ops(
                 flip_y,
                 replacement,
                 layer,
+                rotation_deg,
                 ..
             } => {
                 let original = page_box.rect_to_user(*original_rect);
@@ -750,6 +836,7 @@ fn apply_page_ops(
                         original,
                         target: target_rect,
                         quarter_turns: *quarter_turns,
+                        rotation_deg: *rotation_deg,
                         flip_x: *flip_x,
                         flip_y: *flip_y,
                         replacement: replacement.as_deref(),
@@ -798,7 +885,12 @@ fn apply_page_ops(
             EditOperation::RedactRect { .. } | EditOperation::ReplaceText { .. } => {
                 // Ya se aplicó reescribiendo el contenido original de la hoja.
             }
-            EditOperation::CoverRect { rect, color, .. } => {
+            EditOperation::CoverRect {
+                rect,
+                color,
+                rotation_deg,
+                ..
+            } => {
                 if !rect.is_visible() {
                     continue;
                 }
@@ -821,7 +913,14 @@ fn apply_page_ops(
                 } else {
                     None
                 };
-                push_fill_rect(&mut content, *rect, *color, page_box, gs_name.as_deref());
+                push_fill_rect_rotated(
+                    &mut content,
+                    *rect,
+                    *color,
+                    page_box,
+                    gs_name.as_deref(),
+                    *rotation_deg,
+                );
             }
             EditOperation::AddText {
                 x,
@@ -832,6 +931,7 @@ fn apply_page_ops(
                 family,
                 bold,
                 italic,
+                rotation_deg,
                 ..
             } => {
                 if text.is_empty() || *font_size <= 0.0 {
@@ -871,11 +971,24 @@ fn apply_page_ops(
                 } else {
                     None
                 };
+                let line_count = text.split('\n').count().max(1);
+                let max_chars = text
+                    .split('\n')
+                    .map(|line| line.chars().count())
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let glyph_ratio = if family.is_monospace() { 0.62 } else { 0.56 };
+                let est_w = (max_chars as f32 * font_size * glyph_ratio).max(28.0);
+                let est_h = (line_count as f32 * font_size * 1.2).max(*font_size);
+                let pivot = (*x + est_w * 0.5, *y - *font_size + est_h * 0.5);
                 push_text(
                     &mut content,
                     TextOp {
                         x: *x,
                         top_y: *y,
+                        pivot,
+                        rotation_deg: *rotation_deg,
                         text,
                         font_size: *font_size,
                         color: *color,
@@ -902,6 +1015,10 @@ fn apply_page_ops(
                     } else {
                         None
                     }
+                } else if tb.preserve_original_font
+                    && let Some(src_name) = tb.source_font_name.as_deref()
+                {
+                    redact::find_font_meta_by_base_name(doc, page_id, src_name, &tb.text)
                 } else {
                     None
                 };
@@ -1071,6 +1188,11 @@ fn apply_page_ops(
                                     TextOp {
                                         x,
                                         top_y,
+                                        pivot: (
+                                            tb.rect.x + tb.rect.width * 0.5,
+                                            tb.rect.y + tb.rect.height * 0.5,
+                                        ),
+                                        rotation_deg: tb.rotation_deg,
                                         text: &span.text,
                                         font_size: span_font_size,
                                         color: span.style.color,
@@ -1096,6 +1218,11 @@ fn apply_page_ops(
                                         TextDecorationOp {
                                             x,
                                             top_y,
+                                            pivot: (
+                                                tb.rect.x + tb.rect.width * 0.5,
+                                                tb.rect.y + tb.rect.height * 0.5,
+                                            ),
+                                            rotation_deg: tb.rotation_deg,
                                             width: drawn_w,
                                             font_size: span_font_size,
                                             color: span.style.color,
@@ -1363,6 +1490,11 @@ fn apply_page_ops(
                                         RawTextLine {
                                             x: cur_x,
                                             top_y,
+                                            pivot: (
+                                                tb.rect.x + tb.rect.width * 0.5,
+                                                tb.rect.y + tb.rect.height * 0.5,
+                                            ),
+                                            rotation_deg: tb.rotation_deg,
                                             encoded_bytes: word_bytes.clone(),
                                             format: lopdf::StringFormat::Hexadecimal,
                                             font_size: eff_font_size,
@@ -1397,6 +1529,11 @@ fn apply_page_ops(
                                 RawTextLine {
                                     x,
                                     top_y,
+                                    pivot: (
+                                        tb.rect.x + tb.rect.width * 0.5,
+                                        tb.rect.y + tb.rect.height * 0.5,
+                                    ),
+                                    rotation_deg: tb.rotation_deg,
                                     encoded_bytes: raw_bytes,
                                     format: fmt,
                                     font_size: eff_font_size,
@@ -1416,6 +1553,11 @@ fn apply_page_ops(
                             TextOp {
                                 x,
                                 top_y,
+                                pivot: (
+                                    tb.rect.x + tb.rect.width * 0.5,
+                                    tb.rect.y + tb.rect.height * 0.5,
+                                ),
+                                rotation_deg: tb.rotation_deg,
                                 text: line,
                                 font_size: eff_font_size,
                                 color: tb.color,
@@ -1434,6 +1576,11 @@ fn apply_page_ops(
                             TextDecorationOp {
                                 x,
                                 top_y,
+                                pivot: (
+                                    tb.rect.x + tb.rect.width * 0.5,
+                                    tb.rect.y + tb.rect.height * 0.5,
+                                ),
+                                rotation_deg: tb.rotation_deg,
                                 width: drawn_w,
                                 font_size: eff_font_size,
                                 color: tb.color,
@@ -1451,6 +1598,7 @@ fn apply_page_ops(
                 pixels,
                 pixel_width,
                 pixel_height,
+                rotation_deg,
                 ..
             } => {
                 if !rect.is_visible() || *pixel_width == 0 || *pixel_height == 0 {
@@ -1464,7 +1612,7 @@ fn apply_page_ops(
                     &mut reserved_images,
                 );
                 let object_id = add_image_xobject(doc, pixels, *pixel_width, *pixel_height)?;
-                push_image(&mut content, &name, *rect, page_box);
+                push_image(&mut content, &name, *rect, page_box, *rotation_deg);
                 image_placements.push(ImagePlacement { name, object_id });
             }
             EditOperation::TransformImage { .. } => {
@@ -1546,6 +1694,8 @@ fn push_fill_rect(
 struct TextOp<'a> {
     x: f32,
     top_y: f32,
+    pivot: (f32, f32),
+    rotation_deg: f32,
     text: &'a str,
     font_size: f32,
     color: PdfColor,
@@ -1557,6 +1707,8 @@ struct TextOp<'a> {
 struct TextDecorationOp {
     x: f32,
     top_y: f32,
+    pivot: (f32, f32),
+    rotation_deg: f32,
     width: f32,
     font_size: f32,
     color: PdfColor,
@@ -1625,8 +1777,9 @@ fn push_text_decoration(
         .operations
         .push(Operation::new("w", vec![stroke_w.into()]));
     let mut draw_line = |y_screen: f32| {
-        let (x0, y0) = page_box.point_to_user(op.x, y_screen);
-        let (x1, y1) = page_box.point_to_user(op.x + op.width, y_screen);
+        let (x0, y0) = page_box.rotated_point_to_user(op.pivot, op.x, y_screen, op.rotation_deg);
+        let (x1, y1) =
+            page_box.rotated_point_to_user(op.pivot, op.x + op.width, y_screen, op.rotation_deg);
         content
             .operations
             .push(Operation::new("m", vec![x0.into(), y0.into()]));
@@ -1647,6 +1800,8 @@ fn push_text_decoration(
 struct RawTextLine<'a> {
     x: f32,
     top_y: f32,
+    pivot: (f32, f32),
+    rotation_deg: f32,
     encoded_bytes: Vec<u8>,
     format: lopdf::StringFormat,
     font_size: f32,
@@ -1663,6 +1818,8 @@ fn push_raw_text_line(content: &mut Content, spec: RawTextLine<'_>) {
     let RawTextLine {
         x,
         top_y,
+        pivot,
+        rotation_deg,
         encoded_bytes,
         format,
         font_size,
@@ -1679,7 +1836,7 @@ fn push_raw_text_line(content: &mut Content, spec: RawTextLine<'_>) {
             .operations
             .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
     }
-    let [a, b, c, d, tx, ty] = page_box.text_matrix(x, top_y);
+    let [a, b, c, d, tx, ty] = page_box.rotated_text_matrix(pivot, x, top_y, rotation_deg);
     let y_sign = if y_flipped { -1.0 } else { 1.0 };
     content.operations.push(Operation::new("BT", vec![]));
     content.operations.push(Operation::new(
@@ -1740,7 +1897,7 @@ fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: 
             continue;
         }
         let y = op.top_y + (line_idx as f32) * line_height;
-        let [a, b, c, d, tx, ty] = page_box.text_matrix(op.x, y);
+        let [a, b, c, d, tx, ty] = page_box.rotated_text_matrix(op.pivot, op.x, y, op.rotation_deg);
         content.operations.push(Operation::new("BT", vec![]));
         content.operations.push(Operation::new(
             "rg",
@@ -1782,8 +1939,56 @@ fn push_text(content: &mut Content, op: TextOp<'_>, page_box: PageBox, gs_name: 
     }
 }
 
-fn push_image(content: &mut Content, name: &[u8], rect: PdfRect, page_box: PageBox) {
-    let [a, b, c, d, tx, ty] = page_box.image_matrix(rect);
+fn push_fill_rect_rotated(
+    content: &mut Content,
+    rect: PdfRect,
+    color: PdfColor,
+    page_box: PageBox,
+    gs_name: Option<&[u8]>,
+    rotation_deg: f32,
+) {
+    if !rotation_deg.is_finite() || rotation_deg.abs() <= 0.01 {
+        push_fill_rect(content, rect, color, page_box, gs_name);
+        return;
+    }
+    let pivot = (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    let corners = [
+        (rect.x, rect.y),
+        (rect.x + rect.width, rect.y),
+        (rect.x + rect.width, rect.y + rect.height),
+        (rect.x, rect.y + rect.height),
+    ];
+    if let Some(name) = gs_name {
+        content
+            .operations
+            .push(Operation::new("gs", vec![Object::Name(name.to_vec())]));
+    }
+    content.operations.push(Operation::new(
+        "rg",
+        vec![color.r.into(), color.g.into(), color.b.into()],
+    ));
+    let (x0, y0) = page_box.rotated_point_to_user(pivot, corners[0].0, corners[0].1, rotation_deg);
+    content
+        .operations
+        .push(Operation::new("m", vec![x0.into(), y0.into()]));
+    for (cx, cy) in &corners[1..] {
+        let (px, py) = page_box.rotated_point_to_user(pivot, *cx, *cy, rotation_deg);
+        content
+            .operations
+            .push(Operation::new("l", vec![px.into(), py.into()]));
+    }
+    content.operations.push(Operation::new("h", vec![]));
+    content.operations.push(Operation::new("f", vec![]));
+}
+
+fn push_image(
+    content: &mut Content,
+    name: &[u8],
+    rect: PdfRect,
+    page_box: PageBox,
+    rotation_deg: f32,
+) {
+    let [a, b, c, d, tx, ty] = page_box.image_matrix_rotated(rect, rotation_deg);
     content.operations.push(Operation::new("q", vec![]));
     content.operations.push(Operation::new(
         "cm",

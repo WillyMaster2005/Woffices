@@ -60,6 +60,8 @@ pub enum Command {
     RegisterPdf,
     /// Quita la entrada propia de Woffices de «Abrir con» para `.pdf`.
     UnregisterPdf,
+    /// Modo interno: ejecuta PDFium aislado en un proceso hijo hablando por stdin/stdout.
+    PdfWorker,
 }
 
 /// Fallo de un subcomando.
@@ -119,6 +121,7 @@ where
             "--diagnose" => Command::Diagnose { out: None },
             "--register-pdf" => Command::RegisterPdf,
             "--unregister-pdf" => Command::UnregisterPdf,
+            "--pdf-worker" => Command::PdfWorker,
             "--import" => Command::Import(PathBuf::from(value(&mut args, "--import")?)),
             "--search" => Command::Search(value(&mut args, "--search")?),
             other if other.starts_with("--") => {
@@ -330,6 +333,26 @@ pub fn run_diagnose(out_path: Option<&Path>) -> Result<(), CliError> {
         "lector: page_theme={:?} · zoom={:?}",
         loaded.config.ui.page_theme, loaded.config.reader.default_zoom
     );
+    let pdf_stats = woffices_pdf::pdf_worker_stats();
+    let _ = writeln!(
+        report,
+        "pdf-worker: crashes(i/b/p)={}/{}/{} · timeouts={}/{}/{} · reopens={} · bg_recycles={} · coalesced={} · renders={} (last={}ms, p50={}ms, p95={}ms, max={}ms) · extractions={}",
+        pdf_stats.interactive_crashes,
+        pdf_stats.bg_crashes,
+        pdf_stats.print_crashes,
+        pdf_stats.interactive_timeouts,
+        pdf_stats.bg_timeouts,
+        pdf_stats.print_timeouts,
+        pdf_stats.interactive_reopens,
+        pdf_stats.bg_idle_recycles,
+        pdf_stats.coalesced_requests,
+        pdf_stats.completed_renders,
+        pdf_stats.last_render_ms,
+        pdf_stats.p50_render_ms,
+        pdf_stats.p95_render_ms,
+        pdf_stats.max_render_ms,
+        pdf_stats.completed_extractions
+    );
 
     if loaded.warnings.is_empty() {
         let _ = writeln!(report, "configuración: sin avisos");
@@ -525,6 +548,7 @@ mod tests {
         assert_eq!(parsed(&["--help"]), Some(Command::Help));
         assert_eq!(parsed(&["--register-pdf"]), Some(Command::RegisterPdf));
         assert_eq!(parsed(&["--unregister-pdf"]), Some(Command::UnregisterPdf));
+        assert_eq!(parsed(&["--pdf-worker"]), Some(Command::PdfWorker));
     }
 
     #[test]

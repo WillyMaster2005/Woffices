@@ -134,12 +134,7 @@ pub fn render_outline_panel(
 
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr("ÍNDICE", "OUTLINE"))
-                        .size(10.0)
-                        .strong()
-                        .color(Theme::text_muted()),
-                );
+                ui.label(Theme::semibold(tr("ÍNDICE", "OUTLINE"), 10.0).color(Theme::text_muted()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let close_label = tr("Cerrar índice (I)", "Close outline (I)");
                     let close_resp = ghost_button(ui, icons::X, false).on_hover_text(close_label);
@@ -988,9 +983,7 @@ fn render_annotations_list(
                                 Stroke::new(0.75_f32, Theme::border_subtle()),
                             );
                             ui.label(
-                                RichText::new(format!("{icon} {kind_label}"))
-                                    .size(11.0)
-                                    .strong()
+                                Theme::semibold(format!("{icon} {kind_label}"), 11.0)
                                     .color(Theme::text_primary()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

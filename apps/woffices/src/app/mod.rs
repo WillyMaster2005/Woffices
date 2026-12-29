@@ -38,7 +38,7 @@ use woffices_import::{
     DEFAULT_WATCH_DEBOUNCE, FolderWatcher, ImportAction, KnownDocument, ReconcileAction,
     ScanOptions, canonical_path, document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
 };
-use woffices_pdf::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
+use woffices_pdf::{RenderRequest, RenderResponse, spawn_render_worker_process};
 use woffices_search::{IsFilter, ParsedQuery, SearchIndex, parse_query};
 use woffices_store::{
     CatalogStore, DocumentRecord, ReadingStateRecord, StoreError, TextStore, decode_backup_json,
@@ -67,8 +67,8 @@ use woffices_ui::reader::{
     OMEGA_NAV, ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID,
     PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
     TabAction, TabView, TextClick, TextClickKind, TextDrag, ToolbarAction, WheelInput,
-    box_handle_at, edit_operation_screen_rect, edit_resize_handle_rect, render_canvas,
-    render_find_bar, render_outline_panel, render_reader_hud, render_tabs, render_toolbar,
+    edit_operation_screen_rect, render_canvas, render_find_bar, render_outline_panel,
+    render_reader_hud, render_tabs, render_toolbar,
 };
 use woffices_ui::{
     DensityPreference, LanguagePreference, LibraryAction, LibraryCounts, LibraryDocument,
@@ -80,11 +80,20 @@ use woffices_ui::{
     render_palette, render_search, render_settings, render_shortcuts_dialog,
 };
 
-/// Presupuesto de píxeles en caché (4 bytes por píxel: ~192 MB en GPU).
+/// Presupuesto mínimo de píxeles en caché (~128 MB en RGBA8).
 ///
-/// Se cuentan los píxeles y no las páginas porque una hoja nítida con zoom alto
-/// ocupa mucho más que una vista previa.
+/// Escala dinámicamente según el viewport físico HiDPI hasta [`MAX_CACHE_PIXEL_BUDGET`]
+/// para evitar expulsiones en bucle en pantallas 1440p/4K sin disparar el uso en 1080p.
 const CACHE_PIXEL_BUDGET: usize = 32_000_000;
+const MAX_CACHE_PIXEL_BUDGET: usize = 64_000_000;
+
+fn adaptive_cache_pixel_budget(pixels_per_point: f32, viewport_w: f32, viewport_h: f32) -> usize {
+    let ppp = pixels_per_point.clamp(0.5, 4.0);
+    let phys_w = (viewport_w.max(1.0) * ppp) as f64;
+    let phys_h = (viewport_h.max(1.0) * ppp) as f64;
+    let desired = (phys_w * phys_h * 8.0) as usize;
+    desired.clamp(CACHE_PIXEL_BUDGET, MAX_CACHE_PIXEL_BUDGET)
+}
 /// Páginas que se conservan siempre alrededor de la vista, aunque el
 /// presupuesto ya esté agotado.
 const MIN_CACHED_PAGES: usize = 4;
@@ -354,12 +363,14 @@ pub struct WofficesApp {
     outline_thumbnails_failed: HashSet<usize>,
     zoom: f32,
     page_theme: ReaderTheme,
+    preserve_images_in_dark: bool,
+    preserve_images_in_sepia: bool,
     sidebar_open: bool,
     show_minimap: bool,
     two_page: bool,
     page_views: HashMap<usize, PageView>,
-    /// Muestras reducidas RGB por página para detectar fondos oscuros/coloreados al editar.
-    page_color_samples: HashMap<usize, PageColorSample>,
+    /// Muestras reducidas RGB por página junto con el tema con el que se renderizaron.
+    page_color_samples: HashMap<usize, (ReaderTheme, PageColorSample)>,
     /// Capa de texto por página, para seleccionar y copiar.
     page_texts: HashMap<usize, PageText>,
     /// Objetos visibles por pagina (imagenes, trazados, XObjects).
@@ -437,6 +448,23 @@ pub struct WofficesApp {
     cached_text_blocks: HashMap<usize, Vec<EditableTextBlock>>,
     /// Bloque punteado actualmente bajo el puntero.
     hovered_block: Option<(usize, PdfRect)>,
+    /// Páginas ya inspeccionadas para extraer fuentes TrueType (`FontFile2`).
+    live_pdf_fonts_loaded_pages: HashSet<usize>,
+    /// Fuentes TrueType extraídas del PDF actual, indexadas por `pdf_name` en minúsculas.
+    live_pdf_fonts: HashMap<String, editor_ui::LivePdfFont>,
+    /// Revisión de `live_pdf_fonts` para invalidar la caché por frame.
+    live_pdf_fonts_rev: u64,
+    /// Canal de resultados de extracción asíncrona de fuentes TrueType del PDF.
+    live_font_sender: Sender<editor_ui::LiveFontEvent>,
+    live_font_receiver: Receiver<editor_ui::LiveFontEvent>,
+    live_font_in_flight: bool,
+    /// Caché de familias vivas por `op_id` para evitar asignar un `HashMap` cada frame.
+    live_font_keys_cache: HashMap<u64, String>,
+    live_font_keys_cache_stamp: (u64, u64),
+    /// Caché de `TextureId` por `op_id` para evitar reconstruirla cada frame.
+    edit_img_ids_cache: HashMap<u64, egui::TextureId>,
+    /// Aviso discreto si el cuadro activo usa una fuente sustituta aproximada en vivo.
+    active_box_approx_font: Option<String>,
     /// Estilo por defecto de la cinta de edición.
     text_box_defaults: TextBoxDefaults,
     /// Color activo para nuevas anotaciones de resaltado (`/Annot /Highlight`).
@@ -457,6 +485,7 @@ pub struct WofficesApp {
     preview_revision: u64,
     preview_last_draft_rev: u64,
     preview_last_theme: ReaderTheme,
+    preview_last_preserve_images: bool,
     preview_last_zoom: f32,
     preview_last_ppp: f32,
     preview_debounce_at: Option<Instant>,
@@ -628,23 +657,25 @@ impl WofficesApp {
         let search_generation = Arc::new(AtomicU64::new(0));
 
         let mut init_error = None;
-        let engine = match PdfEngine::init() {
-            Ok(engine) => Some(engine),
-            Err(error) => {
-                init_error = Some(error.to_string());
-                None
+        match std::env::current_exe() {
+            Ok(worker_exe) => {
+                if let Err(error) = spawn_render_worker_process(
+                    worker_exe,
+                    vec!["--pdf-worker".to_owned()],
+                    request_receiver,
+                    response_sender,
+                    Arc::clone(&current_generation),
+                    Arc::clone(&visible_range),
+                    Arc::clone(&search_generation),
+                ) {
+                    init_error = Some(error.to_string());
+                }
             }
-        };
-        if let Err(error) = spawn_render_worker(
-            engine,
-            request_receiver,
-            response_sender,
-            Arc::clone(&current_generation),
-            Arc::clone(&visible_range),
-            Arc::clone(&search_generation),
-        ) && init_error.is_none()
-        {
-            init_error = Some(error.to_string());
+            Err(error) => {
+                init_error = Some(format!(
+                    "no se pudo localizar el ejecutable para --pdf-worker: {error}"
+                ));
+            }
         }
 
         let (catalog, catalog_error) = open_catalog(&paths.catalog);
@@ -657,6 +688,7 @@ impl WofficesApp {
         let (import_sender, import_receiver) = channel();
         let (edit_save_sender, edit_save_receiver) = channel();
         let (preview_sender, preview_receiver) = channel();
+        let (live_font_sender, live_font_receiver) = channel();
         let preview_worker = PreviewWorker::spawn(preview_sender).ok();
 
         let LoadedConfig { config, warnings } = loaded;
@@ -707,6 +739,8 @@ impl WofficesApp {
             outline_thumbnails_failed: HashSet::new(),
             zoom: 1.0,
             page_theme,
+            preserve_images_in_dark: config.ui.preserve_images_in_dark,
+            preserve_images_in_sepia: config.ui.preserve_images_in_sepia,
             sidebar_open: false,
             show_minimap: false,
             two_page: false,
@@ -752,6 +786,16 @@ impl WofficesApp {
             show_content_borders: true,
             cached_text_blocks: HashMap::new(),
             hovered_block: None,
+            live_pdf_fonts_loaded_pages: HashSet::new(),
+            live_pdf_fonts: HashMap::new(),
+            live_pdf_fonts_rev: 0,
+            live_font_sender,
+            live_font_receiver,
+            live_font_in_flight: false,
+            live_font_keys_cache: HashMap::new(),
+            live_font_keys_cache_stamp: (u64::MAX, u64::MAX),
+            edit_img_ids_cache: HashMap::new(),
+            active_box_approx_font: None,
             text_box_defaults: TextBoxDefaults::default(),
             highlight_color: HIGHLIGHT_PRESETS[0].0,
             editor_popup_blocking_canvas: false,
@@ -764,6 +808,13 @@ impl WofficesApp {
             preview_revision: 0,
             preview_last_draft_rev: 0,
             preview_last_theme: config.ui.page_theme.reader_theme(),
+            preview_last_preserve_images: match config.ui.page_theme.reader_theme() {
+                ReaderTheme::Light => false,
+                ReaderTheme::DarkSoft | ReaderTheme::DarkInverted => {
+                    config.ui.preserve_images_in_dark
+                }
+                ReaderTheme::Sepia => config.ui.preserve_images_in_sepia,
+            },
             preview_last_zoom: 1.0,
             preview_last_ppp: 1.0,
             preview_debounce_at: None,
@@ -981,7 +1032,15 @@ impl WofficesApp {
         self.active_text_box = None;
         self.cached_text_blocks.clear();
         self.hovered_block = None;
+        self.live_pdf_fonts_loaded_pages.clear();
+        self.live_pdf_fonts.clear();
+        self.live_pdf_fonts_rev = self.live_pdf_fonts_rev.wrapping_add(1);
+        self.live_font_in_flight = false;
+        self.live_font_keys_cache.clear();
+        self.live_font_keys_cache_stamp = (u64::MAX, u64::MAX);
+        self.active_box_approx_font = None;
         self.edit_image_textures.clear();
+        self.edit_img_ids_cache.clear();
         self.reset_edit_preview_state();
         self.edit_page_rects.clear();
         self.pending_image_saves.clear();
@@ -1483,6 +1542,8 @@ impl WofficesApp {
 
         let was_paused = self.config.ingest.paused;
         self.config.ui.page_theme = PageTheme::from_reader(self.settings_model.page_theme);
+        self.config.ui.preserve_images_in_dark = self.settings_model.preserve_images_in_dark;
+        self.config.ui.preserve_images_in_sepia = self.settings_model.preserve_images_in_sepia;
         self.config.ui.theme = ui_theme_from_preference(self.settings_model.ui_theme);
         self.config.ui.font = ui_font_from_preference(self.settings_model.ui_font);
         self.config.ui.language = language_from_preference(self.settings_model.language);
@@ -1527,11 +1588,27 @@ impl WofficesApp {
     }
 
     /// Refleja en el estado vivo lo que acaba de cambiar en la configuración.
+    const fn preserve_images_for_theme(&self, theme: ReaderTheme) -> bool {
+        match theme {
+            ReaderTheme::Light => false,
+            ReaderTheme::DarkSoft | ReaderTheme::DarkInverted => self.preserve_images_in_dark,
+            ReaderTheme::Sepia => self.preserve_images_in_sepia,
+        }
+    }
+
     fn apply_config_live(&mut self) {
         let next_theme = self.config.ui.page_theme.reader_theme();
-        if next_theme != self.page_theme {
+        let next_preserve_dark = self.config.ui.preserve_images_in_dark;
+        let next_preserve_sepia = self.config.ui.preserve_images_in_sepia;
+        if next_theme != self.page_theme
+            || next_preserve_dark != self.preserve_images_in_dark
+            || next_preserve_sepia != self.preserve_images_in_sepia
+        {
             self.page_theme = next_theme;
+            self.preserve_images_in_dark = next_preserve_dark;
+            self.preserve_images_in_sepia = next_preserve_sepia;
             self.clear_outline_thumbnails();
+            self.invalidate_render_cache();
         }
         let (light, warm_dark) = resolve_ui_surface(self.config.ui.theme);
         woffices_ui::Theme::set_light_mode(light);
@@ -1656,11 +1733,20 @@ impl WofficesApp {
 
     fn apply_ui_font(&mut self, ctx: &egui::Context, font: crate::config::UiFont) {
         if font != self.last_ui_font {
-            let mut definitions = crate::fonts::load_for(font).unwrap_or_default();
-            woffices_ui::icons::install(&mut definitions);
-            woffices_ui::Theme::install_fonts(ctx, definitions);
             self.last_ui_font = font;
+            self.reinstall_fonts_with_live_pdf(ctx);
         }
+    }
+
+    pub(in crate::app) fn reinstall_fonts_with_live_pdf(&self, ctx: &egui::Context) {
+        let extra: Vec<(String, Vec<u8>)> = self
+            .live_pdf_fonts
+            .values()
+            .map(|entry| (entry.family_key.clone(), entry.ttf_bytes.clone()))
+            .collect();
+        let mut definitions = crate::fonts::load_for_with_live_pdf_fonts(self.last_ui_font, &extra);
+        woffices_ui::icons::install(&mut definitions);
+        woffices_ui::Theme::install_fonts(ctx, definitions);
     }
 
     fn set_ui_theme(&mut self, ctx: &egui::Context, ui_theme: UiTheme) {
@@ -1889,17 +1975,6 @@ impl WofficesApp {
     }
 
     fn open_document_by_id(&mut self, id: &str) {
-        let path = {
-            let Some(record) = self.records.iter().find(|record| record.id == id) else {
-                return;
-            };
-            PathBuf::from(&record.path)
-        };
-        self.open_file(path);
-        self.touch_opened(id);
-    }
-
-    fn open_document_in_new_tab(&mut self, id: &str) {
         let path = {
             let Some(record) = self.records.iter().find(|record| record.id == id) else {
                 return;
@@ -2144,11 +2219,7 @@ impl WofficesApp {
                 } else {
                     format!("¿Quitar {count} archivos faltantes de la biblioteca?")
                 };
-                ui.label(
-                    egui::RichText::new(headline)
-                        .strong()
-                        .color(Theme::text_primary()),
-                );
+                ui.label(Theme::bold(headline, 13.0).color(Theme::text_primary()));
             });
             ui.add_space(6.0);
             ui.label(
@@ -2170,11 +2241,10 @@ impl WofficesApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new(woffices_ui::tr(
-                                "Quitar faltantes",
-                                "Remove missing",
-                            ))
-                            .strong()
+                            Theme::semibold(
+                                woffices_ui::tr("Quitar faltantes", "Remove missing"),
+                                12.5,
+                            )
                             .color(danger),
                         )
                         .fill(danger.gamma_multiply(0.14))
@@ -3565,6 +3635,7 @@ impl WofficesApp {
                 page: selection.page,
                 rect: object.bounds,
                 color: woffices_core::PdfColor::white(),
+                rotation_deg: 0.0,
             });
         }
         self.object_selection = None;
@@ -3630,13 +3701,27 @@ impl WofficesApp {
 
     /// Muestrea el color de fondo real alrededor de `rect` (p. ej. banners oscuros).
     pub(super) fn sample_page_bg_color(&self, page: usize, rect: PdfRect) -> PdfColor {
-        let Some(sample) = self.page_color_samples.get(&page) else {
+        let Some((sample_theme, sample)) = self.page_color_samples.get(&page) else {
             return PdfColor::white();
         };
         let Some(size) = self.page_sizes.get(page) else {
             return PdfColor::white();
         };
-        sample.sample_border_color(rect, size.x, size.y)
+        let raw = sample.sample_border_color(rect, size.x, size.y);
+        if *sample_theme == ReaderTheme::Light {
+            return raw;
+        }
+        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let orig = woffices_core::approx_unmap_rgb_from_reader_theme(
+            [to_u8(raw.r), to_u8(raw.g), to_u8(raw.b)],
+            *sample_theme,
+        );
+        PdfColor::rgba(
+            f32::from(orig[0]) / 255.0,
+            f32::from(orig[1]) / 255.0,
+            f32::from(orig[2]) / 255.0,
+            1.0,
+        )
     }
 
     /// Busca si hay una imagen visible bajo `screen` y devuelve su rectángulo en pantalla.
@@ -3865,6 +3950,8 @@ impl WofficesApp {
             letter_spacing: d.letter_spacing,
             font_hint: None,
             preserve_original_font: false,
+            source_font_name: None,
+            rotation_deg: 0.0,
         });
         let id = self.edit_draft.push_with_id(op.clone());
         self.selected_edit_id = Some(id);
@@ -4795,7 +4882,7 @@ impl WofficesApp {
     fn request_outline_thumbnails(&mut self, ctx: &egui::Context) {
         const MAX_IN_FLIGHT: usize = 8;
         const MAX_PER_FRAME: usize = 4;
-        const MAX_CACHED: usize = 256;
+        let max_cached: usize = self.total_pages.clamp(128, 384);
         const PREFETCH: usize = 4;
         const THUMB_WIDTH: u32 = 64;
         const THUMB_HEIGHT: u32 = 88;
@@ -4813,12 +4900,12 @@ impl WofficesApp {
         let from = start.saturating_sub(PREFETCH);
         let to = end.saturating_add(PREFETCH).min(self.total_pages);
 
-        if self.outline_thumbnails.len() > MAX_CACHED {
+        if self.outline_thumbnails.len() > max_cached {
             let center = (from + to) / 2;
             let mut keys: Vec<usize> = self.outline_thumbnails.keys().copied().collect();
             keys.sort_by_key(|page| std::cmp::Reverse(page.abs_diff(center)));
             for page in keys {
-                if self.outline_thumbnails.len() <= MAX_CACHED {
+                if self.outline_thumbnails.len() <= max_cached {
                     break;
                 }
                 if (from..to).contains(&page) {
@@ -4844,6 +4931,7 @@ impl WofficesApp {
                 max_width: THUMB_WIDTH,
                 max_height: THUMB_HEIGHT,
                 theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
                 generation: self.generation,
             });
             self.outline_thumbnails_pending.insert(page);
@@ -4907,11 +4995,16 @@ impl WofficesApp {
             .iter()
             .map(|(&page, view)| (page, Self::view_pixels(view)))
             .collect();
+        let pixel_budget = adaptive_cache_pixel_budget(
+            self.pixels_per_point,
+            self.viewport_width,
+            self.viewport_height,
+        );
         for page in plan_evictions(
             &views,
             from..=to,
             first..=last,
-            CACHE_PIXEL_BUDGET,
+            pixel_budget,
             MIN_CACHED_PAGES,
         ) {
             self.page_views.remove(&page);
@@ -4926,7 +5019,7 @@ impl WofficesApp {
             .filter(|entry| (first..=last).contains(entry.0))
             .map(|(_, view)| Self::view_pixels(view))
             .sum();
-        let prefetch_allowed = visible_pixels <= CACHE_PIXEL_BUDGET;
+        let prefetch_allowed = visible_pixels <= pixel_budget;
 
         let idle = self.last_interaction.elapsed() >= SHARP_DELAY;
         let generation = self.generation;
@@ -4968,6 +5061,7 @@ impl WofficesApp {
                 zoom: self.zoom,
                 pixels_per_point: self.pixels_per_point,
                 theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
                 quality,
                 generation,
             });
@@ -5362,6 +5456,24 @@ impl WofficesApp {
                 self.clear_outline_thumbnails();
                 self.invalidate_render_cache();
             }
+            ToolbarAction::TogglePreserveImages => {
+                if matches!(self.page_theme, ReaderTheme::Sepia) {
+                    let next = !self.preserve_images_in_sepia;
+                    self.preserve_images_in_sepia = next;
+                    self.config.ui.preserve_images_in_sepia = next;
+                    self.settings_model.preserve_images_in_sepia = next;
+                    self.settings_applied.preserve_images_in_sepia = next;
+                } else {
+                    let next = !self.preserve_images_in_dark;
+                    self.preserve_images_in_dark = next;
+                    self.config.ui.preserve_images_in_dark = next;
+                    self.settings_model.preserve_images_in_dark = next;
+                    self.settings_applied.preserve_images_in_dark = next;
+                }
+                self.save_config_or_notify();
+                self.clear_outline_thumbnails();
+                self.invalidate_render_cache();
+            }
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
@@ -5572,14 +5684,13 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        Theme::display(
+                        Theme::display_bold(
                             woffices_ui::tr(
                                 "No se pudo abrir el documento",
                                 "Could not open document",
                             ),
                             20.0,
                         )
-                        .strong()
                         .color(Theme::text_primary()),
                     );
                     ui.add_space(8.0);

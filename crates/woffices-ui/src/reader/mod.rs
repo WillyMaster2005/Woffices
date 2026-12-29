@@ -8,9 +8,11 @@ pub mod toolbar;
 pub use canvas::{
     AUTO_SCROLL_BAND, AUTO_SCROLL_MAX_SPEED, BoxHandle, CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN,
     CanvasDocument, CanvasEditState, CanvasInteraction, CanvasOutput, ObjectDrag, PAGE_GAP,
-    PageBand, PageView, SPREAD_GAP, TextClick, TextClickKind, TextDrag, align_galley_rows,
-    auto_scroll_speed, box_handle_at, draw_dashed_rect, edit_operation_screen_rect,
-    edit_resize_handle_rect, edit_textbox_handles, render_canvas,
+    PageBand, PageView, ROTATE_HANDLE_RADIUS, ROTATE_STEM_LENGTH, SPREAD_GAP, TextClick,
+    TextClickKind, TextDrag, align_galley_rows, auto_scroll_speed, box_handle_at,
+    box_handle_at_rotated, box_handle_cursor, draw_dashed_rect, edit_operation_screen_rect,
+    edit_resize_handle_rect, edit_resize_handle_rect_rotated, edit_textbox_handles,
+    edit_textbox_rotate_handle, render_canvas, rotate_point_around, textbox_contains_rotated,
 };
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};

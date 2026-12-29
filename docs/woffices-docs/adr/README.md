@@ -10,7 +10,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0004](#adr-0004--sqlite-para-el-catálogo) | SQLite para el catálogo | Reemplazada por [0011](0011-catalogo-redb-m1.md) (temporal) |
 | [0005](#adr-0005--referencia-en-sitio) | Referencia en sitio | Aceptada |
 | [0006](#adr-0006--hilos-dedicados-sin-runtime-async) | Hilos dedicados, sin runtime async | Aceptada |
-| [0007](#adr-0007--worker-pdfium-único-en-proceso) | Worker PDFium único en proceso | Aceptada |
+| [0007](#adr-0007--worker-pdfium-único-en-proceso) | Worker PDFium único en proceso | Reemplazada por [0021](0021-aislamiento-pdfium-proceso-hijo.md) |
 | [0008](#adr-0008--local-first-sin-red-por-defecto) | Local-first, sin red por defecto | Aceptada |
 | [0009](#adr-0009--workspace-hexagonal-de-crates) | Workspace hexagonal de crates | Aceptada |
 | [0010](#adr-0010--texto-en-sqlite-índice-en-tantivy) | Texto en SQLite, índice en Tantivy | Reemplazada por [0014](0014-busqueda-tantivy-texts-redb-m2.md) |
@@ -24,6 +24,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0018](0018-asociacion-pdf-opt-in.md) | Asociación opt-in de `.pdf` en Windows sin robar el predeterminado | Aceptada |
 | [0019](0019-notificaciones-nativas-windows.md) | Notificaciones nativas de Windows (`AUMID` `Woffices.Docs` y `woffices-docs://`) | Aceptada |
 | [0020](0020-impresion-nativa-gdi-pdfium.md) | Impresión nativa Windows GDI mediante `FPDF_RenderPage` en `woffices-pdf` | Aceptada |
+| [0021](0021-aislamiento-pdfium-proceso-hijo.md) | Aislamiento de PDFium en proceso hijo (`--pdf-worker`) | Aceptada |
 
 ---
 

@@ -3,8 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use egui::{Color32, FontDefinitions, FontFamily, FontId, RichText};
 use woffices_core::{AccentPreset, PdfFontFamily, ReaderTheme, SystemFontHint};
 
-/// Familia serif editorial que registra el anfitrión (Georgia en Windows).
+/// Familia de títulos/display que registra el anfitrión (serif en Editorial/Sistema,
+/// Inter SemiBold en Moderna).
 pub const SERIF_FAMILY: &str = "serif";
+/// Familia de títulos en negrita (`Lora Bold` / `Georgia Bold` / `Inter Bold`).
+pub const DISPLAY_BOLD_FAMILY: &str = "display-bold";
+/// Familia de interfaz en seminegrita (`Inter SemiBold` / `Segoe UI Semibold` / `Open Sans Bold`).
+pub const UI_SEMIBOLD_FAMILY: &str = "ui-semibold";
+/// Familia de interfaz en negrita (`Inter Bold` / `Segoe UI Bold` / `Open Sans Bold`).
+pub const UI_BOLD_FAMILY: &str = "ui-bold";
 
 /// Índice de bit (0..40) para las variantes tipográficas del editor PDF.
 const fn pdf_font_bit(family: PdfFontFamily, bold: bool, italic: bool) -> u64 {
@@ -120,6 +127,9 @@ pub const fn system_editor_font_family_name(
 /// usan la sans por defecto; pedir una familia no registrada hace paniquear a
 /// epaint, así que la comprobación es obligatoria.
 static SERIF_READY: AtomicBool = AtomicBool::new(false);
+static DISPLAY_BOLD_READY: AtomicBool = AtomicBool::new(false);
+static UI_SEMIBOLD_READY: AtomicBool = AtomicBool::new(false);
+static UI_BOLD_READY: AtomicBool = AtomicBool::new(false);
 static PDF_FONT_MASK: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_FONT_MASK: AtomicU32 = AtomicU32::new(0);
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
@@ -342,6 +352,24 @@ impl Theme {
                 .contains_key(&FontFamily::Name(SERIF_FAMILY.into())),
             Ordering::Relaxed,
         );
+        DISPLAY_BOLD_READY.store(
+            fonts
+                .families
+                .contains_key(&FontFamily::Name(DISPLAY_BOLD_FAMILY.into())),
+            Ordering::Relaxed,
+        );
+        UI_SEMIBOLD_READY.store(
+            fonts
+                .families
+                .contains_key(&FontFamily::Name(UI_SEMIBOLD_FAMILY.into())),
+            Ordering::Relaxed,
+        );
+        UI_BOLD_READY.store(
+            fonts
+                .families
+                .contains_key(&FontFamily::Name(UI_BOLD_FAMILY.into())),
+            Ordering::Relaxed,
+        );
         let mut mask = 0_u64;
         for family in PdfFontFamily::ALL {
             for bold in [false, true] {
@@ -450,10 +478,10 @@ impl Theme {
         }
     }
 
-    /// Título editorial: serif si está instalada, sans si no.
+    /// Título editorial: usa la familia de display registrada, o sans si falta.
     ///
-    /// El estudio de apariencia reserva la serif para los títulos de vista y
-    /// las portadas; el cuerpo y los controles siguen en sans del sistema.
+    /// El estudio reserva este slot para títulos de vista y portadas; en modo
+    /// `Moderna` se unifica con `Inter SemiBold` para un estilo neo-grotesco.
     #[must_use]
     pub fn display(text: impl Into<String>, size: f32) -> RichText {
         let text = RichText::new(text).size(size);
@@ -462,6 +490,70 @@ impl Theme {
         } else {
             text
         }
+    }
+
+    /// `FontId` del slot de display en negrita real (con respaldo en cascada).
+    #[must_use]
+    pub fn display_bold_font(size: f32) -> FontId {
+        let family = if DISPLAY_BOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(DISPLAY_BOLD_FAMILY.into())
+        } else if SERIF_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(SERIF_FAMILY.into())
+        } else if UI_BOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_BOLD_FAMILY.into())
+        } else if UI_SEMIBOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_SEMIBOLD_FAMILY.into())
+        } else {
+            FontFamily::Proportional
+        };
+        FontId::new(size, family)
+    }
+
+    /// Título de display en negrita real (`Lora Bold`, `Inter Bold` o `Georgia Bold`).
+    #[must_use]
+    pub fn display_bold(text: impl Into<String>, size: f32) -> RichText {
+        let family = Self::display_bold_font(size).family;
+        RichText::new(text).size(size).family(family).strong()
+    }
+
+    /// `FontId` de interfaz en seminegrita real (respaldo a negrita o proporcional).
+    #[must_use]
+    pub fn semibold_font(size: f32) -> FontId {
+        let family = if UI_SEMIBOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_SEMIBOLD_FAMILY.into())
+        } else if UI_BOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_BOLD_FAMILY.into())
+        } else {
+            FontFamily::Proportional
+        };
+        FontId::new(size, family)
+    }
+
+    /// Texto de interfaz en seminegrita real (para títulos de fila, botones y etiquetas).
+    #[must_use]
+    pub fn semibold(text: impl Into<String>, size: f32) -> RichText {
+        let family = Self::semibold_font(size).family;
+        RichText::new(text).size(size).family(family).strong()
+    }
+
+    /// `FontId` de interfaz en negrita real (respaldo a seminegrita o proporcional).
+    #[must_use]
+    pub fn bold_font(size: f32) -> FontId {
+        let family = if UI_BOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_BOLD_FAMILY.into())
+        } else if UI_SEMIBOLD_READY.load(Ordering::Relaxed) {
+            FontFamily::Name(UI_SEMIBOLD_FAMILY.into())
+        } else {
+            FontFamily::Proportional
+        };
+        FontId::new(size, family)
+    }
+
+    /// Texto de interfaz en negrita real (para cifras destacadas y encabezados de diálogo).
+    #[must_use]
+    pub fn bold(text: impl Into<String>, size: f32) -> RichText {
+        let family = Self::bold_font(size).family;
+        RichText::new(text).size(size).family(family).strong()
     }
 
     pub fn set_light_mode(light: bool) {
@@ -992,12 +1084,7 @@ pub fn semantic_pill(ui: &mut egui::Ui, icon: &str, label: &str, color: Color32)
         .rounding(egui::Rounding::same(RADIUS_PILL))
         .inner_margin(egui::Margin::symmetric(8.0, 3.0))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!("{icon}  {label}"))
-                    .size(10.5)
-                    .strong()
-                    .color(color),
-            );
+            ui.label(Theme::semibold(format!("{icon}  {label}"), 10.5).color(color));
         });
 }
 
@@ -1011,14 +1098,9 @@ pub fn panel_primary_button(ui: &mut egui::Ui, width: f32, label: &str) -> bool 
         visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
         visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
         visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
-        let button = egui::Button::new(
-            RichText::new(label)
-                .size(12.5)
-                .strong()
-                .color(Color32::WHITE),
-        )
-        .stroke(egui::Stroke::NONE)
-        .rounding(egui::Rounding::same(RADIUS_CONTROL));
+        let button = egui::Button::new(Theme::semibold(label, 12.5).color(Color32::WHITE))
+            .stroke(egui::Stroke::NONE)
+            .rounding(egui::Rounding::same(RADIUS_CONTROL));
         let response = ui
             .add_sized([width, 36.0], button)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1094,18 +1176,10 @@ pub fn metric_cell(ui: &mut egui::Ui, width: f32, label: &str, value: &str, prom
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_min_width(width);
-            ui.label(
-                RichText::new(label)
-                    .size(9.0)
-                    .strong()
-                    .color(Theme::text_muted()),
-            );
+            ui.label(Theme::semibold(label, 9.0).color(Theme::text_muted()));
             ui.add_space(2.0);
             let text = if prominent {
-                RichText::new(value)
-                    .size(13.5)
-                    .strong()
-                    .color(Theme::text_primary())
+                Theme::semibold(value, 13.5).color(Theme::text_primary())
             } else {
                 RichText::new(value)
                     .size(11.5)

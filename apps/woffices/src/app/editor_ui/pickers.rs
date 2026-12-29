@@ -59,9 +59,7 @@ impl WofficesApp {
                 ui.set_min_width(120.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(
-                    egui::RichText::new(woffices_ui::tr("RESALTADO", "HIGHLIGHT"))
-                        .size(9.5)
-                        .strong()
+                    Theme::semibold(woffices_ui::tr("RESALTADO", "HIGHLIGHT"), 9.5)
                         .color(Theme::text_muted()),
                 );
                 for (color, es_name, en_name) in HIGHLIGHT_PRESETS {
@@ -155,12 +153,7 @@ impl WofficesApp {
                                 PdfFontFamily::EMBEDDED.as_slice(),
                             ),
                         ] {
-                            ui.label(
-                                egui::RichText::new(heading)
-                                    .size(9.5)
-                                    .strong()
-                                    .color(Theme::text_muted()),
-                            );
+                            ui.label(Theme::semibold(heading, 9.5).color(Theme::text_muted()));
                             for &fam in families {
                                 let active = fam == current;
                                 let (row_rect, row_resp) = ui.allocate_exact_size(

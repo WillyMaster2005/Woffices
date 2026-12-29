@@ -10,9 +10,10 @@ param(
 $ErrorActionPreference = "Stop"
 $project = Split-Path -Parent $MyInvocation.MyCommand.Path
 $exe = Join-Path $project "dist\woffices.exe"
+$pdfium = Join-Path $project "dist\pdfium.dll"
 $dist = Join-Path $project "dist"
 
-if ($BuildRelease -or -not (Test-Path $exe)) {
+if ($BuildRelease -or -not (Test-Path $exe) -or -not (Test-Path $pdfium)) {
     & (Join-Path $project "build-release.ps1")
 }
 
@@ -38,6 +39,7 @@ $fontLicensesOut = Join-Path $licensesOut "fonts"
 New-Item -ItemType Directory -Force -Path $stage, $licensesOut, $fontLicensesOut | Out-Null
 
 Copy-Item -Path $exe -Destination (Join-Path $stage "woffices.exe") -Force
+Copy-Item -Path $pdfium -Destination (Join-Path $stage "pdfium.dll") -Force
 Copy-Item -Path (Join-Path $project "LICENSE") -Destination (Join-Path $stage "LICENSE") -Force
 Copy-Item -Path (Join-Path $project "THIRD_PARTY_LICENSES.md") -Destination (Join-Path $stage "THIRD_PARTY_LICENSES.md") -Force
 Copy-Item -Path (Join-Path $project "README.md") -Destination (Join-Path $stage "README.md") -Force

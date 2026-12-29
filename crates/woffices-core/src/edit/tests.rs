@@ -7,6 +7,7 @@ fn draft_undo_redo() {
         page: 0,
         rect: PdfRect::new(10.0, 10.0, 20.0, 5.0),
         color: PdfColor::white(),
+        rotation_deg: 0.0,
     });
     assert!(draft.is_dirty());
     assert!(draft.can_undo());
@@ -30,12 +31,14 @@ fn push_clears_redo_stack() {
         page: 0,
         rect: PdfRect::new(0.0, 0.0, 1.0, 1.0),
         color: PdfColor::white(),
+        rotation_deg: 0.0,
     });
     assert!(draft.undo());
     draft.push(EditOperation::CoverRect {
         page: 0,
         rect: PdfRect::new(1.0, 1.0, 1.0, 1.0),
         color: PdfColor::black(),
+        rotation_deg: 0.0,
     });
     assert!(!draft.redo());
 }
@@ -57,6 +60,7 @@ fn replace_redactions_with_covers_preserves_other_ops() {
         family: PdfFontFamily::Helvetica,
         bold: false,
         italic: false,
+        rotation_deg: 0.0,
     });
 
     let converted = draft.replace_redactions_with_covers(PdfColor::white());
@@ -68,6 +72,7 @@ fn replace_redactions_with_covers_preserves_other_ops() {
             page: 0,
             rect: PdfRect::new(1.0, 2.0, 30.0, 10.0),
             color: PdfColor::white(),
+            rotation_deg: 0.0,
         }
     );
     assert!(matches!(
@@ -83,6 +88,7 @@ fn stable_ids_survive_update_remove_and_undo_redo() {
         page: 0,
         rect: PdfRect::new(1.0, 2.0, 10.0, 5.0),
         color: PdfColor::white(),
+        rotation_deg: 0.0,
     });
     let id2 = draft.push_with_id(EditOperation::AddText {
         page: 0,
@@ -94,6 +100,7 @@ fn stable_ids_survive_update_remove_and_undo_redo() {
         family: PdfFontFamily::Times,
         bold: true,
         italic: false,
+        rotation_deg: 0.0,
     });
     assert_ne!(id1, id2);
     assert!(draft.update(
@@ -108,6 +115,7 @@ fn stable_ids_survive_update_remove_and_undo_redo() {
             family: PdfFontFamily::Courier,
             bold: false,
             italic: true,
+            rotation_deg: 0.0,
         }
     ));
     assert!(draft.remove(id1));
@@ -169,7 +177,13 @@ fn group_page_text_blocks_splits_paragraphs_and_preserves_indent() {
     push_line(&mut chars, 64.0, 96.0, "Decisiones tacticas:");
     push_line(&mut chars, 50.0, 110.0, "Otro parrafo distinto abajo.");
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
     assert!(blocks[0].text.starts_with("Decisiones estrategicas:"));
     assert!(blocks[0].first_line_indent > 10.0);
@@ -200,7 +214,13 @@ fn group_page_text_blocks_does_not_indent_centered_lines() {
     push_line(&mut chars, 120.0, 50.0, "DONQUIJOTE");
     push_line(&mut chars, 100.0, 74.0, "DELAMANCHAABCD");
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].first_line_indent, 0.0);
 }
@@ -256,7 +276,13 @@ fn group_page_text_blocks_ignores_non_finite_chars_and_sizes() {
             },
         },
     ];
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].text, "AB");
     assert!(blocks[0].rect.x.is_finite());
@@ -381,6 +407,7 @@ fn group_page_text_blocks_detects_center_and_right_alignment() {
         0,
         &crate::PageText {
             chars: center_chars,
+            font_names: Vec::new(),
         },
     );
     assert_eq!(center_blocks.len(), 1);
@@ -390,7 +417,13 @@ fn group_page_text_blocks_detects_center_and_right_alignment() {
     let mut right_chars = Vec::new();
     push_line(&mut right_chars, 220.0, 120.0, "UNO");
     push_line(&mut right_chars, 164.0, 138.0, "DERECHA123");
-    let right_blocks = group_page_text_blocks(0, &crate::PageText { chars: right_chars });
+    let right_blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars: right_chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(right_blocks.len(), 1);
     assert_eq!(right_blocks[0].align, PdfTextAlign::Right);
 }
@@ -417,7 +450,13 @@ fn group_page_text_blocks_keeps_adjacent_table_columns_separate() {
     };
     push_line(&mut chars, 40.0, 80.0, "Columna1");
     push_line(&mut chars, 120.0, 80.0, "Columna2");
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(
         blocks.len(),
         2,
@@ -462,7 +501,13 @@ fn group_page_text_blocks_stitches_same_line_fragments_and_out_of_order_runs() {
     push_run(&mut chars, 50.0, 72.0, "celebre escritor");
     push_run(&mut chars, 152.0, 72.0, "espanol Miguel de Cervantes");
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 1, "blocks: {blocks:?}");
     assert_eq!(
         blocks[0].text,
@@ -497,7 +542,13 @@ fn group_page_text_blocks_handles_airy_spacing_and_splits_on_wider_para_gap() {
     // Párrafo 2 tras un hueco mayor (gap = 22 pt = 2.0 * h).
     push_line(&mut chars, 50.0, 117.0, "Inicio del segundo parrafo.");
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
     assert!(blocks[0].text.contains("Primera linea"));
     assert!(blocks[0].text.contains("Tercera linea"));
@@ -529,7 +580,13 @@ fn group_page_text_blocks_splits_on_indented_new_paragraph_without_extra_gap() {
     push_line(&mut chars, 72.0, 80.0, "Segundo parrafo con sangria.");
     push_line(&mut chars, 50.0, 95.0, "Continuacion del segundo.");
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 2, "blocks: {blocks:?}");
     assert!(blocks[0].text.contains("Primer parrafo"));
     assert!(blocks[1].text.contains("Segundo parrafo"));
@@ -611,7 +668,13 @@ fn group_page_text_blocks_splits_on_font_size_and_dominant_style() {
         false,
     );
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 4, "blocks: {blocks:?}");
     assert_eq!(blocks[0].font_size, 14.0);
     assert!(!blocks[0].italic);
@@ -881,7 +944,13 @@ fn group_page_text_blocks_splits_bullets_and_font_weight_changes() {
     );
     push_line(&mut chars, 36.8, 160.1, "• Press Prog + Arturia", 300, 2);
 
-    let blocks = group_page_text_blocks(0, &crate::PageText { chars });
+    let blocks = group_page_text_blocks(
+        0,
+        &crate::PageText {
+            chars,
+            font_names: Vec::new(),
+        },
+    );
     assert_eq!(blocks.len(), 3, "blocks: {blocks:?}");
     assert_eq!(
         blocks[0].text,

@@ -108,6 +108,8 @@ pub(super) fn open_catalog(path: &Path) -> (Option<Arc<CatalogStore>>, Option<St
 pub(super) fn settings_from_config(config: &Config) -> SettingsModel {
     SettingsModel {
         page_theme: config.ui.page_theme.reader_theme(),
+        preserve_images_in_dark: config.ui.preserve_images_in_dark,
+        preserve_images_in_sepia: config.ui.preserve_images_in_sepia,
         ui_theme: ui_theme_preference(config.ui.theme),
         ui_font: ui_font_preference(config.ui.font),
         language: language_preference(config.ui.language),
@@ -158,6 +160,7 @@ pub(super) const fn ui_font_preference(
 ) -> woffices_ui::UiFontPreference {
     match font {
         crate::config::UiFont::Editorial => woffices_ui::UiFontPreference::Editorial,
+        crate::config::UiFont::Modern => woffices_ui::UiFontPreference::Modern,
         crate::config::UiFont::System => woffices_ui::UiFontPreference::System,
     }
 }
@@ -167,6 +170,7 @@ pub(super) const fn ui_font_from_preference(
 ) -> crate::config::UiFont {
     match preference {
         woffices_ui::UiFontPreference::Editorial => crate::config::UiFont::Editorial,
+        woffices_ui::UiFontPreference::Modern => crate::config::UiFont::Modern,
         woffices_ui::UiFontPreference::System => crate::config::UiFont::System,
     }
 }
