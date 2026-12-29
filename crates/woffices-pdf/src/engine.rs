@@ -301,8 +301,8 @@ pub enum RenderResponse {
 /// limpiadores de `%TEMP%` no borren la DLL en uso, y cae a `%TEMP%` solo si
 /// `LOCALAPPDATA` no está definido.
 #[cfg(feature = "embedded-pdfium")]
-fn embedded_dll_dir(checksum: u64) -> PathBuf {
-    let leaf = format!("pdfium-{}-{checksum:08x}", env!("CARGO_PKG_VERSION"));
+fn embedded_dll_dir(hash_prefix: &str) -> PathBuf {
+    let leaf = format!("pdfium-{}-{hash_prefix}", env!("CARGO_PKG_VERSION"));
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
         return PathBuf::from(local_app_data)
             .join("Woffices")
@@ -313,30 +313,20 @@ fn embedded_dll_dir(checksum: u64) -> PathBuf {
     std::env::temp_dir().join("woffices-runtime").join(leaf)
 }
 
-/// Checksum FNV-1a de 64 bits para verificar la extracción sin dependencias extra.
-#[cfg(feature = "embedded-pdfium")]
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3_u64);
-    }
-    hash
-}
-
-/// Extrae la DLL embebida a un directorio único por versión y checksum, de forma
+/// Extrae la DLL embebida a un directorio único por versión y hash BLAKE3, de forma
 /// atómica, evitando sobrescribir una DLL en uso.
 #[cfg(feature = "embedded-pdfium")]
 fn ensure_embedded_dll() -> Result<PathBuf, PdfError> {
     let expected_len = EMBEDDED_PDFIUM_DLL.len();
-    let expected_hash = fnv1a_64(EMBEDDED_PDFIUM_DLL);
-    let dir = embedded_dll_dir(expected_hash & 0xffff_ffff);
+    let expected_hash = blake3::hash(EMBEDDED_PDFIUM_DLL);
+    let prefix = &expected_hash.to_hex()[..8];
+    let dir = embedded_dll_dir(prefix);
     std::fs::create_dir_all(&dir).map_err(|error| PdfError::Extract(error.to_string()))?;
     let dest = dir.join("pdfium.dll");
 
     let is_valid = |path: &Path| {
         std::fs::metadata(path).is_ok_and(|metadata| metadata.len() as usize == expected_len)
-            && std::fs::read(path).is_ok_and(|bytes| fnv1a_64(&bytes) == expected_hash)
+            && std::fs::read(path).is_ok_and(|bytes| blake3::hash(&bytes) == expected_hash)
     };
 
     if is_valid(&dest) {
@@ -452,17 +442,16 @@ fn init_bindings() -> Result<Box<dyn PdfiumLibraryBindings>, PdfError> {
         }
     }
 
-    // 2. Respaldo en el directorio de trabajo actual (p. ej. `cargo test` en raíz).
-    let local_name = Pdfium::pdfium_platform_library_name_at_path("./");
-    if let Ok(bindings) = try_bind_pdfium(Path::new(&local_name))
-        .or_else(|_| try_bind_pdfium(Path::new("pdfium.dll")))
+    // 2. En desarrollo/pruebas se permite el directorio de trabajo y la raíz del
+    //    workspace. En release se omite para impedir DLL hijacking desde CWD.
+    #[cfg(any(debug_assertions, test))]
     {
-        return Ok(bindings);
-    }
-
-    // 3. En desarrollo/pruebas, localiza `pdfium.dll` en la raíz del workspace.
-    #[cfg(debug_assertions)]
-    {
+        let local_name = Pdfium::pdfium_platform_library_name_at_path("./");
+        if let Ok(bindings) = try_bind_pdfium(Path::new(&local_name))
+            .or_else(|_| try_bind_pdfium(Path::new("pdfium.dll")))
+        {
+            return Ok(bindings);
+        }
         let workspace_dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pdfium.dll");
         if workspace_dll.is_file()
             && let Ok(bindings) = try_bind_pdfium(&workspace_dll)

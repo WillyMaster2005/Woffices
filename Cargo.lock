@@ -5082,6 +5082,7 @@ dependencies = [
 name = "woffices-pdf"
 version = "0.14.0"
 dependencies = [
+ "blake3",
  "pdfium-render",
  "serde",
  "serde_json",

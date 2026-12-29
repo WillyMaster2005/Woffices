@@ -19,11 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-------------------------------------------------------------------------------
-
-This distribution also includes third-party software and embedded font files
-under their respective open-source licenses. See THIRD_PARTY_LICENSES.md, the
-licenses/ directory (PDFium and bundled native libraries, including
-licenses/pdfium-binaries.txt), and licenses/fonts/ (assets/fonts/*-OFL.txt in
-the source repository) for full copyright notices and license texts.

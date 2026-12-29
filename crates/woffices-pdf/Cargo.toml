@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-embedded-pdfium = []
+embedded-pdfium = ["dep:blake3"]
 
 [dependencies]
 woffices-core.workspace = true
@@ -15,6 +15,7 @@ pdfium-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+blake3 = { workspace = true, optional = true }
 
 [lints]
 workspace = true
