@@ -46,6 +46,7 @@ jobs:
           cargo build --release -p woffices
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -Force target\release\woffices.exe dist\woffices.exe
+          Copy-Item -Force pdfium.dll dist\pdfium.dll
 
       - name: Install WiX 5.0.2
         shell: pwsh
