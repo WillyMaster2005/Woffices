@@ -46,6 +46,16 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 >
 > **Aviso WIP:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
 
+## Capturas
+
+| Biblioteca (*Obsidiana*) | Listas de lectura (orden manual) |
+| :---: | :---: |
+| ![Biblioteca de Woffices Docs](assets/screenshots/library.png) | ![Lista de lectura en Woffices Docs](assets/screenshots/reading-list.png) |
+
+| Lector a doble página (*Oscuro suave*) |
+| :---: |
+| ![Lector de Woffices Docs en doble página oscura](assets/screenshots/reader-dark.png) |
+
 ## ¿Por qué Woffices Docs?
 
 | Principio | Qué significa en la práctica |

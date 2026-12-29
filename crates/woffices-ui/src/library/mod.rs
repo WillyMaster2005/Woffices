@@ -3149,11 +3149,11 @@ fn list_row(
             );
         }
         ui.label(
-            RichText::new(format!(
-                "{} pág. · {}",
-                doc.page_count,
-                format_bytes(doc.size_bytes)
-            ))
+            RichText::new(if crate::i18n::is_english() {
+                format!("{} pp. · {}", doc.page_count, format_bytes(doc.size_bytes))
+            } else {
+                format!("{} pág. · {}", doc.page_count, format_bytes(doc.size_bytes))
+            })
             .size(10.5)
             .monospace()
             .color(Theme::text_secondary()),

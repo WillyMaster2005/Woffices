@@ -45,6 +45,16 @@ Native desktop UI built with **Rust + egui**, with live **English / Spanish** lo
 >
 > **WIP & signing notes:** Built-in **PDF editing** is still in development — use **Save a copy…** before replacing originals. Binaries are currently **unsigned** (Authenticode signing is pending for 1.0). Native Windows GDI printing was verified end-to-end against `Microsoft Print to PDF` and has not yet been tested on physical printers.
 
+## Screenshots
+
+| Library (*Obsidian* theme) | Reading Lists (manual order) |
+| :---: | :---: |
+| ![Woffices Docs Library](assets/screenshots/library.png) | ![Woffices Docs Reading List](assets/screenshots/reading-list.png) |
+
+| Two-page Reader (*Soft dark* sheet theme) |
+| :---: |
+| ![Woffices Docs two-page dark reader](assets/screenshots/reader-dark.png) |
+
 ## Why Woffices Docs?
 
 A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit, and Calibre** for managing and reading local PDF collections.
