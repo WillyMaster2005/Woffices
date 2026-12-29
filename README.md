@@ -37,7 +37,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 ---
 
-> **Estado (`0.13.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
+> **Estado (`0.14.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
 >
 > **Aviso WIP:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
 
@@ -54,17 +54,17 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 ### Biblioteca y búsqueda
 - **Importación y reconciliación en segundo plano** con hash **BLAKE3**, lectura de metadatos/portadas vía PDFium y vigilancia en tiempo real (`notify`, solo con la app abierta; ignora rutas de red).
-- **Organización flexible:** árbol de carpetas importadas, filtros combinables, etiquetas con acciones masivas, favoritos, estado leído/no leído y búsquedas guardadas.
+- **Organización flexible:** árbol de carpetas importadas, filtros combinables, etiquetas con `+` y acciones masivas, **Listas de lectura ordenadas** (progreso, **Continuar lista**, **Abrir en pestañas** y **Unir en PDF**), resolución guiada de duplicados `BLAKE3`, favoritos, estado leído/no leído y búsquedas guardadas.
 - **Recuperación segura de faltantes:** **Reubicar archivo…** (conservando etiquetas y progreso), borrado individual y **Quitar faltantes (N)** sin tocar archivos en disco.
 - **Búsqueda full-text instantánea** con **Tantivy** (`texts.redb` comprimido con **LZ4**) y fragmentos resaltados en el resultado.
 - **Respaldo portable JSON** de metadatos y progreso.
 - **Notificaciones nativas de Windows** para PDFs nuevos (`AUMID` `Woffices.Docs` y protocolo `woffices-docs://` en el MSI; respaldo PowerShell en modo portable).
 
 ### Lector, impresión y anotaciones
-- **Lectura fluida:** scroll continuo virtualizado, render progresivo en hilo propio de PDFium, pestañas múltiples, doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
-- **Panel lateral (`I`)** con **Índ./Capítulos**, **Páginas** (miniaturas, acciones y reordenamiento con arrastrar y soltar) y **Notas** (notas adhesivas `/Text` y marcados con filtros, salto, edición y borrado seguro).
+- **Lectura fluida:** PDFium aislado en proceso hijo, scroll continuo virtualizado, historial de saltos (`Alt + ← / →`), marcadores personales (`Ctrl + B`), pestañas múltiples, doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
+- **Panel lateral (`I`)** con **Índ./Capítulos**, **Páginas** (miniaturas, acciones y reordenamiento con arrastrar y soltar), **Notas** (notas adhesivas `/Text`, resaltado, subrayado y tachado con citas, filtros y exportación MD/JSON) y **Marc.** (marcadores personales).
 - **Impresión nativa Windows GDI (`Ctrl + P` / `Imprimir…`, ADR-0020):** rango de páginas, orientación, escala, copias, doble cara, modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en `config.toml`.
-- **Herramientas de página:** exportar página actual a PNG, extraer rango de páginas y unir varios PDFs.
+- **Herramientas de página y utilidades offline:** exportar página actual o texto completo (MD/JSON), extraer rango de páginas, unir varios PDFs, PDF desde imágenes, marca de agua, numeración de páginas y compresión JPEG.
 
 ### Edición de PDF (WIP)
 - Cuadros de texto, imágenes PNG/JPEG, resaltado, notas adhesivas, operaciones de página y redacción acotada (incl. fuentes `Type0/CID` horizontales con `DescendantFonts`).
@@ -97,8 +97,8 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 
 | Artefacto | Uso recomendado |
 | :--- | :--- |
-| `WofficesDocs-0.13.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
-| `WofficesDocs-0.13.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
+| `WofficesDocs-0.14.0-x64.msi` | Instalación por usuario (sin administrador), accesos directos, notificaciones con `AUMID` y «Abrir con» opt-in. |
+| `WofficesDocs-0.14.0-x64.zip` | Ejecución portable con `woffices.exe` + todas las licencias (`licenses/` y `licenses/fonts/`). |
 | `woffices.exe` | Binario único con PDFium embebido (se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\`). |
 
 1. **Importar:** añade carpetas desde el recorrido inicial, **Ajustes → Biblioteca** o arrastrando carpetas/PDFs a la ventana.

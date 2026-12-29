@@ -5,6 +5,26 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.14.0] - 2026-12-29
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **aislamiento de PDFium en proceso hijo** (`woffices-pdf`) y optimizaciones del lector, rotación libre para cuadros de texto/fotos/objetos y tipografía **Moderna** por defecto (`5cfcda9`)
+- **lectura activa y navegación**: historial de saltos (`Alt + ←` / `Alt + →`) por pestaña, marcadores personales persistentes (`redb` v5, `Ctrl + B`, pestaña **Marc.** con renombrado inline) (`40a9b31`)
+- **marcado `/Underline` y `/StrikeOut` + exportación**: citas de texto extraídas en **Notas** y exportación de anotaciones y de texto completo a **Markdown** y **JSON** (`40a9b31`)
+- **precisión en el editor PDF**: guías magnéticas (`Alt` desactiva), inspector numérico `X/Y/W/H/°` y orden Z, multiselección con marquesina, **firma rápida reutilizable** (dibujo libre o PNG) y utilidades offline (**PDF desde imágenes**, **marca de agua**, **numeración de páginas** y **compresión JPEG**) (`40a9b31`)
+- **organización de biblioteca**: resolución guiada de **duplicados** por `BLAKE3` (con envío opcional a la Papelera tras confirmación), botón `+` y persistencia en **ETIQUETAS** (`custom-tags.txt`, sin límite de 20) y **Listas de lectura** ordenadas sobre la tabla `collections` (orden manual `↑`/`↓` e insignias `#1..`, progreso agregado, **Continuar lista**, **Abrir en pestañas**, **Unir en PDF** y respaldo portable JSON) (`40a9b31`)
+
+### Corregido y mejorado
+- **paleta de comandos `Ctrl + K`**: altura compacta y posición centrada sin tapar la barra de búsqueda ni las pestañas del lector, barra de scroll visible (`floating = false`), seguimiento automático con flechas `↑`/`↓` sin conflicto con el cursor quieto y reseteo al filtrar (`40a9b31`)
+- **scroll de la rueda dentro del lector**: `capture_canvas_wheel` ahora respeta `reader_modal_open()` y los paneles fuera del lienzo para no borrar `smooth_scroll_delta` cuando `Ctrl + K`, diálogos, pestañas o el índice están activos (`40a9b31`)
+
+### Pruebas
+- suite del workspace verificada: **376 passed, 0 failed, 1 ignored**, incluyendo pruebas para migración `redb` v5, marcadores, marcado `/Underline`/`/StrikeOut`, guías magnéticas, firmas, utilidades PDF, exportación de citas/texto MD/JSON, paleta `Ctrl + K` con scroll y flechas, creación de etiquetas y **Listas de lectura** con respaldo JSON
+
 ## [0.13.0] - 2026-12-28
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.

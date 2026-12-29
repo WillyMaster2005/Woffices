@@ -21,18 +21,18 @@
 | **M5** | Beta y distribución | 3 | M3, M4 | Beta instalable y firmada |
 | **M6** | 1.0 | 2–3 | M5 | Release estable |
 
-### Estado actual (`0.13.0` al 2026-12-28)
+### Estado actual (`0.14.0` al 2026-12-29)
 
 | Hito | Estado | Notas verificadas |
 | :--- | :--- | :--- |
 | **M0** | Base completada | Paquete documental y ADR-0001..0020 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`). |
 | **M1** | Completado | Workspace hexagonal, `unsafe_code = "deny"` (excepción solo en `woffices-pdf`), catálogo `redb`, `woffices-import` con `BLAKE3` y grid virtualizado. |
 | **M2** | Completado | Extracción de texto, `texts.redb` comprimido con `LZ4`, índice `Tantivy` por página y snippets resaltados. |
-| **M3** | Completado | Worker PDFium único, scroll continuo, pestañas con desplazamiento horizontal, doble página, 4 temas de hoja, tema de UI `Noche cálida` + tipografía editorial, miniaturas con arrastrar y soltar, índice, panel de notas, búsqueda interna e impresión nativa GDI (ADR-0020, validada con `Microsoft Print to PDF`). |
-| **M4** | Completado | Etiquetas con acciones masivas, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
+| **M3** | Completado | Proceso hijo PDFium, scroll continuo, historial de saltos (`Alt+←/→`), marcadores personales (`Ctrl+B`), pestañas con desplazamiento horizontal, doble página, 4 temas de hoja, tipografía **Moderna** por defecto + tema `Noche cálida`, miniaturas con arrastrar y soltar, índice, panel de notas (con `/Underline`, `/StrikeOut`, citas y exportación MD/JSON), búsqueda interna e impresión nativa GDI (ADR-0020, validada con `Microsoft Print to PDF`). |
+| **M4** | Completado | Etiquetas con `+` (`custom-tags.txt`) y acciones masivas, **Listas de lectura** ordenadas (`collections` en `redb` v5, progreso, **Continuar lista**, **Abrir en pestañas**, **Unir en PDF** y respaldo JSON), resolución guiada de duplicados `BLAKE3`, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
 | **M5** | En progreso | **Listo:** benchmark 50k (p95 `16.14 ms`), `AccessKit` + foco visible, i18n `es/en`, onboarding, MSI por usuario, ZIP portable, asociación `.pdf` opt-in, notificaciones nativas (`AUMID`), `--diagnose` sin fugas y crash reports redactados. **Pendiente:** firma Authenticode, actualización opt-in con manifiesto firmado y beta cerrada (10–20 usuarios). |
 | **M6** | Pendiente | **Listo:** benchmark a 100 000 documentos (`search_query_p95 = 32.49 ms` <= 80 ms, `30 806 docs/s`). **Pendiente:** cierre de beta, firma y checklist final de `1.0`. |
-| **Transversal** | WIP | Edición de PDF integrada en `woffices-pdf-edit` (ADR-0016): fuentes OFL embebidas, ribbon de 2 filas, estilos inline, justificado, `TransformImage` (`cm` con capas `ImageLayer`), aplanado de anotaciones (`flatten_annotations`), endurecimiento `Type3`/`Type0` y redacción acotada; sigue marcada como **WIP** con **Guardar copia…** por defecto. |
+| **Transversal** | WIP | Edición de PDF integrada en `woffices-pdf-edit` (ADR-0016): fuentes OFL embebidas, ribbon de 2 filas, rotación libre, guías magnéticas, inspector `X/Y/W/H/°`/Z, multiselección, firma reutilizable, utilidades offline (PDF desde imágenes, marca de agua, numeración, compresión JPEG), `TransformImage` (`cm` con capas `ImageLayer`), aplanado de anotaciones, endurecimiento `Type3`/`Type0` y redacción acotada; sigue marcada como **WIP** con **Guardar copia…** por defecto. |
 
 > Las casillas `[ ]` de las secciones §3–§9 conservan el listado original de criterios de salida de cada gate (incluidos los que aún requieren validación formal en VM limpia, macOS/Linux o beta cerrada).
 
