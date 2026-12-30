@@ -890,9 +890,10 @@ fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
                 let active = *current == value;
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
-                let response = response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(subtitle);
+                let response = crate::theme::non_interactive_hover_text(
+                    response.on_hover_cursor(egui::CursorIcon::PointingHand),
+                    subtitle,
+                );
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, label)
                 });

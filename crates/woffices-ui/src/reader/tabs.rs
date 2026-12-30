@@ -340,7 +340,7 @@ fn tab_button(
         }
     });
 
-    response.on_hover_text(tab.path);
+    crate::theme::non_interactive_hover_text(response, tab.path);
     if close.hovered() {
         close.on_hover_text(tr(
             "Cerrar pestaña (Ctrl W / clic central)",

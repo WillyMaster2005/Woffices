@@ -549,12 +549,11 @@ impl WofficesApp {
                             egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
                             egui::Stroke::new(1.5_f32, Theme::accent()),
                         );
-                        egui::show_tooltip_at_pointer(
+                        woffices_ui::theme::show_non_interactive_tooltip_ui(
                             ctx,
-                            ui.layer_id(),
                             egui::Id::new(("saved_pdf_note_tip", note_page)),
+                            280.0,
                             |ui| {
-                                ui.set_max_width(280.0);
                                 ui.label(
                                     Theme::semibold(
                                         format!(

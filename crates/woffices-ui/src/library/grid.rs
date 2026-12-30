@@ -106,7 +106,7 @@ pub(super) fn render_grid(
                                 action,
                             );
                         });
-                        response.on_hover_text(doc.path.as_str());
+                        crate::theme::non_interactive_hover_text(response, doc.path.as_str());
                     }
                 });
             }

@@ -184,8 +184,8 @@ impl ThumbCacheWorker {
     }
 
     /// Drena sin bloquear el siguiente evento disponible del hilo de caché.
-    pub fn try_recv(&self) -> Option<ThumbCacheEvent> {
-        self.rx.try_recv().ok()
+    pub fn try_recv(&self) -> Result<ThumbCacheEvent, mpsc::TryRecvError> {
+        self.rx.try_recv()
     }
 }
 
@@ -567,7 +567,7 @@ mod tests {
         assert!(worker.request_load("doc1".to_owned(), hash.clone()));
         let deadline = Instant::now() + Duration::from_secs(3);
         let first = loop {
-            if let Some(ev) = worker.try_recv() {
+            if let Ok(ev) = worker.try_recv() {
                 break ev;
             }
             assert!(Instant::now() < deadline, "timeout esperando Miss");
@@ -579,7 +579,7 @@ mod tests {
         assert!(worker.request_load("doc1".to_owned(), hash));
         let deadline = Instant::now() + Duration::from_secs(3);
         let second = loop {
-            if let Some(ev) = worker.try_recv() {
+            if let Ok(ev) = worker.try_recv() {
                 break ev;
             }
             assert!(Instant::now() < deadline, "timeout esperando Hit");

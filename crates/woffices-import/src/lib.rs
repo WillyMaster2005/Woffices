@@ -17,6 +17,6 @@ pub use reconcile::{ReconcileAction, ReconcilePlan, plan_reconcile};
 pub use scan::{
     DEFAULT_MAX_FILE_BYTES, ImportAction, KnownDocument, PdfCandidate, ScanOptions,
     candidate_from_path, canonical_path, document_id_for_hash, hash_file, is_pdf, plan_import,
-    scan_pdf_files,
+    scan_pdf_files, scan_pdf_files_with_known,
 };
 pub use watch::{DEFAULT_WATCH_DEBOUNCE, FolderWatcher, is_network_path, is_relevant_event};

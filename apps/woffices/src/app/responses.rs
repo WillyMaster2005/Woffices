@@ -486,7 +486,7 @@ impl WofficesApp {
             && size[1] <= max_tex
             && expected_len == Some(data.image.rgba.len())
         {
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &data.image.rgba);
+            let image = egui::ColorImage::from_rgba_premultiplied(size, &data.image.rgba);
             // Reutiliza el mismo handle GL por página (previene corrupción en Intel OpenGL).
             if let Some(handle) = self.preview_page_textures.get_mut(&page) {
                 handle.set(image, egui::TextureOptions::LINEAR);
@@ -641,7 +641,16 @@ impl WofficesApp {
 
     pub(super) fn drain_thumb_cache(&mut self, ctx: &egui::Context) {
         let mut received = false;
-        while let Some(event) = self.thumb_cache.as_ref().and_then(|c| c.try_recv()) {
+        let mut disconnected = false;
+        while let Some(cache) = self.thumb_cache.as_ref() {
+            let event = match cache.try_recv() {
+                Ok(event) => event,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            };
             received = true;
             match event {
                 crate::thumb_cache::ThumbCacheEvent::Hit {
@@ -661,7 +670,7 @@ impl WofficesApp {
                             .insert(hash_key, self.thumb_tick);
                         continue;
                     }
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    let color_image = egui::ColorImage::from_rgba_premultiplied(
                         [image.width, image.height],
                         &image.rgba,
                     );
@@ -704,6 +713,10 @@ impl WofficesApp {
                 }
             }
         }
+        if disconnected {
+            self.thumb_cache = None;
+            self.pending_disk_thumbnails.clear();
+        }
         if received {
             ctx.request_repaint();
         } else if !self.pending_disk_thumbnails.is_empty() {
@@ -735,7 +748,7 @@ impl WofficesApp {
                 self.hash_thumbnail_last_used
                     .insert(hash_key, self.thumb_tick);
             } else {
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                let color_image = egui::ColorImage::from_rgba_premultiplied(
                     [image.width, image.height],
                     &image.rgba,
                 );
@@ -751,7 +764,7 @@ impl WofficesApp {
             }
         } else {
             let color_image =
-                egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
+                egui::ColorImage::from_rgba_premultiplied([image.width, image.height], &image.rgba);
             let texture = ctx.load_texture(
                 format!("thumb_{document_id}"),
                 color_image,
@@ -772,7 +785,7 @@ impl WofficesApp {
         self.outline_thumbnails_pending.remove(&page);
         if generation == self.generation {
             let color_image =
-                egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
+                egui::ColorImage::from_rgba_premultiplied([image.width, image.height], &image.rgba);
             let texture = ctx.load_texture(
                 format!("outline_page_{page}"),
                 color_image,

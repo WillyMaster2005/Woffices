@@ -19,8 +19,16 @@ verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.tom
 - **rendimiento y memoria en catálogo, biblioteca y lector**: `DocumentFilter::apply_refs` (elimina la doble lectura de `redb`), `selected_flags` y `HashSet` en `grid.rs`/`list.rs`/`details.rs` (corrige escaneos `O(S×N)`), texturas GPU compartidas por `content_hash`, poda `prune_thumb_cache_now`, `opt-level = 2` en `image`/`blake3`/`tantivy`/`lopdf`, `Cow` + `contains_ci` en paleta y barra lateral, `panel_primary_button_icon` / `panel_action_row_icon` / `semantic_pill` sin `format!`, `rustc_hash::FxHashMap` en mapas internos calientes (reutilizando `rustc-hash 2.1.3` ya presente en `Cargo.lock`) y limpieza de asignaciones + paridad `es/en` en `settings.rs` y `search.rs` (`ac7ac3e`, `92086b3`)
 - **documentación**: `README.md` y `README.en.md` actualizados a **10 crates** (incluyendo `woffices-ocr` en el diagrama Mermaid y estructura) y tabla de benchmarks `10k` en release (`92086b3`)
 
+### Corregido y mejorado
+- **CPU en reposo y arranque (`egui 0.29` / `woffices-import` / `epaint`)**:
+  - eliminada la activación accidental de `options.repaint_on_widget_change = !animating_scroll` en `apps/woffices/src/app/mod.rs`, que dejaba `repaint_on_widget_change = true` (el valor por defecto de `egui 0.29` es `false`, `rerun#5018`) y provocaba bucles continuos a `16,6 ms` en Biblioteca y Lector incluso sin puntero dentro de la ventana
+  - nuevos helpers `non_interactive_hover_text` y `show_non_interactive_tooltip_ui` en `woffices-ui/src/theme.rs` (`Order::Tooltip`, `interactable(false)`, `movable(false)`), aplicados a tarjetas/filas de biblioteca (`grid.rs`, `list.rs`), `header.rs`, `tabs.rs`, `search.rs`, `settings.rs`, `close_icon_button` y notas adhesivas del lector (`screens.rs`), corrigiendo el bucle tooltip-hover en ventanas estrechas a `144 DPI`
+  - `woffices-import::scan_pdf_files_with_known` y `CompiledExclude`: reutilizan `content_hash` cuando coinciden ruta canónica, tamaño y `mtime`, usan `entry.file_type()` sin `stat` redundantes y precompilan exclusiones con búferes reutilizables (baja la CPU de arranque con ~43 900 archivos de ~20 s a ~0 % en reposo)
+  - `epaint` con `opt-level = 2` en perfil `dev` (subida de franjas `2448×1159` de ~190 ms a 6–14 ms) y `ColorImage::from_rgba_premultiplied` para páginas y miniaturas opacas
+  - `ThumbCacheWorker::try_recv` ahora devuelve `Result<_, TryRecvError>` y `drain_thumb_cache` limpia `pending_disk_thumbnails` si el hilo se desconecta
+
 ### Pruebas
-- suite del workspace verificada: **401 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK)
+- suite del workspace verificada: **403 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK; incluye `narrow_hidpi_card_hover_tooltip_settles_without_loop` y `scan_pdf_files_with_known_reuses_hash_only_when_size_and_mtime_match`)
 
 ## [0.15.0] - 2026-12-30
 

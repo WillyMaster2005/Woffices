@@ -589,15 +589,15 @@ pub(crate) fn reconcile_into(
     roots: &[PathBuf],
     options: &ScanOptions,
 ) -> Result<ReconcileSummary, StoreError> {
+    let records = catalog.list_documents()?;
+    let known: Vec<KnownDocument> = records.iter().map(known_document).collect();
     let mut candidates = Vec::new();
     for root in roots {
-        if let Ok(mut found) = scan_pdf_files(root, options) {
+        if let Ok(mut found) = scan_pdf_files_with_known(root, options, &known) {
             candidates.append(&mut found);
         }
     }
 
-    let records = catalog.list_documents()?;
-    let known: Vec<KnownDocument> = records.iter().map(known_document).collect();
     let plan = plan_reconcile(&candidates, &known);
     // Las altas y los cambios de contenido se resuelven con el mismo plan que
     // una importación; la reconciliación se queda con faltantes, reenlaces y
@@ -739,9 +739,9 @@ pub(crate) fn import_into(
     catalog: &CatalogStore,
     folder: &Path,
 ) -> Result<ImportSummary, LibraryTaskError> {
-    let candidates = scan_pdf_files(folder, &ScanOptions::default())?;
     let existing = catalog.list_documents()?;
     let known: Vec<KnownDocument> = existing.iter().map(known_document).collect();
+    let candidates = scan_pdf_files_with_known(folder, &ScanOptions::default(), &known)?;
 
     let actions = plan_import(&candidates, &known);
     let now = crate::clock::now_rfc3339();

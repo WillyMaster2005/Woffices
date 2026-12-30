@@ -49,7 +49,7 @@ use woffices_core::{
 };
 use woffices_import::{
     FolderWatcher, ImportAction, KnownDocument, ReconcileAction, ScanOptions, canonical_path,
-    document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files,
+    document_id_for_hash, plan_import, plan_reconcile, scan_pdf_files_with_known,
 };
 use woffices_pdf::{RenderRequest, RenderResponse, spawn_render_worker_process};
 use woffices_search::{IsFilter, ParsedQuery, SearchIndex};
@@ -1268,15 +1268,8 @@ impl eframe::App for WofficesApp {
 
         self.render_toast(ctx);
         self.render_layers(ctx);
-        // `egui` llama a `request_repaint()` en `end_pass` cuando un widget se mueve
-        // (p. ej. las hojas al desplazar). Mientras dura la animación del resorte lo
-        // desactivamos para no anular `ControlFlow::WaitUntil`.
-        let animating_scroll = self.screen == Screen::Reader
-            && (self.scroll_spring.target().is_some()
-                || self.scroll_spring.velocity_y().abs() >= 5.0);
-        ctx.options_mut(|options| {
-            options.repaint_on_widget_change = !animating_scroll;
-        });
+        // `egui 0.29` mantiene `repaint_on_widget_change` en `false` por defecto
+        // para evitar bucles infinitos de repintado (`rerun#5018`). No lo activamos.
     }
 }
 

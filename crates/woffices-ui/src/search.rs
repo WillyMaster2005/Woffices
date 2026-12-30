@@ -1009,7 +1009,8 @@ fn render_results(
                         if response.double_clicked() {
                             *action = Some(open_action(item));
                         }
-                        let response = response.on_hover_text(item.doc.path.as_str());
+                        let response =
+                            crate::theme::non_interactive_hover_text(response, item.doc.path.as_str());
                         response.context_menu(|ui| {
                             ui.set_min_width(224.0);
                             ui.set_max_width(224.0);

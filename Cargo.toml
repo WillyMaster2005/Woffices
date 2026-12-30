@@ -73,3 +73,7 @@ opt-level = 2
 
 [profile.dev.package.lopdf]
 opt-level = 2
+
+# `ColorImage::from_rgba_premultiplied` vive en `epaint`; sin optimizar tarda ~180 ms/franja en debug.
+[profile.dev.package.epaint]
+opt-level = 2

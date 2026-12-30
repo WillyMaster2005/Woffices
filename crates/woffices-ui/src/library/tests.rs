@@ -1234,3 +1234,84 @@ fn reading_list_view_shows_progress_actions_and_manual_order_badges() {
         "faltaron los índices de orden manual en las filas: {texts:?}"
     );
 }
+
+#[test]
+fn narrow_hidpi_card_hover_tooltip_settles_without_loop() {
+    let ppp = 1.5_f32;
+    let size_pt = Vec2::new(640.0 / ppp, 640.0 / ppp);
+    let docs: Vec<LibraryDocument> = (0..4)
+        .map(|i| {
+            let mut doc = sample_document();
+            doc.id = format!("doc-{i}");
+            doc.title = format!("Documento de prueba numero {i} con titulo largo");
+            doc.path = format!(
+                r"C:\Users\User\Downloads\Despertar para morir - Concha Espina (BDeBooks.com) {i}.pdf"
+            );
+            doc
+        })
+        .collect();
+    let counts = LibraryCounts {
+        all: docs.len(),
+        folders: vec![FolderNode {
+            path: r"C:\Users\User\Downloads".to_owned(),
+            label: "Downloads".to_owned(),
+            count: docs.len(),
+            depth: 0,
+            parent_path: None,
+            is_root: true,
+            has_children: false,
+        }],
+        ..LibraryCounts::default()
+    };
+    let thumbs = rustc_hash::FxHashMap::default();
+    let mut saw_tooltip_text = false;
+
+    for (x, y) in [(150.0_f32, 230.0_f32), (210.0, 230.0), (310.0, 230.0)] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        Theme::apply(&ctx);
+        let mut view = LibraryView::default();
+        for frame in 0..40 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size_pt)),
+                time: Some(f64::from(frame) * 0.05),
+                events: if frame == 0 {
+                    vec![egui::Event::PointerMoved(egui::pos2(x, y))]
+                } else {
+                    vec![]
+                },
+                ..egui::RawInput::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                let _ = render_library(
+                    ctx,
+                    &mut view,
+                    &docs,
+                    &counts,
+                    false,
+                    &thumbs,
+                    Some("Despertar para morir"),
+                );
+            });
+            if out.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains("Despertar para morir -"),
+                _ => false,
+            }) {
+                saw_tooltip_text = true;
+            }
+            if frame == 39 {
+                assert!(
+                    !ctx.has_requested_repaint(),
+                    "hover ({x},{y}) sigue pidiendo repintado: {:?}",
+                    ctx.repaint_causes()
+                );
+                assert_eq!(
+                    ctx.layer_id_at(egui::pos2(x, y)).map(|l| l.order),
+                    Some(egui::Order::Background),
+                    "el tooltip no debe interceptar el puntero en ({x},{y})"
+                );
+            }
+        }
+    }
+    assert!(saw_tooltip_text, "el tooltip no llegó a mostrarse");
+}

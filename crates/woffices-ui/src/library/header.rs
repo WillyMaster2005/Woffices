@@ -453,9 +453,10 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
         Vec2::new(SORT_DROPDOWN_WIDTH, CONTROL_HEIGHT),
         egui::Sense::click(),
     );
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tr("Orden de la lista", "Sort order"));
+    let response = crate::theme::non_interactive_hover_text(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        tr("Orden de la lista", "Sort order"),
+    );
     let hover_t = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered() || is_open,

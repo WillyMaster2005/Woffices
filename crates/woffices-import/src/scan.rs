@@ -3,6 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::ImportError;
+use crate::exclude::CompiledExclude;
 
 /// Identificador determinista de un documento a partir de su hash de contenido.
 ///
@@ -86,32 +87,61 @@ pub fn scan_pdf_files(
     root: &Path,
     options: &ScanOptions,
 ) -> Result<Vec<PdfCandidate>, ImportError> {
+    scan_pdf_files_with_known(root, options, &[])
+}
+
+/// Recorre `root` reutilizando el hash de `known` cuando la ruta canónica,
+/// el tamaño y la fecha de modificación coinciden (evita re-hashear PDFs sin cambios).
+pub fn scan_pdf_files_with_known(
+    root: &Path,
+    options: &ScanOptions,
+    known: &[KnownDocument],
+) -> Result<Vec<PdfCandidate>, ImportError> {
     if !root.is_dir() {
         return Err(ImportError::NotADirectory(root.to_path_buf()));
     }
 
-    let mut candidates = Vec::new();
+    let known_by_path: HashMap<&str, &KnownDocument> = known
+        .iter()
+        .filter(|doc| !doc.content_hash.is_empty())
+        .map(|doc| (doc.path.as_str(), doc))
+        .collect();
+    let exclude = CompiledExclude::compile(&options.exclude);
     let mut visited = HashSet::new();
-    collect_pdfs(root, options, 0, &mut visited, &mut candidates)?;
+    let mut candidates = Vec::new();
+    let mut ctx = ScanCtx {
+        options,
+        known_by_path: &known_by_path,
+        exclude: &exclude,
+        visited: &mut visited,
+        norm_buf: String::new(),
+        char_buf: Vec::new(),
+        candidates: &mut candidates,
+    };
+    collect_pdfs(root, 0, &mut ctx)?;
     candidates.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(candidates)
 }
 
-fn collect_pdfs(
-    dir: &Path,
-    options: &ScanOptions,
-    depth: usize,
-    visited: &mut HashSet<PathBuf>,
-    candidates: &mut Vec<PdfCandidate>,
-) -> Result<(), ImportError> {
+struct ScanCtx<'a> {
+    options: &'a ScanOptions,
+    known_by_path: &'a HashMap<&'a str, &'a KnownDocument>,
+    exclude: &'a CompiledExclude,
+    visited: &'a mut HashSet<PathBuf>,
+    norm_buf: String,
+    char_buf: Vec<char>,
+    candidates: &'a mut Vec<PdfCandidate>,
+}
+
+fn collect_pdfs(dir: &Path, depth: usize, ctx: &mut ScanCtx<'_>) -> Result<(), ImportError> {
     if depth >= MAX_WALK_DEPTH {
         return Ok(());
     }
 
     // Evita bucles cuando el usuario habilita seguir enlaces simbólicos.
-    if options.follow_symlinks {
+    if ctx.options.follow_symlinks {
         let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        if !visited.insert(canonical) {
+        if !ctx.visited.insert(canonical) {
             return Ok(());
         }
     }
@@ -128,35 +158,52 @@ fn collect_pdfs(
             Err(_) => continue,
         };
         let path = entry.path();
-        let is_symlink = entry
-            .file_type()
-            .map(|file_type| file_type.is_symlink())
-            .unwrap_or(false);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let is_symlink = file_type.is_symlink();
 
-        if is_symlink && !options.follow_symlinks {
+        if is_symlink && !ctx.options.follow_symlinks {
             continue;
         }
 
-        if path.is_dir() {
-            if crate::exclude::is_excluded(&path, true, &options.exclude) {
+        // Usa `file_type()` directamente (gratis en `FindNextFileW`) para evitar
+        // dos `stat` extra por archivo; solo consulta disco si sigue un enlace.
+        let is_dir = if is_symlink {
+            path.is_dir()
+        } else {
+            file_type.is_dir()
+        };
+        if is_dir {
+            if ctx
+                .exclude
+                .is_excluded_with_buf(&path, true, &mut ctx.norm_buf, &mut ctx.char_buf)
+            {
                 continue;
             }
-            if options.recursive {
+            if ctx.options.recursive {
                 // Un subdirectorio ilegible se omite sin abortar el recorrido.
-                let _ = collect_pdfs(&path, options, depth + 1, visited, candidates);
+                let _ = collect_pdfs(&path, depth + 1, ctx);
             }
             continue;
         }
 
-        if !path.is_file()
+        let is_file = if is_symlink {
+            path.is_file()
+        } else {
+            file_type.is_file()
+        };
+        if !is_file
             || !is_pdf(&path)
-            || crate::exclude::is_excluded(&path, false, &options.exclude)
+            || ctx
+                .exclude
+                .is_excluded_with_buf(&path, false, &mut ctx.norm_buf, &mut ctx.char_buf)
         {
             continue;
         }
 
-        match candidate_from_path(&path, options.max_file_bytes) {
-            Ok(Some(candidate)) => candidates.push(candidate),
+        match candidate_from_path_with_known(&path, ctx.options.max_file_bytes, ctx.known_by_path) {
+            Ok(Some(candidate)) => ctx.candidates.push(candidate),
             // Archivos demasiado grandes se omiten; la UI puede avisar después.
             Ok(None) => {}
             Err(_) => continue,
@@ -179,12 +226,22 @@ pub fn candidate_from_path(
     path: &Path,
     max_file_bytes: u64,
 ) -> Result<Option<PdfCandidate>, ImportError> {
+    let empty = HashMap::new();
+    candidate_from_path_with_known(path, max_file_bytes, &empty)
+}
+
+fn candidate_from_path_with_known(
+    path: &Path,
+    max_file_bytes: u64,
+    known_by_path: &HashMap<&str, &KnownDocument>,
+) -> Result<Option<PdfCandidate>, ImportError> {
     let metadata = std::fs::metadata(path).map_err(|source| ImportError::Metadata {
         path: path.to_path_buf(),
         source,
     })?;
 
-    if metadata.len() > max_file_bytes {
+    let size_bytes = metadata.len();
+    if size_bytes > max_file_bytes {
         return Ok(None);
     }
 
@@ -194,11 +251,27 @@ pub fn candidate_from_path(
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_secs() as i64);
 
-    let content_hash = hash_file(path)?;
+    let cached_hash = if known_by_path.is_empty() {
+        None
+    } else {
+        let canon = canonical_path(path);
+        known_by_path
+            .get(canon.as_str())
+            .filter(|doc| {
+                doc.size_bytes == size_bytes
+                    && doc.mtime_unix == mtime_unix
+                    && !doc.content_hash.is_empty()
+            })
+            .map(|doc| doc.content_hash.clone())
+    };
+    let content_hash = match cached_hash {
+        Some(hash) => hash,
+        None => hash_file(path)?,
+    };
 
     Ok(Some(PdfCandidate {
         path: path.to_path_buf(),
-        size_bytes: metadata.len(),
+        size_bytes,
         mtime_unix,
         content_hash,
     }))
@@ -465,6 +538,55 @@ mod tests {
             text,
             canonical.display().to_string().trim_start_matches(r"\\?\")
         );
+    }
+
+    #[test]
+    fn scan_pdf_files_with_known_reuses_hash_only_when_size_and_mtime_match() {
+        let dir = TempDir::new();
+        let file = write_pdf(dir.path(), "cached.pdf", b"%PDF-1.4 contenido estable");
+        let real = candidate_from_path(&file, u64::MAX)
+            .expect("candidate")
+            .expect("present");
+        let canon = canonical_path(&file);
+
+        let matching = [KnownDocument {
+            id: "doc-cached".to_owned(),
+            path: canon.clone(),
+            content_hash: "sentinel-cached-hash".to_owned(),
+            size_bytes: real.size_bytes,
+            mtime_unix: real.mtime_unix,
+        }];
+        let reused = scan_pdf_files_with_known(dir.path(), &ScanOptions::default(), &matching)
+            .expect("scan");
+        assert_eq!(reused.len(), 1);
+        assert_eq!(reused[0].content_hash, "sentinel-cached-hash");
+
+        let size_changed = [KnownDocument {
+            size_bytes: real.size_bytes + 1,
+            ..matching[0].clone()
+        }];
+        let rehashed_size =
+            scan_pdf_files_with_known(dir.path(), &ScanOptions::default(), &size_changed)
+                .expect("scan");
+        assert_eq!(rehashed_size[0].content_hash, real.content_hash);
+
+        let mtime_changed = [KnownDocument {
+            mtime_unix: real.mtime_unix - 1,
+            ..matching[0].clone()
+        }];
+        let rehashed_mtime =
+            scan_pdf_files_with_known(dir.path(), &ScanOptions::default(), &mtime_changed)
+                .expect("scan");
+        assert_eq!(rehashed_mtime[0].content_hash, real.content_hash);
+
+        let empty_hash = [KnownDocument {
+            content_hash: String::new(),
+            ..matching[0].clone()
+        }];
+        let rehashed_empty =
+            scan_pdf_files_with_known(dir.path(), &ScanOptions::default(), &empty_hash)
+                .expect("scan");
+        assert_eq!(rehashed_empty[0].content_hash, real.content_hash);
     }
 
     #[test]

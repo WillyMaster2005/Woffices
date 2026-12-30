@@ -86,7 +86,7 @@ impl WofficesApp {
                 let end = (start + rows).min(total_rows);
                 let band_height = display_size.y * (end - start) as f32 / total_rows as f32;
                 let slice = &job.data.rgba[start * width * 4..end * width * 4];
-                let image = egui::ColorImage::from_rgba_unmultiplied([width, end - start], slice);
+                let image = egui::ColorImage::from_rgba_premultiplied([width, end - start], slice);
                 let texture = ctx.load_texture(
                     format!("pdf_page_{}_b{}", job.page, job.next),
                     image,

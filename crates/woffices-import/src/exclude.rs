@@ -6,37 +6,104 @@
 
 use std::path::Path;
 
+/// Patrones glob de exclusión precompilados para reutilizarlos en recorridos grandes.
+#[derive(Clone, Debug, Default)]
+pub struct CompiledExclude {
+    patterns: Vec<Vec<char>>,
+}
+
+impl CompiledExclude {
+    /// Normaliza y compila `patterns` una sola vez.
+    #[must_use]
+    pub fn compile(patterns: &[String]) -> Self {
+        let patterns = patterns
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .trim()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .chars()
+                    .collect::<Vec<char>>()
+            })
+            .filter(|pat| !pat.is_empty())
+            .collect();
+        Self { patterns }
+    }
+
+    /// `true` si no hay patrones activos.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    /// Comprueba `path` reutilizando buffers externos (cero asignaciones en régimen estable).
+    pub fn is_excluded_with_buf(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        norm_buf: &mut String,
+        text_chars: &mut Vec<char>,
+    ) -> bool {
+        if self.patterns.is_empty() {
+            return false;
+        }
+        normalize_path_into(path, norm_buf);
+        text_chars.clear();
+        text_chars.extend(norm_buf.chars());
+        let base_len = text_chars.len();
+        if self
+            .patterns
+            .iter()
+            .any(|pat| glob_match_chars(pat, text_chars))
+        {
+            return true;
+        }
+        if is_dir {
+            text_chars.push('/');
+            let matched = self
+                .patterns
+                .iter()
+                .any(|pat| glob_match_chars(pat, text_chars));
+            text_chars.truncate(base_len);
+            return matched;
+        }
+        false
+    }
+}
+
 /// Indica si `path` (archivo o carpeta) coincide con alguno de `patterns`.
 #[must_use]
 pub fn is_excluded(path: &Path, is_dir: bool, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
     }
-    let normalized = normalize_path(path);
-    let dir_candidate = is_dir.then(|| format!("{normalized}/"));
-    patterns.iter().any(|pattern| {
-        let pat = pattern.trim().replace('\\', "/").to_ascii_lowercase();
-        if pat.is_empty() {
-            return false;
-        }
-        glob_match(&pat, &normalized)
-            || dir_candidate
-                .as_deref()
-                .is_some_and(|dir_path| glob_match(&pat, dir_path))
-    })
+    let compiled = CompiledExclude::compile(patterns);
+    let mut norm_buf = String::new();
+    let mut text_chars = Vec::new();
+    compiled.is_excluded_with_buf(path, is_dir, &mut norm_buf, &mut text_chars)
 }
 
-fn normalize_path(path: &Path) -> String {
-    let raw = woffices_core::strip_verbatim_prefix(&path.to_string_lossy());
-    raw.replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+fn normalize_path_into(path: &Path, out: &mut String) {
+    let raw = path.to_string_lossy();
+    let stripped = woffices_core::strip_verbatim_prefix(&raw);
+    out.clear();
+    out.reserve(stripped.len());
+    for ch in stripped.chars() {
+        let mapped = if ch == '\\' {
+            '/'
+        } else {
+            ch.to_ascii_lowercase()
+        };
+        out.push(mapped);
+    }
+    while out.ends_with('/') {
+        out.pop();
+    }
 }
 
 /// Coincidencia glob sobre slices de caracteres (sin regex ni backtracking exponencial).
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = text.chars().collect();
+fn glob_match_chars(pat: &[char], txt: &[char]) -> bool {
     let (mut pi, mut ti) = (0_usize, 0_usize);
     let mut star: Option<(usize, usize, bool)> = None;
 

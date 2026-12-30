@@ -1042,12 +1042,102 @@ pub fn hairline_divider_spaced(ui: &mut egui::Ui, space: f32) {
     }
 }
 
+/// Muestra un tooltip no interactivo junto al cursor sin capturar el puntero.
+///
+/// En `egui 0.29`, `Response::on_hover_text` crea un `Area` en `Order::Tooltip`
+/// con `Sense::hover()`. Cuando el widget es grande (p. ej. una tarjeta de
+/// biblioteca en una ventana estrecha o con escala HiDPI alta) y el tooltip se
+/// coloca sobre el cursor, `hovered()` oscila `true ↔ false` cada fotograma y
+/// fuerza repintados continuos a `0 ns` de espera.
+pub fn non_interactive_hover_text(response: egui::Response, text: &str) -> egui::Response {
+    if text.is_empty() || !response.enabled || !response.hovered() {
+        return response;
+    }
+    let ctx = &response.ctx;
+    if ctx.memory(egui::Memory::any_popup_open) {
+        return response;
+    }
+    let (pointer_pos, has_pointer, time_since_scroll, time_since_click, time_since_move) = ctx
+        .input(|i| {
+            (
+                i.pointer.hover_pos(),
+                i.pointer.has_pointer(),
+                i.time_since_last_scroll(),
+                i.pointer.time_since_last_click(),
+                i.pointer.time_since_last_movement(),
+            )
+        });
+    if !has_pointer || pointer_pos.is_none() {
+        return response;
+    }
+    // Igual que `egui`: no mostrar inmediatamente tras un clic en el widget.
+    if time_since_click < time_since_move + 0.1 {
+        return response;
+    }
+    let delay = ctx.style().interaction.tooltip_delay;
+    let time_since_interaction = time_since_scroll.min(time_since_move).min(time_since_click);
+    if time_since_interaction < delay {
+        let wait = (delay - time_since_interaction).max(0.016);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait));
+        return response;
+    }
+    let max_width = (ctx.screen_rect().width() - 24.0).clamp(140.0, 340.0);
+    show_non_interactive_tooltip_ui(ctx, response.id.with("ni_tooltip"), max_width, |ui| {
+        ui.add(egui::Label::new(text).wrap());
+    });
+    response
+}
+
+/// Muestra un contenedor de tooltip en `Order::Tooltip` con `interactable(false)`
+/// para que nunca intercepte el *hover* del widget subyacente.
+pub fn show_non_interactive_tooltip_ui(
+    ctx: &egui::Context,
+    id: egui::Id,
+    max_width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let Some(pointer_pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let screen_rect = ctx.screen_rect();
+    let tip_size = ctx
+        .memory(|m| m.area_rect(id))
+        .map_or(egui::vec2(180.0, 28.0), |rect| rect.size());
+    let margin = 6.0_f32;
+    let below_y = pointer_pos.y + 18.0;
+    let y = if below_y + tip_size.y <= screen_rect.bottom() - margin {
+        below_y
+    } else {
+        (pointer_pos.y - tip_size.y - 10.0).max(screen_rect.top() + margin)
+    };
+    let x = (pointer_pos.x + 12.0).clamp(
+        screen_rect.left() + margin,
+        (screen_rect.right() - margin - tip_size.x).max(screen_rect.left() + margin),
+    );
+
+    let frame = egui::Frame::popup(&ctx.style());
+    egui::Area::new(id)
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .movable(false)
+        .fade_in(!Theme::reduce_motion())
+        .constrain_to(screen_rect)
+        .fixed_pos(egui::pos2(x, y))
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_max_width(max_width);
+                add_contents(ui);
+            });
+        });
+}
+
 /// Botón circular discreto de cierre (`×`) para cabeceras de paneles flotantes.
 pub fn close_icon_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip);
+    let response = non_interactive_hover_text(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        tooltip,
+    );
     let hover_t = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered(),
