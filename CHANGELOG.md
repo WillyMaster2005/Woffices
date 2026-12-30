@@ -5,6 +5,25 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.15.0] - 2026-12-30
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **OCR local opcional (`ADR-0022`)**: nuevo crate `woffices-ocr` (`0` `unsafe`) con `Windows.Media.Ocr` nativo de Windows 10/11 (sin peso extra) y soporte opcional para Tesseract en proceso hijo aislado, renderizado `Gray8` con mejora de contraste, cola en segundo plano (pausar/reanudar/cancelar), ajustes en **Ajustes → Índice**, diagnóstico en `--diagnose` e invalidación automática al cambiar `content_hash` (`3e5409e`)
+- **OCR en lectura, edición y búsqueda + copia buscable (`3 Tr`)**: persistencia de coordenadas `OcrWord` en `texts.redb`, inyección en lector/editor/`Ctrl + F` (con ruta rápida para documentos 100 % OCR y fusión híbrida), pastilla **OCR** con tooltip, **Exportar texto** habilitado para OCR cortos y **Guardar copia con OCR…** que incrusta una capa de texto invisible `3 Tr` (`3e5409e`)
+- **diálogos modales unificados**: primitivas `modal_dialog`, `modal_body`, `modal_footer`, `modal_callout` y botones semánticos en `woffices-ui/src/theme.rs` (velo atenuado, cabecera con icono Phosphor, `Escape` seguro frente a popups abiertos y contraste WCAG verificado en *Obsidiana*, *Noche cálida* y *Papel claro*); migradas las 15 ventanas `egui::Window::new` (`3e5409e`)
+- **presentación y transparencia**: capturas reales y badge de Rustyard en `README.md`/`README.en.md`, y sección declarando el uso de IA asistida durante el desarrollo (`3a37782`, `dd8c2f8`, `515380b`)
+
+### Corregido y mejorado
+- **reapertura de pestaña activa desde Biblioteca**: `switch_to_tab` y `open_in_new_tab` ahora vuelven a `Screen::Reader` aunque el PDF ya fuera la pestaña activa (`3e5409e`)
+- **exportación de texto completo**: corregido `text.text_between(0, usize::MAX)` a `text.chars.len() - 1` en `export_document_text_dialog`, que devolvía cadena vacía (`3e5409e`)
+
+### Pruebas
+- suite del workspace verificada: **390 passed, 0 failed, 1 ignored** (incluye `modal_dialog_renders_and_respects_escape_and_open_popups`, `woffices-ocr`, `OcrWord` y capa `3 Tr`)
+
 ## [0.14.0] - 2026-12-29
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.

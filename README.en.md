@@ -44,7 +44,7 @@ Native desktop UI built with **Rust + egui**, with live **English / Spanish** lo
 
 ---
 
-> **Status (`0.14.0`):** Functional beta on **Windows 10/11 x64** with milestones **M1–M4 complete** and **M5 packaging** verified (portable ZIP, per-user MSI, SHA-256 checksums, `cargo-deny` license checks, boundary checks in CI, and benchmarks up to `100,000` documents).
+> **Status (`0.15.0`):** Functional beta on **Windows 10/11 x64** with milestones **M1–M4 complete** and **M5 packaging** verified (portable ZIP, per-user MSI, SHA-256 checksums, `cargo-deny` license checks, boundary checks in CI, and benchmarks up to `100,000` documents).
 >
 > **WIP & signing notes:** Built-in **PDF editing** is still in development — use **Save a copy…** before replacing originals. Binaries are currently **unsigned** (Authenticode signing is pending for 1.0). Native Windows GDI printing was verified end-to-end against `Microsoft Print to PDF` and has not yet been tested on physical printers.
 
@@ -114,8 +114,8 @@ Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/rele
 
 | Artifact | Recommended use |
 | :--- | :--- |
-| `WofficesDocs-0.14.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
-| `WofficesDocs-0.14.0-x64.msi` | Per-user installer (no admin required), Start Menu shortcuts, native toast `AUMID`, and opt-in `.pdf` association. |
+| `WofficesDocs-0.15.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
+| `WofficesDocs-0.15.0-x64.msi` | Per-user installer (no admin required), Start Menu shortcuts, native toast `AUMID`, and opt-in `.pdf` association. |
 | `woffices.exe` | Standalone executable with embedded PDFium (extracts to `%LOCALAPPDATA%\Woffices\Docs\runtime\` when `pdfium.dll` is not next to the binary). |
 
 <details>

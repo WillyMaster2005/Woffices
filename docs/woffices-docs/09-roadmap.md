@@ -21,13 +21,13 @@
 | **M5** | Beta y distribución | 3 | M3, M4 | Beta instalable y firmada |
 | **M6** | 1.0 | 2–3 | M5 | Release estable |
 
-### Estado actual (`0.14.0` al 2026-12-29)
+### Estado actual (`0.15.0` al 2026-12-30)
 
 | Hito | Estado | Notas verificadas |
 | :--- | :--- | :--- |
-| **M0** | Base completada | Paquete documental y ADR-0001..0020 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`). |
+| **M0** | Base completada | Paquete documental y ADR-0001..0022 registrados (con `redb` + `LZ4` vía ADR-0011/0014 en lugar de SQLite + `zstd`, y OCR local opcional vía ADR-0022). |
 | **M1** | Completado | Workspace hexagonal, `unsafe_code = "deny"` (excepción solo en `woffices-pdf`), catálogo `redb`, `woffices-import` con `BLAKE3` y grid virtualizado. |
-| **M2** | Completado | Extracción de texto, `texts.redb` comprimido con `LZ4`, índice `Tantivy` por página y snippets resaltados. |
+| **M2** | Completado | Extracción de texto, `texts.redb` comprimido con `LZ4`, índice `Tantivy` por página, snippets resaltados y **OCR local opcional** (`woffices-ocr`, `Windows.Media.Ocr` / Tesseract aislado, `OcrWord` en lector/editor/`Ctrl+F` y copia PDF buscable `3 Tr` vía ADR-0022). |
 | **M3** | Completado | Proceso hijo PDFium, scroll continuo, historial de saltos (`Alt+←/→`), marcadores personales (`Ctrl+B`), pestañas con desplazamiento horizontal, doble página, 4 temas de hoja, tipografía **Moderna** por defecto + tema `Noche cálida`, miniaturas con arrastrar y soltar, índice, panel de notas (con `/Underline`, `/StrikeOut`, citas y exportación MD/JSON), búsqueda interna e impresión nativa GDI (ADR-0020, validada con `Microsoft Print to PDF`). |
 | **M4** | Completado | Etiquetas con `+` (`custom-tags.txt`) y acciones masivas, **Listas de lectura** ordenadas (`collections` en `redb` v5, progreso, **Continuar lista**, **Abrir en pestañas**, **Unir en PDF** y respaldo JSON), resolución guiada de duplicados `BLAKE3`, favoritos, estado leído, watcher `notify` (ignora red), reconciliación por hash y borrado seguro de faltantes del catálogo. |
 | **M5** | En progreso | **Listo:** benchmark 50k (p95 `16.14 ms`), `AccessKit` + foco visible, i18n `es/en`, onboarding, MSI por usuario, ZIP portable, asociación `.pdf` opt-in, notificaciones nativas (`AUMID`), `--diagnose` sin fugas y crash reports redactados. **Pendiente:** firma Authenticode, actualización opt-in con manifiesto firmado y beta cerrada (10–20 usuarios). |
