@@ -5,6 +5,23 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.15.1] - 2026-12-30
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **caché persistente de portadas en disco**: `apps/woffices/src/thumb_cache.rs` almacena miniaturas JPEG `q=85` indexadas por hash `BLAKE3` en `<data_dir>/cache/thumbs/<xx>/<hash>_240x312.jpg` (escritura atómica, limpieza de corruptos y límite LRU de 512 MiB), con botón **Vaciar caché de portadas** en **Ajustes → Biblioteca** y resumen redactado en `--diagnose` (`7b89f46`)
+
+### Cambiado y mejorado
+- **modularización, errores tipados y fronteras**: `0` `#[allow(...)]` en producción, `0` `Result<T, String>` en todo el workspace, aislamiento de `win_sandbox.rs` en `woffices-pdf`, descomposición modular de `app/mod.rs`, `library/mod.rs` y `redact/mod.rs`, y paridad `es/en` completa en avisos/toasts (`7b89f46`)
+- **rendimiento y memoria en catálogo, biblioteca y lector**: `DocumentFilter::apply_refs` (elimina la doble lectura de `redb`), `selected_flags` y `HashSet` en `grid.rs`/`list.rs`/`details.rs` (corrige escaneos `O(S×N)`), texturas GPU compartidas por `content_hash`, poda `prune_thumb_cache_now`, `opt-level = 2` en `image`/`blake3`/`tantivy`/`lopdf`, `Cow` + `contains_ci` en paleta y barra lateral, `panel_primary_button_icon` / `panel_action_row_icon` / `semantic_pill` sin `format!`, `rustc_hash::FxHashMap` en mapas internos calientes (reutilizando `rustc-hash 2.1.3` ya presente en `Cargo.lock`) y limpieza de asignaciones + paridad `es/en` en `settings.rs` y `search.rs` (`ac7ac3e`, `92086b3`)
+- **documentación**: `README.md` y `README.en.md` actualizados a **10 crates** (incluyendo `woffices-ocr` en el diagrama Mermaid y estructura) y tabla de benchmarks `10k` en release (`92086b3`)
+
+### Pruebas
+- suite del workspace verificada: **401 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK)
+
 ## [0.15.0] - 2026-12-30
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
