@@ -5,7 +5,26 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
-## [0.15.1] - 2026-12-30
+## [0.16.0] - 2026-12-30
+
+> Incluye también los cambios de `0.15.1` (no publicada como tag independiente).
+>
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **modo presentación (`F5`)**: pantalla completa sin HUD en `woffices-ui/src/reader/presentation.rs` con escenario mate oscuro, ajuste **página completa** por defecto y **ancho de pantalla** (`F`), navegación limpia con flechas/`Espacio`/`RePág`/`AvPág`/`Inicio`/`Fin`/clic (20 % izquierdo retrocede, resto avanza o clic derecho)/rueda (enfriamiento de `160 ms`), precarga de la página siguiente a calidad `Sharp` sin alterar el zoom guardado, icono `PRESENTATION` en la barra del lector, entrada en `Ctrl + K` y atajos en `F1`; `F5` conserva la reconciliación fuera del lector (`41e5320`)
+- **paspartú adaptativo para portadas y miniaturas apaisadas**: `fit_cover_rect` (`contain`, sin recortar ni deformar) en biblioteca (cuadrícula, lista y detalles), búsqueda y miniaturas del índice (`outline.rs`). En cuadrícula, las diapositivas se centran sobre un paspartú uniforme teñido con el color promedio real superior/inferior muestreado de la miniatura (`sample_edge_colors`, ignorando bordes de antialiasing), con 2 pliegues sutiles de mazo e icono discreto `PRESENTATION` adaptativo (`41e5320`)
+
+### Cambiado y mejorado
+- **RAM al volver a Biblioteca, fade del HUD y refresco condicional**: `release_inactive_reader_caches()` libera vistas, colas, miniaturas del índice y caché de vista previa limpia al salir del lector; el HUD ignora micro-movimientos ≤ 2 px y desvanece a ~30 Hz; `refresh_library()` solo se ejecuta si hubo cambios reales de página o estadísticas (`41e5320`)
+- **evaluación de backend gráfico (`wgpu` vs `glow`)**: tras medir ambos en release sobre Intel UHD Graphics 620, se mantiene `glow` por defecto (menor RAM: `134–238 MB` privados frente a `282–455 MB` en `wgpu`, `-5,04 MB` de binario y compatibilidad total en Windows)
+
+### Pruebas
+- suite del workspace verificada: **411 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK; incluye 4 tests de `reader::presentation`, 2 de `fit_cover_rect` y 2 de `sample_edge_colors`)
+
+## [0.15.1] - 2026-12-30 (sin tag independiente; incluida en `0.16.0`)
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
 >
