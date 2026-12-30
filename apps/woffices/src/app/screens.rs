@@ -1,5 +1,6 @@
 //! Vistas principales (lector, biblioteca, búsqueda, ajustes y onboarding).
 
+use super::library_helpers::{save_saved_searches, save_search_history};
 use super::*;
 
 impl WofficesApp {
@@ -774,7 +775,6 @@ impl WofficesApp {
         }
 
         self.request_missing_thumbnails(true);
-        let thumb_ids = self.thumbnail_ids();
 
         let continue_title = self.tabs.active().map(|tab| tab.title());
         let continue_reading = continue_title.as_deref();
@@ -785,7 +785,7 @@ impl WofficesApp {
             &self.visible,
             &self.counts,
             self.worker == Worker::Importing,
-            &thumb_ids,
+            &self.thumbnail_ids,
             continue_reading,
         ) {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
@@ -892,23 +892,19 @@ impl WofficesApp {
         }
         self.refresh_search();
         self.request_missing_thumbnails(false);
-        let thumb_ids = self.thumbnail_ids();
 
-        let mut suggestions: Vec<&LibraryDocument> = self.all_documents.iter().collect();
-        suggestions.sort_by(|a, b| {
-            b.favorite
-                .cmp(&a.favorite)
-                .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
-                .then_with(|| b.added_at.cmp(&a.added_at))
-        });
-        suggestions.truncate(4);
+        let suggestions: Vec<&LibraryDocument> = self
+            .search_suggestions
+            .iter()
+            .filter_map(|&idx| self.all_documents.get(idx))
+            .collect();
 
         if let Some(action) = render_search(
             ctx,
             &mut self.search_view,
             &self.search_results,
             self.counts.all,
-            &thumb_ids,
+            &self.thumbnail_ids,
             &suggestions,
         ) {
             // Las capas abiertas tienen prioridad: «Enter» no abre un documento
@@ -1166,7 +1162,9 @@ impl WofficesApp {
                 }
                 SettingsAction::Reconcile => self.start_reconcile(),
                 SettingsAction::OpenDataFolder => {
-                    self.settings.notice = crate::platform::open_folder(&self.data_dir).err();
+                    self.settings.notice = crate::platform::open_folder(&self.data_dir)
+                        .err()
+                        .map(|e| e.to_string());
                 }
                 SettingsAction::ShowShortcuts => self.overlays.show_shortcuts = true,
                 SettingsAction::ShowLicenses => self.overlays.show_licenses = true,
@@ -1187,9 +1185,12 @@ impl WofficesApp {
                         self.settings.association =
                             crate::platform::pdf_association_status().into();
                         self.settings.notice = None;
-                        self.show_toast("Woffices añadido a «Abrir con» para archivos .pdf.");
+                        self.show_toast(woffices_ui::tr(
+                            "Woffices añadido a «Abrir con» para archivos .pdf.",
+                            "Woffices added to “Open with” for .pdf files.",
+                        ));
                     }
-                    Err(error) => self.settings.notice = Some(error),
+                    Err(error) => self.settings.notice = Some(error.to_string()),
                 },
                 SettingsAction::UnassociatePdf => {
                     match crate::platform::unregister_pdf_association() {
@@ -1197,13 +1198,18 @@ impl WofficesApp {
                             self.settings.association =
                                 crate::platform::pdf_association_status().into();
                             self.settings.notice = None;
-                            self.show_toast("Asociación de Woffices retirada.");
+                            self.show_toast(woffices_ui::tr(
+                                "Asociación de Woffices retirada.",
+                                "Woffices file association removed.",
+                            ));
                         }
-                        Err(error) => self.settings.notice = Some(error),
+                        Err(error) => self.settings.notice = Some(error.to_string()),
                     }
                 }
                 SettingsAction::OpenDefaultApps => {
-                    self.settings.notice = crate::platform::open_default_apps_settings().err();
+                    self.settings.notice = crate::platform::open_default_apps_settings()
+                        .err()
+                        .map(|e| e.to_string());
                 }
                 SettingsAction::ExportBackup => self.export_catalog_backup(),
                 SettingsAction::ImportBackup => self.import_catalog_backup(),
@@ -1212,7 +1218,7 @@ impl WofficesApp {
                         "Notificación de prueba enviada.",
                         "Test notification sent.",
                     )),
-                    Err(error) => self.settings.notice = Some(error),
+                    Err(error) => self.settings.notice = Some(error.to_string()),
                 },
                 SettingsAction::ProbeOcr => {
                     self.ocr_scheduler.refresh_capabilities(&self.config.ocr);
@@ -1243,6 +1249,11 @@ impl WofficesApp {
                 }
                 SettingsAction::ResumeOcrQueue => self.resume_all_ocr_jobs(),
                 SettingsAction::ClearOcrQueue => self.clear_all_ocr_jobs(),
+                SettingsAction::ClearThumbCache => {
+                    if let Some(cache) = self.thumb_cache.as_ref() {
+                        cache.clear();
+                    }
+                }
             }
         }
 

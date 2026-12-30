@@ -79,6 +79,8 @@ pub struct SearchView {
     pub history: Vec<String>,
     /// Búsquedas guardadas por el usuario (`RF-BUS-08`).
     pub saved: Vec<String>,
+    /// Rango de resultados actualmente visibles en el viewport.
+    pub visible_doc_range: std::ops::Range<usize>,
 }
 
 impl Default for SearchView {
@@ -90,6 +92,7 @@ impl Default for SearchView {
             query_error: None,
             history: Vec::new(),
             saved: Vec::new(),
+            visible_doc_range: 0..0,
         }
     }
 }
@@ -954,9 +957,11 @@ fn render_results(
             ui.add_space(8.0);
 
             ui.spacing_mut().item_spacing.y = 6.0;
+            view.visible_doc_range = 0..0;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show_rows(ui, RESULT_ROW_HEIGHT, results.len(), |ui, range| {
+                    view.visible_doc_range = range.clone();
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for index in range {
                         let item = &results[index];

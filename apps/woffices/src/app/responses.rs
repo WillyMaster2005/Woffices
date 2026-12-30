@@ -81,7 +81,11 @@ impl WofficesApp {
                     self.pending_image_edits.retain(|pending| {
                         !(pending.page == page && pending.object_index == object_index)
                     });
-                    self.show_toast(format!("No se pudo extraer la imagen: {message}"));
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("Could not extract image: {message}")
+                    } else {
+                        format!("No se pudo extraer la imagen: {message}")
+                    });
                     ctx.request_repaint();
                 }
                 RenderResponse::ExportedRegion {
@@ -95,7 +99,11 @@ impl WofficesApp {
                     ..
                 } if generation == self.generation => {
                     self.pending_region_export = None;
-                    self.show_toast(format!("No se pudo exportar la selección: {message}"));
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("Could not export selection: {message}")
+                    } else {
+                        format!("No se pudo exportar la selección: {message}")
+                    });
                     ctx.request_repaint();
                 }
                 RenderResponse::PreviewRendered {
@@ -249,6 +257,8 @@ impl WofficesApp {
                 }
                 RenderResponse::ThumbnailFailed { document_id } => {
                     self.pending_thumbnails.remove(&document_id);
+                    self.pending_thumbnail_hashes.remove(&document_id);
+                    self.missed_disk_thumbnails.remove(&document_id);
                     self.failed_thumbnails.insert(document_id);
                 }
                 RenderResponse::PageThumbnail {
@@ -403,8 +413,20 @@ impl WofficesApp {
         {
             let pending = self.pending_image_saves.remove(pos);
             let text = match Self::save_rgba_png(&pending.path, &image) {
-                Ok(()) => format!("Imagen guardada: {}", pending.path.display()),
-                Err(message) => format!("No se pudo guardar la imagen: {message}"),
+                Ok(()) => {
+                    if woffices_ui::is_english() {
+                        format!("Image saved: {}", pending.path.display())
+                    } else {
+                        format!("Imagen guardada: {}", pending.path.display())
+                    }
+                }
+                Err(message) => {
+                    if woffices_ui::is_english() {
+                        format!("Could not save image: {message}")
+                    } else {
+                        format!("No se pudo guardar la imagen: {message}")
+                    }
+                }
             };
             self.toast = Some(Toast {
                 text,
@@ -427,8 +449,20 @@ impl WofficesApp {
             return;
         };
         let text = match Self::save_rgba_png(&path, &image) {
-            Ok(()) => format!("Imagen exportada: {}", path.display()),
-            Err(message) => format!("No se pudo exportar la imagen: {message}"),
+            Ok(()) => {
+                if woffices_ui::is_english() {
+                    format!("Image exported: {}", path.display())
+                } else {
+                    format!("Imagen exportada: {}", path.display())
+                }
+            }
+            Err(message) => {
+                if woffices_ui::is_english() {
+                    format!("Could not export image: {message}")
+                } else {
+                    format!("No se pudo exportar la imagen: {message}")
+                }
+            }
         };
         self.toast = Some(Toast {
             text,
@@ -605,6 +639,66 @@ impl WofficesApp {
         self.refresh_library();
     }
 
+    pub(super) fn drain_thumb_cache(&mut self, ctx: &egui::Context) {
+        let mut received = false;
+        while let Some(event) = self.thumb_cache.as_ref().and_then(|c| c.try_recv()) {
+            received = true;
+            match event {
+                crate::thumb_cache::ThumbCacheEvent::Hit {
+                    document_id,
+                    content_hash,
+                    image,
+                } => {
+                    self.pending_disk_thumbnails.remove(&document_id);
+                    self.missed_disk_thumbnails.remove(&document_id);
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width, image.height],
+                        &image.rgba,
+                    );
+                    let texture = ctx.load_texture(
+                        format!("thumb_{document_id}"),
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let min_keep = self
+                        .library_view
+                        .visible_doc_range
+                        .len()
+                        .max(self.search_view.visible_doc_range.len())
+                        + 32;
+                    self.insert_thumbnail(document_id, Some(content_hash), texture, min_keep);
+                }
+                crate::thumb_cache::ThumbCacheEvent::Miss { document_id, .. } => {
+                    self.pending_disk_thumbnails.remove(&document_id);
+                    self.missed_disk_thumbnails.insert(document_id);
+                }
+                crate::thumb_cache::ThumbCacheEvent::Stats(stats) => {
+                    self.settings.thumb_cache_stats = Some((stats.files, stats.bytes));
+                }
+                crate::thumb_cache::ThumbCacheEvent::Cleared { removed, stats } => {
+                    self.settings.thumb_cache_stats = Some((stats.files, stats.bytes));
+                    self.thumbnails.clear();
+                    self.thumbnail_ids.clear();
+                    self.thumbnail_hashes.clear();
+                    self.thumbnail_last_used.clear();
+                    self.pending_disk_thumbnails.clear();
+                    self.missed_disk_thumbnails.clear();
+                    self.failed_thumbnails.clear();
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("Cover cache cleared ({removed} file(s) removed).")
+                    } else {
+                        format!("Caché de portadas vaciada ({removed} archivo(s) eliminado(s)).")
+                    });
+                }
+            }
+        }
+        if received {
+            ctx.request_repaint();
+        } else if !self.pending_disk_thumbnails.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     fn handle_library_thumbnail(
         &mut self,
         ctx: &egui::Context,
@@ -612,6 +706,7 @@ impl WofficesApp {
         image: RasterImage,
     ) {
         self.pending_thumbnails.remove(&document_id);
+        let content_hash = self.pending_thumbnail_hashes.remove(&document_id);
         let color_image =
             egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
         let texture = ctx.load_texture(
@@ -619,7 +714,20 @@ impl WofficesApp {
             color_image,
             egui::TextureOptions::LINEAR,
         );
-        self.thumbnails.insert(document_id, texture);
+        let min_keep = self
+            .library_view
+            .visible_doc_range
+            .len()
+            .max(self.search_view.visible_doc_range.len())
+            + 32;
+        if let Some(hash) = content_hash {
+            self.insert_thumbnail(document_id, Some(hash.clone()), texture, min_keep);
+            if let Some(cache) = self.thumb_cache.as_ref() {
+                cache.save(hash, image);
+            }
+        } else {
+            self.insert_thumbnail(document_id, None, texture, min_keep);
+        }
         ctx.request_repaint();
     }
 

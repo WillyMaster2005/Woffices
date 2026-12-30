@@ -12,19 +12,19 @@
 
 | ID | Riesgo | P | I | Mitigación | Disparador | Dueño |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| R-01 | PDFium (C++) se cuelga o corrompe memoria con un PDF hostil | M | A | Fuzzing, límites, contención de pánicos, reinicio del worker, versión fijada; aislamiento en proceso hijo como plan B | Crash reproducible o p95 de render inestable | Ingeniería |
-| R-02 | El worker PDFium único serializa render y extracción | A | M | Prioridades + envejecimiento, extracción preemptible entre páginas, ingesta en segundo plano | Render p95 > 50 ms durante ingesta | Ingeniería |
-| R-03 | Índice Tantivy y catálogo SQLite se desincronizan | M | A | Estado `ready` solo tras commit, reconciliación, reconstrucción desde `texts.db` | Documentos `ready` que no aparecen en búsqueda | Ingeniería |
-| R-04 | UI con jank o consumo alto con 50k–100k documentos | M | A | Virtualización, list mode, benchmarks de frame, presupuesto de texturas | < 55 fps en scroll o RSS > 500 MB | Ingeniería |
-| R-05 | PDFs escaneados sin texto quedan invisibles para la búsqueda | A | M | Detección de "sin texto", badge, filtro y aviso; OCR post-1.0 | > 10 % de documentos sin texto en pruebas con usuarios | Producto |
+| R-01 | PDFium (C++) se cuelga o corrompe memoria con un PDF hostil | M | A | **Mitigado parcialmente (ADR-0021):** PDFium aislado en proceso hijo `--pdf-worker` con Job Object, límite de memoria, reinicio ante fallo y versión fijada con SHA-256 | Crash reproducible o p95 de render inestable | Ingeniería |
+| R-02 | El worker PDFium único serializa render y extracción | A | M | **Mitigado (ADR-0021):** pool separado para tareas en segundo plano, impresión dedicada y prioridades con coalescencia | Render p95 > 50 ms durante ingesta | Ingeniería |
+| R-03 | Índice Tantivy y catálogo `redb` se desincronizan | M | A | Estado `ready` solo tras commit, reconciliación, reconstrucción desde `texts.redb` (ADR-0011/0014) | Documentos `ready` que no aparecen en búsqueda | Ingeniería |
+| R-04 | UI con jank o consumo alto con 50k–100k documentos | M | A | Virtualización, modo lista, benchmarks de frame, caché persistente de portadas en disco y tope LRU de 400 texturas en GPU | < 55 fps en scroll o RSS > 500 MB | Ingeniería |
+| R-05 | PDFs escaneados sin texto quedan invisibles para la búsqueda | M | M | **Mitigado (ADR-0022):** detección de «Sin texto», filtro y **OCR local opcional** (`woffices-ocr`: `Windows.Media.Ocr` + Tesseract aislado) con copia buscable `3 Tr` | > 10 % de documentos sin texto sin procesar en pruebas con usuarios | Producto |
 | R-06 | Deriva de alcance hacia suite ofimática o nube | A | A | No-objetivos explícitos, gate reviews por hito, backlog congelado | Nueva funcionalidad fuera de "encontrar, organizar, leer" | Producto |
 | R-07 | Soporte multiplataforma se intenta tarde y rompe la arquitectura | M | M | `cfg` y adaptadores desde M1, CI matrix desde el inicio, PDFium por plataforma | Código de Windows filtrado en `core`/UI | Ingeniería |
 | R-08 | Incumplimiento de licencias (PDFium, zstd, fuentes) | B | A | `cargo-deny`, `cargo-about`, revisión legal antes de 1.0 | Dependencia nueva con licencia dudosa | Ingeniería |
 | R-09 | Watcher/reconciliación saturan I/O en unidades de red o OneDrive | M | M | Excluir rutas de red por defecto, debounce, reconciliación manual, límites de walk | CPU/disco al 100 % al arrancar | Ingeniería |
 | R-10 | Fuga de rutas o títulos en logs/diagnóstico | M | B | Redacción, `--diagnose` sin contenido, revisión de plantillas de log | Ruta de usuario visible en un log | Ingeniería |
 | R-11 | Dependencia de una sola persona (bus factor) | M | A | ADRs, docs de diseño, pruebas, CI reproducible, revisiones cruzadas | Una persona bloqueada > 1 semana | Gestión |
-| R-12 | Reconstrucción de índice demasiado lenta | M | M | `texts.db` evita re-extraer; índice temporal + swap; benchmark de 50k | Rebuild > 10 min | Ingeniería |
-| R-13 | `texts.db` crece más de lo presupuestado | M | M | zstd nivel 3, límite por página, métrica de tamaño, opción `store_text = false` | > 15 % del corpus | Ingeniería |
+| R-12 | Reconstrucción de índice demasiado lenta | M | M | `texts.redb` evita re-extraer; índice temporal + swap; benchmark de 50k/100k (`index_rebuild_texts` 10k sintéticos en `229 ms`) | Rebuild > 10 min | Ingeniería |
+| R-13 | `texts.redb` crece más de lo presupuestado | M | M | **LZ4** (ADR-0014), límite por página, métrica de tamaño, opción `store_text = false` | > 15 % del corpus | Ingeniería |
 | R-14 | Actualización de PDFium rompe render o extracción | M | M | Versión fijada, checksum, suite de fixtures, actualización en PR separado | Cambio de checksums o tests rojos | Ingeniería |
 | R-15 | Actualización sin firma o manipulada | B | A | Manifiesto minisign, SHA256, HTTPS, verificación antes de descargar | Firma inválida o hash distinto | Ingeniería |
 | R-16 | Regresiones de accesibilidad | M | M | Pruebas de contraste, teclado y AccessKit; revisión en DoD | Auditoría con lector de pantalla falla | Producto |
@@ -64,13 +64,14 @@ Cualquier funcionalidad nueva entra por el embudo:
 
 | Deuda | Motivo | Revisión |
 | :--- | :--- | :--- |
-| PDFium en proceso (ADR-0007) | Menos complejidad inicial; el puerto permite cambiarlo | Si R-01/R-02 se dispara |
-| Sin OCR | Coste de empaquetado y CPU; no es núcleo del MVP | Post-1.0 |
-| Sin anotaciones | Modelo y UI propios; no bloquea la propuesta de valor | Post-1.0 |
+| PDFium en proceso (ADR-0007) | **Cerrada en `0.14.0`:** sustituida por proceso hijo `--pdf-worker` (ADR-0021) | Cerrada |
+| Sin OCR | **Cerrada en `0.15.0`:** OCR local opcional en `woffices-ocr` (ADR-0022) | Cerrada |
+| Edición y anotaciones en WIP (ADR-0016) | Resaltado, subrayado, tachado, notas, firmas y utilidades existen; redacción compleja/Type3 sigue con aviso WIP | Antes de quitar etiqueta WIP |
 | Instancia única | Evita conflictos de escritura; suficiente para el usuario objetivo | Si se pide multiventana |
 | Sin cifrado en reposo | Los PDFs ya están en disco; el riesgo es del SO | Si se añade sincronización |
-| Texto duplicado (SQLite + términos Tantivy) | Reconstrucción y snippets sin depender del índice | Si R-13 se dispara |
+| Texto duplicado (`texts.redb` + términos Tantivy) | Reconstrucción y snippets sin depender del índice | Si R-13 se dispara |
 | Windows-only en MVP | Foco y tiempo; arquitectura portable | Hito posterior a 1.0 |
+| Firma Authenticode y actualizador firmado (R-15) | Pendiente de certificado / SignPath y manifiesto firmado | Antes de 1.0 (M5/M6) |
 
 ## 5. Preguntas abiertas
 
@@ -78,21 +79,21 @@ Cualquier funcionalidad nueva entra por el embudo:
 
 | ID | Pregunta | Decisión | Fecha |
 | :--- | :--- | :--- | :--- |
+| Q-02 | ¿OCR en 1.0 o después? | **Implementado en `0.15.0` como opt-in local** (`Windows.Media.Ocr` + Tesseract externo, ADR-0022). | 2026-12-30 |
+| Q-03 | ¿Anotaciones en 1.0? | **Implementadas en WIP** (resaltado, subrayado, tachado, notas adhesivas, firmas y exportación MD/JSON, ADR-0016). | 2026-12-29 |
 | Q-05 | ¿Modelo de negocio? | **Gratuito**: sin cuenta, sin nube, sin telemetría ni versión de pago. Se sostiene con coste operativo casi nulo (sin servidores) y licencia abierta. | 2026-12-06 |
+| Q-07 | ¿Multiventana o pestañas? | **Pestañas múltiples** en una ventana (instancia única). | 2026-12-28 |
+| Q-10 | ¿Modo portable como opción de primera clase? | **Sí:** ZIP portable + `portable.flag` / `--portable` (junto con instalador MSI por usuario). | 2026-12-29 |
 
 **Abiertas:**
 
 | ID | Pregunta | Impacto | Necesita respuesta antes de |
 | :--- | :--- | :--- | :--- |
 | Q-01 | ¿Biblioteca gestionada (copiar archivos) como opción? | Modelo de datos y UX | Post-1.0 |
-| Q-02 | ¿OCR en 1.0 o después? | Alcance, tamaño, CPU | M5 |
-| Q-03 | ¿Anotaciones en 1.0? | Modelo, UI, exportación | M5 |
 | Q-04 | ¿Sincronización opcional (carpeta de usuario)? | Privacidad, conflictos | Post-1.0 |
 | Q-06 | ¿Nombre y marca registrados? | Publicación | Antes de 1.0 |
-| Q-07 | ¿Multiventana o pestañas? | Arquitectura de UI | M3 |
 | Q-08 | ¿Otros formatos (DOCX, EPUB) en la biblioteca? | Extracción e índice | Post-1.0 |
-| Q-09 | Política con archivos en la nube no disponibles localmente | Ingesta y errores | M2 |
-| Q-10 | ¿Modo portable como opción de primera clase? | Distribución y rutas | M5 |
+| Q-09 | Política con archivos en la nube no disponibles localmente | Ingesta y errores | M5 |
 
 ## 6. Supuestos que, si fallan, cambian el plan
 

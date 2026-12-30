@@ -1,0 +1,275 @@
+//! Caché de texturas de páginas, subida por franjas y prefetch visible.
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+
+use eframe::egui::{self, Vec2};
+use woffices_core::RenderQuality;
+use woffices_pdf::RenderRequest;
+use woffices_ui::reader::{PageBand, PageView};
+
+use super::{
+    MIN_CACHED_PAGES, SHARP_DELAY, WofficesApp, adaptive_cache_pixel_budget, pack_range,
+    plan_evictions,
+};
+
+impl WofficesApp {
+    /// Las texturas siguen en pantalla como marcador de posición, pero se
+    /// marcan como obsoletas para que se vuelvan a renderizar progresivamente.
+    pub(super) fn invalidate_render_cache(&mut self) {
+        self.bump_generation();
+        self.pending.clear();
+        self.upload_queue.clear();
+        self.outline_thumbnails_pending.clear();
+        for view in self.page_views.values_mut() {
+            view.generation = 0;
+        }
+    }
+
+    /// Descarta las miniaturas de páginas del panel de índice.
+    pub(super) fn clear_outline_thumbnails(&mut self) {
+        self.outline_thumbnails.clear();
+        self.outline_thumbnails_pending.clear();
+        self.outline_thumbnails_failed.clear();
+    }
+
+    /// Píxeles de las texturas de una hoja, para el presupuesto de la caché.
+    pub(super) fn view_pixels(view: &PageView) -> usize {
+        view.bands
+            .iter()
+            .map(|band| band.texture.size()[0] * band.texture.size()[1])
+            .sum()
+    }
+
+    /// Sube una sola franja por fotograma.
+    ///
+    /// Una textura de hoja completa bloqueaba el hilo de interfaz decenas de
+    /// milisegundos y se sentía como un tirón al deslizar. Al trocearla, el
+    /// peor fotograma cuesta una fracción y la hoja aparece mientras llega.
+    pub(super) fn upload_pending_bands(&mut self, ctx: &egui::Context) {
+        // Descartar lo que llegó de una generación anterior (zoom o tema nuevos).
+        loop {
+            let stale = self
+                .upload_queue
+                .front()
+                .is_some_and(|job| job.generation != self.generation);
+            if !stale {
+                break;
+            }
+            if let Some(job) = self.upload_queue.pop_front()
+                && self.pending.get(&job.page) == Some(&job.quality)
+            {
+                self.pending.remove(&job.page);
+            }
+        }
+
+        let mut finished = false;
+        let mut more = false;
+        if let Some(job) = self.upload_queue.front_mut() {
+            // Una pasada rápida que llegó tarde no debe pisar la nítida.
+            let superseded = job.quality == RenderQuality::Fast
+                && self.page_views.get(&job.page).is_some_and(|view| {
+                    view.generation == self.generation && view.quality == RenderQuality::Sharp
+                });
+
+            let width = job.data.width;
+            let total_rows = job.data.height;
+            if superseded || width == 0 || total_rows == 0 {
+                finished = true;
+            } else {
+                let display_size = self.page_sizes.get(job.page).map_or_else(
+                    || Vec2::new(job.display_width, job.display_height),
+                    |s| *s * self.zoom,
+                );
+                let rows = total_rows.div_ceil(job.bands).max(1);
+                let start = job.next * rows;
+                let end = (start + rows).min(total_rows);
+                let band_height = display_size.y * (end - start) as f32 / total_rows as f32;
+                let slice = &job.data.rgba[start * width * 4..end * width * 4];
+                let image = egui::ColorImage::from_rgba_unmultiplied([width, end - start], slice);
+                let texture = ctx.load_texture(
+                    format!("pdf_page_{}_b{}", job.page, job.next),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                // La hoja anterior sigue en pantalla hasta que la pasada nueva
+                // está completa. Antes la primera franja la borraba y la hoja
+                // quedaba en blanco unos fotogramas: eso era el parpadeo.
+                let has_view = self.page_views.contains_key(&job.page);
+                job.uploaded.push(PageBand {
+                    texture,
+                    height: band_height,
+                });
+                job.next += 1;
+
+                if job.next >= job.bands {
+                    finished = true;
+                    let bands = std::mem::take(&mut job.uploaded);
+                    self.page_views.insert(
+                        job.page,
+                        PageView {
+                            bands,
+                            display_size,
+                            quality: job.quality,
+                            generation: job.generation,
+                            complete: true,
+                        },
+                    );
+                } else if !has_view {
+                    // Primera vez que se ve esta hoja: se muestra ya la primera
+                    // franja en vez de esperar a tenerla entera.
+                    self.page_views.insert(
+                        job.page,
+                        PageView {
+                            bands: job.uploaded.clone(),
+                            display_size,
+                            quality: job.quality,
+                            generation: job.generation,
+                            complete: false,
+                        },
+                    );
+                    more = true;
+                } else {
+                    more = true;
+                }
+            }
+        }
+
+        if finished
+            && let Some(job) = self.upload_queue.pop_front()
+            && self.pending.get(&job.page) == Some(&job.quality)
+        {
+            self.pending.remove(&job.page);
+        }
+        if more {
+            self.request_scroll_aware_repaint(ctx);
+        }
+    }
+
+    /// Pasada rápida para lo visible ya; pasada nítida cuando el usuario se detiene.
+    ///
+    /// `target` es el desplazamiento al que se dirige la vista en este fotograma
+    /// (un salto o el avance de la rueda); si es `None`, se usa el visible.
+    pub(super) fn request_visible_pages(&mut self, target: Option<egui::Vec2>) {
+        if self.total_pages == 0 || self.page_sizes.len() != self.total_pages {
+            return;
+        }
+        self.ensure_row_layout();
+
+        let viewport = self.viewport_height.max(200.0);
+        let offset = target.unwrap_or(self.scroll_offset).y.max(0.0);
+        let Some(visible_rows) = self.row_layout.visible_rows(offset, offset + viewport) else {
+            return;
+        };
+        let first = self.row_pages(*visible_rows.start()).0;
+        let (last_left, last_right) = self.row_pages(*visible_rows.end());
+        let last = last_right.unwrap_or(last_left);
+
+        // Prefetch direccional según la velocidad del resorte: cuando se baja o
+        // sube deprisa, adelantamos 2 páginas extra en el sentido de la marcha.
+        let vel = self.scroll_spring.velocity_y();
+        let lead_back = if vel < -900.0 { 2 } else { 1 };
+        let lead_fwd = if vel > 900.0 { 2 } else { 1 };
+
+        let keep_min = first.saturating_sub(3);
+        let keep_max = (last + 3).min(self.total_pages - 1);
+        let from = first.saturating_sub(lead_back);
+        let to = (last + lead_fwd).min(self.total_pages - 1);
+
+        // Publicar el rango ANTES de encolar: el worker lo usa para descartar.
+        self.visible_range
+            .store(pack_range(from, to), Ordering::Relaxed);
+
+        self.page_views
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+        self.pending
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+
+        // El texto y los objetos de las hojas visibles se piden tambien.
+        for page in from..=to {
+            self.queue_text(page);
+            self.request_page_objects(page);
+        }
+
+        // Se descartan las páginas más lejanas hasta caber en el presupuesto.
+        // Las visibles y las vecinas pedidas (`from..=to`) se quedan: expulsar
+        // una vecina hacía que se volviera a pedir y a subir en bucle.
+        let views: Vec<(usize, usize)> = self
+            .page_views
+            .iter()
+            .map(|(&page, view)| (page, Self::view_pixels(view)))
+            .collect();
+        let pixel_budget = adaptive_cache_pixel_budget(
+            self.pixels_per_point,
+            self.viewport_width,
+            self.viewport_height,
+        );
+        for page in plan_evictions(
+            &views,
+            from..=to,
+            first..=last,
+            pixel_budget,
+            MIN_CACHED_PAGES,
+        ) {
+            self.page_views.remove(&page);
+            self.page_color_samples.remove(&page);
+        }
+
+        // Si las visibles ya llenan el presupuesto, las vecinas no se piden:
+        // solo servirían para subirse y volver a expulsarse una y otra vez.
+        let visible_pixels: usize = self
+            .page_views
+            .iter()
+            .filter(|entry| (first..=last).contains(entry.0))
+            .map(|(_, view)| Self::view_pixels(view))
+            .sum();
+        let prefetch_allowed = visible_pixels <= pixel_budget;
+
+        let idle = self.last_interaction.elapsed() >= SHARP_DELAY;
+        let generation = self.generation;
+        let mut wanted: Vec<(usize, usize, RenderQuality)> = Vec::new(); // (prioridad, página, calidad)
+        let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
+
+        for page in from..=to {
+            let is_visible = (first..=last).contains(&page);
+            if !is_visible && !prefetch_allowed {
+                continue;
+            }
+            let view_state = self.page_views.get(&page);
+
+            let needs_fast = match view_state {
+                None => true,
+                Some(view) => view.generation != generation || !view.complete,
+            };
+
+            if needs_fast {
+                if self.pending.get(&page) != Some(&RenderQuality::Fast) && !queued.contains(&page)
+                {
+                    wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Fast));
+                }
+                continue;
+            }
+
+            let is_fast = view_state.is_some_and(|view| view.quality == RenderQuality::Fast);
+            if is_fast && idle && !self.pending.contains_key(&page) && !queued.contains(&page) {
+                wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Sharp));
+            }
+        }
+
+        // La página actual primero: es la que el usuario está leyendo.
+        wanted.sort_by_key(|(priority, _, _)| *priority);
+
+        for (_, page, quality) in wanted {
+            let _ = self.requests.send(RenderRequest::Render {
+                page,
+                zoom: self.zoom,
+                pixels_per_point: self.pixels_per_point,
+                theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
+                quality,
+                generation,
+            });
+            self.pending.insert(page, quality);
+        }
+    }
+}

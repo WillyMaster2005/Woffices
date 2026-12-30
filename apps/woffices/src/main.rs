@@ -14,6 +14,7 @@ mod platform;
 mod single_instance;
 mod stats;
 mod tabs;
+mod thumb_cache;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -26,11 +26,10 @@ const MAX_LOGO_SIDE: u32 = 256;
 ///
 /// # Errors
 ///
-/// Devuelve un texto si la imagen embebida no se puede decodificar; el fallo es
-/// de compilación y no debería ocurrir en una build válida.
-pub fn logo_rgba() -> Result<(Vec<u8>, u32, u32), String> {
-    let decoded = image::load_from_memory(LOGO_BYTES)
-        .map_err(|error| format!("no se pudo decodificar el logotipo: {error}"))?;
+/// Devuelve [`image::ImageError`] si la imagen embebida no se puede decodificar;
+/// el fallo es de compilación y no debería ocurrir en una build válida.
+pub fn logo_rgba() -> Result<(Vec<u8>, u32, u32), image::ImageError> {
+    let decoded = image::load_from_memory(LOGO_BYTES)?;
     let decoded = if decoded.width() > MAX_LOGO_SIDE || decoded.height() > MAX_LOGO_SIDE {
         decoded.thumbnail(MAX_LOGO_SIDE, MAX_LOGO_SIDE)
     } else {

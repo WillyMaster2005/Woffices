@@ -2,7 +2,14 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::folder_tree::build_folder_tree;
+use super::library_helpers::{
+    LibraryShortcut, library_shortcut, matches_parsed_filters, reached_last_page, reconcile_into,
+    rename_tag_in_vec, selection_rects_for_pages,
+};
 use super::*;
+use woffices_core::TextPoint;
+use woffices_search::parse_query;
 
 /// Directorio temporal con limpieza RAII, sin dependencias externas.
 struct TempDir(PathBuf);

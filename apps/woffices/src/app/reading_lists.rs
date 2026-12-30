@@ -268,7 +268,11 @@ impl WofficesApp {
                 ));
             }
             Err(err) => {
-                self.show_toast(format!("No se pudo iniciar la unión: {err}"));
+                self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not start merge: {err}")
+                } else {
+                    format!("No se pudo iniciar la unión: {err}")
+                });
             }
         }
     }

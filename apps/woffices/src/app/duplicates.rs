@@ -127,7 +127,7 @@ impl WofficesApp {
                             "Copy moved to Recycle Bin and removed from catalog.",
                         ));
                     }
-                    Err(error) => self.show_toast(error),
+                    Err(error) => self.show_toast(error.to_string()),
                 }
             } else if cancel_recycle {
                 self.duplicates_dialog.pending_recycle = None;
@@ -352,7 +352,7 @@ impl WofficesApp {
         if let Some(path) = reveal_path
             && let Err(err) = crate::platform::reveal_in_explorer(&path)
         {
-            self.show_toast(err);
+            self.show_toast(err.to_string());
         }
         if let Some(req) = recycle_request {
             self.duplicates_dialog.pending_recycle = Some(req);

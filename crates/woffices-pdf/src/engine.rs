@@ -446,7 +446,7 @@ struct OcrDocCacheEntry {
 }
 
 // Una sola inicialización de PDFium por proceso, incluso con tests en paralelo.
-static SHARED_PDFIUM: OnceLock<Result<&'static Pdfium, String>> = OnceLock::new();
+static SHARED_PDFIUM: OnceLock<Result<&'static Pdfium, Box<str>>> = OnceLock::new();
 // Ruta o nombre exacto de la DLL de PDFium que cargó el proceso (para `GetModuleHandleW`).
 static LOADED_PDFIUM_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -555,10 +555,10 @@ impl PdfEngine {
         let pdfium = match SHARED_PDFIUM.get_or_init(|| {
             init_bindings()
                 .map(|bindings| Box::leak(Box::new(Pdfium::new(bindings))) as &'static Pdfium)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string().into_boxed_str())
         }) {
             Ok(pdfium) => *pdfium,
-            Err(error) => return Err(PdfError::Init(error.clone())),
+            Err(error) => return Err(PdfError::Init(error.as_ref().to_owned())),
         };
 
         Ok(Self {

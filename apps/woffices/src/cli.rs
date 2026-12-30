@@ -134,7 +134,7 @@ where
                 Some(Ok(crate::platform::ProtocolTarget::OpenPdf(path))) => {
                     Command::OpenGui { path: Some(path) }
                 }
-                Some(Err(message)) => return Err(CliError::Usage(message)),
+                Some(Err(error)) => return Err(CliError::Usage(error.to_string())),
                 None => Command::OpenGui {
                     path: Some(PathBuf::from(other)),
                 },
@@ -170,7 +170,7 @@ pub fn run_pdf_association(register: bool) -> Result<(), CliError> {
     } else {
         crate::platform::unregister_pdf_association()
     }
-    .map_err(CliError::Association)
+    .map_err(|error| CliError::Association(error.to_string()))
 }
 
 /// Escribe la ayuda en la salida estándar.
@@ -201,7 +201,8 @@ fn value<I: Iterator<Item = String>>(args: &mut I, flag: &str) -> Result<String,
 pub fn run_import(folder: &Path) -> Result<(), CliError> {
     let paths = Paths::resolve()?;
     let catalog = CatalogStore::open(&paths.catalog)?;
-    let summary: ImportSummary = import_into(&catalog, folder).map_err(CliError::Import)?;
+    let summary: ImportSummary =
+        import_into(&catalog, folder).map_err(|error| CliError::Import(error.to_string()))?;
 
     let mut out = std::io::stdout().lock();
     writeln!(out, "{}", summary.message())?;
@@ -301,6 +302,12 @@ pub fn run_diagnose(out_path: Option<&Path>) -> Result<(), CliError> {
     let _ = writeln!(report, "textos en disco: {texts_bytes} bytes");
     let index_bytes = dir_size_bytes(&paths.index);
     let _ = writeln!(report, "índice en disco: {index_bytes} bytes");
+    let thumb_stats = crate::thumb_cache::cache_stats(&paths.data_dir);
+    let _ = writeln!(
+        report,
+        "caché de portadas: {} archivo(s), {} bytes",
+        thumb_stats.files, thumb_stats.bytes
+    );
     let crash_count = crate::crash::count_reports(&paths.data_dir);
     let _ = writeln!(report, "informes de fallo locales: {crash_count}");
     let ocr_caps = woffices_ocr::probe_capabilities(loaded.config.ocr.tesseract_path.as_deref());

@@ -6,18 +6,57 @@
 
 use std::path::Path;
 
+use thiserror::Error;
+
+/// Error tipado de las acciones dependientes del sistema operativo.
+#[derive(Debug, Error)]
+pub(crate) enum PlatformError {
+    /// Acción disponible únicamente en Windows.
+    #[cfg(not(target_os = "windows"))]
+    #[error("{0} solo está disponible en Windows.")]
+    UnsupportedPlatform(&'static str),
+    /// El archivo o carpeta solicitado ya no existe en disco.
+    #[cfg(target_os = "windows")]
+    #[error("{0}")]
+    NotFound(&'static str),
+    /// Error de E/S o invocación del shell/registro de Windows.
+    #[cfg(target_os = "windows")]
+    #[error("{context}: {source}")]
+    Io {
+        context: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Fallo sin `std::io::Error` devuelto por una utilidad del sistema.
+    #[cfg(target_os = "windows")]
+    #[error("{0}")]
+    Failed(&'static str),
+    /// Enlace de protocolo `woffices-docs://` malformado o no permitido.
+    #[error("{0}")]
+    InvalidProtocol(String),
+}
+
+#[cfg(target_os = "windows")]
+impl PlatformError {
+    const fn io(context: &'static str, source: std::io::Error) -> Self {
+        Self::Io { context, source }
+    }
+}
+
 /// Abre el Explorador con `path` ya seleccionado.
 ///
 /// # Errors
 ///
-/// Devuelve el texto que verá el usuario: uno cuando el archivo ya no está en
-/// su ruta y otro cuando el sistema no puede iniciar el Explorador.
+/// Devuelve [`PlatformError`] cuando el archivo ya no está en su ruta o el
+/// sistema no puede iniciar el Explorador.
 #[cfg(target_os = "windows")]
-pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), PlatformError> {
     use std::os::windows::process::CommandExt;
 
     if !path.is_file() {
-        return Err("No se pudo mostrar el archivo: ya no está en su ruta.".to_owned());
+        return Err(PlatformError::NotFound(
+            "No se pudo mostrar el archivo: ya no está en su ruta.",
+        ));
     }
 
     // Explorer espera `/select,"C:\ruta con espacios\documento.pdf"` como un
@@ -26,7 +65,7 @@ pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), String> {
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_child| ())
-        .map_err(|error| format!("No se pudo abrir el Explorador: {error}"))
+        .map_err(|error| PlatformError::io("No se pudo abrir el Explorador", error))
 }
 
 /// Abre el Explorador con `path` ya seleccionado.
@@ -35,8 +74,10 @@ pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), String> {
 ///
 /// Siempre falla fuera de Windows: el producto solo se distribuye para Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
-    Err("Mostrar en el Explorador solo está disponible en Windows.".to_owned())
+pub(crate) fn reveal_in_explorer(_path: &Path) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "Mostrar en el Explorador",
+    ))
 }
 
 /// Muestra el selector nativo «Abrir con…» de Windows (`RF-LEC-05`).
@@ -46,11 +87,13 @@ pub(crate) fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
 /// predeterminado de `.pdf`, el archivo volvería a abrirse en una pestaña de
 /// esta misma ventana.
 #[cfg(target_os = "windows")]
-pub(crate) fn open_in_external_viewer(path: &Path) -> Result<(), String> {
+pub(crate) fn open_in_external_viewer(path: &Path) -> Result<(), PlatformError> {
     use std::os::windows::process::CommandExt;
 
     if !path.is_file() {
-        return Err("No se pudo abrir el archivo: ya no está en su ruta.".to_owned());
+        return Err(PlatformError::NotFound(
+            "No se pudo abrir el archivo: ya no está en su ruta.",
+        ));
     }
 
     // `OpenAs_RunDLL` lee la ruta literal tras la coma sin comillas, incluso con espacios.
@@ -58,31 +101,35 @@ pub(crate) fn open_in_external_viewer(path: &Path) -> Result<(), String> {
         .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display()))
         .spawn()
         .map(|_child| ())
-        .map_err(|error| format!("No se pudo abrir el selector del sistema: {error}"))
+        .map_err(|error| PlatformError::io("No se pudo abrir el selector del sistema", error))
 }
 
 /// Respaldo fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn open_in_external_viewer(_path: &Path) -> Result<(), String> {
-    Err("Abrir con otra aplicación solo está disponible en Windows.".to_owned())
+pub(crate) fn open_in_external_viewer(_path: &Path) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "Abrir con otra aplicación",
+    ))
 }
 
 /// Abre `folder` en el Explorador de Windows.
 ///
 /// # Errors
 ///
-/// Devuelve el texto que verá el usuario si la carpeta no existe o el sistema no
-/// puede iniciar el Explorador.
+/// Devuelve [`PlatformError`] si la carpeta no existe o el sistema no puede
+/// iniciar el Explorador.
 #[cfg(target_os = "windows")]
-pub(crate) fn open_folder(folder: &Path) -> Result<(), String> {
+pub(crate) fn open_folder(folder: &Path) -> Result<(), PlatformError> {
     if !folder.is_dir() {
-        return Err("No se pudo abrir la carpeta: ya no existe.".to_owned());
+        return Err(PlatformError::NotFound(
+            "No se pudo abrir la carpeta: ya no existe.",
+        ));
     }
     std::process::Command::new("explorer.exe")
         .arg(folder)
         .spawn()
         .map(|_child| ())
-        .map_err(|error| format!("No se pudo abrir el Explorador: {error}"))
+        .map_err(|error| PlatformError::io("No se pudo abrir el Explorador", error))
 }
 
 /// Abre `folder` en el Explorador de Windows.
@@ -91,8 +138,8 @@ pub(crate) fn open_folder(folder: &Path) -> Result<(), String> {
 ///
 /// Siempre falla fuera de Windows: el producto solo se distribuye para Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn open_folder(_folder: &Path) -> Result<(), String> {
-    Err("Abrir carpetas solo está disponible en Windows.".to_owned())
+pub(crate) fn open_folder(_folder: &Path) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform("Abrir carpetas"))
 }
 
 /// Envía un archivo a la Papelera de reciclaje de Windows sin eliminarlo permanentemente.
@@ -100,11 +147,11 @@ pub(crate) fn open_folder(_folder: &Path) -> Result<(), String> {
 /// Pasa la ruta mediante una variable de entorno para evitar cualquier problema
 /// con comillas, espacios o caracteres Unicode en PowerShell.
 #[cfg(target_os = "windows")]
-pub(crate) fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
+pub(crate) fn move_to_recycle_bin(path: &Path) -> Result<(), PlatformError> {
     use std::os::windows::process::CommandExt;
 
     if !path.is_file() {
-        return Err("El archivo ya no existe en disco.".to_owned());
+        return Err(PlatformError::NotFound("El archivo ya no existe en disco."));
     }
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let status = std::process::Command::new("powershell.exe")
@@ -117,18 +164,20 @@ pub(crate) fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
             "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:WOFFICES_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')",
         ])
         .status()
-        .map_err(|error| format!("No se pudo invocar la Papelera de Windows: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo invocar la Papelera de Windows", error))?;
     if status.success() {
         Ok(())
     } else {
-        Err("Windows no pudo mover el archivo a la Papelera de reciclaje.".to_owned())
+        Err(PlatformError::Failed(
+            "Windows no pudo mover el archivo a la Papelera de reciclaje.",
+        ))
     }
 }
 
 /// Respaldo fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn move_to_recycle_bin(_path: &Path) -> Result<(), String> {
-    Err("Enviar a la Papelera solo está disponible en Windows.".to_owned())
+pub(crate) fn move_to_recycle_bin(_path: &Path) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform("Enviar a la Papelera"))
 }
 
 /// Estado de la asociación opt-in de `.pdf` en el perfil de Windows actual.
@@ -230,7 +279,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// Devuelve el texto que verá el usuario si no se puede escribir en el registro
 /// o resolver la ruta del ejecutable.
 #[cfg(target_os = "windows")]
-pub(crate) fn register_pdf_association() -> Result<(), String> {
+pub(crate) fn register_pdf_association() -> Result<(), PlatformError> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 
@@ -243,20 +292,20 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     const APP_PATHS: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\woffices.exe";
 
     let exe = std::env::current_exe()
-        .map_err(|error| format!("No se pudo resolver la ruta de Woffices: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo resolver la ruta de Woffices", error))?;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-    let create = |key: &RegKey, path: &str, context: &str| {
+    let create = |key: &RegKey, path: &str, context: &'static str| {
         key.create_subkey_with_flags(path, KEY_READ | KEY_WRITE)
             .map(|(key, _)| key)
-            .map_err(|error| format!("{context}: {error}"))
+            .map_err(|error| PlatformError::io(context, error))
     };
 
     let classes = create(&hkcu, CLASSES, "No se pudo abrir el registro de clases")?;
     let prog_id = create(&classes, PROG_ID, "No se pudo crear la entrada de Woffices")?;
     prog_id
         .set_value("", &"Documento PDF (Woffices Docs)")
-        .map_err(|error| format!("No se pudo escribir la descripción: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo escribir la descripción", error))?;
 
     let doc_icon = exe
         .parent()
@@ -268,7 +317,7 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
         );
     let icon = create(&prog_id, "DefaultIcon", "No se pudo registrar el icono")?;
     icon.set_value("", &doc_icon)
-        .map_err(|error| format!("No se pudo registrar el icono: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo registrar el icono", error))?;
 
     let open = create(
         &prog_id,
@@ -276,7 +325,7 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
         "No se pudo registrar la acción de apertura",
     )?;
     open.set_value("", &"Abrir con Woffices Docs")
-        .map_err(|error| format!("No se pudo escribir el nombre de la acción: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo escribir el nombre de la acción", error))?;
     let command = create(
         &open,
         "command",
@@ -284,7 +333,7 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     command
         .set_value("", &format!("\"{}\" \"%1\"", exe.display()))
-        .map_err(|error| format!("No se pudo escribir el comando de apertura: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo escribir el comando de apertura", error))?;
 
     // Anuncia el ProgID en «Abrir con» sin modificar UserChoice (el predeterminado).
     let open_with = create(
@@ -294,7 +343,7 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     open_with
         .set_value(PROG_ID, &"")
-        .map_err(|error| format!("No se pudo añadir Woffices a «Abrir con»: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo añadir Woffices a «Abrir con»", error))?;
 
     // Entrada Applications\woffices.exe para aparecer en el diálogo «Abrir con».
     let app_key = create(
@@ -304,7 +353,9 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     app_key
         .set_value("FriendlyAppName", &APP_NAME)
-        .map_err(|error| format!("No se pudo escribir el nombre de la aplicación: {error}"))?;
+        .map_err(|error| {
+            PlatformError::io("No se pudo escribir el nombre de la aplicación", error)
+        })?;
     let app_icon = create(
         &app_key,
         "DefaultIcon",
@@ -312,7 +363,9 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     app_icon
         .set_value("", &format!("\"{}\",0", exe.display()))
-        .map_err(|error| format!("No se pudo registrar el icono de la aplicación: {error}"))?;
+        .map_err(|error| {
+            PlatformError::io("No se pudo registrar el icono de la aplicación", error)
+        })?;
     let app_cmd = create(
         &app_key,
         r"shell\open\command",
@@ -320,25 +373,27 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     app_cmd
         .set_value("", &format!("\"{}\" \"%1\"", exe.display()))
-        .map_err(|error| format!("No se pudo escribir el comando de la aplicación: {error}"))?;
+        .map_err(|error| {
+            PlatformError::io("No se pudo escribir el comando de la aplicación", error)
+        })?;
     let supported = create(
         &app_key,
         "SupportedTypes",
         "No se pudo registrar los tipos admitidos",
     )?;
-    supported
-        .set_value(".pdf", &"")
-        .map_err(|error| format!("No se pudo registrar .pdf como tipo admitido: {error}"))?;
+    supported.set_value(".pdf", &"").map_err(|error| {
+        PlatformError::io("No se pudo registrar .pdf como tipo admitido", error)
+    })?;
 
     // Capacidades y RegisteredApplications para aparecer en Configuración > Aplicaciones predeterminadas.
     let caps = create(&hkcu, CAPABILITIES, "No se pudo registrar las capacidades")?;
     caps.set_value("ApplicationName", &APP_NAME)
-        .map_err(|error| format!("No se pudo escribir ApplicationName: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo escribir ApplicationName", error))?;
     caps.set_value(
         "ApplicationDescription",
         &"Biblioteca y lector local-first de documentos PDF.",
     )
-    .map_err(|error| format!("No se pudo escribir ApplicationDescription: {error}"))?;
+    .map_err(|error| PlatformError::io("No se pudo escribir ApplicationDescription", error))?;
     let file_assoc = create(
         &caps,
         "FileAssociations",
@@ -346,7 +401,7 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     file_assoc
         .set_value(".pdf", &PROG_ID)
-        .map_err(|error| format!("No se pudo asociar .pdf en capacidades: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo asociar .pdf en capacidades", error))?;
     let registered = create(
         &hkcu,
         REGISTERED_APPS,
@@ -354,29 +409,33 @@ pub(crate) fn register_pdf_association() -> Result<(), String> {
     )?;
     registered
         .set_value(APP_NAME, &CAPABILITIES)
-        .map_err(|error| format!("No se pudo registrar Woffices Docs en Windows: {error}"))?;
+        .map_err(|error| {
+            PlatformError::io("No se pudo registrar Woffices Docs en Windows", error)
+        })?;
 
     let app_paths = create(&hkcu, APP_PATHS, "No se pudo registrar App Paths")?;
     app_paths
         .set_value("", &exe.display().to_string())
-        .map_err(|error| format!("No se pudo escribir App Paths: {error}"))?;
+        .map_err(|error| PlatformError::io("No se pudo escribir App Paths", error))?;
 
     Ok(())
 }
 
 /// Registra Woffices en «Abrir con» para `.pdf` fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn register_pdf_association() -> Result<(), String> {
-    Err("La asociación de archivos solo está disponible en Windows.".to_owned())
+pub(crate) fn register_pdf_association() -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "La asociación de archivos",
+    ))
 }
 
 /// Quita solo las entradas propias de Woffices, sin cambiar la app predeterminada.
 ///
 /// # Errors
 ///
-/// Devuelve el texto que verá el usuario si no se puede acceder al registro.
+/// Devuelve [`PlatformError`] si no se puede acceder al registro.
 #[cfg(target_os = "windows")]
-pub(crate) fn unregister_pdf_association() -> Result<(), String> {
+pub(crate) fn unregister_pdf_association() -> Result<(), PlatformError> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 
@@ -411,8 +470,10 @@ pub(crate) fn unregister_pdf_association() -> Result<(), String> {
 
 /// Quita las entradas propias de Woffices fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn unregister_pdf_association() -> Result<(), String> {
-    Err("La asociación de archivos solo está disponible en Windows.".to_owned())
+pub(crate) fn unregister_pdf_association() -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "La asociación de archivos",
+    ))
 }
 
 impl From<PdfAssociation> for woffices_ui::FileAssociationStatus {
@@ -429,23 +490,22 @@ impl From<PdfAssociation> for woffices_ui::FileAssociationStatus {
 ///
 /// # Errors
 ///
-/// Devuelve el texto que verá el usuario si el sistema no puede iniciar la configuración.
+/// Devuelve [`PlatformError`] si el sistema no puede iniciar la configuración.
 #[cfg(target_os = "windows")]
-pub(crate) fn open_default_apps_settings() -> Result<(), String> {
+pub(crate) fn open_default_apps_settings() -> Result<(), PlatformError> {
     std::process::Command::new("explorer.exe")
         .arg("ms-settings:defaultapps")
         .spawn()
         .map(|_child| ())
-        .map_err(|error| format!("No se pudo abrir la configuración de Windows: {error}"))
+        .map_err(|error| PlatformError::io("No se pudo abrir la configuración de Windows", error))
 }
 
 /// Abre la pantalla de aplicaciones predeterminadas fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn open_default_apps_settings() -> Result<(), String> {
-    Err(
-        "La configuración de aplicaciones predeterminadas solo está disponible en Windows."
-            .to_owned(),
-    )
+pub(crate) fn open_default_apps_settings() -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "La configuración de aplicaciones predeterminadas",
+    ))
 }
 
 /// Lee `WheelScrollLines` del perfil de Windows (normalmente `3.0`).
@@ -543,7 +603,7 @@ struct ToastAction {
 
 /// Si `raw` usa el esquema `woffices-docs:`, lo valida y devuelve su destino.
 /// Devuelve `None` cuando el argumento no es un enlace de protocolo.
-pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, String>> {
+pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, PlatformError>> {
     let prefix_len = PROTOCOL_SCHEME.len() + 1;
     let scheme = raw.get(..prefix_len)?;
     if !scheme.eq_ignore_ascii_case("woffices-docs:") {
@@ -554,7 +614,9 @@ pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, Str
         .get(prefix_len..)
         .and_then(|tail| tail.strip_prefix("//"))
     else {
-        return Some(Err("enlace woffices-docs inválido".to_owned()));
+        return Some(Err(PlatformError::InvalidProtocol(
+            "enlace woffices-docs inválido".to_owned(),
+        )));
     };
 
     let (route, query) = match rest.split_once('?') {
@@ -570,7 +632,9 @@ pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, Str
     }
 
     if !route.eq_ignore_ascii_case("open") {
-        return Some(Err(format!("acción woffices-docs desconocida: {route}")));
+        return Some(Err(PlatformError::InvalidProtocol(format!(
+            "acción woffices-docs desconocida: {route}"
+        ))));
     }
 
     let Some(query) = query.filter(|q| !q.is_empty()) else {
@@ -578,29 +642,37 @@ pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, Str
     };
 
     let Some(raw_path) = query.split('&').find_map(|pair| pair.strip_prefix("path=")) else {
-        return Some(Err(
-            "falta el parámetro path en woffices-docs://open".to_owned()
-        ));
+        return Some(Err(PlatformError::InvalidProtocol(
+            "falta el parámetro path en woffices-docs://open".to_owned(),
+        )));
     };
 
     Some(validate_protocol_pdf_path(raw_path).map(ProtocolTarget::OpenPdf))
 }
 
-fn validate_protocol_pdf_path(encoded: &str) -> Result<std::path::PathBuf, String> {
+fn validate_protocol_pdf_path(encoded: &str) -> Result<std::path::PathBuf, PlatformError> {
     let decoded = percent_decode_utf8(encoded)?;
     if decoded.is_empty() {
-        return Err("la ruta del enlace woffices-docs está vacía".to_owned());
+        return Err(PlatformError::InvalidProtocol(
+            "la ruta del enlace woffices-docs está vacía".to_owned(),
+        ));
     }
     if decoded.chars().any(char::is_control) {
-        return Err("la ruta del enlace woffices-docs contiene caracteres de control".to_owned());
+        return Err(PlatformError::InvalidProtocol(
+            "la ruta del enlace woffices-docs contiene caracteres de control".to_owned(),
+        ));
     }
 
     let candidate = decoded.strip_prefix(r"\\?\").unwrap_or(&decoded);
     if is_unc_or_network_path(&decoded, candidate) {
-        return Err("el enlace woffices-docs no permite rutas de red".to_owned());
+        return Err(PlatformError::InvalidProtocol(
+            "el enlace woffices-docs no permite rutas de red".to_owned(),
+        ));
     }
     if !is_local_absolute_path(candidate) {
-        return Err("el enlace woffices-docs requiere una ruta local absoluta".to_owned());
+        return Err(PlatformError::InvalidProtocol(
+            "el enlace woffices-docs requiere una ruta local absoluta".to_owned(),
+        ));
     }
 
     let path = std::path::PathBuf::from(candidate);
@@ -609,7 +681,9 @@ fn validate_protocol_pdf_path(encoded: &str) -> Result<std::path::PathBuf, Strin
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
     if !is_pdf {
-        return Err("el enlace woffices-docs solo permite archivos .pdf".to_owned());
+        return Err(PlatformError::InvalidProtocol(
+            "el enlace woffices-docs solo permite archivos .pdf".to_owned(),
+        ));
     }
 
     Ok(path)
@@ -663,17 +737,21 @@ fn percent_encode_utf8(input: &str, out: &mut String) {
     }
 }
 
-fn percent_decode_utf8(input: &str) -> Result<String, String> {
+fn percent_decode_utf8(input: &str) -> Result<String, PlatformError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
-                return Err("codificación porcentual incompleta en enlace woffices-docs".to_owned());
+                return Err(PlatformError::InvalidProtocol(
+                    "codificación porcentual incompleta en enlace woffices-docs".to_owned(),
+                ));
             };
             let (Some(hi), Some(lo)) = (hex_value(hi), hex_value(lo)) else {
-                return Err("codificación porcentual inválida en enlace woffices-docs".to_owned());
+                return Err(PlatformError::InvalidProtocol(
+                    "codificación porcentual inválida en enlace woffices-docs".to_owned(),
+                ));
             };
             out.push((hi << 4) | lo);
             i += 3;
@@ -682,8 +760,11 @@ fn percent_decode_utf8(input: &str) -> Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out)
-        .map_err(|_| "la ruta del enlace woffices-docs no es UTF-8 válido".to_owned())
+    String::from_utf8(out).map_err(|_| {
+        PlatformError::InvalidProtocol(
+            "la ruta del enlace woffices-docs no es UTF-8 válido".to_owned(),
+        )
+    })
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
@@ -700,7 +781,7 @@ const fn hex_value(byte: u8) -> Option<u8> {
 /// protocolo `woffices-docs://`, muestra la identidad de Woffices Docs y el
 /// botón «Abrir archivo»; si no, usa el `AppId` de respaldo de PowerShell.
 #[cfg(target_os = "windows")]
-pub(crate) fn notify_new_pdfs(paths: &[std::path::PathBuf]) -> Result<(), String> {
+pub(crate) fn notify_new_pdfs(paths: &[std::path::PathBuf]) -> Result<(), PlatformError> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -712,7 +793,7 @@ pub(crate) fn notify_new_pdfs(paths: &[std::path::PathBuf]) -> Result<(), String
 
 /// Envía una notificación nativa de prueba para confirmar que Windows las muestra.
 #[cfg(target_os = "windows")]
-pub(crate) fn notify_test_pdf() -> Result<(), String> {
+pub(crate) fn notify_test_pdf() -> Result<(), PlatformError> {
     let is_en = woffices_ui::is_english();
     let native_identity = has_registered_toast_identity();
     let (title, body, action) = build_test_notification_payload(is_en, native_identity);
@@ -748,7 +829,7 @@ fn show_windows_toast(
     body: &str,
     action: Option<&ToastAction>,
     native_identity: bool,
-) -> Result<(), String> {
+) -> Result<(), PlatformError> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -786,19 +867,21 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         .env("WOFFICES_TOAST_APP_ID", app_id)
         .spawn()
         .map(|_child| ())
-        .map_err(|error| format!("No se pudo lanzar la notificación de Windows: {error}"))
+        .map_err(|error| PlatformError::io("No se pudo lanzar la notificación de Windows", error))
 }
 
 /// Respaldo fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn notify_new_pdfs(_paths: &[std::path::PathBuf]) -> Result<(), String> {
+pub(crate) fn notify_new_pdfs(_paths: &[std::path::PathBuf]) -> Result<(), PlatformError> {
     Ok(())
 }
 
 /// Respaldo fuera de Windows.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn notify_test_pdf() -> Result<(), String> {
-    Err("Las notificaciones nativas solo están disponibles en Windows.".to_owned())
+pub(crate) fn notify_test_pdf() -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform(
+        "Las notificaciones nativas",
+    ))
 }
 
 fn build_toast_xml(
@@ -963,7 +1046,7 @@ mod tests {
         let path = Path::new("C:/no/existe/documento.pdf");
         let error = reveal_in_explorer(path).expect_err("debe fallar sin archivo");
         assert!(
-            error.contains("ya no está en su ruta"),
+            error.to_string().contains("ya no está en su ruta"),
             "mensaje poco claro: {error}"
         );
     }
@@ -993,8 +1076,8 @@ mod tests {
         let action = action.expect("debe incluir acción para abrir");
         assert_eq!(action.label, "Abrir archivo");
         assert_eq!(
-            parse_protocol_arg(&action.protocol_uri),
-            Some(Ok(ProtocolTarget::OpenPdf(single[0].clone())))
+            parse_protocol_arg(&action.protocol_uri).and_then(Result::ok),
+            Some(ProtocolTarget::OpenPdf(single[0].clone()))
         );
 
         let (native_title, _, native_action) = build_pdf_notification_payload(&single, false, true);
@@ -1026,19 +1109,19 @@ mod tests {
         let uri = build_open_file_uri(&pdf);
         assert!(uri.starts_with("woffices-docs://open?path="));
         assert_eq!(
-            parse_protocol_arg(&uri),
-            Some(Ok(ProtocolTarget::OpenPdf(pdf)))
+            parse_protocol_arg(&uri).and_then(Result::ok),
+            Some(ProtocolTarget::OpenPdf(pdf))
         );
 
         assert_eq!(
-            parse_protocol_arg("woffices-docs://library"),
-            Some(Ok(ProtocolTarget::Library))
+            parse_protocol_arg("woffices-docs://library").and_then(Result::ok),
+            Some(ProtocolTarget::Library)
         );
         assert_eq!(
-            parse_protocol_arg("WOFFICES-DOCS://open/"),
-            Some(Ok(ProtocolTarget::Library))
+            parse_protocol_arg("WOFFICES-DOCS://open/").and_then(Result::ok),
+            Some(ProtocolTarget::Library)
         );
-        assert_eq!(parse_protocol_arg(r"C:\docs\normal.pdf"), None);
+        assert!(parse_protocol_arg(r"C:\docs\normal.pdf").is_none());
 
         for invalid in [
             "woffices-docs:open",

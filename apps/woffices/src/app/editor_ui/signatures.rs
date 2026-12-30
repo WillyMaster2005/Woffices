@@ -554,7 +554,11 @@ impl WofficesApp {
                     self.signature_dialog.imported_png =
                         Some(trim_transparent_rgba(&img.to_rgba8(), 6));
                 }
-                Err(error) => self.show_toast(format!("No se pudo leer el PNG: {error}")),
+                Err(error) => self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not read PNG: {error}")
+                } else {
+                    format!("No se pudo leer el PNG: {error}")
+                }),
             }
         }
         let current_rgba = if save_current || insert_current {
@@ -578,7 +582,11 @@ impl WofficesApp {
                     self.signature_dialog.name.clear();
                     self.show_toast(woffices_ui::tr("Firma guardada.", "Signature saved."));
                 }
-                Err(error) => self.show_toast(format!("No se pudo guardar la firma: {error}")),
+                Err(error) => self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not save signature: {error}")
+                } else {
+                    format!("No se pudo guardar la firma: {error}")
+                }),
             }
         }
         if insert_current && let Some(rgba) = current_rgba {
@@ -591,7 +599,11 @@ impl WofficesApp {
                     self.insert_rgba_as_signature(img.to_rgba8());
                     close = true;
                 }
-                Err(error) => self.show_toast(format!("No se pudo cargar la firma: {error}")),
+                Err(error) => self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not load signature: {error}")
+                } else {
+                    format!("No se pudo cargar la firma: {error}")
+                }),
             }
         }
         if let Some(path) = delete_path {
@@ -648,7 +660,11 @@ impl WofficesApp {
                 });
                 self.open_in_new_tab(target);
             }
-            Err(error) => self.show_toast(format!("No se pudo crear el PDF: {error}")),
+            Err(error) => self.show_toast(if woffices_ui::is_english() {
+                format!("Could not create PDF: {error}")
+            } else {
+                format!("No se pudo crear el PDF: {error}")
+            }),
         }
     }
 
@@ -836,7 +852,11 @@ impl WofficesApp {
                         };
                         self.show_toast(msg);
                     }
-                    Err(error) => self.show_toast(format!("No se pudo procesar el PDF: {error}")),
+                    Err(error) => self.show_toast(if woffices_ui::is_english() {
+                        format!("Could not process PDF: {error}")
+                    } else {
+                        format!("No se pudo procesar el PDF: {error}")
+                    }),
                 }
             }
         } else if !cancel {

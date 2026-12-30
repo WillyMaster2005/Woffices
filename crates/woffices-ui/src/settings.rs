@@ -269,6 +269,8 @@ pub struct SettingsState {
     pub backup_status: Option<(bool, String)>,
     /// Capacidades y estado de la cola OCR local.
     pub ocr_status: OcrUiStatus,
+    /// Recuento y tamaño en bytes de la caché de portadas en disco (`cache/thumbs/`).
+    pub thumb_cache_stats: Option<(usize, u64)>,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -308,6 +310,8 @@ pub enum SettingsAction {
     ResumeOcrQueue,
     /// Cancela y limpia todos los trabajos OCR en cola o pausados.
     ClearOcrQueue,
+    /// Elimina todas las portadas cacheadas en disco (`cache/thumbs/`).
+    ClearThumbCache,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -395,7 +399,13 @@ pub fn render_settings(
                     match state.section {
                         SettingsSection::Appearance => appearance(ui, model),
                         SettingsSection::Library => {
-                            library(ui, model, &mut state.exclude_input, &mut action);
+                            library(
+                                ui,
+                                model,
+                                &mut state.exclude_input,
+                                state.thumb_cache_stats,
+                                &mut action,
+                            );
                         }
                         SettingsSection::Reader => reader(ui, model),
                         SettingsSection::Index => index(ui, state, model, counts, &mut action),
@@ -1251,6 +1261,7 @@ fn library(
     ui: &mut egui::Ui,
     model: &mut SettingsModel,
     exclude_input: &mut String,
+    thumb_cache_stats: Option<(usize, u64)>,
     action: &mut Option<SettingsAction>,
 ) {
     section_head(
@@ -1554,6 +1565,52 @@ fn library(
                 exclude_input.clear();
             }
         });
+    });
+
+    card(ui, |ui| {
+        let size_text = match thumb_cache_stats {
+            Some((files, bytes)) => {
+                let formatted = crate::library::format_bytes(bytes);
+                if crate::i18n::is_english() {
+                    format!("{files} cached cover(s) · {formatted}")
+                } else {
+                    format!("{files} portada(s) en caché · {formatted}")
+                }
+            }
+            None => tr("Calculando tamaño…", "Calculating size…").to_owned(),
+        };
+        setting_row(
+            ui,
+            tr("Caché de portadas", "Cover cache"),
+            &size_text,
+            |ui| {
+                let has_files =
+                    thumb_cache_stats.is_some_and(|(files, bytes)| files > 0 || bytes > 0);
+                let button = egui::Button::new(
+                    RichText::new(tr("Vaciar caché de portadas", "Clear cover cache"))
+                        .size(11.0)
+                        .color(if has_files {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_muted()
+                        }),
+                )
+                .fill(Theme::bg_subtle())
+                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+                if ui
+                    .add_enabled(has_files, button)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr(
+                        "Borra las miniaturas guardadas en disco; se regeneran al mostrar cada PDF",
+                        "Deletes cached thumbnails on disk; they regenerate when viewing each PDF",
+                    ))
+                    .clicked()
+                {
+                    *action = Some(SettingsAction::ClearThumbCache);
+                }
+            },
+        );
     });
 }
 

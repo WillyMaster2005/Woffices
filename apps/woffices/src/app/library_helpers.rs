@@ -52,10 +52,19 @@ pub(super) enum Worker {
     Reconciling,
 }
 
+/// Error tipado de las tareas de importación y reconciliación en segundo plano.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LibraryTaskError {
+    #[error("{0}")]
+    Import(#[from] woffices_import::ImportError),
+    #[error("{0}")]
+    Store(#[from] StoreError),
+}
+
 /// Evento que envían los hilos de importación y de reconciliación.
 pub(super) enum ImportEvent {
-    Imported(Result<ImportSummary, String>),
-    Reconciled(Result<ReconcileSummary, String>),
+    Imported(Result<ImportSummary, LibraryTaskError>),
+    Reconciled(Result<ReconcileSummary, LibraryTaskError>),
 }
 
 /// Resumen de una pasada de importación para la barra de estado.
@@ -355,6 +364,50 @@ pub(super) fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     }
     counts.tags = tags.into_values().collect();
     counts
+}
+
+/// Recuenta `(grupos_duplicados, documentos_duplicados)` sobre registros ya cargados,
+/// evitando abrir una lectura adicional en `redb` durante `refresh_library`.
+pub(super) fn duplicate_counts(records: &[DocumentRecord]) -> (usize, usize) {
+    let mut by_hash: HashMap<&str, usize> = HashMap::new();
+    for record in records {
+        if record.status == DocumentStatus::Missing || record.content_hash.trim().is_empty() {
+            continue;
+        }
+        *by_hash.entry(record.content_hash.as_str()).or_insert(0) += 1;
+    }
+    let mut groups = 0_usize;
+    let mut docs = 0_usize;
+    for count in by_hash.into_values() {
+        if count >= 2 {
+            groups += 1;
+            docs += count;
+        }
+    }
+    (groups, docs)
+}
+
+/// Devuelve los índices de hasta `limit` documentos sugeridos para la vista de búsqueda
+/// en `O(N)` mediante selección parcial (`select_nth_unstable_by`).
+pub(super) fn top_search_suggestion_indices(docs: &[LibraryDocument], limit: usize) -> Vec<usize> {
+    if limit == 0 || docs.is_empty() {
+        return Vec::new();
+    }
+    let mut indices: Vec<usize> = (0..docs.len()).collect();
+    let cmp = |&ia: &usize, &ib: &usize| {
+        let a = &docs[ia];
+        let b = &docs[ib];
+        b.favorite
+            .cmp(&a.favorite)
+            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+            .then_with(|| b.added_at.cmp(&a.added_at))
+    };
+    if indices.len() > limit {
+        indices.select_nth_unstable_by(limit - 1, cmp);
+        indices.truncate(limit);
+    }
+    indices.sort_by(cmp);
+    indices
 }
 
 /// Fabrica el mapa de páginas guardadas a partir de los estados de lectura.
@@ -682,17 +735,17 @@ pub(super) fn apply_import_plan(
 }
 
 /// Escanea `folder`, decide qué hacer y escribe el resultado en el catálogo.
-pub(crate) fn import_into(catalog: &CatalogStore, folder: &Path) -> Result<ImportSummary, String> {
-    let candidates =
-        scan_pdf_files(folder, &ScanOptions::default()).map_err(|error| error.to_string())?;
-    let existing = catalog
-        .list_documents()
-        .map_err(|error| error.to_string())?;
+pub(crate) fn import_into(
+    catalog: &CatalogStore,
+    folder: &Path,
+) -> Result<ImportSummary, LibraryTaskError> {
+    let candidates = scan_pdf_files(folder, &ScanOptions::default())?;
+    let existing = catalog.list_documents()?;
     let known: Vec<KnownDocument> = existing.iter().map(known_document).collect();
 
     let actions = plan_import(&candidates, &known);
     let now = crate::clock::now_rfc3339();
-    apply_import_plan(catalog, actions, &now).map_err(|error| error.to_string())
+    Ok(apply_import_plan(catalog, actions, &now)?)
 }
 
 /// `true` si la consulta incluye algún filtro de catálogo que se aplica sobre registros.
@@ -838,5 +891,195 @@ mod tests {
                 ("Zebra".to_owned(), 1),
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_counts_matches_catalog_rules_without_missing_or_empty() {
+        let make = |id: &str, hash: &str, status: DocumentStatus| {
+            let mut rec = DocumentRecord::new_pending(
+                DocumentId::new(id),
+                PathBuf::from(format!(r"C:\docs\{id}.pdf")),
+                hash.to_owned(),
+                100,
+                0,
+                "2026-01-01T00:00:00Z".to_owned(),
+            );
+            rec.status = status;
+            rec
+        };
+        let records = [
+            make("1", "aaa", DocumentStatus::Ready),
+            make("2", "aaa", DocumentStatus::Ready),
+            make("3", "aaa", DocumentStatus::Missing),
+            make("4", "bbb", DocumentStatus::Ready),
+            make("5", "   ", DocumentStatus::Ready),
+            make("6", "", DocumentStatus::Ready),
+            make("7", "ccc", DocumentStatus::Ready),
+            make("8", "ccc", DocumentStatus::Failed),
+            make("9", "ccc", DocumentStatus::Ready),
+        ];
+        assert_eq!(duplicate_counts(&records), (2, 5));
+    }
+
+    #[test]
+    fn top_search_suggestion_indices_orders_favorites_and_recents() {
+        let make =
+            |id: &str, favorite: bool, last_opened: Option<&str>, added: &str| LibraryDocument {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                author: None,
+                path: format!(r"C:\docs\{id}.pdf"),
+                page_count: 1,
+                size_bytes: 1,
+                status: DocumentStatus::Ready,
+                favorite,
+                last_opened_at: last_opened.map(str::to_owned),
+                added_at: added.to_owned(),
+                tags: Vec::new(),
+                reading_page: None,
+                scanned: false,
+                failure: None,
+                read: false,
+                content_hash: id.to_owned(),
+                text_source: woffices_core::TextSource::Native,
+                ocr_engine: None,
+                ocr_lang: None,
+                text_chars: 0,
+            };
+        let docs = [
+            make("old", false, None, "2026-01-01T00:00:00Z"),
+            make(
+                "recent",
+                false,
+                Some("2026-02-01T00:00:00Z"),
+                "2026-01-02T00:00:00Z",
+            ),
+            make("fav_old", true, None, "2026-01-03T00:00:00Z"),
+            make(
+                "fav_new",
+                true,
+                Some("2026-03-01T00:00:00Z"),
+                "2026-01-04T00:00:00Z",
+            ),
+            make("newer", false, None, "2026-04-01T00:00:00Z"),
+        ];
+        let picked = top_search_suggestion_indices(&docs, 4);
+        let ids: Vec<&str> = picked.iter().map(|&i| docs[i].id.as_str()).collect();
+        assert_eq!(ids, vec!["fav_new", "fav_old", "recent", "newer"]);
+    }
+
+    #[test]
+    fn duplicate_counts_matches_catalog_find_duplicate_groups_on_10k_docs() {
+        let dir = std::env::temp_dir().join(format!(
+            "woffices_dup_parity_10k_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let catalog = CatalogStore::open(dir.join("catalog.redb")).expect("open catalog");
+
+        let mut records = Vec::with_capacity(10_000);
+        for i in 0..10_000_usize {
+            let hash = if i % 50 == 0 {
+                String::new()
+            } else if i % 50 == 1 {
+                "   ".to_owned()
+            } else if i % 7 == 0 {
+                format!("dup-{:04}", i % 210)
+            } else {
+                format!("uniq-{i:06}")
+            };
+            let mut rec = DocumentRecord::new_pending(
+                DocumentId::new(format!("doc-{i:05}")),
+                PathBuf::from(format!(r"C:\docs\doc-{i:05}.pdf")),
+                hash,
+                100 + i as u64,
+                0,
+                "2026-01-01T00:00:00Z".to_owned(),
+            );
+            rec.status = match i % 20 {
+                0 => DocumentStatus::Missing,
+                1 => DocumentStatus::Failed,
+                2 => DocumentStatus::Pending,
+                _ => DocumentStatus::Ready,
+            };
+            records.push(rec);
+        }
+        catalog
+            .upsert_documents_batch(&records)
+            .expect("upsert 10k docs");
+
+        let groups = catalog
+            .find_duplicate_groups()
+            .expect("find duplicate groups");
+        let expected_groups = groups.len();
+        let expected_docs: usize = groups.iter().map(|g| g.documents.len()).sum();
+
+        assert_eq!(duplicate_counts(&records), (expected_groups, expected_docs));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn top_search_suggestion_indices_matches_full_sort_on_10k_docs() {
+        let docs: Vec<LibraryDocument> = (0..10_000_usize)
+            .map(|i| LibraryDocument {
+                id: format!("doc-{i:05}"),
+                title: format!("Doc {i}"),
+                author: None,
+                path: format!(r"C:\docs\doc-{i:05}.pdf"),
+                page_count: 1,
+                size_bytes: 1,
+                status: DocumentStatus::Ready,
+                favorite: i % 13 == 0,
+                last_opened_at: (i % 5 == 0)
+                    .then(|| format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1)),
+                added_at: format!("2025-{:02}-{:02}T00:00:00Z", (i % 12) + 1, (i % 28) + 1),
+                tags: Vec::new(),
+                reading_page: None,
+                scanned: false,
+                failure: None,
+                read: false,
+                content_hash: format!("h-{i:05}"),
+                text_source: woffices_core::TextSource::Native,
+                ocr_engine: None,
+                ocr_lang: None,
+                text_chars: 0,
+            })
+            .collect();
+
+        let fast = top_search_suggestion_indices(&docs, 4);
+        let mut expected: Vec<usize> = (0..docs.len()).collect();
+        expected.sort_by(|&a, &b| {
+            docs[b]
+                .favorite
+                .cmp(&docs[a].favorite)
+                .then_with(|| docs[b].last_opened_at.cmp(&docs[a].last_opened_at))
+                .then_with(|| docs[b].added_at.cmp(&docs[a].added_at))
+        });
+        expected.truncate(4);
+
+        let fast_keys: Vec<_> = fast
+            .iter()
+            .map(|&i| {
+                (
+                    &docs[i].favorite,
+                    &docs[i].last_opened_at,
+                    &docs[i].added_at,
+                )
+            })
+            .collect();
+        let expected_keys: Vec<_> = expected
+            .iter()
+            .map(|&i| {
+                (
+                    &docs[i].favorite,
+                    &docs[i].last_opened_at,
+                    &docs[i].added_at,
+                )
+            })
+            .collect();
+        assert_eq!(fast_keys, expected_keys);
     }
 }

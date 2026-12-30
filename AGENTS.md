@@ -172,6 +172,19 @@ que extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\` con respaldo en `%TEMP%`).
   botón **Probar** en **Ajustes → Biblioteca**, `AUMID` `Woffices.Docs` y
   protocolo `woffices-docs://` registrados en el instalador MSI (`HKCU`), con
   respaldo PowerShell en ejecución portátil/debug.
+- [x] Aislamiento de PDFium en proceso hijo `--pdf-worker` (ADR-0021) e
+  impresión nativa Windows GDI (ADR-0020).
+- [x] OCR local opcional (`woffices-ocr`, ADR-0022): `Windows.Media.Ocr` nativo
+  y Tesseract externo aislado, cola pausable/cancelable, persistencia `OcrWord`
+  en `texts.redb`, integración con lector/editor/`Ctrl+F` y exportación PDF
+  buscable (`3 Tr`).
+- [x] Diálogos modales unificados en `crates/woffices-ui/src/theme.rs`
+  (`modal_dialog`, `modal_body`, `modal_footer`, `modal_callout` y botones
+  semánticos) aplicados a las 15 ventanas `egui::Window::new`.
+- [x] Caché persistente en disco de portadas (`apps/woffices/src/thumb_cache.rs`,
+  `<data_dir>/cache/thumbs/<xx>/<hash>_240x312.jpg`, JPEG q=85, LRU 512 MiB) +
+  rango visible `O(visibles)`, `thumbnail_ids` cacheado, tope LRU de 400
+  texturas en GPU, sugerencias top-4 en `O(N)` y conteo de duplicados en memoria.
 
 ## 9. Definición de terminado
 

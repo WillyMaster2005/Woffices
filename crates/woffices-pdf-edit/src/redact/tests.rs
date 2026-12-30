@@ -1,4 +1,10 @@
+use lopdf::StringFormat;
+
+use super::fonts::helvetica_widths;
+use super::replace_text::replace_in_tokens;
+use super::xobjects::resolve_resource;
 use super::*;
+use crate::encoding::FontEncoding;
 
 #[test]
 fn matrix_composition_applies_rightmost_first() {

@@ -22,7 +22,7 @@ Se usa `directories::ProjectDirs` con organización `Woffices` y aplicación `Wo
 ├── cache\
 │   └── thumbs\
 │       ├── a3\
-│       │   └── a3f9..._320.png
+│       │   └── a3f9..._240x312.jpg   # JPEG q=85 indexado por BLAKE3 (LRU 512 MiB)
 │       └── ...
 ├── logs\
 │   └── woffices.2026-12-06.log

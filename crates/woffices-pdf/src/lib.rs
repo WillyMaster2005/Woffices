@@ -17,6 +17,8 @@ mod ipc;
     reason = "Excepción documentada en AGENTS.md §4 y ADR-0020: FFI mínimo GDI + FPDF_RenderPage."
 )]
 mod print_win32;
+#[cfg(target_os = "windows")]
+mod win_sandbox;
 
 pub use child_worker::{
     PdfWorkerStats, pdf_worker_stats, run_pdf_worker_stdio, spawn_render_worker_process,

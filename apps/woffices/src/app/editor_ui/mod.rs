@@ -41,15 +41,24 @@ fn hash_str_key(text: &str) -> u64 {
 impl WofficesApp {
     pub(in crate::app) fn save_edit_copy(&mut self) {
         if self.saving_edit_copy {
-            self.show_toast("Ya hay un guardado en curso…");
+            self.show_toast(woffices_ui::tr(
+                "Ya hay un guardado en curso…",
+                "A save is already in progress…",
+            ));
             return;
         }
         if !self.edit_draft.is_dirty() {
-            self.show_toast("No hay cambios de edición para guardar.");
+            self.show_toast(woffices_ui::tr(
+                "No hay cambios de edición para guardar.",
+                "There are no edit changes to save.",
+            ));
             return;
         }
         let Some(source) = self.current_path.clone() else {
-            self.show_toast("No hay documento abierto para guardar.");
+            self.show_toast(woffices_ui::tr(
+                "No hay documento abierto para guardar.",
+                "No open document to save.",
+            ));
             return;
         };
         let default_name = source
@@ -70,10 +79,17 @@ impl WofficesApp {
         match spawn_save_copy(source, target, ops, self.edit_save_sender.clone()) {
             Ok(()) => {
                 self.saving_edit_copy = true;
-                self.show_toast("Guardando copia editada…");
+                self.show_toast(woffices_ui::tr(
+                    "Guardando copia editada…",
+                    "Saving edited copy…",
+                ));
             }
             Err(err) => {
-                self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+                self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not start save: {err}")
+                } else {
+                    format!("No se pudo iniciar el guardado: {err}")
+                });
             }
         }
     }
@@ -173,10 +189,14 @@ impl WofficesApp {
                             is_text_edit: false,
                         });
                     } else {
-                        self.show_toast(format!(
-                            "No se pudo eliminar definitivamente (página {}): {detail}",
-                            page + 1
-                        ));
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("Could not permanently remove (page {}): {detail}", page + 1)
+                        } else {
+                            format!(
+                                "No se pudo eliminar definitivamente (página {}): {detail}",
+                                page + 1
+                            )
+                        });
                     }
                 }
                 EditSaveEvent::UnsupportedTextEdit {
@@ -194,10 +214,14 @@ impl WofficesApp {
                             is_text_edit: true,
                         });
                     } else {
-                        self.show_toast(format!(
-                            "No se pudo editar el texto nativo (página {}): {detail}",
-                            page + 1
-                        ));
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("Could not edit native text (page {}): {detail}", page + 1)
+                        } else {
+                            format!(
+                                "No se pudo editar el texto nativo (página {}): {detail}",
+                                page + 1
+                            )
+                        });
                     }
                 }
                 EditSaveEvent::Failed {

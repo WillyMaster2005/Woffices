@@ -164,7 +164,11 @@ impl WofficesApp {
                 self.show_toast(woffices_ui::tr("Uniendo PDFs…", "Merging PDFs…"));
             }
             Err(err) => {
-                self.show_toast(format!("No se pudo iniciar la unión: {err}"));
+                self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not start merge: {err}")
+                } else {
+                    format!("No se pudo iniciar la unión: {err}")
+                });
             }
         }
     }
@@ -278,7 +282,11 @@ impl WofficesApp {
                                 ));
                             }
                             Err(err) => {
-                                self.show_toast(format!("No se pudo iniciar la extracción: {err}"));
+                                self.show_toast(if woffices_ui::is_english() {
+                                    format!("Could not start extraction: {err}")
+                                } else {
+                                    format!("No se pudo iniciar la extracción: {err}")
+                                });
                             }
                         }
                     }
@@ -1156,7 +1164,11 @@ impl WofficesApp {
                         ));
                     }
                     Err(err) => {
-                        self.show_toast(format!("No se pudo iniciar el guardado: {err}"));
+                        self.show_toast(if woffices_ui::is_english() {
+                            format!("Could not start save: {err}")
+                        } else {
+                            format!("No se pudo iniciar el guardado: {err}")
+                        });
                     }
                 }
             }
