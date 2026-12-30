@@ -192,7 +192,7 @@ fn the_list_view_shows_the_document_path() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -224,7 +224,7 @@ fn the_details_panel_shows_the_selected_document() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -272,7 +272,7 @@ fn the_topbar_offers_the_settings_screen() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -308,7 +308,7 @@ fn the_topbar_fits_wide_and_narrow_windows() {
                 &documents,
                 &counts,
                 false,
-                &std::collections::HashMap::new(),
+                &rustc_hash::FxHashMap::default(),
                 None,
             );
         };
@@ -380,7 +380,7 @@ fn the_details_panel_says_where_to_continue() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -409,7 +409,7 @@ fn empty_filter_with_query_offers_deep_search() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -456,7 +456,7 @@ fn failed_document_details_show_reason_and_retry() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -499,7 +499,7 @@ fn missing_document_details_and_header_offer_removal() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     });
@@ -544,7 +544,7 @@ fn the_continue_link_opens_the_document() {
         events,
         ..egui::RawInput::default()
     };
-    let empty = || std::collections::HashMap::new();
+    let empty = || rustc_hash::FxHashMap::default();
 
     // Primera pasada: dibujar y localizar el texto del enlace.
     let mut draw = |ctx: &egui::Context| {
@@ -611,7 +611,7 @@ fn closing_the_details_panel_clears_the_selection() {
             &[],
             &[],
             &[],
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             &mut action,
         );
     });
@@ -706,7 +706,7 @@ fn details_panel_shows_read_pill_and_toggle_label() {
                 &docs,
                 &[],
                 &[],
-                &std::collections::HashMap::new(),
+                &rustc_hash::FxHashMap::default(),
                 &mut action,
             );
         });
@@ -1022,7 +1022,7 @@ fn details_panel_shows_short_blake3_hash_and_copy_button() {
             &docs,
             &[],
             &[],
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             &mut action,
         );
     });
@@ -1074,7 +1074,7 @@ fn the_topbar_theme_menu_lists_all_ui_themes_and_emits_selection() {
             &documents,
             &counts,
             false,
-            &std::collections::HashMap::new(),
+            &rustc_hash::FxHashMap::default(),
             None,
         );
     };
@@ -1123,7 +1123,7 @@ fn the_topbar_theme_menu_lists_all_ui_themes_and_emits_selection() {
                 &documents,
                 &counts,
                 false,
-                &std::collections::HashMap::new(),
+                &rustc_hash::FxHashMap::default(),
                 None,
             );
             if act.is_some() {
@@ -1197,7 +1197,7 @@ fn reading_list_view_shows_progress_actions_and_manual_order_badges() {
         )),
         ..egui::RawInput::default()
     };
-    let thumbs = std::collections::HashMap::new();
+    let thumbs = rustc_hash::FxHashMap::default();
     let out = ctx.run(input, |ctx| {
         let _ = render_library(ctx, &mut view, &docs, &counts, false, &thumbs, None);
     });

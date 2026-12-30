@@ -1779,7 +1779,7 @@ mod tests {
 
     #[test]
     fn clean_name_matching_finds_lowercased_subset_key() {
-        let mut live = HashMap::new();
+        let mut live = rustc_hash::FxHashMap::default();
         live.insert(
             "biiixa+supply-light".to_owned(),
             LivePdfFont {

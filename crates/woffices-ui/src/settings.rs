@@ -1568,16 +1568,16 @@ fn library(
     });
 
     card(ui, |ui| {
-        let size_text = match thumb_cache_stats {
+        let size_text: std::borrow::Cow<'static, str> = match thumb_cache_stats {
             Some((files, bytes)) => {
                 let formatted = crate::library::format_bytes(bytes);
-                if crate::i18n::is_english() {
+                std::borrow::Cow::Owned(if crate::i18n::is_english() {
                     format!("{files} cached cover(s) · {formatted}")
                 } else {
                     format!("{files} portada(s) en caché · {formatted}")
-                }
+                })
             }
-            None => tr("Calculando tamaño…", "Calculating size…").to_owned(),
+            None => std::borrow::Cow::Borrowed(tr("Calculando tamaño…", "Calculating size…")),
         };
         setting_row(
             ui,
@@ -1838,32 +1838,33 @@ fn index(
             .wrap(),
         );
         ui.add_space(8.0);
-        let win_summary = if state.ocr_status.windows_available {
-            format!(
+        let win_summary: std::borrow::Cow<'static, str> = if state.ocr_status.windows_available {
+            std::borrow::Cow::Owned(format!(
                 "Windows OCR: {}",
                 state.ocr_status.windows_languages.join(", ")
-            )
+            ))
         } else {
-            tr(
+            std::borrow::Cow::Borrowed(tr(
                 "Windows OCR: sin paquetes de idioma detectados",
                 "Windows OCR: no language packs detected",
-            )
-            .to_owned()
+            ))
         };
-        let tess_summary = match state.ocr_status.tesseract_path.as_deref() {
-            Some(path) if !state.ocr_status.tesseract_languages.is_empty() => format!(
-                "Tesseract: {} ({})",
-                path,
-                state.ocr_status.tesseract_languages.join(", ")
-            ),
-            Some(path) => format!("Tesseract: {path}"),
-            None => tr(
-                "Tesseract externo: no detectado (opcional)",
-                "External Tesseract: not detected (optional)",
-            )
-            .to_owned(),
-        };
-        ui.label(RichText::new(win_summary).size(10.5).color(
+        let tess_summary: std::borrow::Cow<'_, str> =
+            match state.ocr_status.tesseract_path.as_deref() {
+                Some(path) if !state.ocr_status.tesseract_languages.is_empty() => {
+                    std::borrow::Cow::Owned(format!(
+                        "Tesseract: {} ({})",
+                        path,
+                        state.ocr_status.tesseract_languages.join(", ")
+                    ))
+                }
+                Some(path) => std::borrow::Cow::Owned(format!("Tesseract: {path}")),
+                None => std::borrow::Cow::Borrowed(tr(
+                    "Tesseract externo: no detectado (opcional)",
+                    "External Tesseract: not detected (optional)",
+                )),
+            };
+        ui.label(RichText::new(win_summary.as_ref()).size(10.5).color(
             if state.ocr_status.windows_available {
                 Theme::success()
             } else {
@@ -1872,7 +1873,7 @@ fn index(
         ));
         ui.add(
             egui::Label::new(
-                RichText::new(tess_summary)
+                RichText::new(tess_summary.as_ref())
                     .size(10.5)
                     .color(Theme::text_secondary()),
             )
@@ -1936,14 +1937,14 @@ fn index(
             }
         });
         ui.add_space(6.0);
-        let mut lang_options: Vec<String> = Vec::new();
+        let mut lang_options: Vec<&str> = Vec::new();
         if matches!(
             model.ocr_engine,
             OcrEngineUiPreference::Auto | OcrEngineUiPreference::Windows
         ) {
             for lang in &state.ocr_status.windows_languages {
-                if !lang_options.iter().any(|item| item == lang) {
-                    lang_options.push(lang.clone());
+                if !lang_options.contains(&lang.as_str()) {
+                    lang_options.push(lang.as_str());
                 }
             }
         }
@@ -1952,8 +1953,8 @@ fn index(
             OcrEngineUiPreference::Auto | OcrEngineUiPreference::Tesseract
         ) {
             for lang in &state.ocr_status.tesseract_languages {
-                if !lang_options.iter().any(|item| item == lang) {
-                    lang_options.push(lang.clone());
+                if !lang_options.contains(&lang.as_str()) {
+                    lang_options.push(lang.as_str());
                 }
             }
         }
@@ -1965,21 +1966,30 @@ fn index(
                     .color(Theme::text_secondary()),
             );
             let current_label = if model.ocr_language.trim().is_empty() {
-                tr("Automático", "Automatic").to_owned()
+                tr("Automático", "Automatic")
             } else {
-                model.ocr_language.clone()
+                model.ocr_language.as_str()
             };
             egui::ComboBox::from_id_salt("ocr_language_combo")
                 .selected_text(current_label)
                 .width(140.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut model.ocr_language,
-                        String::new(),
-                        tr("Automático", "Automatic"),
-                    );
+                    if ui
+                        .selectable_label(
+                            model.ocr_language.is_empty(),
+                            tr("Automático", "Automatic"),
+                        )
+                        .clicked()
+                    {
+                        model.ocr_language.clear();
+                    }
                     for lang in &lang_options {
-                        ui.selectable_value(&mut model.ocr_language, lang.clone(), lang);
+                        if ui
+                            .selectable_label(model.ocr_language == *lang, *lang)
+                            .clicked()
+                        {
+                            model.ocr_language = (*lang).to_owned();
+                        }
                     }
                 });
             ui.add(

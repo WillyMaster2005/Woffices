@@ -10,7 +10,7 @@ pub(super) fn render_details(
     documents: &[LibraryDocument],
     available_tags: &[(String, usize)],
     reading_lists: &[ReadingListSummary],
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     action: &mut Option<LibraryAction>,
 ) {
     // Un documento puede desaparecer de la lista por un filtro o por la

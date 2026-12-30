@@ -4,7 +4,7 @@
 //! documentos, calcula el progreso agregado y permite continuar por el primer
 //! no leído, abrir la sesión en pestañas o unir los PDFs en ese mismo orden.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 
 use woffices_core::{Collection, DocumentStatus};
@@ -20,7 +20,7 @@ pub(super) fn summarize_reading_lists(
     lists: &[Collection],
     records: &[DocumentRecord],
 ) -> Vec<ReadingListSummary> {
-    let by_id: HashMap<&str, &DocumentRecord> =
+    let by_id: FxHashMap<&str, &DocumentRecord> =
         records.iter().map(|r| (r.id.as_str(), r)).collect();
     lists
         .iter()
@@ -62,7 +62,7 @@ pub(super) fn order_record_refs_by_list(
     records: &mut Vec<&DocumentRecord>,
     ordered_ids: &[String],
 ) {
-    let rank: HashMap<&str, usize> = ordered_ids
+    let rank: FxHashMap<&str, usize> = ordered_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| (id.as_str(), idx))
@@ -284,7 +284,7 @@ impl WofficesApp {
         let Some(list) = self.reading_lists.iter().find(|l| l.id == list_id) else {
             return Vec::new();
         };
-        let by_id: HashMap<&str, &DocumentRecord> =
+        let by_id: FxHashMap<&str, &DocumentRecord> =
             self.records.iter().map(|r| (r.id.as_str(), r)).collect();
         list.document_ids
             .iter()

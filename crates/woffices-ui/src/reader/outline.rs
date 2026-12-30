@@ -1,6 +1,8 @@
 //! Panel lateral derecho de índice del lector: capítulos reales del PDF y vista de páginas.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use rustc_hash::FxHashMap;
 
 use egui::{
     Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke, TextureHandle,
@@ -107,8 +109,8 @@ pub fn render_outline(ui: &mut egui::Ui, total_pages: usize, current_page: usize
         editing_bookmark_draft: String::new(),
         focus_bookmark_input: false,
     };
-    let empty_views = HashMap::new();
-    let empty_thumbnails = HashMap::new();
+    let empty_views = FxHashMap::default();
+    let empty_thumbnails = FxHashMap::default();
     match render_outline_panel(
         ui,
         &mut state,
@@ -138,8 +140,8 @@ pub fn render_outline_panel(
     bookmarks: &[UserBookmark],
     total_pages: usize,
     current_page: usize,
-    page_views: &HashMap<usize, PageView>,
-    page_thumbnails: &HashMap<usize, TextureHandle>,
+    page_views: &FxHashMap<usize, PageView>,
+    page_thumbnails: &FxHashMap<usize, TextureHandle>,
 ) -> Option<OutlineAction> {
     let enable_page_actions = state.enable_page_actions;
     if !state.initialized_for_doc {
@@ -468,8 +470,8 @@ struct PagesListCtx<'a> {
     state: &'a mut OutlineState,
     total_pages: usize,
     current_page: usize,
-    page_views: &'a HashMap<usize, PageView>,
-    page_thumbnails: &'a HashMap<usize, TextureHandle>,
+    page_views: &'a FxHashMap<usize, PageView>,
+    page_thumbnails: &'a FxHashMap<usize, TextureHandle>,
     enable_page_actions: bool,
 }
 
@@ -1420,8 +1422,8 @@ mod tests {
                 color: None,
             },
         ];
-        let views = HashMap::new();
-        let thumbs = HashMap::new();
+        let views = FxHashMap::default();
+        let thumbs = FxHashMap::default();
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1456,8 +1458,8 @@ mod tests {
             enable_page_actions: true,
             ..OutlineState::default()
         };
-        let views = HashMap::new();
-        let thumbs = HashMap::new();
+        let views = FxHashMap::default();
+        let thumbs = FxHashMap::default();
         let screen = Some(Rect::from_min_size(
             egui::Pos2::ZERO,
             Vec2::new(284.0, 600.0),
@@ -1523,8 +1525,8 @@ mod tests {
             label: "Definiciones clave".to_owned(),
             created_at: "2026-12-29T12:00:00Z".to_owned(),
         }];
-        let views = HashMap::new();
-        let thumbs = HashMap::new();
+        let views = FxHashMap::default();
+        let thumbs = FxHashMap::default();
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,

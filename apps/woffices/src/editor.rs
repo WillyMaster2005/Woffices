@@ -1,6 +1,6 @@
 //! Tipos y ejecución en segundo plano para la edición de PDFs (overlay y redacción).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
@@ -262,7 +262,7 @@ pub struct PendingPageOpDialog {
 /// Borradores de edición conservados en memoria por ruta de documento.
 #[derive(Default)]
 pub struct DraftStore {
-    by_path: HashMap<PathBuf, EditDraft>,
+    by_path: FxHashMap<PathBuf, EditDraft>,
 }
 
 impl DraftStore {

@@ -138,7 +138,7 @@ pub fn render_search(
     view: &mut SearchView,
     results: &[SearchResultItem],
     total: usize,
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     suggestions: &[&LibraryDocument],
 ) -> Option<SearchAction> {
     let mut action = None;
@@ -349,12 +349,12 @@ fn render_top(
                     );
                 }
 
-                let trimmed_query = view.query.trim().to_owned();
+                let trimmed_query = view.query.trim();
                 if !trimmed_query.is_empty() {
                     let is_saved = view
                         .saved
                         .iter()
-                        .any(|item| item.eq_ignore_ascii_case(&trimmed_query));
+                        .any(|item| item.eq_ignore_ascii_case(trimmed_query));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (label, fill, stroke, color, tip) = if is_saved {
                             (
@@ -394,9 +394,9 @@ fn render_top(
                             .clicked()
                         {
                             *action = Some(if is_saved {
-                                SearchAction::RemoveSavedSearch(trimmed_query)
+                                SearchAction::RemoveSavedSearch(trimmed_query.to_owned())
                             } else {
-                                SearchAction::SaveSearch(trimmed_query)
+                                SearchAction::SaveSearch(trimmed_query.to_owned())
                             });
                         }
                     });
@@ -409,7 +409,7 @@ fn render_preview(
     ctx: &egui::Context,
     view: &SearchView,
     results: &[SearchResultItem],
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     action: &mut Option<SearchAction>,
 ) {
     let card_frame = floating_panel_frame(Margin {
@@ -574,9 +574,16 @@ fn render_preview(
                             let open_label: std::borrow::Cow<'static, str> = match item.matched_page
                             {
                                 Some(page) => {
-                                    std::borrow::Cow::Owned(format!("Abrir en página {}", page + 1))
+                                    std::borrow::Cow::Owned(if crate::i18n::is_english() {
+                                        format!("Open on page {}", page + 1)
+                                    } else {
+                                        format!("Abrir en página {}", page + 1)
+                                    })
                                 }
-                                None => std::borrow::Cow::Borrowed("Abrir documento"),
+                                None => std::borrow::Cow::Borrowed(tr(
+                                    "Abrir documento",
+                                    "Open document",
+                                )),
                             };
                             if panel_primary_button_icon(
                                 ui,
@@ -589,9 +596,15 @@ fn render_preview(
 
                             ui.add_space(8.0);
                             let (favorite_label, favorite_color) = if doc.favorite {
-                                ("Quitar de favoritos", Theme::warning())
+                                (
+                                    tr("Quitar de favoritos", "Remove from favorites"),
+                                    Theme::warning(),
+                                )
                             } else {
-                                ("Añadir a favoritos", Theme::text_secondary())
+                                (
+                                    tr("Añadir a favoritos", "Add to favorites"),
+                                    Theme::text_secondary(),
+                                )
                             };
                             if panel_action_row_icon(
                                 ui,
@@ -611,9 +624,17 @@ fn render_preview(
                                 ctx.request_repaint_after(std::time::Duration::from_millis(120));
                             }
                             let (copy_icon, copy_label, copy_color) = if copied_recently {
-                                (icons::CHECK, "Ruta copiada", Theme::success())
+                                (
+                                    icons::CHECK,
+                                    tr("Ruta copiada", "Path copied"),
+                                    Theme::success(),
+                                )
                             } else {
-                                (icons::CLIPBOARD, "Copiar ruta", Theme::text_secondary())
+                                (
+                                    icons::CLIPBOARD,
+                                    tr("Copiar ruta", "Copy path"),
+                                    Theme::text_secondary(),
+                                )
                             };
                             if panel_action_row_icon(
                                 ui,
@@ -629,7 +650,7 @@ fn render_preview(
                                 ui,
                                 content_width,
                                 icons::FOLDER_OPEN,
-                                "Mostrar en el Explorador",
+                                tr("Mostrar en el Explorador", "Show in Explorer"),
                                 Theme::text_secondary(),
                             ) {
                                 *action = Some(SearchAction::Reveal(doc.id.clone()));
@@ -699,7 +720,7 @@ fn render_results(
     ctx: &egui::Context,
     view: &mut SearchView,
     results: &[SearchResultItem],
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     suggestions: &[&LibraryDocument],
     action: &mut Option<SearchAction>,
 ) {

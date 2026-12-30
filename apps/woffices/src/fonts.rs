@@ -6,7 +6,7 @@
 //! Si falta alguna fuente de Windows, la app conserva el respaldo en cascada
 //! o la tipografía por defecto de egui en lugar de fallar.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -28,7 +28,7 @@ static INTER_BOLD_NO_PUA: OnceLock<&'static [u8]> = OnceLock::new();
 static SYSTEM_BASE_FONTS: OnceLock<Option<FontDefinitions>> = OnceLock::new();
 static EDITORIAL_BASE_FONTS: OnceLock<Option<FontDefinitions>> = OnceLock::new();
 static MODERN_BASE_FONTS: OnceLock<Option<FontDefinitions>> = OnceLock::new();
-type FontFileCache = HashMap<PathBuf, Option<&'static [u8]>>;
+type FontFileCache = FxHashMap<PathBuf, Option<&'static [u8]>>;
 static WIN_FONT_CACHE: OnceLock<Mutex<FontFileCache>> = OnceLock::new();
 
 /// Carga las fuentes de interfaz junto con fuentes TrueType extraídas en vivo de un PDF.
@@ -861,7 +861,7 @@ fn build_cmap_format12(runs: &[CmapRun]) -> Option<Vec<u8>> {
 /// un fallo solo significa «usa la de egui».
 fn read(dir: &Path, file: &str) -> Option<&'static [u8]> {
     let path = dir.join(file);
-    let cache = WIN_FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = WIN_FONT_CACHE.get_or_init(|| Mutex::new(FxHashMap::default()));
     if let Ok(guard) = cache.lock()
         && let Some(&cached) = guard.get(&path)
     {

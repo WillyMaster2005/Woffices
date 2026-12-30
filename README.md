@@ -97,17 +97,19 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 ## Rendimiento verificado
 
-Mediciones obtenidas en **release** con `bench.exe` frente a los presupuestos de [06-calidad.md](docs/woffices-docs/06-calidad.md):
+Mediciones obtenidas en **release** con `bench.exe` frente a los presupuestos de [06-calidad.md](docs/woffices-docs/06-calidad.md) (`10k` medido sobre `7b89f46`, sin cambios en esos crates en `0.15.1`; `50k`/`100k` corresponden a la medición histórica previa):
 
 | Benchmark | Resultado | Objetivo | Estado |
 | :--- | ---: | ---: | :---: |
-| `blake3_hash (100 MB)` | **`1 386 MB/s`** | `≥ 400 MB/s` | PASS |
-| `snippet_100kb (p95)` | **`11.6 µs`** | `≤ 1.00 ms` | PASS |
-| `catalog_filter_10k (p95)` | **`20.80 ms`** | `≤ 30.00 ms` | PASS |
-| `catalog_insert_batch (1000→10k)` | **`147.21 ms`** | `≤ 2.00 s` | PASS |
-| `index_rebuild_texts (10k, docs sintéticos 2 pp)` | **`229.05 ms`** | `≤ 5 min` | PASS |
-| `search_query_p95 (50 000 docs)` | **`16.14 ms`** | `≤ 80.00 ms` | PASS |
-| `search_query_p95 (100 000 docs, 30 806 docs/s)` | **`32.49 ms`** | `≤ 80.00 ms` | PASS |
+| `blake3_hash (100 MB)` | **`1 703 MB/s`** | `≥ 400 MB/s` | PASS |
+| `snippet_100kb (p95)` | **`27.7 µs`** | `≤ 1.00 ms` | PASS |
+| `catalog_filter_10k (p95)` | **`15.30 ms`** | `≤ 30.00 ms` | PASS |
+| `catalog_insert_batch (1000→10k)` | **`139.13 ms`** | `≤ 2.00 s` | PASS |
+| `search_index (10k docs, 2 pp)` | **`40 256 docs/s`** | info | PASS |
+| `search_query_p95 (10k docs)` | **`2.89 ms`** | `≤ 80.00 ms` | PASS |
+| `index_rebuild_texts (10k, docs sintéticos 2 pp)` | **`487.36 ms`** | `≤ 5 min` | PASS |
+| `search_query_p95 (50 000 docs)` *(medición previa)* | **`16.14 ms`** | `≤ 80.00 ms` | PASS |
+| `search_query_p95 (100 000 docs, 30 806 docs/s)` *(medición previa)* | **`32.49 ms`** | `≤ 80.00 ms` | PASS |
 
 ## Descarga e inicio rápido
 
@@ -145,7 +147,7 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 
 ## Arquitectura
 
-Arquitectura hexagonal estricta en un workspace de 9 crates, verificada automáticamente en CI con `scripts/check-boundaries.ps1`:
+Arquitectura hexagonal estricta en un workspace de 10 crates, verificada automáticamente en CI con `scripts/check-boundaries.ps1`:
 
 ```mermaid
 flowchart LR
@@ -154,6 +156,7 @@ flowchart LR
     CORE["woffices-core<br/>dominio puro y errores"]
     PDF["woffices-pdf<br/>PDFium · impresión GDI (único unsafe)"]
     EDIT["woffices-pdf-edit<br/>lopdf · Rust puro"]
+    OCR["woffices-ocr<br/>Windows.Media.Ocr · Tesseract aislado"]
     STORE["woffices-store<br/>redb + LZ4"]
     SEARCH["woffices-search<br/>Tantivy full-text"]
     IMPORT["woffices-import<br/>BLAKE3 · notify · reconciliación"]
@@ -161,12 +164,14 @@ flowchart LR
     APP --> UI
     APP --> PDF
     APP --> EDIT
+    APP --> OCR
     APP --> STORE
     APP --> SEARCH
     APP --> IMPORT
     UI --> CORE
     PDF --> CORE
     EDIT --> CORE
+    OCR --> CORE
     STORE --> CORE
     SEARCH --> CORE
     IMPORT --> CORE
@@ -181,6 +186,7 @@ crates/
   woffices-core/           # dominio puro: tipos y errores (sin egui/redb/PDFium)
   woffices-pdf/            # PDFium: render, filtros, worker e impresión GDI
   woffices-pdf-edit/       # edición, anotaciones, páginas y detección de riesgos
+  woffices-ocr/            # OCR local opcional (Windows.Media.Ocr / Tesseract)
   woffices-ui/             # tema, i18n, AccessKit y componentes egui
   woffices-store/          # catálogo y textos locales con redb + LZ4
   woffices-search/         # índice full-text por página con Tantivy

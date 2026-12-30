@@ -5,7 +5,9 @@
 //! en segundo plano para rasterizar páginas con caché de documento. El
 //! proceso principal conserva en exclusiva la escritura en `redb` y `Tantivy`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -84,8 +86,8 @@ pub(crate) struct OcrScheduler {
     rx: Receiver<OcrWorkerResult>,
     pub capabilities: OcrCapabilities,
     pub queue: VecDeque<String>,
-    pub jobs: HashMap<String, ActiveOcrJob>,
-    pub failed: HashMap<String, String>,
+    pub jobs: FxHashMap<String, ActiveOcrJob>,
+    pub failed: FxHashMap<String, String>,
     pub active_doc: Option<String>,
 }
 
@@ -124,8 +126,8 @@ impl OcrScheduler {
             rx: res_rx,
             capabilities,
             queue: VecDeque::new(),
-            jobs: HashMap::new(),
-            failed: HashMap::new(),
+            jobs: FxHashMap::default(),
+            failed: FxHashMap::default(),
             active_doc: None,
         }
     }
@@ -136,8 +138,11 @@ impl OcrScheduler {
     }
 
     /// Convierte el estado interno a estados visibles para `woffices-ui`.
-    pub fn ui_jobs(&self) -> HashMap<String, OcrJobStatus> {
-        let mut out = HashMap::with_capacity(self.jobs.len() + self.failed.len());
+    pub fn ui_jobs(&self) -> FxHashMap<String, OcrJobStatus> {
+        let mut out = FxHashMap::with_capacity_and_hasher(
+            self.jobs.len() + self.failed.len(),
+            Default::default(),
+        );
         for (doc_id, reason) in &self.failed {
             out.insert(
                 doc_id.clone(),

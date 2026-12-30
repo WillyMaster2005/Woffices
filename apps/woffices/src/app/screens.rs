@@ -409,7 +409,7 @@ impl WofficesApp {
                         .object_selection
                         .as_ref()
                         .map(|sel| {
-                            let mut map = std::collections::HashMap::new();
+                            let mut map = rustc_hash::FxHashMap::default();
                             map.insert(sel.page, sel.rects());
                             map
                         })
@@ -417,7 +417,7 @@ impl WofficesApp {
                     self.sync_edit_image_textures(ctx);
                     self.refresh_edit_img_ids_cache();
                     self.refresh_live_font_keys_cache();
-                    let preview_tex_ids: HashMap<usize, egui::TextureId> = self
+                    let preview_tex_ids: rustc_hash::FxHashMap<usize, egui::TextureId> = self
                         .preview_page_ready
                         .iter()
                         .filter_map(|&page| {

@@ -1,8 +1,10 @@
 //! Exportación portable de texto completo, notas, marcados y marcadores personales a Markdown o JSON.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+
+use rustc_hash::FxHashMap;
 
 use serde::Serialize;
 use woffices_core::{AnnotationKind, PageAnnotation, PageText, PdfRect, UserBookmark};
@@ -156,7 +158,7 @@ pub(super) fn export_annotations_markdown(
     meta: ExportDocMeta<'_>,
     annotations: &[PageAnnotation],
     bookmarks: &[UserBookmark],
-    quotes: &HashMap<(usize, usize), String>,
+    quotes: &FxHashMap<(usize, usize), String>,
     english: bool,
 ) -> String {
     let mut out = String::new();
@@ -232,7 +234,7 @@ pub(super) fn export_annotations_json(
     meta: ExportDocMeta<'_>,
     annotations: &[PageAnnotation],
     bookmarks: &[UserBookmark],
-    quotes: &HashMap<(usize, usize), String>,
+    quotes: &FxHashMap<(usize, usize), String>,
 ) -> Result<String, serde_json::Error> {
     let payload = JsonExport {
         title: meta.title,
@@ -429,7 +431,7 @@ mod tests {
             label: "Resumen".to_owned(),
             created_at: "2026-12-29T17:00:00Z".to_owned(),
         }];
-        let mut quotes = HashMap::new();
+        let mut quotes = FxHashMap::default();
         quotes.insert((1, 0), "Frase subrayada".to_owned());
         quotes.insert((1, 1), "Texto anterior".to_owned());
 
@@ -464,7 +466,7 @@ mod tests {
             label: "Anexo".to_owned(),
             created_at: "2026-12-29T17:00:00Z".to_owned(),
         }];
-        let mut quotes = HashMap::new();
+        let mut quotes = FxHashMap::default();
         quotes.insert((0, 0), "Fragmento original".to_owned());
 
         let raw = export_annotations_json(sample_meta(), &annotations, &bookmarks, &quotes)

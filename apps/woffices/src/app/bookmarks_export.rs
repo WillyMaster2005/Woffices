@@ -1,7 +1,8 @@
 //! Marcadores personales del lector y exportación a Markdown / JSON.
 
-use std::collections::HashMap;
 use std::path::Path;
+
+use rustc_hash::FxHashMap;
 
 use woffices_core::{AnnotationKind, UserBookmark};
 use woffices_ui::OutlineTab;
@@ -228,7 +229,7 @@ impl WofficesApp {
             page_count: self.total_pages,
             exported_at: &crate::clock::now_rfc3339(),
         };
-        let mut quotes = HashMap::new();
+        let mut quotes = FxHashMap::default();
         for annot in &self.document_annotations {
             if annot.kind == AnnotationKind::Note {
                 continue;

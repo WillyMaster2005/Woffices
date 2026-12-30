@@ -96,17 +96,19 @@ A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit,
 
 ## Verified Performance
 
-Measured in **release** using `bench.exe` (Windows x64):
+Measured in **release** using `bench.exe` on Windows x64 (`10k` measured on `7b89f46`, with those crates unchanged in `0.15.1`; `50k`/`100k` rows are from the previous measurement):
 
 | Benchmark | Result | Target | Status |
 | :--- | ---: | ---: | :---: |
-| `blake3_hash (100 MB)` | **`1,386 MB/s`** | `>= 400 MB/s` | PASS |
-| `snippet_100kb (p95)` | **`11.6 us`** | `<= 1.00 ms` | PASS |
-| `catalog_filter_10k (p95)` | **`20.80 ms`** | `<= 30.00 ms` | PASS |
-| `catalog_insert_batch (1000 -> 10k)` | **`147.21 ms`** | `<= 2.00 s` | PASS |
-| `index_rebuild_texts (10k synthetic 2-page docs)` | **`229.05 ms`** | `<= 5 min` | PASS |
-| `search_query_p95 (50,000 docs)` | **`16.14 ms`** | `<= 80.00 ms` | PASS |
-| `search_query_p95 (100,000 docs, 30,806 docs/s)` | **`32.49 ms`** | `<= 80.00 ms` | PASS |
+| `blake3_hash (100 MB)` | **`1,703 MB/s`** | `>= 400 MB/s` | PASS |
+| `snippet_100kb (p95)` | **`27.7 us`** | `<= 1.00 ms` | PASS |
+| `catalog_filter_10k (p95)` | **`15.30 ms`** | `<= 30.00 ms` | PASS |
+| `catalog_insert_batch (1000 -> 10k)` | **`139.13 ms`** | `<= 2.00 s` | PASS |
+| `search_index (10k docs, 2 pp)` | **`40,256 docs/s`** | info | PASS |
+| `search_query_p95 (10k docs)` | **`2.89 ms`** | `<= 80.00 ms` | PASS |
+| `index_rebuild_texts (10k synthetic 2-page docs)` | **`487.36 ms`** | `<= 5 min` | PASS |
+| `search_query_p95 (50,000 docs)` *(previous run)* | **`16.14 ms`** | `<= 80.00 ms` | PASS |
+| `search_query_p95 (100,000 docs, 30,806 docs/s)` *(previous run)* | **`32.49 ms`** | `<= 80.00 ms` | PASS |
 
 ## Download & Quick Start
 
@@ -139,7 +141,7 @@ Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/rele
 
 ## Architecture
 
-Strict hexagonal workspace (9 crates), enforced in CI via `scripts/check-boundaries.ps1`:
+Strict hexagonal workspace (10 crates), enforced in CI via `scripts/check-boundaries.ps1`:
 
 ```mermaid
 flowchart LR
@@ -148,6 +150,7 @@ flowchart LR
     CORE["woffices-core<br/>pure domain & errors"]
     PDF["woffices-pdf<br/>PDFium child process · GDI print (sole unsafe)"]
     EDIT["woffices-pdf-edit<br/>lopdf · pure Rust"]
+    OCR["woffices-ocr<br/>Windows.Media.Ocr · isolated Tesseract"]
     STORE["woffices-store<br/>redb + LZ4"]
     SEARCH["woffices-search<br/>Tantivy full-text"]
     IMPORT["woffices-import<br/>BLAKE3 · notify · reconcile"]
@@ -155,12 +158,14 @@ flowchart LR
     APP --> UI
     APP --> PDF
     APP --> EDIT
+    APP --> OCR
     APP --> STORE
     APP --> SEARCH
     APP --> IMPORT
     UI --> CORE
     PDF --> CORE
     EDIT --> CORE
+    OCR --> CORE
     STORE --> CORE
     SEARCH --> CORE
     IMPORT --> CORE

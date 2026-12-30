@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use egui::{Color32, Rounding, Shadow, Stroke, TextureHandle, Vec2};
 use woffices_core::{
@@ -137,8 +137,8 @@ pub struct CanvasDocument<'a> {
     pub layout: &'a RowLayout,
     pub page_sizes: &'a [Vec2],
     pub zoom: f32,
-    pub views: &'a HashMap<usize, PageView>,
-    pub texts: &'a HashMap<usize, PageText>,
+    pub views: &'a FxHashMap<usize, PageView>,
+    pub texts: &'a FxHashMap<usize, PageText>,
     pub total_pages: usize,
     pub page_theme: ReaderTheme,
 }
@@ -147,7 +147,7 @@ pub struct CanvasDocument<'a> {
 #[derive(Clone, Copy)]
 pub struct CanvasInteraction<'a> {
     pub selection: Option<TextSelection>,
-    pub object_selections: &'a HashMap<usize, Vec<PdfRect>>,
+    pub object_selections: &'a FxHashMap<usize, Vec<PdfRect>>,
     pub object_marquee: Option<(usize, PdfRect)>,
     pub find_hits: &'a [TextHit],
     pub find_active: Option<usize>,
@@ -166,12 +166,12 @@ pub struct CanvasEditState<'a> {
     pub selected_ids: &'a [u64],
     pub active_text_box_id: Option<u64>,
     pub show_content_borders: bool,
-    pub detected_blocks: &'a HashMap<usize, Vec<woffices_core::EditableTextBlock>>,
+    pub detected_blocks: &'a FxHashMap<usize, Vec<woffices_core::EditableTextBlock>>,
     pub hovered_block: Option<(usize, PdfRect)>,
-    pub image_textures: &'a HashMap<u64, egui::TextureId>,
-    pub preview_textures: &'a HashMap<usize, egui::TextureId>,
+    pub image_textures: &'a FxHashMap<u64, egui::TextureId>,
+    pub preview_textures: &'a FxHashMap<usize, egui::TextureId>,
     /// Familias `egui` dinámicas (fuentes reales extraídas del PDF) por `id` de overlay.
-    pub live_font_keys: &'a HashMap<u64, String>,
+    pub live_font_keys: &'a FxHashMap<u64, String>,
     /// Líneas guía magnéticas activas `(page, vertical, pos_pdf)`.
     pub snap_guides: &'a [(usize, bool, f32)],
     /// Marquesina de multiselección activa `(page, rect_pdf)`.
@@ -758,7 +758,7 @@ fn paint_object_selections(
     page_rect: egui::Rect,
     page: usize,
     zoom: f32,
-    object_selections: &HashMap<usize, Vec<PdfRect>>,
+    object_selections: &FxHashMap<usize, Vec<PdfRect>>,
     object_marquee: Option<(usize, PdfRect)>,
     page_theme: ReaderTheme,
 ) {
@@ -2335,9 +2335,9 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
-                let empty_blocks = super::HashMap::new();
-                let empty_img_tex = super::HashMap::new();
-                let empty_preview_tex = super::HashMap::new();
+                let empty_blocks = super::FxHashMap::default();
+                let empty_img_tex = super::FxHashMap::default();
+                let empty_preview_tex = super::FxHashMap::default();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
@@ -2354,7 +2354,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
-                        live_font_keys: &super::HashMap::new(),
+                        live_font_keys: &super::FxHashMap::default(),
                         snap_guides: &[],
                         edit_marquee: None,
                     },
@@ -2455,9 +2455,9 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
-                let empty_blocks = super::HashMap::new();
-                let empty_img_tex = super::HashMap::new();
-                let empty_preview_tex = super::HashMap::new();
+                let empty_blocks = super::FxHashMap::default();
+                let empty_img_tex = super::FxHashMap::default();
+                let empty_preview_tex = super::FxHashMap::default();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
@@ -2474,7 +2474,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
-                        live_font_keys: &super::HashMap::new(),
+                        live_font_keys: &super::FxHashMap::default(),
                         snap_guides: &[],
                         edit_marquee: None,
                     },
@@ -2499,9 +2499,9 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let page_rect =
                     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
-                let empty_blocks = super::HashMap::new();
-                let empty_img_tex = super::HashMap::new();
-                let empty_preview_tex = super::HashMap::new();
+                let empty_blocks = super::FxHashMap::default();
+                let empty_img_tex = super::FxHashMap::default();
+                let empty_preview_tex = super::FxHashMap::default();
                 super::paint_edit_overlays(
                     ui,
                     page_rect,
@@ -2518,7 +2518,7 @@ mod tests {
                         hovered_block: None,
                         image_textures: &empty_img_tex,
                         preview_textures: &empty_preview_tex,
-                        live_font_keys: &super::HashMap::new(),
+                        live_font_keys: &super::FxHashMap::default(),
                         snap_guides: &[],
                         edit_marquee: None,
                     },

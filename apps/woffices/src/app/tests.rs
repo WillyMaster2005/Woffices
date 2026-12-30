@@ -537,7 +537,7 @@ fn selection_rects_include_last_and_single_chars() {
             style: woffices_core::TextStyle::default(),
         })
         .collect();
-    let mut page_texts = HashMap::new();
+    let mut page_texts = FxHashMap::default();
     page_texts.insert(
         0,
         PageText {

@@ -28,6 +28,7 @@ use topbar::{
 };
 
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
+use rustc_hash::FxHashMap;
 use woffices_core::{DocumentScope, DocumentStatus, OcrJobStatus, SortKey, TextSource};
 
 use crate::i18n::tr;
@@ -266,7 +267,7 @@ pub struct LibraryView {
     /// `true` si existe al menos un motor OCR utilizable en el equipo.
     pub ocr_available: bool,
     /// Trabajos OCR activos o pausados, indexados por `document_id`.
-    pub ocr_jobs: std::collections::HashMap<String, OcrJobStatus>,
+    pub ocr_jobs: FxHashMap<String, OcrJobStatus>,
     /// Rango de índices de documentos actualmente visibles en el viewport.
     pub visible_doc_range: std::ops::Range<usize>,
 }
@@ -310,7 +311,7 @@ impl Default for LibraryView {
             ingest_paused: false,
             ui_theme: UiThemePreference::System,
             ocr_available: false,
-            ocr_jobs: std::collections::HashMap::new(),
+            ocr_jobs: FxHashMap::default(),
             visible_doc_range: 0..0,
         }
     }
@@ -458,7 +459,7 @@ pub fn render_library(
     documents: &[LibraryDocument],
     counts: &LibraryCounts,
     importing: bool,
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &FxHashMap<String, egui::TextureId>,
     continue_reading: Option<&str>,
 ) -> Option<LibraryAction> {
     let mut action = None;

@@ -31,7 +31,9 @@ use library_helpers::{
 };
 pub(crate) use library_helpers::{ImportSummary, import_into};
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -360,7 +362,7 @@ pub struct WofficesApp {
     /// Historial de saltos (`Alt+←` / `Alt+→`) de la pestaña activa.
     jump_history: JumpHistory,
     /// Historiales de saltos conservados por ruta al cambiar de pestaña.
-    jump_histories: HashMap<PathBuf, JumpHistory>,
+    jump_histories: FxHashMap<PathBuf, JumpHistory>,
     /// Marcadores personales del documento abierto.
     bookmarks: Vec<UserBookmark>,
     /// Secuencia interna para generar identificadores únicos de marcador.
@@ -371,7 +373,7 @@ pub struct WofficesApp {
     outline: Vec<OutlineItem>,
     outline_state: OutlineState,
     /// Miniaturas de páginas del panel de índice, por página.
-    outline_thumbnails: HashMap<usize, egui::TextureHandle>,
+    outline_thumbnails: FxHashMap<usize, egui::TextureHandle>,
     /// Miniaturas de índice en cola o renderizándose.
     outline_thumbnails_pending: HashSet<usize>,
     /// Páginas cuya miniatura de índice falló para no reintentar en bucle.
@@ -383,13 +385,13 @@ pub struct WofficesApp {
     sidebar_open: bool,
     show_minimap: bool,
     two_page: bool,
-    page_views: HashMap<usize, PageView>,
+    page_views: FxHashMap<usize, PageView>,
     /// Muestras reducidas RGB por página junto con el tema con el que se renderizaron.
-    page_color_samples: HashMap<usize, (ReaderTheme, PageColorSample)>,
+    page_color_samples: FxHashMap<usize, (ReaderTheme, PageColorSample)>,
     /// Capa de texto por página, para seleccionar y copiar.
-    page_texts: HashMap<usize, PageText>,
+    page_texts: FxHashMap<usize, PageText>,
     /// Objetos visibles por pagina (imagenes, trazados, XObjects).
-    page_objects: HashMap<usize, PageObjects>,
+    page_objects: FxHashMap<usize, PageObjects>,
     /// Paginas cuyos objetos se pidieron y aun no llegaron.
     page_objects_pending: HashSet<usize>,
     /// Páginas cuyo texto se pidió y aún no llegó.
@@ -470,13 +472,13 @@ pub struct WofficesApp {
     /// Mostrar bordes punteados sobre párrafos editables detectados en la página.
     show_content_borders: bool,
     /// Bloques de párrafo agrupados por página (cacheados desde `page_texts`).
-    cached_text_blocks: HashMap<usize, Vec<EditableTextBlock>>,
+    cached_text_blocks: FxHashMap<usize, Vec<EditableTextBlock>>,
     /// Bloque punteado actualmente bajo el puntero.
     hovered_block: Option<(usize, PdfRect)>,
     /// Páginas ya inspeccionadas para extraer fuentes TrueType (`FontFile2`).
     live_pdf_fonts_loaded_pages: HashSet<usize>,
     /// Fuentes TrueType extraídas del PDF actual, indexadas por `pdf_name` en minúsculas.
-    live_pdf_fonts: HashMap<String, editor_ui::LivePdfFont>,
+    live_pdf_fonts: FxHashMap<String, editor_ui::LivePdfFont>,
     /// Revisión de `live_pdf_fonts` para invalidar la caché por frame.
     live_pdf_fonts_rev: u64,
     /// Canal de resultados de extracción asíncrona de fuentes TrueType del PDF.
@@ -484,10 +486,10 @@ pub struct WofficesApp {
     live_font_receiver: Receiver<editor_ui::LiveFontEvent>,
     live_font_in_flight: bool,
     /// Caché de familias vivas por `op_id` para evitar asignar un `HashMap` cada frame.
-    live_font_keys_cache: HashMap<u64, String>,
+    live_font_keys_cache: FxHashMap<u64, String>,
     live_font_keys_cache_stamp: (u64, u64),
     /// Caché de `TextureId` por `op_id` para evitar reconstruirla cada frame.
-    edit_img_ids_cache: HashMap<u64, egui::TextureId>,
+    edit_img_ids_cache: FxHashMap<u64, egui::TextureId>,
     /// Aviso discreto si el cuadro activo usa una fuente sustituta aproximada en vivo.
     active_box_approx_font: Option<String>,
     /// Estilo por defecto de la cinta de edición.
@@ -502,7 +504,7 @@ pub struct WofficesApp {
     /// Menú contextual de formato compacto (estilo cap 3) abierto sobre un cuadro de texto.
     text_box_context_menu: Option<(u64, egui::Pos2)>,
     /// Texturas GPU cacheadas para los overlays `InsertImage` por `op_id`.
-    edit_image_textures: HashMap<u64, egui::TextureHandle>,
+    edit_image_textures: FxHashMap<u64, egui::TextureHandle>,
     /// Worker y estado de sincronización en vivo con PDFium en memoria (Fase 3).
     preview_worker: Option<PreviewWorker>,
     preview_receiver: Receiver<PreviewEvent>,
@@ -514,8 +516,8 @@ pub struct WofficesApp {
     preview_last_zoom: f32,
     preview_last_ppp: f32,
     preview_debounce_at: Option<Instant>,
-    preview_page_textures: HashMap<usize, egui::TextureHandle>,
-    page_risk_cache: HashMap<(PathBuf, usize), woffices_pdf_edit::EditRisks>,
+    preview_page_textures: FxHashMap<usize, egui::TextureHandle>,
+    page_risk_cache: FxHashMap<(PathBuf, usize), woffices_pdf_edit::EditRisks>,
     preview_page_ready: HashSet<usize>,
     preview_page_fingerprints: std::collections::BTreeMap<usize, u64>,
     preview_failed_pages: HashSet<usize>,
@@ -530,7 +532,7 @@ pub struct WofficesApp {
     /// Aviso breve de la última acción.
     toast: Option<Toast>,
     /// Calidad pendiente por página (solo una a la vez para evitar carreras).
-    pending: HashMap<usize, RenderQuality>,
+    pending: FxHashMap<usize, RenderQuality>,
     /// Hojas listas que esperan su turno de subida, franja a franja.
     upload_queue: VecDeque<PendingUpload>,
     /// Consulta escrita y aún no buscada; se lanza al dejar de escribir.
@@ -593,7 +595,7 @@ pub struct WofficesApp {
     custom_tags: Vec<String>,
     records: Vec<DocumentRecord>,
     /// Página guardada por documento, para «Continuar en la página n».
-    reading_pages: HashMap<String, u32>,
+    reading_pages: FxHashMap<String, u32>,
     /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
     visible: Vec<LibraryDocument>,
     counts: LibraryCounts,
@@ -622,17 +624,17 @@ pub struct WofficesApp {
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
     /// Miniaturas ya subidas a GPU para documentos sin hash `BLAKE3`.
-    thumbnails: HashMap<String, egui::TextureHandle>,
+    thumbnails: FxHashMap<String, egui::TextureHandle>,
     /// Miniaturas compartidas en GPU indexadas por `content_hash` en minúsculas.
-    hash_thumbnails: HashMap<String, egui::TextureHandle>,
+    hash_thumbnails: FxHashMap<String, egui::TextureHandle>,
     /// Marca lógica del último uso de cada textura compartida por `content_hash`.
-    hash_thumbnail_last_used: HashMap<String, u64>,
+    hash_thumbnail_last_used: FxHashMap<String, u64>,
     /// Mapa cacheado `document_id -> TextureId` para evitar clones por fotograma.
-    thumbnail_ids: HashMap<String, egui::TextureId>,
+    thumbnail_ids: FxHashMap<String, egui::TextureId>,
     /// Hash `BLAKE3` correspondiente a cada miniatura cargada en GPU.
-    thumbnail_hashes: HashMap<String, String>,
+    thumbnail_hashes: FxHashMap<String, String>,
     /// Marca lógica del último uso de cada textura de portada (evicción LRU).
-    thumbnail_last_used: HashMap<String, u64>,
+    thumbnail_last_used: FxHashMap<String, u64>,
     /// Contador monótono para ordenar la evicción LRU de miniaturas en GPU.
     thumb_tick: u64,
     /// Miniaturas actualmente buscándose en la caché de disco.
@@ -642,7 +644,7 @@ pub struct WofficesApp {
     /// Miniaturas actualmente en cola o renderizándose en PDFium.
     pending_thumbnails: HashSet<String>,
     /// Hash `BLAKE3` asociado a cada miniatura en vuelo hacia PDFium.
-    pending_thumbnail_hashes: HashMap<String, String>,
+    pending_thumbnail_hashes: FxHashMap<String, String>,
     /// Documentos cuya miniatura falló para no reintentar en bucle.
     failed_thumbnails: HashSet<String>,
     /// Hilo de caché persistente en disco para portadas de biblioteca.
@@ -789,7 +791,7 @@ impl WofficesApp {
             current_path: None,
             tabs: Tabs::default(),
             jump_history: JumpHistory::default(),
-            jump_histories: HashMap::new(),
+            jump_histories: FxHashMap::default(),
             bookmarks: Vec::new(),
             next_bookmark_seq: 1,
             current_page: 0,
@@ -797,7 +799,7 @@ impl WofficesApp {
             page_sizes: Vec::new(),
             outline: Vec::new(),
             outline_state: OutlineState::default(),
-            outline_thumbnails: HashMap::new(),
+            outline_thumbnails: FxHashMap::default(),
             outline_thumbnails_pending: HashSet::new(),
             outline_thumbnails_failed: HashSet::new(),
             zoom: 1.0,
@@ -807,10 +809,10 @@ impl WofficesApp {
             sidebar_open: false,
             show_minimap: false,
             two_page: false,
-            page_views: HashMap::new(),
-            page_color_samples: HashMap::new(),
-            page_texts: HashMap::new(),
-            page_objects: HashMap::new(),
+            page_views: FxHashMap::default(),
+            page_color_samples: FxHashMap::default(),
+            page_texts: FxHashMap::default(),
+            page_objects: FxHashMap::default(),
             page_objects_pending: HashSet::new(),
             texts_pending: HashSet::new(),
             selection: None,
@@ -852,24 +854,24 @@ impl WofficesApp {
             overlay_drag: None,
             active_text_box: None,
             show_content_borders: true,
-            cached_text_blocks: HashMap::new(),
+            cached_text_blocks: FxHashMap::default(),
             hovered_block: None,
             live_pdf_fonts_loaded_pages: HashSet::new(),
-            live_pdf_fonts: HashMap::new(),
+            live_pdf_fonts: FxHashMap::default(),
             live_pdf_fonts_rev: 0,
             live_font_sender,
             live_font_receiver,
             live_font_in_flight: false,
-            live_font_keys_cache: HashMap::new(),
+            live_font_keys_cache: FxHashMap::default(),
             live_font_keys_cache_stamp: (u64::MAX, u64::MAX),
-            edit_img_ids_cache: HashMap::new(),
+            edit_img_ids_cache: FxHashMap::default(),
             active_box_approx_font: None,
             text_box_defaults: TextBoxDefaults::default(),
             highlight_color: HIGHLIGHT_PRESETS[0].0,
             editor_popup_blocking_canvas: false,
             format_painter_style: None,
             text_box_context_menu: None,
-            edit_image_textures: HashMap::new(),
+            edit_image_textures: FxHashMap::default(),
             preview_worker,
             preview_receiver,
             preview_status: PreviewStatus::Idle,
@@ -886,8 +888,8 @@ impl WofficesApp {
             preview_last_zoom: 1.0,
             preview_last_ppp: 1.0,
             preview_debounce_at: None,
-            preview_page_textures: HashMap::new(),
-            page_risk_cache: HashMap::new(),
+            preview_page_textures: FxHashMap::default(),
+            page_risk_cache: FxHashMap::default(),
             preview_page_ready: HashSet::new(),
             preview_page_fingerprints: std::collections::BTreeMap::new(),
             preview_failed_pages: HashSet::new(),
@@ -896,7 +898,7 @@ impl WofficesApp {
             text_queue: VecDeque::new(),
             context_menu: None,
             toast: None,
-            pending: HashMap::new(),
+            pending: FxHashMap::default(),
             upload_queue: VecDeque::new(),
             find_due: None,
             search_generation,
@@ -938,7 +940,7 @@ impl WofficesApp {
             reading_lists: Vec::new(),
             custom_tags,
             records: Vec::new(),
-            reading_pages: HashMap::new(),
+            reading_pages: FxHashMap::default(),
             visible: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
@@ -962,17 +964,17 @@ impl WofficesApp {
             current_document_id: None,
             auto_read_suppressed: false,
             probing: HashSet::new(),
-            thumbnails: HashMap::new(),
-            hash_thumbnails: HashMap::new(),
-            hash_thumbnail_last_used: HashMap::new(),
-            thumbnail_ids: HashMap::new(),
-            thumbnail_hashes: HashMap::new(),
-            thumbnail_last_used: HashMap::new(),
+            thumbnails: FxHashMap::default(),
+            hash_thumbnails: FxHashMap::default(),
+            hash_thumbnail_last_used: FxHashMap::default(),
+            thumbnail_ids: FxHashMap::default(),
+            thumbnail_hashes: FxHashMap::default(),
+            thumbnail_last_used: FxHashMap::default(),
             thumb_tick: 0,
             pending_disk_thumbnails: HashSet::new(),
             missed_disk_thumbnails: HashSet::new(),
             pending_thumbnails: HashSet::new(),
-            pending_thumbnail_hashes: HashMap::new(),
+            pending_thumbnail_hashes: FxHashMap::default(),
             failed_thumbnails: HashSet::new(),
             thumb_cache: crate::thumb_cache::ThumbCacheWorker::spawn(paths.data_dir.clone()),
             thumb_cache_pruned: false,

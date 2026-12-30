@@ -38,6 +38,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 lopdf = "0.34"
 # WinRT nativo para OCR local opcional (ya presente en Cargo.lock).
 windows = { version = "0.58", default-features = false }
+# Hasher rápido no criptográfico para mapas internos en memoria (ya en Cargo.lock).
+rustc-hash = "2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

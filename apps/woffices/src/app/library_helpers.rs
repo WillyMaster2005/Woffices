@@ -369,7 +369,7 @@ pub(super) fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
 /// Recuenta `(grupos_duplicados, documentos_duplicados)` sobre registros ya cargados,
 /// evitando abrir una lectura adicional en `redb` durante `refresh_library`.
 pub(super) fn duplicate_counts(records: &[DocumentRecord]) -> (usize, usize) {
-    let mut by_hash: HashMap<&str, usize> = HashMap::new();
+    let mut by_hash: FxHashMap<&str, usize> = FxHashMap::default();
     for record in records {
         if record.status == DocumentStatus::Missing || record.content_hash.trim().is_empty() {
             continue;
@@ -413,7 +413,7 @@ pub(super) fn top_search_suggestion_indices(docs: &[LibraryDocument], limit: usi
 /// Fabrica el mapa de páginas guardadas a partir de los estados de lectura.
 ///
 /// La página 1 no es una continuación útil, así que no entra en el mapa.
-pub(super) fn reading_pages(states: Vec<ReadingStateRecord>) -> HashMap<String, u32> {
+pub(super) fn reading_pages(states: Vec<ReadingStateRecord>) -> FxHashMap<String, u32> {
     states
         .into_iter()
         .filter(|state| state.page > 0)
@@ -834,7 +834,7 @@ pub(super) const fn reached_last_page(
 /// (rango inclusivo `from..=to`), coincidiendo con el sombreado en pantalla.
 pub(super) fn selection_rects_for_pages(
     selection: TextSelection,
-    page_texts: &HashMap<usize, PageText>,
+    page_texts: &FxHashMap<usize, PageText>,
 ) -> Vec<(usize, PdfRect)> {
     let (start, end) = selection.ordered();
     let mut result = Vec::new();

@@ -24,7 +24,7 @@ pub(super) fn render_list(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
     documents: &[LibraryDocument],
-    thumbnails: &std::collections::HashMap<String, egui::TextureId>,
+    thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     reading_list_id: Option<&str>,
     action: &mut Option<LibraryAction>,
 ) {
