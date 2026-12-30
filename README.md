@@ -219,6 +219,13 @@ Los artefactos se generan en `dist\woffices.exe`, `dist\WofficesDocs-<version>-x
 - [UI/UX](docs/woffices-docs/04-ui-ux.md) · [Datos y configuración](docs/woffices-docs/05-datos-y-configuracion.md) · [Calidad](docs/woffices-docs/06-calidad.md) · [Distribución](docs/woffices-docs/07-distribucion.md)
 - [Roadmap](docs/woffices-docs/09-roadmap.md) · [ADRs](docs/woffices-docs/adr/README.md) · [Reglas del repo](AGENTS.md)
 
+## Uso de IA en el desarrollo
+
+Parte del código, la refactorización, las pruebas y la documentación de Woffices Docs se desarrollan con asistencia de agentes de programación con IA, siguiendo las convenciones y restricciones definidas en [AGENTS.md](AGENTS.md) y en `.opencode/skills/rust-skills/`.
+
+- Todo cambio se dirige y revisa bajo responsabilidad del mantenedor y se valida con `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-boundaries.ps1` y `cargo-deny` en CI.
+- Esta declaración aplica **únicamente al proceso de desarrollo**: la aplicación en ejecución es 100 % local-first y no integra modelos de IA, llamadas a APIs externas ni telemetría.
+
 ## Licencia
 
 El código propio de Woffices Docs se distribuye bajo la licencia **MIT** ([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías nativas en [licenses/](licenses/), fuentes SIL OFL 1.1 en `assets/fonts/*-OFL.txt` y crates de Rust); consulta [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de → Ver licencias de terceros** dentro de la aplicación.

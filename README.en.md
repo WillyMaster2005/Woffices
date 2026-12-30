@@ -178,6 +178,13 @@ cargo test --workspace
 cargo run -p woffices
 ```
 
+## AI-Assisted Development
+
+Parts of Woffices Docs (implementation, refactoring, tests, and documentation) are developed with the assistance of AI coding agents, guided by the repository rules and architectural boundaries in [AGENTS.md](AGENTS.md) and `.opencode/skills/rust-skills/`.
+
+- All changes are directed and reviewed by the maintainer and verified with `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-boundaries.ps1`, and `cargo-deny` in CI.
+- This disclosure applies **strictly to development**: the shipped application runs 100% offline/local-first and includes no AI features, external API calls, accounts, or telemetry.
+
 ## License
 
 Licensed under the [MIT License](LICENSE). Third-party notices and embedded SIL OFL 1.1 font licenses live in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and `licenses/`.
