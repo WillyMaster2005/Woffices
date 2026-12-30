@@ -75,28 +75,25 @@ impl WofficesApp {
         self.search_filter = None;
     }
 
-    /// Pide al catálogo lo que pide la vista; no filtra registros en memoria.
+    /// Filtra y ordena los registros ya cargados en memoria (`self.records`),
+    /// evitando releer y deserializar todo `redb` en cada cambio de filtro.
     pub(super) fn refresh_visible(&mut self) {
-        let query = self.document_filter();
-        let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
+        if self.catalog.is_none() {
             return;
-        };
-        match catalog.query(&query) {
-            Ok(mut records) => {
-                if let Some(list_id) = self.library_view.reading_list.as_deref()
-                    && let Some(list) = self.reading_lists.iter().find(|l| l.id == list_id)
-                {
-                    reading_lists::order_records_by_list(&mut records, &list.document_ids);
-                }
-                self.visible = records
-                    .iter()
-                    .map(|record| to_library_document(record, self.page_for(&record.id)))
-                    .collect();
-                self.active_filter = query;
-                self.active_reading_list = self.library_view.reading_list.clone();
-            }
-            Err(error) => self.catalog_error = Some(error.to_string()),
         }
+        let query = self.document_filter();
+        let mut records = query.apply_refs(&self.records);
+        if let Some(list_id) = self.library_view.reading_list.as_deref()
+            && let Some(list) = self.reading_lists.iter().find(|l| l.id == list_id)
+        {
+            reading_lists::order_record_refs_by_list(&mut records, &list.document_ids);
+        }
+        self.visible = records
+            .into_iter()
+            .map(|record| to_library_document(record, self.page_for(&record.id)))
+            .collect();
+        self.active_filter = query;
+        self.active_reading_list = self.library_view.reading_list.clone();
     }
 
     /// Repite la consulta de la vista de búsqueda cuando cambia el filtro.
@@ -356,6 +353,7 @@ impl WofficesApp {
         }
         self.library_error = None;
         self.refresh_library();
+        self.prune_thumb_cache_now();
         if hash_changed {
             self.probe_unresolved();
         }
@@ -414,6 +412,7 @@ impl WofficesApp {
             .retain(|sel| !missing_ids.iter().any(|id| id == sel));
         self.library_error = None;
         self.refresh_library();
+        self.prune_thumb_cache_now();
         let text = if removed == 1 {
             woffices_ui::tr(
                 "1 referencia faltante quitada de la biblioteca.",

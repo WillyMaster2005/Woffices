@@ -269,6 +269,21 @@ impl DocumentFilter {
         documents.sort_by(|left, right| compare(self.sort, left, right));
         documents
     }
+
+    /// Filtra y ordena préstamos sobre un slice ya cargado en memoria, evitando
+    /// volver a leer el catálogo o clonar cada registro.
+    #[must_use]
+    pub fn apply_refs<'a, D: QueryDocument>(&self, documents: &'a [D]) -> Vec<&'a D> {
+        let needle = self.search.trim().to_lowercase();
+        let mut matched: Vec<&'a D> = documents
+            .iter()
+            .filter(|document| {
+                self.in_scope(*document) && matches_search(*document, &needle, self.search_field)
+            })
+            .collect();
+        matched.sort_by(|left, right| compare(self.sort, *left, *right));
+        matched
+    }
 }
 
 fn matches_search<D: QueryDocument + ?Sized>(
@@ -595,5 +610,21 @@ mod tests {
         ));
         assert!(!folder_contains_document(r"C:\Docs", r"D:\Docs\manual.pdf"));
         assert!(!folder_contains_document("", r"C:\Docs\manual.pdf"));
+    }
+
+    #[test]
+    fn apply_refs_matches_apply_without_cloning() {
+        let docs = library();
+        let filter = DocumentFilter::new()
+            .with_scope(DocumentScope::Favorites)
+            .with_search("a")
+            .with_sort(SortKey::Size);
+        let owned: Vec<&str> = filter.apply(library()).iter().map(|d| d.title).collect();
+        let borrowed: Vec<&str> = filter
+            .apply_refs(&docs)
+            .into_iter()
+            .map(|d| d.title)
+            .collect();
+        assert_eq!(borrowed, owned);
     }
 }

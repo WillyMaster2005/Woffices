@@ -229,26 +229,33 @@ fn the_details_panel_shows_the_selected_document() {
         );
     });
 
-    // Los botones llevan el icono del juego Phosphor delante del texto.
+    // Los botones llevan el icono del juego Phosphor en columna delante del texto.
     for expected in [
-        "DETALLES".to_owned(),
-        "Presupuesto".to_owned(),
-        "Sin autor".to_owned(),
-        r"C:\docs\presupuesto.pdf".to_owned(),
-        "PÁGINAS".to_owned(),
-        "TAMAÑO".to_owned(),
-        format!("{}  Abrir documento", icons::FILE_PDF),
-        format!("{}  Copiar ruta", icons::CLIPBOARD),
-        format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
-        format!("{}  Imprimir…", icons::PRINTER),
-        format!("{}  Añadir a favoritos", icons::STAR),
-        "ETIQUETAS".to_owned(),
-        "Impuestos  ×".to_owned(),
-        "Añadir etiqueta…".to_owned(),
+        "DETALLES",
+        "Presupuesto",
+        "Sin autor",
+        r"C:\docs\presupuesto.pdf",
+        "PÁGINAS",
+        "TAMAÑO",
+        "ETIQUETAS",
+        "Impuestos  ×",
+        "Añadir etiqueta…",
     ] {
         assert!(
-            texts.iter().any(|text| text == &expected),
+            texts.iter().any(|text| text == expected),
             "faltó «{expected}»: {texts:?}"
+        );
+    }
+    for (icon, label) in [
+        (icons::FILE_PDF, "Abrir documento"),
+        (icons::CLIPBOARD, "Copiar ruta"),
+        (icons::FOLDER_OPEN, "Mostrar en el Explorador"),
+        (icons::PRINTER, "Imprimir…"),
+        (icons::STAR, "Añadir a favoritos"),
+    ] {
+        assert!(
+            texts.windows(2).any(|w| w[0] == icon && w[1] == label),
+            "faltó ({icon}, «{label}»): {texts:?}"
         );
     }
 }
@@ -454,15 +461,18 @@ fn failed_document_details_show_reason_and_retry() {
         );
     });
 
-    for expected in [
-        "Archivo PDF dañado".to_owned(),
-        format!("{}  Abrir con otra app…", icons::ARROW_SQUARE_OUT),
-        format!("{}  Editar título y autor", icons::PENCIL_SIMPLE),
-        format!("{}  Reintentar análisis", icons::ARROWS_CLOCKWISE),
+    assert!(
+        texts.iter().any(|text| text == "Archivo PDF dañado"),
+        "faltó «Archivo PDF dañado»: {texts:?}"
+    );
+    for (icon, label) in [
+        (icons::ARROW_SQUARE_OUT, "Abrir con otra app…"),
+        (icons::PENCIL_SIMPLE, "Editar título y autor"),
+        (icons::ARROWS_CLOCKWISE, "Reintentar análisis"),
     ] {
         assert!(
-            texts.iter().any(|text| text == &expected),
-            "faltó «{expected}»: {texts:?}"
+            texts.windows(2).any(|w| w[0] == icon && w[1] == label),
+            "faltó ({icon}, «{label}»): {texts:?}"
         );
     }
 }
@@ -494,14 +504,18 @@ fn missing_document_details_and_header_offer_removal() {
         );
     });
 
-    for expected in [
-        format!("{} Quitar faltantes (1)", icons::TRASH),
-        format!("{}  Reubicar archivo…", icons::FOLDER_OPEN),
-        format!("{}  Quitar de la biblioteca", icons::TRASH),
+    let header_remove = format!("{} Quitar faltantes (1)", icons::TRASH);
+    assert!(
+        texts.iter().any(|text| text == &header_remove),
+        "faltó «{header_remove}»: {texts:?}"
+    );
+    for (icon, label) in [
+        (icons::FOLDER_OPEN, "Reubicar archivo…"),
+        (icons::TRASH, "Quitar de la biblioteca"),
     ] {
         assert!(
-            texts.iter().any(|text| text == &expected),
-            "faltó «{expected}»: {texts:?}"
+            texts.windows(2).any(|w| w[0] == icon && w[1] == label),
+            "faltó ({icon}, «{label}»): {texts:?}"
         );
     }
 }

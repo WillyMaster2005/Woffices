@@ -36,10 +36,27 @@ pub(super) fn render_list(
         .auto_shrink([false, false])
         .show_rows(ui, row_height, documents.len(), |ui, range| {
             view.visible_doc_range = range.clone();
+            let range_start = range.start;
+            let selected_flags: Vec<bool> = if view.selection.len() > 8 {
+                let set: std::collections::HashSet<&str> =
+                    view.selection.iter().map(String::as_str).collect();
+                documents[range.clone()]
+                    .iter()
+                    .map(|doc| set.contains(doc.id.as_str()))
+                    .collect()
+            } else {
+                documents[range.clone()]
+                    .iter()
+                    .map(|doc| view.selection.iter().any(|id| id == &doc.id))
+                    .collect()
+            };
             ui.spacing_mut().item_spacing.y = row_gap;
             for idx in range {
                 let doc = &documents[idx];
-                let selected = view.selection.iter().any(|id| id == &doc.id);
+                let selected = selected_flags
+                    .get(idx.saturating_sub(range_start))
+                    .copied()
+                    .unwrap_or(false);
                 let order_pos = reading_list_id.map(|_| idx);
                 let (response, list_action) = list_row(
                     ui,

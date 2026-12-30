@@ -651,12 +651,22 @@ impl WofficesApp {
                 } => {
                     self.pending_disk_thumbnails.remove(&document_id);
                     self.missed_disk_thumbnails.remove(&document_id);
+                    let hash_key = content_hash.to_ascii_lowercase();
+                    if let Some(existing) = self.hash_thumbnails.get(&hash_key) {
+                        self.thumb_tick = self.thumb_tick.wrapping_add(1);
+                        self.thumbnail_ids
+                            .insert(document_id.clone(), existing.id());
+                        self.thumbnail_hashes.insert(document_id, content_hash);
+                        self.hash_thumbnail_last_used
+                            .insert(hash_key, self.thumb_tick);
+                        continue;
+                    }
                     let color_image = egui::ColorImage::from_rgba_unmultiplied(
                         [image.width, image.height],
                         &image.rgba,
                     );
                     let texture = ctx.load_texture(
-                        format!("thumb_{document_id}"),
+                        format!("thumb_{hash_key}"),
                         color_image,
                         egui::TextureOptions::LINEAR,
                     );
@@ -678,6 +688,8 @@ impl WofficesApp {
                 crate::thumb_cache::ThumbCacheEvent::Cleared { removed, stats } => {
                     self.settings.thumb_cache_stats = Some((stats.files, stats.bytes));
                     self.thumbnails.clear();
+                    self.hash_thumbnails.clear();
+                    self.hash_thumbnail_last_used.clear();
                     self.thumbnail_ids.clear();
                     self.thumbnail_hashes.clear();
                     self.thumbnail_last_used.clear();
@@ -707,25 +719,44 @@ impl WofficesApp {
     ) {
         self.pending_thumbnails.remove(&document_id);
         let content_hash = self.pending_thumbnail_hashes.remove(&document_id);
-        let color_image =
-            egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
-        let texture = ctx.load_texture(
-            format!("thumb_{document_id}"),
-            color_image,
-            egui::TextureOptions::LINEAR,
-        );
         let min_keep = self
             .library_view
             .visible_doc_range
             .len()
             .max(self.search_view.visible_doc_range.len())
             + 32;
-        if let Some(hash) = content_hash {
-            self.insert_thumbnail(document_id, Some(hash.clone()), texture, min_keep);
-            if let Some(cache) = self.thumb_cache.as_ref() {
-                cache.save(hash, image);
+        if let Some(hash) = content_hash.filter(|h| !h.is_empty()) {
+            let hash_key = hash.to_ascii_lowercase();
+            if let Some(existing) = self.hash_thumbnails.get(&hash_key) {
+                self.thumb_tick = self.thumb_tick.wrapping_add(1);
+                self.thumbnail_ids
+                    .insert(document_id.clone(), existing.id());
+                self.thumbnail_hashes.insert(document_id, hash);
+                self.hash_thumbnail_last_used
+                    .insert(hash_key, self.thumb_tick);
+            } else {
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width, image.height],
+                    &image.rgba,
+                );
+                let texture = ctx.load_texture(
+                    format!("thumb_{hash_key}"),
+                    color_image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.insert_thumbnail(document_id, Some(hash.clone()), texture, min_keep);
+                if let Some(cache) = self.thumb_cache.as_ref() {
+                    cache.save(hash, image);
+                }
             }
         } else {
+            let color_image =
+                egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba);
+            let texture = ctx.load_texture(
+                format!("thumb_{document_id}"),
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
             self.insert_thumbnail(document_id, None, texture, min_keep);
         }
         ctx.request_repaint();

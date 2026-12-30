@@ -47,7 +47,7 @@ impl WofficesApp {
             .map(|doc| ReaderDocMeta {
                 title: doc.title.as_str(),
                 author: doc.author.as_deref(),
-                thumbnail: self.thumbnails.get(&doc.id).map(egui::TextureHandle::id),
+                thumbnail: self.thumbnail_ids.get(&doc.id).copied(),
             })
             .or_else(|| {
                 doc_name.as_deref().map(|title| ReaderDocMeta {

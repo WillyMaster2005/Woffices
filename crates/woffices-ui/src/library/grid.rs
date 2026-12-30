@@ -47,6 +47,19 @@ pub(super) fn render_grid(
             let doc_start = (range.start * columns).min(documents.len());
             let doc_end = (range.end * columns).min(documents.len());
             view.visible_doc_range = doc_start..doc_end;
+            let selected_flags: Vec<bool> = if view.selection.len() > 8 {
+                let set: std::collections::HashSet<&str> =
+                    view.selection.iter().map(String::as_str).collect();
+                documents[doc_start..doc_end]
+                    .iter()
+                    .map(|doc| set.contains(doc.id.as_str()))
+                    .collect()
+            } else {
+                documents[doc_start..doc_end]
+                    .iter()
+                    .map(|doc| view.selection.iter().any(|id| id == &doc.id))
+                    .collect()
+            };
             for row in range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = grid_gap;
@@ -61,7 +74,10 @@ pub(super) fn render_grid(
 
                     for (offset, doc) in documents[start..end].iter().enumerate() {
                         let order_pos = reading_list_id.map(|_| start + offset);
-                        let selected = view.selection.iter().any(|id| id == &doc.id);
+                        let selected = selected_flags
+                            .get((start + offset).saturating_sub(doc_start))
+                            .copied()
+                            .unwrap_or(false);
                         let response = document_card(
                             ui,
                             doc,

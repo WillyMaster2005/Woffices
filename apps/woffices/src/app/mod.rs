@@ -621,8 +621,12 @@ pub struct WofficesApp {
     auto_read_suppressed: bool,
     /// Documentos con una sonda de metadatos en vuelo; evita peticiones dobles.
     probing: HashSet<String>,
-    /// Miniaturas ya subidas a GPU para biblioteca y búsqueda.
+    /// Miniaturas ya subidas a GPU para documentos sin hash `BLAKE3`.
     thumbnails: HashMap<String, egui::TextureHandle>,
+    /// Miniaturas compartidas en GPU indexadas por `content_hash` en minúsculas.
+    hash_thumbnails: HashMap<String, egui::TextureHandle>,
+    /// Marca lógica del último uso de cada textura compartida por `content_hash`.
+    hash_thumbnail_last_used: HashMap<String, u64>,
     /// Mapa cacheado `document_id -> TextureId` para evitar clones por fotograma.
     thumbnail_ids: HashMap<String, egui::TextureId>,
     /// Hash `BLAKE3` correspondiente a cada miniatura cargada en GPU.
@@ -959,6 +963,8 @@ impl WofficesApp {
             auto_read_suppressed: false,
             probing: HashSet::new(),
             thumbnails: HashMap::new(),
+            hash_thumbnails: HashMap::new(),
+            hash_thumbnail_last_used: HashMap::new(),
             thumbnail_ids: HashMap::new(),
             thumbnail_hashes: HashMap::new(),
             thumbnail_last_used: HashMap::new(),
@@ -1341,14 +1347,11 @@ fn render_reader_error(ui: &mut egui::Ui, error: &str) -> bool {
                         .wrap(),
                     );
                     ui.add_space(18.0);
-                    if woffices_ui::theme::panel_primary_button(
+                    if woffices_ui::theme::panel_primary_button_icon(
                         ui,
                         210.0,
-                        &format!(
-                            "{}  {}",
-                            woffices_ui::icons::ARROW_LEFT,
-                            woffices_ui::tr("Volver a la biblioteca", "Back to library")
-                        ),
+                        woffices_ui::icons::ARROW_LEFT,
+                        woffices_ui::tr("Volver a la biblioteca", "Back to library"),
                     ) {
                         back = true;
                     }

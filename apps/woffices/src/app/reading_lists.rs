@@ -57,8 +57,11 @@ pub(super) fn summarize_reading_lists(
         .collect()
 }
 
-/// Ordena `records` siguiendo estrictamente el orden de `ordered_ids`.
-pub(super) fn order_records_by_list(records: &mut Vec<DocumentRecord>, ordered_ids: &[String]) {
+/// Ordena préstamos de registros siguiendo estrictamente el orden de `ordered_ids`.
+pub(super) fn order_record_refs_by_list(
+    records: &mut Vec<&DocumentRecord>,
+    ordered_ids: &[String],
+) {
     let rank: HashMap<&str, usize> = ordered_ids
         .iter()
         .enumerate()
@@ -328,7 +331,7 @@ mod tests {
 
     #[test]
     fn summarizes_progress_and_preserves_manual_order() {
-        let mut records = vec![doc("a", 10, false), doc("b", 20, true), doc("c", 30, false)];
+        let records = vec![doc("a", 10, false), doc("b", 20, true), doc("c", 30, false)];
         let list = Collection {
             id: "l1".to_owned(),
             name: "Auditoría".to_owned(),
@@ -349,8 +352,9 @@ mod tests {
         assert_eq!(summaries[0].progress_percent(), 33);
         assert_eq!(summaries[0].document_ids, vec!["c", "b", "a"]);
 
-        order_records_by_list(&mut records, &list.document_ids);
-        let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+        let mut refs: Vec<&DocumentRecord> = records.iter().collect();
+        order_record_refs_by_list(&mut refs, &list.document_ids);
+        let ids: Vec<&str> = refs.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["c", "b", "a"]);
     }
 }

@@ -15,6 +15,15 @@ impl WofficesApp {
         if self.thumb_cache_pruned || !self.initial_reconcile_done || self.catalog_error.is_some() {
             return;
         }
+        self.prune_thumb_cache_now();
+        self.thumb_cache_pruned = true;
+    }
+
+    /// Lanza en segundo plano la poda de portadas huérfanas tras bajas o cambios de hash.
+    pub(super) fn prune_thumb_cache_now(&mut self) {
+        if self.catalog_error.is_some() {
+            return;
+        }
         let Some(cache) = self.thumb_cache.as_ref() else {
             return;
         };
@@ -25,7 +34,6 @@ impl WofficesApp {
             .map(|record| record.content_hash.to_ascii_lowercase())
             .collect();
         cache.prune(live_hashes, crate::thumb_cache::THUMB_CACHE_MAX_BYTES);
-        self.thumb_cache_pruned = true;
     }
 
     pub(super) fn insert_thumbnail(
@@ -37,13 +45,17 @@ impl WofficesApp {
     ) {
         self.thumb_tick = self.thumb_tick.wrapping_add(1);
         let tex_id = texture.id();
-        self.thumbnails.insert(document_id.clone(), texture);
-        self.thumbnail_ids.insert(document_id.clone(), tex_id);
-        self.thumbnail_last_used
-            .insert(document_id.clone(), self.thumb_tick);
-        if let Some(hash) = content_hash {
-            self.thumbnail_hashes.insert(document_id, hash);
+        if let Some(hash) = content_hash.filter(|h| !h.is_empty()) {
+            let key = hash.to_ascii_lowercase();
+            self.hash_thumbnails.insert(key.clone(), texture);
+            self.hash_thumbnail_last_used.insert(key, self.thumb_tick);
+            self.thumbnail_hashes.insert(document_id.clone(), hash);
+        } else {
+            self.thumbnails.insert(document_id.clone(), texture);
+            self.thumbnail_last_used
+                .insert(document_id.clone(), self.thumb_tick);
         }
+        self.thumbnail_ids.insert(document_id, tex_id);
         self.evict_excess_thumbnails(min_keep);
     }
 
@@ -57,17 +69,47 @@ impl WofficesApp {
     fn evict_excess_thumbnails(&mut self, min_keep: usize) {
         const MAX_GPU_THUMBNAILS: usize = 400;
         let cap = MAX_GPU_THUMBNAILS.max(min_keep);
-        while self.thumbnails.len() > cap {
-            let victim = self
+        let active_hash = self
+            .current_document_id
+            .as_deref()
+            .and_then(|id| self.thumbnail_hashes.get(id))
+            .map(|h| h.to_ascii_lowercase());
+        while self.hash_thumbnails.len() + self.thumbnails.len() > cap {
+            let oldest_hash = self
+                .hash_thumbnail_last_used
+                .iter()
+                .filter(|(hash, _)| active_hash.as_deref() != Some(hash.as_str()))
+                .min_by_key(|(_, tick)| **tick)
+                .map(|(hash, tick)| (hash.clone(), *tick));
+            let oldest_doc = self
                 .thumbnail_last_used
                 .iter()
                 .filter(|(id, _)| self.current_document_id.as_deref() != Some(id.as_str()))
                 .min_by_key(|(_, tick)| **tick)
-                .map(|(id, _)| id.clone());
-            let Some(victim_id) = victim else {
-                break;
-            };
-            self.remove_thumbnail(&victim_id);
+                .map(|(id, tick)| (id.clone(), *tick));
+            match (oldest_hash, oldest_doc) {
+                (Some((hash, h_tick)), Some((_, d_tick))) if h_tick <= d_tick => {
+                    self.evict_hash_thumbnail(&hash);
+                }
+                (Some((hash, _)), None) => self.evict_hash_thumbnail(&hash),
+                (_, Some((doc_id, _))) => self.remove_thumbnail(&doc_id),
+                (None, None) => break,
+            }
+        }
+    }
+
+    fn evict_hash_thumbnail(&mut self, hash_key: &str) {
+        self.hash_thumbnails.remove(hash_key);
+        self.hash_thumbnail_last_used.remove(hash_key);
+        let stale_ids: Vec<String> = self
+            .thumbnail_hashes
+            .iter()
+            .filter(|(_, h)| h.eq_ignore_ascii_case(hash_key))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale_ids {
+            self.thumbnail_hashes.remove(&id);
+            self.thumbnail_ids.remove(&id);
         }
     }
 
@@ -106,6 +148,13 @@ impl WofficesApp {
         let mut pdf_requests: Vec<(String, String, std::path::PathBuf)> = Vec::new();
         let pending_pdf_count = self.pending_thumbnails.len();
 
+        let mut queued_hashes: HashSet<String> = self
+            .pending_thumbnail_hashes
+            .values()
+            .filter(|h| !h.is_empty())
+            .map(|h| h.to_ascii_lowercase())
+            .collect();
+
         for idx in start..end {
             let doc = if from_library {
                 &self.visible[idx]
@@ -115,14 +164,32 @@ impl WofficesApp {
             if !matches!(doc.status, woffices_core::DocumentStatus::Ready) {
                 continue;
             }
-            if self.thumbnails.contains_key(&doc.id) {
+            if self.thumbnail_ids.contains_key(&doc.id) {
                 if self.thumbnail_hashes.get(&doc.id) == Some(&doc.content_hash) {
-                    if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
+                    if !doc.content_hash.is_empty() {
+                        let key = doc.content_hash.to_ascii_lowercase();
+                        if let Some(entry) = self.hash_thumbnail_last_used.get_mut(&key) {
+                            *entry = tick;
+                        }
+                    } else if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
                         *entry = tick;
                     }
                     continue;
                 }
                 stale_ids.push(doc.id.clone());
+            }
+            if !doc.content_hash.is_empty() {
+                let key = doc.content_hash.to_ascii_lowercase();
+                if let Some(texture) = self.hash_thumbnails.get(&key) {
+                    self.thumbnail_ids.insert(doc.id.clone(), texture.id());
+                    self.thumbnail_hashes
+                        .insert(doc.id.clone(), doc.content_hash.clone());
+                    self.hash_thumbnail_last_used.insert(key, tick);
+                    continue;
+                }
+                if queued_hashes.contains(&key) {
+                    continue;
+                }
             }
             if self.pending_thumbnails.contains(&doc.id)
                 || self.pending_disk_thumbnails.contains(&doc.id)
@@ -136,6 +203,7 @@ impl WofficesApp {
                 && !self.missed_disk_thumbnails.contains(&doc.id);
             if needs_disk_probe {
                 if disk_requests.len() < MAX_DISK_PER_FRAME {
+                    queued_hashes.insert(doc.content_hash.to_ascii_lowercase());
                     disk_requests.push((doc.id.clone(), doc.content_hash.clone()));
                 }
                 continue;
@@ -144,6 +212,9 @@ impl WofficesApp {
             if pending_pdf_count + pdf_requests.len() < MAX_IN_FLIGHT
                 && pdf_requests.len() < MAX_PER_FRAME
             {
+                if !doc.content_hash.is_empty() {
+                    queued_hashes.insert(doc.content_hash.to_ascii_lowercase());
+                }
                 pdf_requests.push((
                     doc.id.clone(),
                     doc.content_hash.clone(),
@@ -161,14 +232,32 @@ impl WofficesApp {
                 if !matches!(doc.status, woffices_core::DocumentStatus::Ready) {
                     continue;
                 }
-                if self.thumbnails.contains_key(&doc.id) {
+                if self.thumbnail_ids.contains_key(&doc.id) {
                     if self.thumbnail_hashes.get(&doc.id) == Some(&doc.content_hash) {
-                        if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
+                        if !doc.content_hash.is_empty() {
+                            let key = doc.content_hash.to_ascii_lowercase();
+                            if let Some(entry) = self.hash_thumbnail_last_used.get_mut(&key) {
+                                *entry = tick;
+                            }
+                        } else if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
                             *entry = tick;
                         }
                         continue;
                     }
                     stale_ids.push(doc.id.clone());
+                }
+                if !doc.content_hash.is_empty() {
+                    let key = doc.content_hash.to_ascii_lowercase();
+                    if let Some(texture) = self.hash_thumbnails.get(&key) {
+                        self.thumbnail_ids.insert(doc.id.clone(), texture.id());
+                        self.thumbnail_hashes
+                            .insert(doc.id.clone(), doc.content_hash.clone());
+                        self.hash_thumbnail_last_used.insert(key, tick);
+                        continue;
+                    }
+                    if queued_hashes.contains(&key) {
+                        continue;
+                    }
                 }
                 if self.pending_thumbnails.contains(&doc.id)
                     || self.pending_disk_thumbnails.contains(&doc.id)
@@ -181,11 +270,15 @@ impl WofficesApp {
                     && !self.missed_disk_thumbnails.contains(&doc.id);
                 if needs_disk_probe {
                     if disk_requests.len() < MAX_DISK_PER_FRAME {
+                        queued_hashes.insert(doc.content_hash.to_ascii_lowercase());
                         disk_requests.push((doc.id.clone(), doc.content_hash.clone()));
                     }
                 } else if pending_pdf_count + pdf_requests.len() < MAX_IN_FLIGHT
                     && pdf_requests.len() < MAX_PER_FRAME
                 {
+                    if !doc.content_hash.is_empty() {
+                        queued_hashes.insert(doc.content_hash.to_ascii_lowercase());
+                    }
                     pdf_requests.push((
                         doc.id.clone(),
                         doc.content_hash.clone(),

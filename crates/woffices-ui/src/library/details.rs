@@ -15,8 +15,15 @@ pub(super) fn render_details(
 ) {
     // Un documento puede desaparecer de la lista por un filtro o por la
     // reconciliación: los identificadores que ya no se ven se descartan.
-    view.selection
-        .retain(|id| documents.iter().any(|doc| &doc.id == id));
+    if view.selection.len() > 4 && documents.len() > 8 {
+        let visible_ids: std::collections::HashSet<&str> =
+            documents.iter().map(|doc| doc.id.as_str()).collect();
+        view.selection
+            .retain(|id| visible_ids.contains(id.as_str()));
+    } else {
+        view.selection
+            .retain(|id| documents.iter().any(|doc| &doc.id == id));
+    }
     if view.selection.is_empty() {
         return;
     }
@@ -248,14 +255,11 @@ pub(super) fn render_details(
                     }
 
                     ui.add_space(14.0);
-                    if crate::theme::panel_primary_button(
+                    if crate::theme::panel_primary_button_icon(
                         ui,
                         content_width,
-                        &format!(
-                            "{}  {}",
-                            icons::FILE_PDF,
-                            tr("Abrir documento", "Open document")
-                        ),
+                        icons::FILE_PDF,
+                        tr("Abrir documento", "Open document"),
                     ) {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
                     }
@@ -269,41 +273,43 @@ pub(super) fn render_details(
                     if copied_recently {
                         ctx.request_repaint_after(std::time::Duration::from_millis(120));
                     }
-                    let (copy_label, copy_color) = if copied_recently {
+                    let (copy_icon, copy_label, copy_color) = if copied_recently {
                         (
-                            format!("{}  {}", icons::CHECK, tr("Ruta copiada", "Path copied")),
+                            icons::CHECK,
+                            tr("Ruta copiada", "Path copied"),
                             Theme::success(),
                         )
                     } else {
                         (
-                            format!("{}  {}", icons::CLIPBOARD, tr("Copiar ruta", "Copy path")),
+                            icons::CLIPBOARD,
+                            tr("Copiar ruta", "Copy path"),
                             Theme::text_secondary(),
                         )
                     };
-                    if crate::theme::panel_action_row(ui, content_width, &copy_label, copy_color) {
+                    if crate::theme::panel_action_row_icon(
+                        ui,
+                        content_width,
+                        copy_icon,
+                        copy_label,
+                        copy_color,
+                    ) {
                         ui.ctx().copy_text(selected.path.clone());
                         ctx.data_mut(|data| data.insert_temp(copy_id, now));
                     }
-                    if crate::theme::panel_action_row(
+                    if crate::theme::panel_action_row_icon(
                         ui,
                         content_width,
-                        &format!(
-                            "{}  {}",
-                            icons::FOLDER_OPEN,
-                            tr("Mostrar en el Explorador", "Show in Explorer")
-                        ),
+                        icons::FOLDER_OPEN,
+                        tr("Mostrar en el Explorador", "Show in Explorer"),
                         Theme::text_secondary(),
                     ) {
                         *action = Some(LibraryAction::Reveal(selected.id.clone()));
                     }
-                    if crate::theme::panel_action_row(
+                    if crate::theme::panel_action_row_icon(
                         ui,
                         content_width,
-                        &format!(
-                            "{}  {}",
-                            icons::ARROW_SQUARE_OUT,
-                            tr("Abrir con otra app…", "Open with another app…")
-                        ),
+                        icons::ARROW_SQUARE_OUT,
+                        tr("Abrir con otra app…", "Open with another app…"),
                         Theme::text_secondary(),
                     ) {
                         *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
@@ -313,14 +319,11 @@ pub(super) fn render_details(
                         render_ocr_job_box(ui, content_width, &selected.id, job, action);
                     } else if selected.status == DocumentStatus::Ready && selected.scanned {
                         if view.ocr_available {
-                            if crate::theme::panel_action_row(
+                            if crate::theme::panel_action_row_icon(
                                 ui,
                                 content_width,
-                                &format!(
-                                    "{}  {}",
-                                    icons::FILE_TEXT,
-                                    tr("Reconocer texto (OCR)", "Recognize text (OCR)")
-                                ),
+                                icons::FILE_TEXT,
+                                tr("Reconocer texto (OCR)", "Recognize text (OCR)"),
                                 Theme::accent_text(),
                             ) {
                                 *action = Some(LibraryAction::RunOcr(selected.id.clone()));
@@ -355,28 +358,22 @@ pub(super) fn render_details(
                     } else if selected.status == DocumentStatus::Ready
                         && selected.text_source == TextSource::Ocr
                     {
-                        if crate::theme::panel_action_row(
+                        if crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!(
-                                "{}  {}",
-                                icons::FLOPPY_DISK,
-                                tr("Guardar copia con OCR…", "Save searchable OCR copy…")
-                            ),
+                            icons::FLOPPY_DISK,
+                            tr("Guardar copia con OCR…", "Save searchable OCR copy…"),
                             Theme::accent_text(),
                         ) {
                             *action =
                                 Some(LibraryAction::ExportSearchableOcrPdf(selected.id.clone()));
                         }
                         if view.ocr_available
-                            && crate::theme::panel_action_row(
+                            && crate::theme::panel_action_row_icon(
                                 ui,
                                 content_width,
-                                &format!(
-                                    "{}  {}",
-                                    icons::ARROWS_CLOCKWISE,
-                                    tr("Reprocesar con OCR…", "Re-run OCR…")
-                                ),
+                                icons::ARROWS_CLOCKWISE,
+                                tr("Reprocesar con OCR…", "Re-run OCR…"),
                                 Theme::text_secondary(),
                             )
                         {
@@ -438,14 +435,11 @@ pub(super) fn render_details(
                                 .wrap(),
                             );
                         }
-                        if crate::theme::panel_action_row(
+                        if crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!(
-                                "{}  {}",
-                                icons::ARROWS_CLOCKWISE,
-                                tr("Reintentar análisis", "Retry analysis")
-                            ),
+                            icons::ARROWS_CLOCKWISE,
+                            tr("Reintentar análisis", "Retry analysis"),
                             Theme::accent_text(),
                         ) {
                             *action = Some(LibraryAction::Retry(selected.id.clone()));
@@ -453,38 +447,33 @@ pub(super) fn render_details(
                     }
                     if selected.status == DocumentStatus::Ready
                         && selected.page_count > 0
-                        && crate::theme::panel_action_row(
+                        && crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!("{}  {}", icons::PRINTER, tr("Imprimir…", "Print…")),
+                            icons::PRINTER,
+                            tr("Imprimir…", "Print…"),
                             Theme::text_secondary(),
                         )
                     {
                         *action = Some(LibraryAction::Print(selected.id.clone()));
                     }
                     if selected.status == DocumentStatus::Missing
-                        && crate::theme::panel_action_row(
+                        && crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!(
-                                "{}  {}",
-                                icons::FOLDER_OPEN,
-                                tr("Reubicar archivo…", "Relocate file…")
-                            ),
+                            icons::FOLDER_OPEN,
+                            tr("Reubicar archivo…", "Relocate file…"),
                             Theme::accent(),
                         )
                     {
                         *action = Some(LibraryAction::RelocateMissing(selected.id.clone()));
                     }
                     if selected.status == DocumentStatus::Missing
-                        && crate::theme::panel_action_row(
+                        && crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!(
-                                "{}  {}",
-                                icons::TRASH,
-                                tr("Quitar de la biblioteca", "Remove from library")
-                            ),
+                            icons::TRASH,
+                            tr("Quitar de la biblioteca", "Remove from library"),
                             Theme::danger(),
                         )
                     {
@@ -492,14 +481,11 @@ pub(super) fn render_details(
                     }
                     let editing_this = view.editing_doc_id.as_deref() == Some(selected.id.as_str());
                     if !editing_this
-                        && crate::theme::panel_action_row(
+                        && crate::theme::panel_action_row_icon(
                             ui,
                             content_width,
-                            &format!(
-                                "{}  {}",
-                                icons::PENCIL_SIMPLE,
-                                tr("Editar título y autor", "Edit title and author")
-                            ),
+                            icons::PENCIL_SIMPLE,
+                            tr("Editar título y autor", "Edit title and author"),
                             Theme::text_secondary(),
                         )
                     {
@@ -595,51 +581,44 @@ pub(super) fn render_details(
                     }
                     let (favorite_label, favorite_color) = if selected.favorite {
                         (
-                            format!(
-                                "{}  {}",
-                                icons::STAR,
-                                tr("Quitar de favoritos", "Remove from favorites")
-                            ),
+                            tr("Quitar de favoritos", "Remove from favorites"),
                             Theme::warning(),
                         )
                     } else {
                         (
-                            format!(
-                                "{}  {}",
-                                icons::STAR,
-                                tr("Añadir a favoritos", "Add to favorites")
-                            ),
+                            tr("Añadir a favoritos", "Add to favorites"),
                             Theme::text_secondary(),
                         )
                     };
-                    if crate::theme::panel_action_row(
+                    if crate::theme::panel_action_row_icon(
                         ui,
                         content_width,
-                        &favorite_label,
+                        icons::STAR,
+                        favorite_label,
                         favorite_color,
                     ) {
                         *action = Some(LibraryAction::ToggleFavorite(selected.id.clone()));
                     }
-                    let (read_label, read_color) = if selected.read {
+                    let (read_icon, read_label, read_color) = if selected.read {
                         (
-                            format!(
-                                "{}  {}",
-                                icons::BOOK_OPEN,
-                                tr("Marcar como no leído", "Mark as unread")
-                            ),
+                            icons::BOOK_OPEN,
+                            tr("Marcar como no leído", "Mark as unread"),
                             Theme::text_secondary(),
                         )
                     } else {
                         (
-                            format!(
-                                "{}  {}",
-                                icons::CHECK,
-                                tr("Marcar como leído", "Mark as read")
-                            ),
+                            icons::CHECK,
+                            tr("Marcar como leído", "Mark as read"),
                             Theme::success(),
                         )
                     };
-                    if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+                    if crate::theme::panel_action_row_icon(
+                        ui,
+                        content_width,
+                        read_icon,
+                        read_label,
+                        read_color,
+                    ) {
                         *action = Some(LibraryAction::ToggleRead(selected.id.clone()));
                     }
 
@@ -823,10 +802,19 @@ pub(super) fn render_bulk_details(
     reading_lists: &[ReadingListSummary],
     action: &mut Option<LibraryAction>,
 ) {
-    let selected: Vec<&LibraryDocument> = documents
-        .iter()
-        .filter(|doc| view.selection.iter().any(|id| id == &doc.id))
-        .collect();
+    let selected: Vec<&LibraryDocument> = if view.selection.len() > 8 {
+        let selected_ids: std::collections::HashSet<&str> =
+            view.selection.iter().map(String::as_str).collect();
+        documents
+            .iter()
+            .filter(|doc| selected_ids.contains(doc.id.as_str()))
+            .collect()
+    } else {
+        documents
+            .iter()
+            .filter(|doc| view.selection.iter().any(|id| id == &doc.id))
+            .collect()
+    };
     let Some(first) = selected.first() else {
         return;
     };
@@ -918,28 +906,28 @@ pub(super) fn render_bulk_details(
                     .color(Theme::text_muted()),
             );
             ui.add_space(6.0);
-            let (read_label, read_color, next_read) = if all_read {
+            let (read_icon, read_label, read_color, next_read) = if all_read {
                 (
-                    format!(
-                        "{}  {}",
-                        icons::BOOK_OPEN,
-                        tr("Marcar todos como no leídos", "Mark all as unread")
-                    ),
+                    icons::BOOK_OPEN,
+                    tr("Marcar todos como no leídos", "Mark all as unread"),
                     Theme::text_secondary(),
                     false,
                 )
             } else {
                 (
-                    format!(
-                        "{}  {}",
-                        icons::CHECK,
-                        tr("Marcar todos como leídos", "Mark all as read")
-                    ),
+                    icons::CHECK,
+                    tr("Marcar todos como leídos", "Mark all as read"),
                     Theme::success(),
                     true,
                 )
             };
-            if crate::theme::panel_action_row(ui, content_width, &read_label, read_color) {
+            if crate::theme::panel_action_row_icon(
+                ui,
+                content_width,
+                read_icon,
+                read_label,
+                read_color,
+            ) {
                 *action = Some(LibraryAction::BulkSetRead {
                     ids: ids.clone(),
                     read: next_read,
@@ -947,26 +935,24 @@ pub(super) fn render_bulk_details(
             }
             let (fav_label, fav_color, next_fav) = if all_favorite {
                 (
-                    format!(
-                        "{}  {}",
-                        icons::STAR,
-                        tr("Quitar todos de favoritos", "Remove all from favorites")
-                    ),
+                    tr("Quitar todos de favoritos", "Remove all from favorites"),
                     Theme::warning(),
                     false,
                 )
             } else {
                 (
-                    format!(
-                        "{}  {}",
-                        icons::STAR,
-                        tr("Añadir todos a favoritos", "Add all to favorites")
-                    ),
+                    tr("Añadir todos a favoritos", "Add all to favorites"),
                     Theme::text_secondary(),
                     true,
                 )
             };
-            if crate::theme::panel_action_row(ui, content_width, &fav_label, fav_color) {
+            if crate::theme::panel_action_row_icon(
+                ui,
+                content_width,
+                icons::STAR,
+                fav_label,
+                fav_color,
+            ) {
                 *action = Some(LibraryAction::BulkSetFavorite {
                     ids: ids.clone(),
                     favorite: next_fav,
@@ -979,21 +965,14 @@ pub(super) fn render_bulk_details(
                 .collect();
             if view.ocr_available && !scanned_ids.is_empty() {
                 let ocr_label = if crate::i18n::is_english() {
-                    format!(
-                        "{}  Recognize text (OCR) ({})",
-                        icons::FILE_TEXT,
-                        scanned_ids.len()
-                    )
+                    format!("Recognize text (OCR) ({})", scanned_ids.len())
                 } else {
-                    format!(
-                        "{}  Reconocer texto (OCR) ({})",
-                        icons::FILE_TEXT,
-                        scanned_ids.len()
-                    )
+                    format!("Reconocer texto (OCR) ({})", scanned_ids.len())
                 };
-                if crate::theme::panel_action_row(
+                if crate::theme::panel_action_row_icon(
                     ui,
                     content_width,
+                    icons::FILE_TEXT,
                     &ocr_label,
                     Theme::accent_text(),
                 ) {
@@ -1149,27 +1128,21 @@ pub(super) fn render_bulk_details(
 
         crate::theme::scroll_gutter(ui, |ui| {
             ui.add_space(16.0);
-            if crate::theme::panel_primary_button(
+            if crate::theme::panel_primary_button_icon(
                 ui,
                 content_width,
-                &format!(
-                    "{}  {}",
-                    icons::FILE_PDF,
-                    tr("Abrir el primero", "Open first")
-                ),
+                icons::FILE_PDF,
+                tr("Abrir el primero", "Open first"),
             ) {
                 *action = Some(LibraryAction::Open(first.id.clone()));
                 close = true;
             }
             ui.add_space(6.0);
-            if crate::theme::panel_action_row(
+            if crate::theme::panel_action_row_icon(
                 ui,
                 content_width,
-                &format!(
-                    "{}  {}",
-                    icons::X,
-                    tr("Quitar selección", "Clear selection")
-                ),
+                icons::X,
+                tr("Quitar selección", "Clear selection"),
                 Theme::text_secondary(),
             ) {
                 close = true;
@@ -1197,9 +1170,14 @@ fn reading_lists_chips(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for list in lists {
-            let all_in = ids
-                .iter()
-                .all(|doc_id| list.document_ids.iter().any(|known| known == doc_id));
+            let all_in = if ids.len() > 8 && list.document_ids.len() > 8 {
+                let known: std::collections::HashSet<&str> =
+                    list.document_ids.iter().map(String::as_str).collect();
+                ids.iter().all(|doc_id| known.contains(doc_id.as_str()))
+            } else {
+                ids.iter()
+                    .all(|doc_id| list.document_ids.iter().any(|known| known == doc_id))
+            };
             let label = if all_in {
                 format!("{} {}  ×", icons::CHECK, list.name)
             } else {

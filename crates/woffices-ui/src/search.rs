@@ -9,8 +9,8 @@ use crate::icons;
 use crate::library::{LibraryDocument, format_bytes, paint_cover_or_thumbnail};
 use crate::theme::{
     RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, floating_panel_frame,
-    ghost_button, hairline_divider, kbd_pill, metric_cell, paint_focus_ring, panel_action_row,
-    panel_primary_button, scroll_gutter, semantic_pill,
+    ghost_button, hairline_divider, kbd_pill, metric_cell, paint_focus_ring, panel_action_row_icon,
+    panel_primary_button_icon, scroll_gutter, semantic_pill,
 };
 
 /// Identificador del campo de búsqueda, para que el anfitrión le dé el foco.
@@ -571,30 +571,35 @@ fn render_preview(
                             }
 
                             ui.add_space(14.0);
-                            let open_label = match item.matched_page {
+                            let open_label: std::borrow::Cow<'static, str> = match item.matched_page
+                            {
                                 Some(page) => {
-                                    format!("{}  Abrir en página {}", icons::FILE_PDF, page + 1)
+                                    std::borrow::Cow::Owned(format!("Abrir en página {}", page + 1))
                                 }
-                                None => format!("{}  Abrir documento", icons::FILE_PDF),
+                                None => std::borrow::Cow::Borrowed("Abrir documento"),
                             };
-                            if panel_primary_button(ui, content_width, &open_label) {
+                            if panel_primary_button_icon(
+                                ui,
+                                content_width,
+                                icons::FILE_PDF,
+                                &open_label,
+                            ) {
                                 *action = Some(open_action(item));
                             }
 
                             ui.add_space(8.0);
                             let (favorite_label, favorite_color) = if doc.favorite {
-                                (
-                                    format!("{}  Quitar de favoritos", icons::STAR),
-                                    Theme::warning(),
-                                )
+                                ("Quitar de favoritos", Theme::warning())
                             } else {
-                                (
-                                    format!("{}  Añadir a favoritos", icons::STAR),
-                                    Theme::text_secondary(),
-                                )
+                                ("Añadir a favoritos", Theme::text_secondary())
                             };
-                            if panel_action_row(ui, content_width, &favorite_label, favorite_color)
-                            {
+                            if panel_action_row_icon(
+                                ui,
+                                content_width,
+                                icons::STAR,
+                                favorite_label,
+                                favorite_color,
+                            ) {
                                 *action = Some(SearchAction::ToggleFavorite(doc.id.clone()));
                             }
                             let copy_id = egui::Id::new("search_path_copied_at").with(&doc.id);
@@ -605,22 +610,26 @@ fn render_preview(
                             if copied_recently {
                                 ctx.request_repaint_after(std::time::Duration::from_millis(120));
                             }
-                            let (copy_label, copy_color) = if copied_recently {
-                                (format!("{}  Ruta copiada", icons::CHECK), Theme::success())
+                            let (copy_icon, copy_label, copy_color) = if copied_recently {
+                                (icons::CHECK, "Ruta copiada", Theme::success())
                             } else {
-                                (
-                                    format!("{}  Copiar ruta", icons::CLIPBOARD),
-                                    Theme::text_secondary(),
-                                )
+                                (icons::CLIPBOARD, "Copiar ruta", Theme::text_secondary())
                             };
-                            if panel_action_row(ui, content_width, &copy_label, copy_color) {
+                            if panel_action_row_icon(
+                                ui,
+                                content_width,
+                                copy_icon,
+                                copy_label,
+                                copy_color,
+                            ) {
                                 ui.ctx().copy_text(doc.path.clone());
                                 ctx.data_mut(|data| data.insert_temp(copy_id, now));
                             }
-                            if panel_action_row(
+                            if panel_action_row_icon(
                                 ui,
                                 content_width,
-                                &format!("{}  Mostrar en el Explorador", icons::FOLDER_OPEN),
+                                icons::FOLDER_OPEN,
+                                "Mostrar en el Explorador",
                                 Theme::text_secondary(),
                             ) {
                                 *action = Some(SearchAction::Reveal(doc.id.clone()));
@@ -762,10 +771,11 @@ fn render_results(
                                 let row_w = (ui.available_width() - 26.0).max(100.0);
                                 for entry in &view.saved {
                                     ui.horizontal(|ui| {
-                                        if panel_action_row(
+                                        if panel_action_row_icon(
                                             ui,
                                             row_w,
-                                            &format!("{}  {entry}", icons::BOOKMARK_SIMPLE),
+                                            icons::BOOKMARK_SIMPLE,
+                                            entry,
                                             Theme::text_primary(),
                                         ) {
                                             picked = Some(entry.clone());
@@ -838,10 +848,11 @@ fn render_results(
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
                                         for entry in &view.history {
-                                            if panel_action_row(
+                                            if panel_action_row_icon(
                                                 ui,
                                                 row_w,
-                                                &format!("{}  {entry}", icons::CLOCK),
+                                                icons::CLOCK,
+                                                entry,
                                                 Theme::text_secondary(),
                                             ) {
                                                 picked = Some(entry.clone());

@@ -57,3 +57,17 @@ codegen-units = 1
 # Se deja el desenrollado de pánicos activo: PdfWorker necesita `catch_unwind`
 # para sobrevivir a un fallo de PDFium (02-arquitectura.md §5.2).
 strip = true
+
+# Optimiza solo las dependencias pesadas en dev para acelerar portadas,
+# hashing, búsqueda y guardado PDF sin penalizar la compilación incremental.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.blake3]
+opt-level = 2
+
+[profile.dev.package.tantivy]
+opt-level = 2
+
+[profile.dev.package.lopdf]
+opt-level = 2

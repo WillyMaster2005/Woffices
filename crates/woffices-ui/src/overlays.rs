@@ -4,6 +4,8 @@
 //! decide. Solo se anuncian los atajos que el binario atiende de verdad; una
 //! lista que promete teclas sin efecto es peor que una lista corta.
 
+use std::borrow::Cow;
+
 use egui::{
     Align, Align2, Color32, FontId, Id, Key, Layout, Order, RichText, Rounding, Sense, Stroke, Vec2,
 };
@@ -218,14 +220,26 @@ struct Item {
     group: &'static str,
     action: PaletteAction,
     icon: &'static str,
-    label: String,
-    subtitle: String,
+    label: Cow<'static, str>,
+    subtitle: Cow<'static, str>,
     keys: &'static str,
 }
 
+fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 fn push_if_matches(items: &mut Vec<Item>, needle: &str, item: Item) {
-    let haystack = format!("{} {}", item.label, item.subtitle).to_lowercase();
-    if needle.is_empty() || haystack.contains(needle) {
+    if needle.is_empty() || contains_ci(&item.label, needle) || contains_ci(&item.subtitle, needle)
+    {
         items.push(item);
     }
 }
@@ -254,16 +268,16 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("LECTOR", "READER"),
             action: PaletteAction::GotoPage(page_idx),
             icon: icons::BOOK_OPEN,
-            label: if crate::i18n::is_english() {
+            label: Cow::Owned(if crate::i18n::is_english() {
                 format!("Go to page {}", page_idx + 1)
             } else {
                 format!("Ir a la página {}", page_idx + 1)
-            },
-            subtitle: if crate::i18n::is_english() {
+            }),
+            subtitle: Cow::Owned(if crate::i18n::is_english() {
                 format!("Jump directly from 1 to {}", context.total_pages)
             } else {
                 format!("Salto directo de 1 a {}", context.total_pages)
-            },
+            }),
             keys: "Enter",
         });
     }
@@ -275,12 +289,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("DOCUMENTO", "DOCUMENT"),
             action: PaletteAction::MergePdfs,
             icon: icons::FILE_PLUS,
-            label: tr("Unir varios PDFs…", "Merge multiple PDFs…").to_owned(),
-            subtitle: tr(
+            label: Cow::Borrowed(tr("Unir varios PDFs…", "Merge multiple PDFs…")),
+            subtitle: Cow::Borrowed(tr(
                 "Combina dos o más archivos PDF en una copia nueva",
                 "Combines two or more PDF files into a new copy",
-            )
-            .to_owned(),
+            )),
             keys: "",
         },
     );
@@ -291,12 +304,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("DOCUMENTO", "DOCUMENT"),
             action: PaletteAction::PdfFromImages,
             icon: icons::IMAGE,
-            label: tr("Crear PDF desde imágenes…", "Create PDF from images…").to_owned(),
-            subtitle: tr(
+            label: Cow::Borrowed(tr("Crear PDF desde imágenes…", "Create PDF from images…")),
+            subtitle: Cow::Borrowed(tr(
                 "Combina archivos PNG o JPEG en un PDF nuevo",
                 "Combines PNG or JPEG files into a new PDF",
-            )
-            .to_owned(),
+            )),
             keys: "",
         },
     );
@@ -307,12 +319,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("BIBLIOTECA", "LIBRARY"),
             action: PaletteAction::ResolveDuplicates,
             icon: icons::COPY,
-            label: tr("Resolver duplicados…", "Resolve duplicates…").to_owned(),
-            subtitle: tr(
+            label: Cow::Borrowed(tr("Resolver duplicados…", "Resolve duplicates…")),
+            subtitle: Cow::Borrowed(tr(
                 "Compara copias idénticas por hash BLAKE3 y limpia el catálogo",
                 "Compares identical copies by BLAKE3 hash and cleans the catalog",
-            )
-            .to_owned(),
+            )),
             keys: "",
         },
     );
@@ -325,20 +336,18 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 group: tr("LECTOR", "READER"),
                 action: PaletteAction::ToggleFullscreen,
                 icon: icons::CORNERS_OUT,
-                label: if context.fullscreen {
+                label: Cow::Borrowed(if context.fullscreen {
                     tr(
                         "Salir de modo lectura inmersivo",
                         "Exit immersive reading mode",
                     )
                 } else {
                     tr("Modo lectura inmersivo", "Immersive reading mode")
-                }
-                .to_owned(),
-                subtitle: tr(
+                }),
+                subtitle: Cow::Borrowed(tr(
                     "Pantalla completa sin distracciones",
                     "Distraction-free fullscreen",
-                )
-                .to_owned(),
+                )),
                 keys: "F11",
             },
         );
@@ -349,12 +358,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 group: tr("LECTOR", "READER"),
                 action: PaletteAction::CloseTab,
                 icon: icons::X,
-                label: tr("Cerrar pestaña actual", "Close current tab").to_owned(),
-                subtitle: tr(
+                label: Cow::Borrowed(tr("Cerrar pestaña actual", "Close current tab")),
+                subtitle: Cow::Borrowed(tr(
                     "Cierra el documento abierto en esta pestaña",
                     "Closes the document open in this tab",
-                )
-                .to_owned(),
+                )),
                 keys: "Ctrl W",
             },
         );
@@ -366,12 +374,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::Print,
                     icon: icons::PRINTER,
-                    label: tr("Imprimir documento…", "Print document…").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Imprimir documento…", "Print document…")),
+                    subtitle: Cow::Borrowed(tr(
                         "Envía el PDF directo a una impresora local o Microsoft Print to PDF",
                         "Sends the PDF straight to a local printer or Microsoft Print to PDF",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "Ctrl P",
                 },
             );
@@ -382,16 +389,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportPage,
                     icon: icons::IMAGE,
-                    label: tr(
+                    label: Cow::Borrowed(tr(
                         "Exportar página actual como PNG",
                         "Export current page as PNG",
-                    )
-                    .to_owned(),
-                    subtitle: tr(
+                    )),
+                    subtitle: Cow::Borrowed(tr(
                         "Guarda la página visible con sus colores originales",
                         "Saves the visible page with original colors",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -402,16 +407,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportTextMarkdown,
                     icon: icons::FILE_TEXT,
-                    label: tr(
+                    label: Cow::Borrowed(tr(
                         "Exportar texto completo a Markdown",
                         "Export full text to Markdown",
-                    )
-                    .to_owned(),
-                    subtitle: tr(
+                    )),
+                    subtitle: Cow::Borrowed(tr(
                         "Extrae el texto del PDF organizado por página en .md",
                         "Exports the PDF text organized by page as .md",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -422,13 +425,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportTextJson,
                     icon: icons::ARROW_SQUARE_OUT,
-                    label: tr("Exportar texto completo a JSON", "Export full text to JSON")
-                        .to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr(
+                        "Exportar texto completo a JSON",
+                        "Export full text to JSON",
+                    )),
+                    subtitle: Cow::Borrowed(tr(
                         "Extrae metadatos y texto por página en .json",
                         "Exports metadata and text per page as .json",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -439,12 +443,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::RunOcr,
                     icon: icons::FILE_TEXT,
-                    label: tr("Reconocer texto (OCR)", "Recognize text (OCR)").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Reconocer texto (OCR)", "Recognize text (OCR)")),
+                    subtitle: Cow::Borrowed(tr(
                         "Extrae texto de páginas escaneadas sin modificar el PDF",
                         "Extracts text from scanned pages without modifying the PDF",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -455,12 +458,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportSearchableOcrPdf,
                     icon: icons::FLOPPY_DISK,
-                    label: tr("Guardar copia con OCR…", "Save searchable OCR copy…").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Guardar copia con OCR…", "Save searchable OCR copy…")),
+                    subtitle: Cow::Borrowed(tr(
                         "Incrusta texto invisible (3 Tr) en un PDF nuevo",
                         "Embeds invisible text (3 Tr) in a new PDF copy",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -471,16 +473,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportAnnotationsMarkdown,
                     icon: icons::FILE_TEXT,
-                    label: tr(
+                    label: Cow::Borrowed(tr(
                         "Exportar notas y marcadores a Markdown",
                         "Export notes and bookmarks to Markdown",
-                    )
-                    .to_owned(),
-                    subtitle: tr(
+                    )),
+                    subtitle: Cow::Borrowed(tr(
                         "Genera apuntes agrupados por página en formato .md",
                         "Generates page-grouped study notes as a .md file",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -491,16 +491,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ExportAnnotationsJson,
                     icon: icons::ARROW_SQUARE_OUT,
-                    label: tr(
+                    label: Cow::Borrowed(tr(
                         "Exportar notas y marcadores a JSON",
                         "Export notes and bookmarks to JSON",
-                    )
-                    .to_owned(),
-                    subtitle: tr(
+                    )),
+                    subtitle: Cow::Borrowed(tr(
                         "Exporta metadatos, anotaciones y marcadores estructurados",
                         "Exports structured metadata, annotations and bookmarks",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -511,12 +509,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("DOCUMENTO", "DOCUMENT"),
                     action: PaletteAction::WatermarkPdf,
                     icon: icons::FILE_TEXT,
-                    label: tr("Añadir marca de agua…", "Add watermark…").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Añadir marca de agua…", "Add watermark…")),
+                    subtitle: Cow::Borrowed(tr(
                         "Estampa texto diagonal semitransparente en una copia nueva",
                         "Stamps translucent diagonal text into a new copy",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -527,12 +524,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("DOCUMENTO", "DOCUMENT"),
                     action: PaletteAction::PageNumbersPdf,
                     icon: icons::LIST_NUMBERS,
-                    label: tr("Numerar páginas…", "Number pages…").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Numerar páginas…", "Number pages…")),
+                    subtitle: Cow::Borrowed(tr(
                         "Añade numeración (1 / N) en una copia nueva",
                         "Adds page numbering (1 / N) into a new copy",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -543,12 +539,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("DOCUMENTO", "DOCUMENT"),
                     action: PaletteAction::CompressPdfImages,
                     icon: icons::SCISSORS,
-                    label: tr("Comprimir imágenes del PDF…", "Compress PDF images…").to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(tr("Comprimir imágenes del PDF…", "Compress PDF images…")),
+                    subtitle: Cow::Borrowed(tr(
                         "Re-codifica imágenes RGB grandes a JPEG en una copia nueva",
                         "Re-encodes large RGB images as JPEG in a new copy",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -560,13 +555,14 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                         group: tr("LECTOR", "READER"),
                         action: PaletteAction::ExtractPages,
                         icon: icons::FILE_TEXT,
-                        label: tr("Extraer páginas a un PDF…", "Extract pages to a PDF…")
-                            .to_owned(),
-                        subtitle: tr(
+                        label: Cow::Borrowed(tr(
+                            "Extraer páginas a un PDF…",
+                            "Extract pages to a PDF…",
+                        )),
+                        subtitle: Cow::Borrowed(tr(
                             "Crea un PDF nuevo con un rango (p. ej. 1-3, 5)",
                             "Creates a new PDF from a range (e.g. 1-3, 5)",
-                        )
-                        .to_owned(),
+                        )),
                         keys: "",
                     },
                 );
@@ -589,12 +585,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("LECTOR", "READER"),
                     action: PaletteAction::ToggleRead,
                     icon: read_icon,
-                    label: read_label.to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(read_label),
+                    subtitle: Cow::Borrowed(tr(
                         "Actualiza la vista Sin leer de la biblioteca",
                         "Updates the library Unread view",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -621,12 +616,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     group: tr("APARIENCIA", "APPEARANCE"),
                     action: PaletteAction::SetPageTheme(theme),
                     icon: icons::SWATCHES,
-                    label: title.to_owned(),
-                    subtitle: tr(
+                    label: Cow::Borrowed(title),
+                    subtitle: Cow::Borrowed(tr(
                         "Cambia el tono de las hojas del lector",
                         "Changes reader page tone",
-                    )
-                    .to_owned(),
+                    )),
                     keys: "",
                 },
             );
@@ -678,8 +672,8 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 group: tr("APARIENCIA", "APPEARANCE"),
                 action: PaletteAction::SetUiTheme(pref),
                 icon,
-                label: label.to_owned(),
-                subtitle: subtitle.to_owned(),
+                label: Cow::Borrowed(label),
+                subtitle: Cow::Borrowed(subtitle),
                 keys: "",
             },
         );
@@ -693,8 +687,8 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 group: tr("NAVEGACIÓN", "NAVIGATION"),
                 action: command.action(),
                 icon: command.icon(),
-                label: command.label().to_owned(),
-                subtitle: command.subtitle().to_owned(),
+                label: Cow::Borrowed(command.label()),
+                subtitle: Cow::Borrowed(command.subtitle()),
                 keys: command.keys(),
             },
         );
@@ -732,8 +726,8 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("BIBLIOTECA", "LIBRARY"),
             action: PaletteAction::ToggleIngestPaused,
             icon: ingest_icon,
-            label: ingest_label.to_owned(),
-            subtitle: ingest_sub.to_owned(),
+            label: Cow::Borrowed(ingest_label),
+            subtitle: Cow::Borrowed(ingest_sub),
             keys: "",
         },
     );
@@ -747,8 +741,11 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             .author
             .as_deref()
             .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
-        let haystack = format!("{} {author} {}", doc.title, doc.path).to_lowercase();
-        if !needle.is_empty() && !haystack.contains(&needle) {
+        if !needle.is_empty()
+            && !contains_ci(&doc.title, &needle)
+            && !contains_ci(author, &needle)
+            && !contains_ci(&doc.path, &needle)
+        {
             continue;
         }
         shown += 1;
@@ -756,16 +753,16 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             group: tr("DOCUMENTOS", "DOCUMENTS"),
             action: PaletteAction::Open(doc.id.clone()),
             icon: icons::FILE_PDF,
-            label: if crate::i18n::is_english() {
+            label: Cow::Owned(if crate::i18n::is_english() {
                 format!("Open “{}”", doc.title)
             } else {
                 format!("Abrir «{}»", doc.title)
-            },
-            subtitle: if crate::i18n::is_english() {
+            }),
+            subtitle: Cow::Owned(if crate::i18n::is_english() {
                 format!("{author} · {} pages", doc.page_count)
             } else {
                 format!("{author} · {} páginas", doc.page_count)
-            },
+            }),
             keys: "",
         });
     }
@@ -848,7 +845,7 @@ pub fn render_palette(
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                         ui.add_space(9.0);
-                        let prev_query = state.query.clone();
+                        let mut query_changed = false;
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
                             ui.label(
@@ -864,13 +861,13 @@ pub fn render_palette(
                                 ))
                                 .frame(false)
                                 .desired_width(PALETTE_WIDTH - 110.0);
-                            ui.add(input);
+                            query_changed = ui.add(input).changed();
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(14.0);
                                 keycap(ui, "Esc");
                             });
                         });
-                        if state.query != prev_query {
+                        if query_changed {
                             state.active = 0;
                             reset_scroll = true;
                         }
@@ -1634,6 +1631,17 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("APP_LICENSE_SENTINEL")));
         assert!(texts.iter().any(|t| t.contains("TP_SENTINEL")));
         assert!(open);
+    }
+
+    #[test]
+    fn contains_ci_handles_ascii_and_unicode() {
+        assert!(contains_ci("Woffices Docs", ""));
+        assert!(contains_ci("Woffices Docs", "woff"));
+        assert!(contains_ci("Manual.PDF", ".pdf"));
+        assert!(!contains_ci("Manual.PDF", "guia"));
+        assert!(contains_ci("Páginas de índice", "páginas"));
+        assert!(contains_ci("ÁRBOL", "árbol"));
+        assert!(!contains_ci("Hi", "longer"));
     }
 
     #[test]

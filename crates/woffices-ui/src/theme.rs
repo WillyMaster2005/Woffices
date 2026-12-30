@@ -1084,7 +1084,11 @@ pub fn semantic_pill(ui: &mut egui::Ui, icon: &str, label: &str, color: Color32)
         .rounding(egui::Rounding::same(RADIUS_PILL))
         .inner_margin(egui::Margin::symmetric(8.0, 3.0))
         .show(ui, |ui| {
-            ui.label(Theme::semibold(format!("{icon}  {label}"), 10.5).color(color));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(RichText::new(icon).size(10.5).color(color));
+                ui.label(Theme::semibold(label, 10.5).color(color));
+            });
         });
 }
 
@@ -1116,6 +1120,43 @@ pub fn panel_primary_button(ui: &mut egui::Ui, width: f32, label: &str) -> bool 
     .inner
 }
 
+/// Acción primaria sólida de panel con icono y etiqueta separados.
+pub fn panel_primary_button_icon(ui: &mut egui::Ui, width: f32, icon: &str, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let fill = if response.is_pointer_button_down_on() || response.hovered() {
+            Theme::accent_fill_hover()
+        } else {
+            Theme::accent_fill()
+        };
+        let rounding = egui::Rounding::same(RADIUS_CONTROL);
+        let painter = ui.painter();
+        painter.rect_filled(rect, rounding, fill);
+        if response.has_focus() {
+            paint_focus_ring(painter, rect, rounding);
+        }
+        let icon_galley = painter.layout_no_wrap(
+            icon.to_owned(),
+            egui::FontId::proportional(13.0),
+            Color32::WHITE,
+        );
+        let label_galley =
+            painter.layout_no_wrap(label.to_owned(), Theme::semibold_font(12.5), Color32::WHITE);
+        let gap = 7.0_f32;
+        let total_w = icon_galley.size().x + gap + label_galley.size().x;
+        let start_x = rect.center().x - total_w * 0.5;
+        let icon_pos = egui::pos2(start_x, rect.center().y - icon_galley.size().y * 0.5);
+        let label_pos = egui::pos2(
+            start_x + icon_galley.size().x + gap,
+            rect.center().y - label_galley.size().y * 0.5,
+        );
+        painter.galley(icon_pos, icon_galley, Color32::WHITE);
+        painter.galley(label_pos, label_galley, Color32::WHITE);
+    }
+    response.clicked()
+}
+
 /// Acción secundaria con contorno suave para paneles flotantes.
 pub fn panel_secondary_button(ui: &mut egui::Ui, width: f32, label: &str) -> bool {
     let button = egui::Button::new(RichText::new(label).size(12.0).color(Theme::text_primary()))
@@ -1137,6 +1178,27 @@ pub fn panel_secondary_button(ui: &mut egui::Ui, width: f32, label: &str) -> boo
 
 /// Fila de acción ligera sin borde en reposo; evita la saturación de cajas apiladas.
 pub fn panel_action_row(ui: &mut egui::Ui, width: f32, label: &str, color: Color32) -> bool {
+    paint_panel_action_row(ui, width, None, label, color)
+}
+
+/// Fila de acción ligera con icono alineado en columna fija y etiqueta separada.
+pub fn panel_action_row_icon(
+    ui: &mut egui::Ui,
+    width: f32,
+    icon: &str,
+    label: &str,
+    color: Color32,
+) -> bool {
+    paint_panel_action_row(ui, width, Some(icon), label, color)
+}
+
+fn paint_panel_action_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    icon: Option<&str>,
+    label: &str,
+    color: Color32,
+) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover_t = ui.ctx().animate_bool_with_time(
@@ -1158,8 +1220,20 @@ pub fn panel_action_row(ui: &mut egui::Ui, width: f32, label: &str, color: Color
         } else {
             color
         };
+        let label_x = if let Some(glyph) = icon {
+            painter.text(
+                egui::pos2(rect.left() + 17.0, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                egui::FontId::proportional(13.0),
+                text_color,
+            );
+            rect.left() + 31.0
+        } else {
+            rect.left() + 10.0
+        };
         painter.text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::pos2(label_x, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(12.0),

@@ -554,29 +554,29 @@ fn render_reading_lists_section(
             continue;
         }
         let selected = view.reading_list.as_deref() == Some(list.id.as_str());
-        let badge = if list.total > 0 {
-            format!("{}/{}", list.read_count, list.total)
+        let badge: std::borrow::Cow<'static, str> = if list.total > 0 {
+            std::borrow::Cow::Owned(format!("{}/{}", list.read_count, list.total))
         } else {
-            "0".to_owned()
+            std::borrow::Cow::Borrowed("0")
         };
-        let tip = if list.total == 0 {
-            tr("Lista vacía", "Empty list").to_owned()
+        let tip: std::borrow::Cow<'static, str> = if list.total == 0 {
+            std::borrow::Cow::Borrowed(tr("Lista vacía", "Empty list"))
         } else if crate::i18n::is_english() {
-            format!(
+            std::borrow::Cow::Owned(format!(
                 "{} / {} read · {}% · {} pages left",
                 list.read_count,
                 list.total,
                 list.progress_percent(),
                 list.pages_remaining
-            )
+            ))
         } else {
-            format!(
+            std::borrow::Cow::Owned(format!(
                 "{} / {} leídos · {} % · {} pág. restantes",
                 list.read_count,
                 list.total,
                 list.progress_percent(),
                 list.pages_remaining
-            )
+            ))
         };
         let resp = sidebar_row_badge(
             ui,
@@ -796,12 +796,12 @@ fn render_tags_section(
         });
     }
     if tags.len() > TAGS_VISIBLE {
-        let label = if view.show_all_tags {
-            tr("Ver menos", "Show less").to_owned()
+        let label: std::borrow::Cow<'static, str> = if view.show_all_tags {
+            std::borrow::Cow::Borrowed(tr("Ver menos", "Show less"))
         } else if crate::i18n::is_english() {
-            format!("Show {} more", tags.len() - TAGS_VISIBLE)
+            std::borrow::Cow::Owned(format!("Show {} more", tags.len() - TAGS_VISIBLE))
         } else {
-            format!("Ver {} más", tags.len() - TAGS_VISIBLE)
+            std::borrow::Cow::Owned(format!("Ver {} más", tags.len() - TAGS_VISIBLE))
         };
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::click());
@@ -1017,15 +1017,20 @@ fn render_rail(
         crate::theme::hairline_divider_spaced(ui, 6.0);
         if has_folder {
             let active = view.folder.is_some();
-            let tip = match view.folder.as_deref() {
-                Some(path) if narrow_window => format!("{}: {path}", tr("Carpeta", "Folder")),
-                Some(path) => format!(
+            let tip: std::borrow::Cow<'_, str> = match view.folder.as_deref() {
+                Some(path) if narrow_window => {
+                    std::borrow::Cow::Owned(format!("{}: {path}", tr("Carpeta", "Folder")))
+                }
+                Some(path) => std::borrow::Cow::Owned(format!(
                     "{}: {path} — {}",
                     tr("Carpeta activa", "Active folder"),
                     tr("clic para expandir", "click to expand")
-                ),
-                None if narrow_window => tr("Carpetas", "Folders").to_owned(),
-                None => tr("Carpetas (clic para expandir)", "Folders (click to expand)").to_owned(),
+                )),
+                None if narrow_window => std::borrow::Cow::Borrowed(tr("Carpetas", "Folders")),
+                None => std::borrow::Cow::Borrowed(tr(
+                    "Carpetas (clic para expandir)",
+                    "Folders (click to expand)",
+                )),
             };
             if sidebar_rail_item(ui, icons::FOLDER, active, Theme::text_secondary(), None)
                 .on_hover_text(tip)
@@ -1037,15 +1042,20 @@ fn render_rail(
         }
         if has_tag {
             let active = view.tag.is_some();
-            let tip = match view.tag.as_deref() {
-                Some(tag) if narrow_window => format!("{}: {tag}", tr("Etiqueta", "Tag")),
-                Some(tag) => format!(
+            let tip: std::borrow::Cow<'_, str> = match view.tag.as_deref() {
+                Some(tag) if narrow_window => {
+                    std::borrow::Cow::Owned(format!("{}: {tag}", tr("Etiqueta", "Tag")))
+                }
+                Some(tag) => std::borrow::Cow::Owned(format!(
                     "{}: {tag} — {}",
                     tr("Etiqueta activa", "Active tag"),
                     tr("clic para expandir", "click to expand")
-                ),
-                None if narrow_window => tr("Etiquetas", "Tags").to_owned(),
-                None => tr("Etiquetas (clic para expandir)", "Tags (click to expand)").to_owned(),
+                )),
+                None if narrow_window => std::borrow::Cow::Borrowed(tr("Etiquetas", "Tags")),
+                None => std::borrow::Cow::Borrowed(tr(
+                    "Etiquetas (clic para expandir)",
+                    "Tags (click to expand)",
+                )),
             };
             if sidebar_rail_item(ui, icons::TAG, active, Theme::text_secondary(), None)
                 .on_hover_text(tip)
@@ -1132,12 +1142,13 @@ fn sidebar_rail_item(
             color,
         );
         if let Some((count, badge_color)) = badge {
-            let label = if count > 99 {
-                "99+".to_owned()
+            let label: std::borrow::Cow<'static, str> = if count > 99 {
+                std::borrow::Cow::Borrowed("99+")
             } else {
-                count.to_string()
+                std::borrow::Cow::Owned(count.to_string())
             };
-            let galley = painter.layout_no_wrap(label, Theme::semibold_font(9.0), badge_color);
+            let galley =
+                painter.layout_no_wrap(label.into_owned(), Theme::semibold_font(9.0), badge_color);
             let pill_w = (galley.size().x + 6.0).max(14.0);
             let pill_rect = Rect::from_center_size(
                 egui::pos2(rect.right() - 6.0, rect.top() + 7.0),
