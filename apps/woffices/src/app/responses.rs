@@ -9,7 +9,7 @@ use woffices_ui::OutlineState;
 
 use super::{
     BAND_PIXELS, MAX_BANDS, PageColorSample, PendingOverwrite, PendingUpload, PreviewIssueKind,
-    PreviewStatus, Toast, WofficesApp,
+    PreviewStatus, Screen, Toast, WofficesApp,
 };
 
 impl WofficesApp {
@@ -44,7 +44,7 @@ impl WofficesApp {
                     self.page_objects_pending.remove(&page);
                     if generation == self.generation {
                         self.page_objects.insert(page, objects);
-                    } else if page < self.total_pages {
+                    } else if self.screen == Screen::Reader && page < self.total_pages {
                         self.page_objects_pending.insert(page);
                         let _ = self.requests.send(RenderRequest::PageObjects {
                             page,
@@ -389,7 +389,7 @@ impl WofficesApp {
                 self.pending_copy = None;
                 self.write_selection(ctx, selection);
             }
-        } else if page < self.total_pages {
+        } else if self.screen == Screen::Reader && page < self.total_pages {
             self.texts_pending.insert(page);
             let _ = self.requests.send(RenderRequest::Text {
                 page,
@@ -670,6 +670,7 @@ impl WofficesApp {
                             .insert(hash_key, self.thumb_tick);
                         continue;
                     }
+                    let edge_colors = super::thumbnails::sample_edge_colors(&image);
                     let color_image = egui::ColorImage::from_rgba_premultiplied(
                         [image.width, image.height],
                         &image.rgba,
@@ -679,6 +680,11 @@ impl WofficesApp {
                         color_image,
                         egui::TextureOptions::LINEAR,
                     );
+                    if let Some(colors) = edge_colors {
+                        self.library_view
+                            .thumbnail_mats
+                            .insert(texture.id(), colors);
+                    }
                     let min_keep = self
                         .library_view
                         .visible_doc_range
@@ -700,6 +706,7 @@ impl WofficesApp {
                     self.hash_thumbnails.clear();
                     self.hash_thumbnail_last_used.clear();
                     self.thumbnail_ids.clear();
+                    self.library_view.thumbnail_mats.clear();
                     self.thumbnail_hashes.clear();
                     self.thumbnail_last_used.clear();
                     self.pending_disk_thumbnails.clear();
@@ -748,6 +755,7 @@ impl WofficesApp {
                 self.hash_thumbnail_last_used
                     .insert(hash_key, self.thumb_tick);
             } else {
+                let edge_colors = super::thumbnails::sample_edge_colors(&image);
                 let color_image = egui::ColorImage::from_rgba_premultiplied(
                     [image.width, image.height],
                     &image.rgba,
@@ -757,12 +765,18 @@ impl WofficesApp {
                     color_image,
                     egui::TextureOptions::LINEAR,
                 );
+                if let Some(colors) = edge_colors {
+                    self.library_view
+                        .thumbnail_mats
+                        .insert(texture.id(), colors);
+                }
                 self.insert_thumbnail(document_id, Some(hash.clone()), texture, min_keep);
                 if let Some(cache) = self.thumb_cache.as_ref() {
                     cache.save(hash, image);
                 }
             }
         } else {
+            let edge_colors = super::thumbnails::sample_edge_colors(&image);
             let color_image =
                 egui::ColorImage::from_rgba_premultiplied([image.width, image.height], &image.rgba);
             let texture = ctx.load_texture(
@@ -770,6 +784,11 @@ impl WofficesApp {
                 color_image,
                 egui::TextureOptions::LINEAR,
             );
+            if let Some(colors) = edge_colors {
+                self.library_view
+                    .thumbnail_mats
+                    .insert(texture.id(), colors);
+            }
             self.insert_thumbnail(document_id, None, texture, min_keep);
         }
         ctx.request_repaint();

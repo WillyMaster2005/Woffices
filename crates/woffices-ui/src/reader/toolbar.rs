@@ -51,6 +51,8 @@ pub enum ToolbarAction {
     TogglePreserveImages,
     /// Alterna el modo lectura inmersivo en pantalla completa (`F11`).
     ToggleFullscreen,
+    /// Alterna el modo presentación a pantalla completa sin HUD (`F5`).
+    TogglePresentation,
     /// Alterna entre vista de 1 página y vista de 2 páginas lado a lado (`D`).
     ToggleTwoPage,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
@@ -81,6 +83,7 @@ pub struct ToolbarState<'a> {
     pub sidebar_open: bool,
     pub find_open: bool,
     pub fullscreen: bool,
+    pub presentation_mode: bool,
     pub edit_mode: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -99,6 +102,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         sidebar_open,
         find_open,
         fullscreen,
+        presentation_mode,
         edit_mode,
         can_go_back,
         can_go_forward,
@@ -197,6 +201,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 .clicked()
             {
                 action = Some(ToolbarAction::ToggleFullscreen);
+            }
+
+            let pres_btn = ghost_button(ui, icons::PRESENTATION, presentation_mode);
+            let pres_label = tr("Modo presentación (F5)", "Presentation mode (F5)");
+            pres_btn.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, pres_label)
+            });
+            if crate::theme::non_interactive_hover_text(pres_btn, pres_label).clicked() {
+                action = Some(ToolbarAction::TogglePresentation);
             }
 
             let idx_label = if narrow {
@@ -971,6 +984,7 @@ mod tests {
                         sidebar_open: true,
                         find_open: false,
                         fullscreen: false,
+                        presentation_mode: false,
                         edit_mode: false,
                         can_go_back: true,
                         can_go_forward: false,

@@ -1,6 +1,7 @@
 pub mod canvas;
 pub mod find;
 pub mod outline;
+pub mod presentation;
 pub mod scroll;
 pub mod tabs;
 pub mod toolbar;
@@ -16,6 +17,10 @@ pub use canvas::{
 };
 pub use find::{FIND_INPUT_ID, FindAction, FindState, render_find_bar};
 pub use outline::{OutlineAction, OutlineState, OutlineTab, render_outline, render_outline_panel};
+pub use presentation::{
+    PresentationAction, PresentationFit, PresentationOutput, PresentationState,
+    presentation_click_action, presentation_fit_zoom, presentation_page_rect, render_presentation,
+};
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
 pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
 pub use toolbar::{

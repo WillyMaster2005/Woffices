@@ -73,6 +73,7 @@ impl WofficesApp {
         self.refresh_visible();
         // Cualquier cambio del catálogo invalida los resultados de búsqueda.
         self.search_filter = None;
+        self.library_dirty = false;
     }
 
     /// Filtra y ordena los registros ya cargados en memoria (`self.records`),

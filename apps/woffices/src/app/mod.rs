@@ -571,6 +571,11 @@ pub struct WofficesApp {
     fullscreen: bool,
     saved_window: Option<SavedWindowState>,
     last_fullscreen_toggle: Option<Instant>,
+    presentation_mode: bool,
+    presentation_started_fullscreen: bool,
+    presentation_fit: woffices_ui::PresentationFit,
+    presentation_scroll_y: f32,
+    last_presentation_wheel: Option<Instant>,
     hud_last_active: Instant,
     screen: Screen,
     catalog: Option<Arc<CatalogStore>>,
@@ -596,6 +601,8 @@ pub struct WofficesApp {
     records: Vec<DocumentRecord>,
     /// Página guardada por documento, para «Continuar en la página n».
     reading_pages: FxHashMap<String, u32>,
+    /// Marca si el catálogo cambió mientras el lector estaba abierto y requiere refresco al volver.
+    library_dirty: bool,
     /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
     visible: Vec<LibraryDocument>,
     counts: LibraryCounts,
@@ -925,6 +932,11 @@ impl WofficesApp {
             fullscreen: false,
             saved_window: None,
             last_fullscreen_toggle: None,
+            presentation_mode: false,
+            presentation_started_fullscreen: false,
+            presentation_fit: woffices_ui::PresentationFit::Page,
+            presentation_scroll_y: 0.0,
+            last_presentation_wheel: None,
             hud_last_active: Instant::now(),
             screen,
             catalog,
@@ -941,6 +953,7 @@ impl WofficesApp {
             custom_tags,
             records: Vec::new(),
             reading_pages: FxHashMap::default(),
+            library_dirty: false,
             visible: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
@@ -1143,7 +1156,11 @@ impl WofficesApp {
 
 impl eframe::App for WofficesApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.screen != Screen::Reader || self.total_pages == 0 || self.reader_modal_open() {
+        if self.screen != Screen::Reader
+            || self.total_pages == 0
+            || self.presentation_mode
+            || self.reader_modal_open()
+        {
             self.pending_wheel_events.clear();
             return;
         }
@@ -1256,6 +1273,9 @@ impl eframe::App for WofficesApp {
         self.drain_watch_events();
         self.tick_reconcile();
         self.handle_global_shortcuts(ctx);
+        if self.presentation_mode && (self.screen != Screen::Reader || self.total_pages == 0) {
+            self.exit_presentation(ctx);
+        }
         self.handle_dropped_files(ctx);
 
         match self.screen {

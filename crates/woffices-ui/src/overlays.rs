@@ -41,6 +41,7 @@ pub struct PaletteContext {
     pub in_reader: bool,
     pub total_pages: usize,
     pub fullscreen: bool,
+    pub presentation_mode: bool,
     pub doc_read: bool,
     pub ingest_paused: bool,
 }
@@ -74,6 +75,8 @@ pub enum PaletteAction {
     SetPageTheme(ReaderTheme),
     /// Alterna el modo lectura inmersivo en pantalla completa.
     ToggleFullscreen,
+    /// Alterna el modo presentación sin HUD (`F5`).
+    TogglePresentation,
     /// Cierra la pestaña activa del lector.
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
@@ -351,6 +354,27 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                 keys: "F11",
             },
         );
+        if context.total_pages > 0 {
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::TogglePresentation,
+                    icon: icons::PRESENTATION,
+                    label: Cow::Borrowed(if context.presentation_mode {
+                        tr("Salir del modo presentación", "Exit presentation mode")
+                    } else {
+                        tr("Modo presentación", "Presentation mode")
+                    }),
+                    subtitle: Cow::Borrowed(tr(
+                        "Página ajustada a pantalla completa sin HUD",
+                        "Page fit to fullscreen with no HUD",
+                    )),
+                    keys: "F5",
+                },
+            );
+        }
         push_if_matches(
             &mut items,
             &needle,
@@ -1154,6 +1178,8 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Añadir / quitar marcador", "Ctrl B"),
             ("Desplazar", "Espacio / Mayús Espacio"),
             ("Índice del documento", "I"),
+            ("Modo presentación", "F5"),
+            ("Ajustar página / ancho (presentación)", "F"),
             ("Imprimir documento", "Ctrl P"),
             ("Zoom", "Ctrl + / − / 0"),
             ("Volver a la biblioteca", "Esc"),
@@ -1193,6 +1219,11 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Añadir / quitar marcador" => tr("Añadir / quitar marcador", "Toggle bookmark"),
         "Desplazar" => tr("Desplazar", "Scroll"),
         "Índice del documento" => tr("Índice del documento", "Document outline"),
+        "Modo presentación" => tr("Modo presentación", "Presentation mode"),
+        "Ajustar página / ancho (presentación)" => tr(
+            "Ajustar página / ancho (presentación)",
+            "Fit page / width (presentation)",
+        ),
         "Imprimir documento" => tr("Imprimir documento", "Print document"),
         "Volver a la biblioteca" => tr("Volver a la biblioteca", "Back to library"),
         other => other,
@@ -1509,6 +1540,7 @@ mod tests {
             in_reader: true,
             total_pages: 5,
             fullscreen: false,
+            presentation_mode: false,
             doc_read: false,
             ingest_paused: false,
         };
@@ -1539,6 +1571,7 @@ mod tests {
             in_reader: true,
             total_pages: 0,
             fullscreen: false,
+            presentation_mode: false,
             doc_read: false,
             ingest_paused: false,
         };

@@ -1,5 +1,39 @@
 //! Gestión de miniaturas de biblioteca (GPU LRU + disco) y del índice de páginas.
 
+/// Calcula el color promedio `(superior, inferior)` de una miniatura RGBA,
+/// evitando el margen exterior de 1–3 px para ignorar bordes de antialiasing.
+pub(super) fn sample_edge_colors(image: &woffices_core::RasterImage) -> Option<[egui::Color32; 2]> {
+    let w = image.width;
+    let h = image.height;
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if w == 0 || h == 0 || image.rgba.len() < expected {
+        return None;
+    }
+    let y_inset = (h / 32).min(h - 1);
+    let x_inset = (w / 32).min(w.saturating_sub(1) / 2);
+    let x_end = w - x_inset;
+    let step = ((x_end - x_inset) / 48).max(1);
+    let avg_row = |row: usize| -> egui::Color32 {
+        let row_start = row * w * 4;
+        let mut r = 0_u64;
+        let mut g = 0_u64;
+        let mut b = 0_u64;
+        let mut count = 0_u64;
+        for col in (x_inset..x_end).step_by(step) {
+            let idx = row_start + col * 4;
+            r += u64::from(image.rgba[idx]);
+            g += u64::from(image.rgba[idx + 1]);
+            b += u64::from(image.rgba[idx + 2]);
+            count += 1;
+        }
+        if count == 0 {
+            return egui::Color32::BLACK;
+        }
+        egui::Color32::from_rgb((r / count) as u8, (g / count) as u8, (b / count) as u8)
+    };
+    Some([avg_row(y_inset), avg_row(h - 1 - y_inset)])
+}
+
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -61,7 +95,9 @@ impl WofficesApp {
 
     pub(super) fn remove_thumbnail(&mut self, document_id: &str) {
         self.thumbnails.remove(document_id);
-        self.thumbnail_ids.remove(document_id);
+        if let Some(tex_id) = self.thumbnail_ids.remove(document_id) {
+            self.library_view.thumbnail_mats.remove(&tex_id);
+        }
         self.thumbnail_hashes.remove(document_id);
         self.thumbnail_last_used.remove(document_id);
     }
@@ -99,7 +135,9 @@ impl WofficesApp {
     }
 
     fn evict_hash_thumbnail(&mut self, hash_key: &str) {
-        self.hash_thumbnails.remove(hash_key);
+        if let Some(tex) = self.hash_thumbnails.remove(hash_key) {
+            self.library_view.thumbnail_mats.remove(&tex.id());
+        }
         self.hash_thumbnail_last_used.remove(hash_key);
         let stale_ids: Vec<String> = self
             .thumbnail_hashes
@@ -109,7 +147,9 @@ impl WofficesApp {
             .collect();
         for id in stale_ids {
             self.thumbnail_hashes.remove(&id);
-            self.thumbnail_ids.remove(&id);
+            if let Some(tex_id) = self.thumbnail_ids.remove(&id) {
+                self.library_view.thumbnail_mats.remove(&tex_id);
+            }
         }
     }
 
@@ -381,5 +421,58 @@ impl WofficesApp {
         if !self.outline_thumbnails_pending.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_edge_colors_skips_outer_antialias_border() {
+        let w = 64;
+        let h = 64;
+        let mut rgba = vec![0_u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) * 4;
+                let (r, g, b) = if y == 0 || y == h - 1 || x == 0 || x == w - 1 {
+                    (255, 255, 255)
+                } else if y < h / 2 {
+                    (12, 24, 48)
+                } else {
+                    (20, 30, 52)
+                };
+                rgba[idx..idx + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let img = woffices_core::RasterImage {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let [top, bottom] = sample_edge_colors(&img).expect("should sample edge colors");
+        assert_eq!(top, egui::Color32::from_rgb(12, 24, 48));
+        assert_eq!(bottom, egui::Color32::from_rgb(20, 30, 52));
+    }
+
+    #[test]
+    fn sample_edge_colors_rejects_empty_or_truncated_buffers() {
+        assert_eq!(
+            sample_edge_colors(&woffices_core::RasterImage {
+                width: 0,
+                height: 10,
+                rgba: Vec::new(),
+            }),
+            None
+        );
+        assert_eq!(
+            sample_edge_colors(&woffices_core::RasterImage {
+                width: 10,
+                height: 10,
+                rgba: vec![0; 16],
+            }),
+            None
+        );
     }
 }

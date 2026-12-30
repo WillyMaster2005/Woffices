@@ -8,7 +8,7 @@ use woffices_ui::reader::{OMEGA_NAV, PAGE_INPUT_ID, SPREAD_GAP, ToolbarAction};
 use woffices_ui::{LibraryMode, Theme};
 
 use super::library_helpers::{LibraryShortcut, library_shortcut};
-use super::{ARROW_SCROLL_STEP, SavedWindowState, Screen, WofficesApp};
+use super::{ARROW_SCROLL_STEP, SavedWindowState, WofficesApp};
 use crate::config::PageTheme;
 use crate::editor::EditorTool;
 
@@ -327,10 +327,17 @@ impl WofficesApp {
         {
             return;
         }
+        self.set_fullscreen(ctx, !self.fullscreen);
+    }
+
+    pub(super) fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.fullscreen == enabled {
+            return;
+        }
         self.last_fullscreen_toggle = Some(Instant::now());
         self.hud_last_active = Instant::now();
 
-        if !self.fullscreen {
+        if enabled {
             let (outer_rect, inner_rect, maximized, monitor_size, ppp) = ctx.input(|input| {
                 let vp = input.viewport();
                 (
@@ -397,6 +404,180 @@ impl WofficesApp {
         }
     }
 
+    pub(super) fn toggle_presentation(&mut self, ctx: &egui::Context) {
+        if self.presentation_mode {
+            self.exit_presentation(ctx);
+        } else {
+            self.enter_presentation(ctx);
+        }
+    }
+
+    pub(super) fn enter_presentation(&mut self, ctx: &egui::Context) {
+        if self.screen != super::Screen::Reader || self.total_pages == 0 || self.presentation_mode {
+            return;
+        }
+        self.find.close();
+        self.context_menu = None;
+        self.scroll_spring.stop();
+        self.presentation_started_fullscreen = !self.fullscreen;
+        self.presentation_mode = true;
+        self.presentation_fit = woffices_ui::PresentationFit::Page;
+        self.presentation_scroll_y = 0.0;
+        self.last_presentation_wheel = None;
+        if !self.fullscreen {
+            self.set_fullscreen(ctx, true);
+        }
+        self.invalidate_render_cache();
+        self.show_toast(woffices_ui::tr(
+            "Presentación · Clic/Espacio/→ avanzar · F ajuste · Esc salir",
+            "Presentation · Click/Space/→ next · F fit · Esc exit",
+        ));
+    }
+
+    pub(super) fn exit_presentation(&mut self, ctx: &egui::Context) {
+        if !self.presentation_mode {
+            return;
+        }
+        self.presentation_mode = false;
+        self.presentation_scroll_y = 0.0;
+        self.last_presentation_wheel = None;
+        if self.presentation_started_fullscreen && self.fullscreen {
+            self.set_fullscreen(ctx, false);
+        }
+        self.presentation_started_fullscreen = false;
+        if self.total_pages > 0 {
+            self.desired_scroll_offset =
+                Some(egui::vec2(0.0, self.page_top(self.current_page, self.zoom)));
+            self.scroll_spring.stop();
+            self.invalidate_render_cache();
+            self.mark_interacted();
+        }
+    }
+
+    pub(super) fn step_presentation_page(&mut self, delta: isize) {
+        if self.total_pages == 0 {
+            return;
+        }
+        let max_page = self.total_pages - 1;
+        let next = if delta >= 0 {
+            self.current_page
+                .saturating_add(delta.unsigned_abs())
+                .min(max_page)
+        } else {
+            self.current_page.saturating_sub(delta.unsigned_abs())
+        };
+        if next != self.current_page {
+            self.current_page = next;
+            self.presentation_scroll_y = 0.0;
+            self.mark_interacted();
+        }
+    }
+
+    pub(super) fn handle_presentation_shortcuts(&mut self, ctx: &egui::Context, max_scroll_y: f32) {
+        if self.overlays.any_open() || self.total_pages == 0 {
+            return;
+        }
+
+        let mut page_delta: isize = 0;
+        let mut jump_page: Option<usize> = None;
+        let mut toggle_fit = false;
+        let mut scroll_delta_y = 0.0_f32;
+        let mut wheel_step: isize = 0;
+        let fit = self.presentation_fit;
+
+        ctx.input(|input| {
+            if input.key_pressed(egui::Key::ArrowRight)
+                || input.key_pressed(egui::Key::ArrowDown)
+                || input.key_pressed(egui::Key::PageDown)
+                || (input.key_pressed(egui::Key::Space) && !input.modifiers.shift)
+            {
+                page_delta += 1;
+            }
+            if input.key_pressed(egui::Key::ArrowLeft)
+                || input.key_pressed(egui::Key::ArrowUp)
+                || input.key_pressed(egui::Key::PageUp)
+                || input.key_pressed(egui::Key::Backspace)
+                || (input.key_pressed(egui::Key::Space) && input.modifiers.shift)
+            {
+                page_delta -= 1;
+            }
+            if input.key_pressed(egui::Key::Home) {
+                jump_page = Some(0);
+            }
+            if input.key_pressed(egui::Key::End) {
+                jump_page = Some(self.total_pages - 1);
+            }
+            if input.key_pressed(egui::Key::F)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+            {
+                toggle_fit = true;
+            }
+
+            for event in &input.events {
+                if let egui::Event::MouseWheel { unit, delta, .. } = event
+                    && delta.y != 0.0
+                {
+                    match fit {
+                        woffices_ui::PresentationFit::Page => {
+                            wheel_step = if delta.y < 0.0 { 1 } else { -1 };
+                        }
+                        woffices_ui::PresentationFit::Width => {
+                            let scale = match unit {
+                                egui::MouseWheelUnit::Point => 1.0,
+                                egui::MouseWheelUnit::Line => 64.0,
+                                egui::MouseWheelUnit::Page => 400.0,
+                            };
+                            scroll_delta_y += delta.y * scale;
+                        }
+                    }
+                }
+            }
+        });
+
+        if toggle_fit {
+            self.presentation_fit = match self.presentation_fit {
+                woffices_ui::PresentationFit::Page => woffices_ui::PresentationFit::Width,
+                woffices_ui::PresentationFit::Width => woffices_ui::PresentationFit::Page,
+            };
+            self.presentation_scroll_y = 0.0;
+            self.invalidate_render_cache();
+            self.show_toast(match self.presentation_fit {
+                woffices_ui::PresentationFit::Page => {
+                    woffices_ui::tr("Ajuste: página completa", "Fit: full page")
+                }
+                woffices_ui::PresentationFit::Width => {
+                    woffices_ui::tr("Ajuste: ancho de pantalla", "Fit: screen width")
+                }
+            });
+        }
+
+        if let Some(target) = jump_page {
+            if target != self.current_page {
+                self.current_page = target;
+                self.presentation_scroll_y = 0.0;
+                self.mark_interacted();
+            }
+        } else if page_delta != 0 {
+            self.step_presentation_page(page_delta);
+        }
+
+        if wheel_step != 0 {
+            let ready = self
+                .last_presentation_wheel
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(160));
+            if ready {
+                self.last_presentation_wheel = Some(Instant::now());
+                self.step_presentation_page(wheel_step);
+            }
+        }
+        if scroll_delta_y != 0.0 {
+            self.presentation_scroll_y =
+                (self.presentation_scroll_y - scroll_delta_y).clamp(0.0, max_scroll_y);
+        }
+    }
+
     pub(super) fn reader_hud_opacity(&mut self, ctx: &egui::Context, has_document: bool) -> f32 {
         if !has_document {
             return 0.0;
@@ -404,7 +585,9 @@ impl WofficesApp {
         let page_focused =
             ctx.memory(|memory| memory.focused() == Some(egui::Id::new(PAGE_INPUT_ID)));
         let pointer_active = ctx.input(|input| {
-            input.pointer.delta().length_sq() > 0.5
+            // Ignora micro-movimientos subpíxel para no reiniciar el temporizador ni
+            // despertar el desvanecimiento del HUD cuando el ratón está quieto.
+            input.pointer.delta().length_sq() > 4.0
                 || input.pointer.any_down()
                 || input.pointer.hover_pos().is_some_and(|pos| {
                     pos.y >= self.canvas_rect.bottom() - 84.0 && self.canvas_rect.contains(pos)
@@ -427,7 +610,9 @@ impl WofficesApp {
         } else {
             let fade = (elapsed - timeout).as_secs_f32() / 0.25;
             if fade < 1.0 {
-                ctx.request_repaint();
+                // 30 Hz mantiene el desvanecimiento fluido y reduce a la mitad
+                // los repintados de `wglMakeCurrent` en OpenGL sobre Intel.
+                ctx.request_repaint_after(Duration::from_millis(33));
                 (1.0 - fade).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -439,8 +624,7 @@ impl WofficesApp {
         match action {
             ToolbarAction::Back => {
                 self.save_reading_state();
-                self.screen = Screen::Library;
-                self.refresh_library();
+                self.exit_reader_to_library();
             }
             ToolbarAction::HistoryBack => self.history_back(),
             ToolbarAction::HistoryForward => self.history_forward(),
@@ -506,6 +690,7 @@ impl WofficesApp {
                 self.invalidate_render_cache();
             }
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            ToolbarAction::TogglePresentation => self.toggle_presentation(ctx),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
             ToolbarAction::Print => self.open_print_dialog(),

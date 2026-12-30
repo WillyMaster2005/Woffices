@@ -15,7 +15,9 @@ use details::render_bulk_details;
 use details::render_details;
 #[cfg(test)]
 use grid::grid_metrics;
-pub(crate) use grid::{paint_cover_facsimile, paint_cover_or_thumbnail};
+pub(crate) use grid::{
+    fit_cover_rect, paint_cover_facsimile, paint_cover_or_thumbnail, texture_size,
+};
 use grid::{render_grid, status_badge};
 use header::render_header;
 #[cfg(test)]
@@ -270,6 +272,8 @@ pub struct LibraryView {
     pub ocr_jobs: FxHashMap<String, OcrJobStatus>,
     /// Rango de índices de documentos actualmente visibles en el viewport.
     pub visible_doc_range: std::ops::Range<usize>,
+    /// Colores promedio `(superior, inferior)` de cada miniatura para teñir el paspartú apaisado.
+    pub thumbnail_mats: FxHashMap<egui::TextureId, [Color32; 2]>,
 }
 
 impl Default for LibraryView {
@@ -313,6 +317,7 @@ impl Default for LibraryView {
             ocr_available: false,
             ocr_jobs: FxHashMap::default(),
             visible_doc_range: 0..0,
+            thumbnail_mats: FxHashMap::default(),
         }
     }
 }

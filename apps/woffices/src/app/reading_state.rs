@@ -110,6 +110,11 @@ impl WofficesApp {
             };
             self.library_error = Some(message.clone());
             self.show_toast(message);
+        } else {
+            let displayed_page = (state.page > 0).then(|| state.page.saturating_add(1));
+            if self.reading_pages.get(id).copied() != displayed_page {
+                self.library_dirty = true;
+            }
         }
     }
 
@@ -137,6 +142,7 @@ impl WofficesApp {
             }
             self.reading_session.mark_flushed();
             self.last_stats_flush = Instant::now();
+            self.library_dirty = true;
         }
     }
 

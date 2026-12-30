@@ -181,10 +181,24 @@ impl WofficesApp {
         self.go_to(Screen::Settings);
     }
 
+    /// Sale del lector hacia la biblioteca liberando texturas pesadas y
+    /// refrescando el catálogo solo si hubo cambios pendientes.
+    pub(super) fn exit_reader_to_library(&mut self) {
+        self.screen = Screen::Library;
+        self.release_inactive_reader_caches();
+        if self.library_dirty {
+            self.refresh_library();
+        }
+    }
+
     /// Cambia de pantalla guardando antes los ajustes pendientes.
     pub(super) fn go_to(&mut self, screen: Screen) {
         if self.screen == Screen::Settings && screen != Screen::Settings {
             self.flush_settings();
+        }
+        if self.screen == Screen::Reader && screen == Screen::Library {
+            self.exit_reader_to_library();
+            return;
         }
         self.screen = screen;
     }
@@ -198,8 +212,7 @@ impl WofficesApp {
                 self.screen = Screen::Library;
             }
             Screen::Reader => {
-                self.screen = Screen::Library;
-                self.refresh_library();
+                self.exit_reader_to_library();
             }
             Screen::Search | Screen::Onboarding => self.screen = Screen::Library,
             Screen::Library => {}
@@ -324,6 +337,7 @@ impl WofficesApp {
                 self.handle_toolbar_action(ctx, ToolbarAction::ChangeTheme(theme));
             }
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            PaletteAction::TogglePresentation => self.toggle_presentation(ctx),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
             PaletteAction::ExportTextMarkdown => {

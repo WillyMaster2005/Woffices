@@ -1315,3 +1315,30 @@ fn narrow_hidpi_card_hover_tooltip_settles_without_loop() {
     }
     assert!(saw_tooltip_text, "el tooltip no llegó a mostrarse");
 }
+
+#[test]
+fn fit_cover_rect_preserves_landscape_aspect_ratio() {
+    let slot = Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(160.0, 208.0));
+
+    let bottom = fit_cover_rect(slot, [240, 135], true);
+    assert!((bottom.width() - 160.0).abs() < 0.01);
+    assert!((bottom.height() - 90.0).abs() < 0.01);
+    assert!((bottom.bottom() - slot.bottom()).abs() < 0.01);
+    assert!((bottom.center().x - slot.center().x).abs() < 0.01);
+
+    let centered = fit_cover_rect(slot, [240, 135], false);
+    assert!((centered.width() - 160.0).abs() < 0.01);
+    assert!((centered.height() - 90.0).abs() < 0.01);
+    assert!((centered.center().y - slot.center().y).abs() < 0.01);
+}
+
+#[test]
+fn fit_cover_rect_keeps_portrait_and_handles_zero_sizes() {
+    let slot = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(160.0, 208.0));
+    let portrait = fit_cover_rect(slot, [240, 312], true);
+    assert!((portrait.width() - 160.0).abs() < 0.01);
+    assert!((portrait.height() - 208.0).abs() < 0.01);
+
+    assert_eq!(fit_cover_rect(slot, [0, 135], true), slot);
+    assert_eq!(fit_cover_rect(slot, [240, 0], false), slot);
+}

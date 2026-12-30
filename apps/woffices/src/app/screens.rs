@@ -5,6 +5,10 @@ use super::*;
 
 impl WofficesApp {
     pub(super) fn update_reader(&mut self, ctx: &egui::Context) {
+        if self.presentation_mode {
+            self.update_presentation(ctx);
+            return;
+        }
         // Detectar movimiento/rueda/ratón para retractar la pasada nítida.
         let scroll_moved = (self.scroll_offset - self.prev_scroll_offset).length() > 0.5;
         let pointer_active = ctx.input(|input| {
@@ -78,6 +82,7 @@ impl WofficesApp {
                             sidebar_open: self.sidebar_open,
                             find_open: self.find.open,
                             fullscreen: self.fullscreen,
+                            presentation_mode: self.presentation_mode,
                             edit_mode: self.edit_mode,
                             can_go_back: self.jump_history.can_go_back(),
                             can_go_forward: self.jump_history.can_go_forward(),
@@ -763,6 +768,74 @@ impl WofficesApp {
         }
     }
 
+    fn update_presentation(&mut self, ctx: &egui::Context) {
+        let ppp = ctx.pixels_per_point();
+        if (ppp - self.pixels_per_point).abs() > 0.01 {
+            self.pixels_per_point = ppp;
+            if self.total_pages > 0 {
+                self.invalidate_render_cache();
+            }
+        }
+
+        let has_document = self.total_pages > 0;
+        self.tick_reading_stats(ctx, has_document);
+        if !has_document {
+            self.exit_presentation(ctx);
+            return;
+        }
+
+        let screen_rect = ctx.screen_rect();
+        let initial_size = self
+            .page_sizes
+            .get(self.current_page)
+            .copied()
+            .unwrap_or(Vec2::ZERO);
+        let (_, _, max_scroll_y) = woffices_ui::presentation_page_rect(
+            screen_rect,
+            initial_size,
+            self.presentation_fit,
+            self.presentation_scroll_y,
+        );
+        self.handle_presentation_shortcuts(ctx, max_scroll_y);
+
+        let page_size = self
+            .page_sizes
+            .get(self.current_page)
+            .copied()
+            .unwrap_or(Vec2::ZERO);
+        let fit_zoom = woffices_ui::presentation_fit_zoom(
+            screen_rect.size(),
+            page_size,
+            self.presentation_fit,
+        );
+        self.request_presentation_page(fit_zoom);
+
+        let interactive = !self.overlays.any_open();
+        let output = egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                woffices_ui::render_presentation(
+                    ui,
+                    woffices_ui::PresentationState {
+                        page_size,
+                        view: self.page_views.get(&self.current_page),
+                        fit: self.presentation_fit,
+                        scroll_y: self.presentation_scroll_y,
+                        page_theme: self.page_theme,
+                        interactive,
+                    },
+                )
+            })
+            .inner;
+        self.canvas_rect = screen_rect;
+        self.presentation_scroll_y = output.scroll_y;
+        match output.action {
+            Some(woffices_ui::PresentationAction::NextPage) => self.step_presentation_page(1),
+            Some(woffices_ui::PresentationAction::PrevPage) => self.step_presentation_page(-1),
+            None => {}
+        }
+    }
+
     pub(super) fn update_library(&mut self, ctx: &egui::Context) {
         self.handle_library_shortcuts(ctx);
         self.probe_unresolved();
@@ -1358,6 +1431,7 @@ impl WofficesApp {
         let mut reconcile = false;
         let mut shortcuts = false;
         let mut toggle_fullscreen = false;
+        let mut toggle_presentation = false;
         let mut leave = false;
         let mut close_find = false;
 
@@ -1378,8 +1452,23 @@ impl WofficesApp {
             if input.key_pressed(egui::Key::F1) {
                 shortcuts = true;
             }
-            if input.key_pressed(egui::Key::F5) {
-                reconcile = true;
+            let f5_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F5,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            if f5_pressed {
+                if self.screen == Screen::Reader && self.total_pages > 0 {
+                    toggle_presentation = true;
+                } else {
+                    reconcile = true;
+                }
             }
             let f11_pressed = input.events.iter().any(|event| {
                 matches!(
@@ -1405,7 +1494,11 @@ impl WofficesApp {
             });
 
             if f11_pressed {
-                toggle_fullscreen = true;
+                if self.presentation_mode {
+                    toggle_presentation = true;
+                } else {
+                    toggle_fullscreen = true;
+                }
             }
             // `Ctrl O` abre un PDF suelto fuera de la biblioteca; dentro, el
             // atajo importa una carpeta y lo atiende la propia biblioteca.
@@ -1415,8 +1508,10 @@ impl WofficesApp {
             {
                 import_folder = true;
             }
-            // `Esc` cierra primero la búsqueda del documento, luego pantalla completa.
-            if esc_pressed && self.screen == Screen::Reader && self.find.open {
+            // `Esc` sale primero de presentación, luego cierra búsqueda, luego pantalla completa.
+            if esc_pressed && self.screen == Screen::Reader && self.presentation_mode {
+                toggle_presentation = true;
+            } else if esc_pressed && self.screen == Screen::Reader && self.find.open {
                 close_find = true;
             } else if esc_pressed && self.fullscreen {
                 toggle_fullscreen = true;
@@ -1443,6 +1538,9 @@ impl WofficesApp {
         }
         if shortcuts {
             self.overlays.show_shortcuts = true;
+        }
+        if toggle_presentation {
+            self.toggle_presentation(ctx);
         }
         if toggle_fullscreen {
             self.toggle_fullscreen(ctx);
@@ -1473,6 +1571,7 @@ impl WofficesApp {
             in_reader: self.screen == Screen::Reader && self.total_pages > 0,
             total_pages: self.total_pages,
             fullscreen: self.fullscreen,
+            presentation_mode: self.presentation_mode,
             doc_read,
             ingest_paused: self.config.ingest.paused,
         };

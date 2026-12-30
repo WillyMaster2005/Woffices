@@ -607,13 +607,17 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                                     .map(|band| band.texture.id())
                             });
                         if let Some(texture_id) = thumbnail_id {
+                            let draw_rect = crate::library::texture_size(painter.ctx(), texture_id)
+                                .map_or(thumb_rect, |size| {
+                                    crate::library::fit_cover_rect(thumb_rect, size, false)
+                                });
                             painter.rect_filled(
-                                thumb_rect.translate(Vec2::new(0.0, 1.5)),
+                                draw_rect.translate(Vec2::new(0.0, 1.5)),
                                 Rounding::same(RADIUS_XS),
                                 Theme::shadow_color(28, 100),
                             );
                             painter.add(egui::epaint::RectShape {
-                                rect: thumb_rect,
+                                rect: draw_rect,
                                 rounding: Rounding::same(RADIUS_XS),
                                 fill: Color32::WHITE,
                                 stroke: Stroke::NONE,
@@ -622,7 +626,7 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                                 uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                             });
                             painter.rect_stroke(
-                                thumb_rect,
+                                draw_rect,
                                 Rounding::same(RADIUS_XS),
                                 Stroke::new(
                                     1.0_f32,

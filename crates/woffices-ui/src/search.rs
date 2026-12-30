@@ -478,9 +478,20 @@ fn render_preview(
 
                             // Cabecera editorial compacta alineada con el panel de detalles.
                             let cover_width = 82.0_f32;
-                            let cover_size = Vec2::new(cover_width, cover_width * 1.38);
+                            let cover_slot = Vec2::new(cover_width, cover_width * 1.38);
+                            let doc_thumb = thumbnails.get(&doc.id).copied();
+                            let cover_size = doc_thumb
+                                .and_then(|id| crate::library::texture_size(ui.ctx(), id))
+                                .map_or(cover_slot, |size| {
+                                    crate::library::fit_cover_rect(
+                                        Rect::from_min_size(egui::Pos2::ZERO, cover_slot),
+                                        size,
+                                        false,
+                                    )
+                                    .size()
+                                });
                             let cover_rounding = Rounding::same(RADIUS_SM);
-                            let text_width = (content_width - cover_width - 14.0).max(120.0);
+                            let text_width = (content_width - cover_size.x - 14.0).max(120.0);
                             let cover_shadow = Theme::shadow_color(34, 130);
 
                             ui.horizontal_top(|ui| {
@@ -503,7 +514,7 @@ fn render_preview(
                                             cover_rounding,
                                             &doc.id,
                                             5.0,
-                                            thumbnails.get(&doc.id).copied(),
+                                            doc_thumb,
                                         );
                                     });
 

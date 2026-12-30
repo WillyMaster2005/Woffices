@@ -67,9 +67,20 @@ pub(super) fn render_details(
                     // Cabecera editorial compacta: portada con sombra sutil + título,
                     // autor y estado en pastilla (color + icono + texto).
                     let cover_width = 88.0_f32;
-                    let cover_size = Vec2::new(cover_width, cover_width * COVER_RATIO);
+                    let cover_slot = Vec2::new(cover_width, cover_width * COVER_RATIO);
+                    let selected_thumb = thumbnails.get(&selected.id).copied();
+                    let cover_size = selected_thumb
+                        .and_then(|id| super::texture_size(ui.ctx(), id))
+                        .map_or(cover_slot, |size| {
+                            super::fit_cover_rect(
+                                Rect::from_min_size(egui::Pos2::ZERO, cover_slot),
+                                size,
+                                false,
+                            )
+                            .size()
+                        });
                     let cover_rounding = Rounding::same(crate::theme::RADIUS_SM);
-                    let text_width = (content_width - cover_width - 14.0).max(120.0);
+                    let text_width = (content_width - cover_size.x - 14.0).max(120.0);
                     let cover_shadow = Theme::shadow_color(34, 130);
 
                     ui.horizontal_top(|ui| {
@@ -92,7 +103,7 @@ pub(super) fn render_details(
                                     cover_rounding,
                                     &selected.id,
                                     6.0,
-                                    thumbnails.get(&selected.id).copied(),
+                                    selected_thumb,
                                 );
                             });
 

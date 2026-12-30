@@ -78,6 +78,8 @@ pub(super) fn render_grid(
                             .get((start + offset).saturating_sub(doc_start))
                             .copied()
                             .unwrap_or(false);
+                        let thumb = thumbnails.get(&doc.id).copied();
+                        let mat_colors = thumb.and_then(|id| view.thumbnail_mats.get(&id).copied());
                         let response = document_card(
                             ui,
                             doc,
@@ -87,10 +89,11 @@ pub(super) fn render_grid(
                                 height: card_height,
                                 card_pad,
                                 ocr_job: view.ocr_jobs.get(&doc.id),
+                                mat_colors,
                             },
                             selected,
                             order_pos,
-                            thumbnails.get(&doc.id).copied(),
+                            thumb,
                         );
                         // Un clic abre los detalles; doble clic abre el PDF,
                         // como en el prototipo. Ctrl+clic suma a la selección.
@@ -120,6 +123,7 @@ struct CardMetrics<'a> {
     height: f32,
     card_pad: f32,
     ocr_job: Option<&'a OcrJobStatus>,
+    mat_colors: Option<[Color32; 2]>,
 }
 
 fn document_card(
@@ -136,6 +140,7 @@ fn document_card(
         height,
         card_pad,
         ocr_job,
+        mat_colors,
     } = metrics;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -217,14 +222,54 @@ fn document_card(
                 contact_shadow,
             );
 
-            paint_cover_or_thumbnail(
+            let is_letterboxed = paint_cover_or_thumbnail_with_mat(
                 painter,
                 cover,
                 Rounding::same(crate::theme::RADIUS_SM),
                 &doc.id,
                 6.0,
                 thumbnail,
+                mat_colors,
             );
+
+            if is_letterboxed && order_pos.is_none() && cover.width() >= 96.0 {
+                let top_mat = mat_colors.map_or_else(Theme::bg_subtle, |[top, _]| top);
+                let bright = is_light_color(top_mat);
+                let (pill_fill, pill_stroke, pill_ink) = if bright {
+                    (
+                        Color32::from_black_alpha(14),
+                        Color32::from_black_alpha(28),
+                        Color32::from_black_alpha(155),
+                    )
+                } else {
+                    (
+                        Color32::from_white_alpha(18),
+                        Color32::from_white_alpha(32),
+                        Color32::from_white_alpha(195),
+                    )
+                };
+                let badge_rect = Rect::from_min_size(
+                    egui::pos2(cover.left() + 8.0, cover.top() + 8.0),
+                    Vec2::new(22.0, 18.0),
+                );
+                painter.rect_filled(
+                    badge_rect,
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    pill_fill,
+                );
+                painter.rect_stroke(
+                    badge_rect,
+                    Rounding::same(crate::theme::RADIUS_PILL),
+                    Stroke::new(1.0_f32, pill_stroke),
+                );
+                painter.text(
+                    badge_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icons::PRESENTATION,
+                    egui::FontId::proportional(10.5),
+                    pill_ink,
+                );
+            }
 
             if let Some(pos) = order_pos {
                 let text = format!("#{}", pos + 1);
@@ -466,6 +511,39 @@ pub(super) fn status_badge(status: DocumentStatus) -> (Color32, &'static str, &'
     (color, icon, label)
 }
 
+/// Devuelve el tamaño en píxeles de una textura registrada en `egui`.
+pub(crate) fn texture_size(ctx: &egui::Context, tex_id: egui::TextureId) -> Option<[usize; 2]> {
+    ctx.tex_manager().read().meta(tex_id).map(|meta| meta.size)
+}
+
+/// Ajusta `slot` a la proporción real de `tex_size` (`contain`, sin deformar ni recortar).
+pub(crate) fn fit_cover_rect(slot: Rect, tex_size: [usize; 2], align_bottom: bool) -> Rect {
+    let [tw, th] = tex_size;
+    if tw == 0 || th == 0 || slot.width() <= 0.0 || slot.height() <= 0.0 {
+        return slot;
+    }
+    let tw = tw as f32;
+    let th = th as f32;
+    let scale = (slot.width() / tw).min(slot.height() / th);
+    let size = Vec2::new(
+        (tw * scale).min(slot.width()),
+        (th * scale).min(slot.height()),
+    );
+    let x = slot.center().x - size.x * 0.5;
+    let y = if align_bottom {
+        slot.max.y - size.y
+    } else {
+        slot.center().y - size.y * 0.5
+    };
+    Rect::from_min_size(egui::pos2(x, y), size)
+}
+
+fn is_light_color(color: Color32) -> bool {
+    let luma =
+        0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    luma > 140.0
+}
+
 pub(crate) fn paint_cover_or_thumbnail(
     painter: &egui::Painter,
     cover: Rect,
@@ -474,31 +552,153 @@ pub(crate) fn paint_cover_or_thumbnail(
     spine_width: f32,
     thumbnail: Option<egui::TextureId>,
 ) {
+    let _ = paint_cover_or_thumbnail_with_mat(
+        painter,
+        cover,
+        rounding,
+        doc_id,
+        spine_width,
+        thumbnail,
+        None,
+    );
+}
+
+fn paint_cover_or_thumbnail_with_mat(
+    painter: &egui::Painter,
+    cover: Rect,
+    rounding: Rounding,
+    doc_id: &str,
+    spine_width: f32,
+    thumbnail: Option<egui::TextureId>,
+    mat_colors: Option<[Color32; 2]>,
+) -> bool {
+    let mut letterboxed = false;
     if let Some(tex_id) = thumbnail {
-        // `RectShape` con `fill_texture_id` recorta la textura al mismo radio
-        // que el borde para que las esquinas cuadradas de la miniatura no sobresalgan.
-        painter.add(egui::epaint::RectShape {
-            rect: cover,
-            rounding,
-            fill: Color32::WHITE,
-            stroke: Stroke::NONE,
-            blur_width: 0.0,
-            fill_texture_id: tex_id,
-            uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        });
-        // Pliegue discreto de encuadernación + borde superior sutil en miniaturas reales.
-        if cover.width() >= 36.0 {
-            let spine_x = cover.left() + spine_width.min(5.0);
-            painter.vline(
-                spine_x,
-                (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
-                Stroke::new(1.0_f32, Color32::from_black_alpha(26)),
-            );
-            painter.vline(
-                spine_x + 1.0,
-                (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
-                Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
-            );
+        let draw_rect = texture_size(painter.ctx(), tex_id)
+            .map_or(cover, |size| fit_cover_rect(cover, size, false));
+        letterboxed =
+            draw_rect.height() + 2.0 < cover.height() || draw_rect.width() + 2.0 < cover.width();
+        if letterboxed {
+            // Las portadas apaisadas (p. ej. presentaciones 16:9) viven centradas
+            // en un paspartú teñido con los colores de borde de la propia diapositiva
+            // para evitar franjas grises y mantener la silueta uniforme de la fila.
+            let [top_fill, bottom_fill] =
+                mat_colors.unwrap_or_else(|| [Theme::bg_subtle(), Theme::bg_subtle()]);
+            if top_fill == bottom_fill {
+                painter.rect_filled(cover, rounding, top_fill);
+            } else {
+                let mid_y = draw_rect.center().y;
+                painter.rect_filled(
+                    Rect::from_min_max(cover.min, egui::pos2(cover.right(), mid_y)),
+                    Rounding {
+                        nw: rounding.nw,
+                        ne: rounding.ne,
+                        sw: 0.0,
+                        se: 0.0,
+                    },
+                    top_fill,
+                );
+                painter.rect_filled(
+                    Rect::from_min_max(egui::pos2(cover.left(), mid_y), cover.max),
+                    Rounding {
+                        nw: 0.0,
+                        ne: 0.0,
+                        sw: rounding.sw,
+                        se: rounding.se,
+                    },
+                    bottom_fill,
+                );
+            }
+
+            let top_rule = if is_light_color(top_fill) {
+                Color32::from_black_alpha(22)
+            } else {
+                Color32::from_white_alpha(22)
+            };
+            let bottom_rule = if is_light_color(bottom_fill) {
+                Color32::from_black_alpha(26)
+            } else {
+                Color32::from_white_alpha(22)
+            };
+
+            if draw_rect.width() + 0.5 >= cover.width() {
+                // Dos pliegues escalonados muy sutiles sobre la diapositiva sugieren un mazo de slides.
+                for (step, inset, alpha) in [(4.0_f32, 8.0_f32, 26_u8), (8.0_f32, 16.0_f32, 14_u8)]
+                {
+                    let y = draw_rect.top() - step;
+                    if y > cover.top() + 26.0 && draw_rect.width() > inset * 2.0 + 12.0 {
+                        let line_color = if is_light_color(top_fill) {
+                            Color32::from_black_alpha(alpha)
+                        } else {
+                            Color32::from_white_alpha(alpha)
+                        };
+                        painter.hline(
+                            (draw_rect.left() + inset)..=(draw_rect.right() - inset),
+                            y,
+                            Stroke::new(1.0_f32, line_color),
+                        );
+                    }
+                }
+                painter.image(
+                    tex_id,
+                    draw_rect,
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painter.hline(
+                    draw_rect.x_range(),
+                    draw_rect.top(),
+                    Stroke::new(1.0_f32, top_rule),
+                );
+                painter.hline(
+                    draw_rect.x_range(),
+                    draw_rect.bottom(),
+                    Stroke::new(1.0_f32, bottom_rule),
+                );
+            } else {
+                painter.image(
+                    tex_id,
+                    draw_rect,
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painter.vline(
+                    draw_rect.left(),
+                    draw_rect.y_range(),
+                    Stroke::new(1.0_f32, top_rule),
+                );
+                painter.vline(
+                    draw_rect.right(),
+                    draw_rect.y_range(),
+                    Stroke::new(1.0_f32, bottom_rule),
+                );
+            }
+        } else {
+            // `RectShape` con `fill_texture_id` recorta la textura al mismo radio
+            // que el borde para que las esquinas cuadradas de la miniatura no sobresalgan.
+            painter.add(egui::epaint::RectShape {
+                rect: cover,
+                rounding,
+                fill: Color32::WHITE,
+                stroke: Stroke::NONE,
+                blur_width: 0.0,
+                fill_texture_id: tex_id,
+                uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            });
+            // Pliegue discreto de encuadernación en portadas verticales/cuadradas.
+            if cover.width() >= 36.0 {
+                let spine_x = cover.left() + spine_width.min(5.0);
+                painter.vline(
+                    spine_x,
+                    (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
+                    Stroke::new(1.0_f32, Color32::from_black_alpha(26)),
+                );
+                painter.vline(
+                    spine_x + 1.0,
+                    (cover.top() + rounding.nw)..=(cover.bottom() - rounding.sw),
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
+                );
+            }
         }
         painter.rect_stroke(
             cover,
@@ -532,6 +732,7 @@ pub(crate) fn paint_cover_or_thumbnail(
         );
         paint_cover_facsimile(painter, cover, tint.spine, doc_id);
     }
+    letterboxed
 }
 
 pub(crate) fn paint_cover_facsimile(

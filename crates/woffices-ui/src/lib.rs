@@ -33,10 +33,11 @@ pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasDocument, CanvasEditState, CanvasInteraction,
     CanvasOutput, FIND_INPUT_ID, FindAction, FindState, OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL,
     ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand,
-    PageView, ReaderDocMeta, ReaderHudState, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring,
-    TabAction, TabView, TextDrag, ToolbarAction, ToolbarState, WheelInput, render_canvas,
-    render_find_bar, render_outline, render_outline_panel, render_reader_hud, render_tabs,
-    render_toolbar,
+    PageView, PresentationAction, PresentationFit, PresentationOutput, PresentationState,
+    ReaderDocMeta, ReaderHudState, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring, TabAction,
+    TabView, TextDrag, ToolbarAction, ToolbarState, WheelInput, presentation_click_action,
+    presentation_fit_zoom, presentation_page_rect, render_canvas, render_find_bar, render_outline,
+    render_outline_panel, render_presentation, render_reader_hud, render_tabs, render_toolbar,
 };
 pub use search::{
     MAX_SEARCH_HISTORY, SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView,

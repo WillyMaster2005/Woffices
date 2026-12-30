@@ -33,6 +33,28 @@ impl WofficesApp {
         self.outline_thumbnails_failed.clear();
     }
 
+    /// Libera texturas y colas pesadas del lector al volver a la biblioteca,
+    /// conservando posición, pestañas, marcadores y borrador de edición.
+    pub(super) fn release_inactive_reader_caches(&mut self) {
+        self.bump_generation();
+        self.page_views.clear();
+        self.page_color_samples.clear();
+        self.clear_outline_thumbnails();
+        self.pending.clear();
+        self.upload_queue.clear();
+        self.text_queue.clear();
+        self.texts_pending.clear();
+        self.page_objects_pending.clear();
+        self.preview_page_textures.clear();
+        self.preview_page_ready.clear();
+        self.preview_debounce_at = None;
+        if !self.edit_draft.is_dirty()
+            && let Some(worker) = self.preview_worker.as_ref()
+        {
+            worker.clear_cache();
+        }
+    }
+
     /// Píxeles de las texturas de una hoja, para el presupuesto de la caché.
     pub(super) fn view_pixels(view: &PageView) -> usize {
         view.bands
@@ -270,6 +292,57 @@ impl WofficesApp {
                 generation,
             });
             self.pending.insert(page, quality);
+        }
+    }
+
+    /// Pide la página actual y precarga la siguiente a calidad nítida para el
+    /// modo presentación (`F5`), sin alterar el zoom guardado del lector.
+    pub(super) fn request_presentation_page(&mut self, presentation_zoom: f32) {
+        if self.total_pages == 0 || self.page_sizes.len() != self.total_pages {
+            return;
+        }
+        let current = self.current_page.min(self.total_pages - 1);
+        let next = (current + 1).min(self.total_pages - 1);
+        let keep_min = current.saturating_sub(1);
+        let keep_max = next;
+
+        self.visible_range
+            .store(pack_range(current, next), Ordering::Relaxed);
+        self.page_views
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+        self.pending
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+
+        let generation = self.generation;
+        let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
+        let targets = if next > current {
+            [Some(current), Some(next)]
+        } else {
+            [Some(current), None]
+        };
+
+        for page in targets.into_iter().flatten() {
+            let ready_sharp = self.page_views.get(&page).is_some_and(|view| {
+                view.generation == generation
+                    && view.complete
+                    && view.quality == RenderQuality::Sharp
+            });
+            if ready_sharp
+                || self.pending.get(&page) == Some(&RenderQuality::Sharp)
+                || queued.contains(&page)
+            {
+                continue;
+            }
+            let _ = self.requests.send(RenderRequest::Render {
+                page,
+                zoom: presentation_zoom,
+                pixels_per_point: self.pixels_per_point,
+                theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
+                quality: RenderQuality::Sharp,
+                generation,
+            });
+            self.pending.insert(page, RenderQuality::Sharp);
         }
     }
 }
