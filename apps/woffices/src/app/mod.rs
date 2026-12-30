@@ -634,6 +634,7 @@ pub struct WofficesApp {
     search_view: SearchView,
     search_results: Vec<SearchResultItem>,
     extracting_text: HashSet<String>,
+    ocr_scheduler: crate::ocr::OcrScheduler,
     indexed_docs: HashSet<String>,
     /// Consulta con la que se calcularon los resultados de búsqueda; `None`
     /// fuerza una consulta nueva tras cualquier cambio en el catálogo.
@@ -939,6 +940,7 @@ impl WofficesApp {
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
             last_ui_font: config.ui.font,
+            ocr_scheduler: crate::ocr::OcrScheduler::new(&config.ocr),
             config,
             config_file: paths.config_file.clone(),
             data_dir: paths.data_dir.clone(),
@@ -981,6 +983,8 @@ impl WofficesApp {
         };
         app.library_view.filter = start_scope;
         app.refresh_library();
+        app.restore_ocr_checkpoints();
+        app.sync_ocr_ui_state();
         app.restore_tabs();
         if scan_on_startup && !app.config.ingest.paused {
             app.start_reconcile();
@@ -990,6 +994,301 @@ impl WofficesApp {
 }
 
 impl WofficesApp {
+    fn sync_ocr_ui_state(&mut self) {
+        let caps = &self.ocr_scheduler.capabilities;
+        self.library_view.ocr_available = caps.has_any_engine();
+        self.library_view.ocr_jobs = self.ocr_scheduler.ui_jobs();
+        let (active_jobs, paused_jobs) = self.ocr_scheduler.queue_counts();
+        self.settings.ocr_status = woffices_ui::OcrUiStatus {
+            windows_available: caps.windows_available,
+            windows_languages: caps.windows_languages.clone(),
+            tesseract_path: caps
+                .tesseract_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            tesseract_languages: caps.tesseract_languages.clone(),
+            active_jobs,
+            paused_jobs,
+        };
+    }
+
+    fn restore_ocr_checkpoints(&mut self) {
+        let Some(texts) = self.texts.as_ref() else {
+            return;
+        };
+        let Ok(saved_jobs) = texts.list_ocr_jobs() else {
+            return;
+        };
+        for cp in saved_jobs {
+            let Some(record) = self.records.iter().find(|r| r.id == cp.document_id) else {
+                continue;
+            };
+            if record.status != DocumentStatus::Ready || record.page_count == 0 {
+                continue;
+            }
+            self.ocr_scheduler.enqueue(
+                record.id.clone(),
+                PathBuf::from(&record.path),
+                record.page_count,
+                Some(cp),
+                &self.config.ocr,
+                true,
+            );
+        }
+    }
+
+    fn enqueue_ocr_doc(&mut self, document_id: &str, start_paused: bool) {
+        if !self.ocr_scheduler.capabilities.has_any_engine() {
+            self.show_toast(woffices_ui::tr(
+                "No hay ningún motor OCR disponible. Revisa Ajustes → Índice.",
+                "No OCR engine available. Check Settings → Index.",
+            ));
+            return;
+        }
+        let Some(record) = self
+            .records
+            .iter()
+            .find(|r| r.id == document_id && r.status == DocumentStatus::Ready)
+            .cloned()
+        else {
+            return;
+        };
+        let checkpoint = self
+            .texts
+            .as_ref()
+            .and_then(|t| t.load_ocr_job(document_id).ok().flatten());
+        self.ocr_scheduler.enqueue(
+            record.id,
+            PathBuf::from(record.path),
+            record.page_count,
+            checkpoint,
+            &self.config.ocr,
+            start_paused,
+        );
+        self.sync_ocr_ui_state();
+        self.show_toast(woffices_ui::tr(
+            "Documento añadido a la cola de OCR.",
+            "Document queued for OCR.",
+        ));
+    }
+
+    fn enqueue_ocr_batch(&mut self, ids: &[String]) {
+        if !self.ocr_scheduler.capabilities.has_any_engine() {
+            self.show_toast(woffices_ui::tr(
+                "No hay ningún motor OCR disponible. Revisa Ajustes → Índice.",
+                "No OCR engine available. Check Settings → Index.",
+            ));
+            return;
+        }
+        let mut added = 0_usize;
+        for id in ids {
+            let Some(record) = self
+                .records
+                .iter()
+                .find(|r| &r.id == id && r.status == DocumentStatus::Ready)
+                .cloned()
+            else {
+                continue;
+            };
+            let checkpoint = self
+                .texts
+                .as_ref()
+                .and_then(|t| t.load_ocr_job(id).ok().flatten());
+            self.ocr_scheduler.enqueue(
+                record.id,
+                PathBuf::from(record.path),
+                record.page_count,
+                checkpoint,
+                &self.config.ocr,
+                false,
+            );
+            added += 1;
+        }
+        self.sync_ocr_ui_state();
+        if added > 0 {
+            self.show_toast(if woffices_ui::is_english() {
+                format!("{added} document(s) queued for OCR.")
+            } else {
+                format!("{added} documento(s) añadido(s) a la cola de OCR.")
+            });
+        }
+    }
+
+    fn pause_ocr_doc(&mut self, document_id: &str) {
+        let now = crate::clock::now_rfc3339();
+        if let Some(cp) = self.ocr_scheduler.pause(document_id, &now)
+            && let Some(texts) = self.texts.as_ref()
+        {
+            let _ = texts.save_ocr_job(&cp);
+        }
+        self.sync_ocr_ui_state();
+    }
+
+    fn resume_ocr_doc(&mut self, document_id: &str) {
+        let now = crate::clock::now_rfc3339();
+        if let Some(cp) = self.ocr_scheduler.resume(document_id, &now)
+            && let Some(texts) = self.texts.as_ref()
+        {
+            let _ = texts.save_ocr_job(&cp);
+        }
+        self.sync_ocr_ui_state();
+    }
+
+    fn cancel_ocr_doc(&mut self, document_id: &str) {
+        self.ocr_scheduler.cancel(document_id);
+        if let Some(texts) = self.texts.as_ref() {
+            let _ = texts.clear_ocr_job(document_id);
+        }
+        self.sync_ocr_ui_state();
+    }
+
+    fn resume_all_ocr_jobs(&mut self) {
+        let ids: Vec<String> = self
+            .ocr_scheduler
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.paused)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let now = crate::clock::now_rfc3339();
+        for id in ids {
+            if let Some(cp) = self.ocr_scheduler.resume(&id, &now)
+                && let Some(texts) = self.texts.as_ref()
+            {
+                let _ = texts.save_ocr_job(&cp);
+            }
+        }
+        self.sync_ocr_ui_state();
+    }
+
+    fn clear_all_ocr_jobs(&mut self) {
+        let ids = self.ocr_scheduler.clear_all();
+        if let Some(texts) = self.texts.as_ref() {
+            for id in ids {
+                let _ = texts.clear_ocr_job(&id);
+            }
+        }
+        self.sync_ocr_ui_state();
+    }
+
+    fn tick_ocr(&mut self, ctx: &egui::Context) {
+        let now = crate::clock::now_rfc3339();
+        let events = self.ocr_scheduler.poll_worker(&now);
+        if !events.is_empty() {
+            self.apply_ocr_events(events);
+        }
+        if self.ocr_scheduler.dispatch_next(&self.requests) {
+            self.sync_ocr_ui_state();
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn apply_ocr_events(&mut self, events: Vec<crate::ocr::OcrTickEvent>) {
+        let mut need_refresh = false;
+        for event in events {
+            match event {
+                crate::ocr::OcrTickEvent::PageCompleted {
+                    record,
+                    page,
+                    text,
+                    words,
+                } => {
+                    if let Some(texts) = self.texts.as_ref()
+                        && let Err(error) =
+                            texts.save_ocr_page_with_words(&record, page, &text, &words)
+                    {
+                        self.library_error =
+                            Some(format!("No se pudo guardar el avance de OCR: {error}"));
+                    }
+                }
+                crate::ocr::OcrTickEvent::DocumentCompleted {
+                    document_id,
+                    engine,
+                    language,
+                } => {
+                    let now = crate::clock::now_rfc3339();
+                    let committed = self.texts.as_ref().and_then(|texts| {
+                        match texts.commit_ocr_document(&document_id, &engine, &language, &now) {
+                            Ok(pair) => Some(pair),
+                            Err(error) => {
+                                self.library_error =
+                                    Some(format!("No se pudo guardar el texto OCR: {error}"));
+                                None
+                            }
+                        }
+                    });
+                    if let Some((stats, promoted)) = committed {
+                        let has_text = stats.pages_with_text > 0;
+                        if let Some(catalog) = self.catalog.as_ref()
+                            && let Ok(Some(mut record)) = catalog.get_document(&document_id)
+                        {
+                            record.text_chars = stats.total_chars;
+                            record.scanned = stats.scanned;
+                            record.text_source = stats.text_source;
+                            record.ocr_engine = stats.ocr_engine.clone();
+                            record.ocr_lang = stats.ocr_lang.clone();
+                            record.updated_at = now;
+                            if let Err(error) = catalog.upsert_document(&record) {
+                                self.library_error = Some(format!(
+                                    "No se pudo actualizar la ficha tras OCR: {error}"
+                                ));
+                            } else if has_text && let Some(index) = self.search_index.as_ref() {
+                                let pages = promoted.iter().map(|(p, t)| (*p, t.as_str()));
+                                if let Err(error) = index.index_document(
+                                    &record.id,
+                                    &record.title,
+                                    &record.tags,
+                                    pages,
+                                    true,
+                                ) {
+                                    self.library_error =
+                                        Some(format!("No se pudo indexar el texto OCR: {error}"));
+                                }
+                            }
+                        }
+                        if has_text && self.current_document_id.as_deref() == Some(&document_id) {
+                            // Recarga la capa de texto del lector y los bloques del editor al vuelo.
+                            self.page_texts.clear();
+                            self.cached_text_blocks.clear();
+                            self.texts_pending.clear();
+                        }
+                        self.indexed_docs.insert(document_id);
+                        self.show_toast(if !has_text {
+                            woffices_ui::tr(
+                                "OCR no detectó texto legible en este documento.",
+                                "OCR found no readable text in this document.",
+                            )
+                            .to_owned()
+                        } else if woffices_ui::is_english() {
+                            format!("OCR complete ({} pages with text).", stats.pages_with_text)
+                        } else {
+                            format!(
+                                "OCR completado ({} páginas con texto).",
+                                stats.pages_with_text
+                            )
+                        });
+                        need_refresh = true;
+                    }
+                }
+                crate::ocr::OcrTickEvent::DocumentFailed {
+                    document_id,
+                    reason,
+                } => {
+                    let _ = document_id;
+                    self.show_toast(if woffices_ui::is_english() {
+                        format!("OCR failed: {reason}")
+                    } else {
+                        format!("OCR falló: {reason}")
+                    });
+                }
+            }
+        }
+        self.sync_ocr_ui_state();
+        if need_refresh {
+            self.refresh_library();
+        }
+    }
+
     fn bump_generation(&mut self) {
         self.generation += 1;
         self.current_generation
@@ -1227,7 +1526,16 @@ impl WofficesApp {
     /// Cambia de pestaña: guarda la posición actual, limpia el lienzo y abre
     /// el documento de la pestaña destino.
     fn switch_to_tab(&mut self, index: usize) {
-        if index >= self.tabs.len() || index == self.tabs.active_index() {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if index == self.tabs.active_index() {
+            if self.screen != Screen::Reader {
+                if self.screen == Screen::Settings {
+                    self.flush_settings();
+                }
+                self.screen = Screen::Reader;
+            }
             return;
         }
         self.save_reading_state();
@@ -1353,6 +1661,16 @@ impl WofficesApp {
     pub fn open_in_new_tab<P: AsRef<Path>>(&mut self, path: P) {
         let path = path.as_ref().to_path_buf();
         if let Some(index) = self.tabs.paths().iter().position(|open| *open == path) {
+            if index == self.tabs.active_index()
+                && self.current_path.as_deref() != Some(path.as_path())
+            {
+                let restore = self
+                    .tabs
+                    .active()
+                    .and_then(|tab| tab.position.map(|pos| (pos.page, pos.zoom, pos.scroll)));
+                self.load_active(&path, restore);
+                return;
+            }
             self.switch_to_tab(index);
             return;
         }
@@ -1631,8 +1949,21 @@ impl WofficesApp {
         self.config.ingest.notify_new_pdfs = self.settings_model.notify_new_pdfs;
         self.config.library.rescan_interval_minutes = self.settings_model.rescan_minutes;
         self.config.ui.reduce_motion = self.settings_model.reduce_motion;
+        let prev_tess = self.config.ocr.tesseract_path.clone();
+        self.config.ocr.engine =
+            library_helpers::ocr_engine_from_ui_preference(self.settings_model.ocr_engine);
+        self.config.ocr.language = self.settings_model.ocr_language.trim().to_owned();
+        let tess_trimmed = self.settings_model.ocr_tesseract_path.trim();
+        self.config.ocr.tesseract_path =
+            (!tess_trimmed.is_empty()).then(|| PathBuf::from(tess_trimmed));
+        self.config.ocr.dpi = woffices_core::clamp_ocr_dpi(self.settings_model.ocr_dpi);
+        self.config.ocr.auto_queue_scanned = self.settings_model.ocr_auto_queue;
         self.config.library.roots = roots;
         self.config.library.exclude = exclude;
+        if self.config.ocr.tesseract_path != prev_tess {
+            self.ocr_scheduler.refresh_capabilities(&self.config.ocr);
+            self.sync_ocr_ui_state();
+        }
 
         match crate::config::save(&self.config_file, &self.config) {
             Ok(()) => self.settings.notice = None,
@@ -1718,14 +2049,19 @@ impl WofficesApp {
     }
 
     fn open_settings(&mut self) {
-        // Si ya está abierta, no se pisa lo que el usuario acaba de cambiar.
+        self.open_settings_at(SettingsSection::default());
+    }
+
+    pub(super) fn open_settings_at(&mut self, section: SettingsSection) {
+        // Si ya está abierta, solo cambia de sección sin pisar lo recién editado.
         if self.screen == Screen::Settings {
+            self.settings.section = section;
             return;
         }
         self.settings_model = settings_from_config(&self.config);
         self.settings_applied = self.settings_model.clone();
         self.settings_changed_at = None;
-        self.settings.section = SettingsSection::default();
+        self.settings.section = section;
         self.settings.association = crate::platform::pdf_association_status().into();
         self.go_to(Screen::Settings);
     }
@@ -1896,6 +2232,26 @@ impl WofficesApp {
                     .unwrap_or("documento")
                     .to_owned();
                 self.export_document_text_dialog(id.as_deref(), &stem, true);
+            }
+            PaletteAction::RunOcr => {
+                if let Some(id) = self.current_document_id.clone() {
+                    self.enqueue_ocr_doc(&id, false);
+                } else {
+                    self.show_toast(woffices_ui::tr(
+                        "Abre o selecciona un documento para ejecutar OCR.",
+                        "Open or select a document to run OCR.",
+                    ));
+                }
+            }
+            PaletteAction::ExportSearchableOcrPdf => {
+                if let Some(id) = self.current_document_id.clone() {
+                    self.export_searchable_ocr_pdf(&id);
+                } else {
+                    self.show_toast(woffices_ui::tr(
+                        "Abre un documento con OCR para exportar una copia buscable.",
+                        "Open an OCR document to export a searchable copy.",
+                    ));
+                }
             }
             PaletteAction::ExportAnnotationsMarkdown => self.export_annotations_dialog(false),
             PaletteAction::ExportAnnotationsJson => self.export_annotations_dialog(true),
@@ -2212,6 +2568,13 @@ impl WofficesApp {
         } else {
             DocumentStatus::Ready
         };
+        if hash_changed {
+            record.text_source = woffices_core::TextSource::Native;
+            record.ocr_engine = None;
+            record.ocr_lang = None;
+            record.text_chars = 0;
+            record.scanned = false;
+        }
         record.failure = None;
         record.updated_at = crate::clock::now_rfc3339();
         if let Err(error) = catalog.upsert_document(&record) {
@@ -2219,6 +2582,7 @@ impl WofficesApp {
             return;
         }
         if hash_changed {
+            self.cancel_ocr_doc(id);
             if let Some(texts) = self.texts.as_ref() {
                 let _ = texts.remove_document(id);
             }
@@ -2311,70 +2675,66 @@ impl WofficesApp {
         let count = ids.len();
         let mut cancel = false;
         let mut confirm = false;
-        egui::Window::new(woffices_ui::tr(
-            "Quitar archivos faltantes",
-            "Remove missing files",
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_max_width(400.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(woffices_ui::icons::WARNING)
-                        .size(18.0)
-                        .color(Theme::danger()),
-                );
-                let headline = if count == 1 {
-                    woffices_ui::tr(
-                        "¿Quitar 1 archivo faltante de la biblioteca?",
-                        "Remove 1 missing file from library?",
-                    )
-                    .to_owned()
-                } else if woffices_ui::is_english() {
-                    format!("Remove {count} missing files from library?")
-                } else {
-                    format!("¿Quitar {count} archivos faltantes de la biblioteca?")
-                };
-                ui.label(Theme::bold(headline, 13.0).color(Theme::text_primary()));
-            });
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(woffices_ui::tr(
-                    "Solo se eliminan las referencias del catálogo y sus textos indexados; no se borra ningún archivo del disco. Si una unidad externa está desconectada, espera a reconectarla.",
-                    "Only catalog references and indexed text are removed; no files are deleted from disk. If an external drive is unplugged, reconnect it first.",
-                ))
-                .size(12.0)
-                .color(Theme::text_secondary()),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if woffices_ui::ghost_button(ui, woffices_ui::tr("Cancelar", "Cancel"), false)
-                    .clicked()
-                {
-                    cancel = true;
-                }
-                let danger = Theme::danger();
-                if ui
-                    .add(
-                        egui::Button::new(
-                            Theme::semibold(
-                                woffices_ui::tr("Quitar faltantes", "Remove missing"),
-                                12.5,
-                            )
-                            .color(danger),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "clear_missing_confirm",
+                title: woffices_ui::tr("Quitar archivos faltantes", "Remove missing files"),
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Danger,
+                width: 440.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    let headline = if count == 1 {
+                        woffices_ui::tr(
+                            "¿Quitar 1 archivo faltante de la biblioteca?",
+                            "Remove 1 missing file from library?",
                         )
-                        .fill(danger.gamma_multiply(0.14))
-                        .stroke(egui::Stroke::new(1.0_f32, danger.gamma_multiply(0.6)))
-                        .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL)),
-                    )
-                    .clicked()
-                {
-                    confirm = true;
-                }
-            });
-        });
+                        .to_owned()
+                    } else if woffices_ui::is_english() {
+                        format!("Remove {count} missing files from library?")
+                    } else {
+                        format!("¿Quitar {count} archivos faltantes de la biblioteca?")
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            Theme::semibold(headline, 13.5).color(Theme::text_primary()),
+                        )
+                        .wrap(),
+                    );
+                    woffices_ui::modal_callout(
+                        ui,
+                        woffices_ui::ModalTone::Neutral,
+                        woffices_ui::icons::INFO,
+                        woffices_ui::tr(
+                            "Solo se eliminan las referencias del catálogo y sus textos indexados; no se borra ningún archivo del disco. Si una unidad externa está desconectada, espera a reconectarla.",
+                            "Only catalog references and indexed text are removed; no files are deleted from disk. If an external drive is unplugged, reconnect it first.",
+                        ),
+                    );
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_danger_button(
+                            ui,
+                            woffices_ui::tr("Quitar faltantes", "Remove missing"),
+                            true,
+                        ) {
+                            confirm = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
         if cancel {
             self.pending_clear_missing = None;
         } else if confirm {
@@ -2935,6 +3295,7 @@ impl WofficesApp {
             match self.import_receiver.try_recv() {
                 Ok(ImportEvent::Imported(Ok(summary))) => {
                     self.worker = Worker::Idle;
+                    self.invalidate_changed_docs(&summary.changed_ids);
                     self.import_status = Some(summary.message());
                     self.refresh_library();
                     self.probe_unresolved();
@@ -2944,6 +3305,7 @@ impl WofficesApp {
                 }
                 Ok(ImportEvent::Reconciled(Ok(summary))) => {
                     self.worker = Worker::Idle;
+                    self.invalidate_changed_docs(&summary.changed_ids);
                     self.import_status = Some(summary.message());
                     let allow_notify =
                         self.initial_reconcile_done || self.watch_triggered_reconcile;
@@ -2970,6 +3332,83 @@ impl WofficesApp {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty)
                 | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
+    /// Invalida textos, índice Tantivy y trabajos OCR cuando un PDF cambia en disco.
+    fn invalidate_changed_docs(&mut self, ids: &[String]) {
+        for id in ids {
+            self.cancel_ocr_doc(id);
+            if let Some(texts) = self.texts.as_ref() {
+                let _ = texts.remove_document(id);
+            }
+            if let Some(index) = self.search_index.as_ref() {
+                let _ = index.remove_document(id);
+            }
+            self.indexed_docs.remove(id);
+        }
+    }
+
+    /// Exporta una copia PDF buscable con capa de texto OCR invisible (`3 Tr`) sin tocar el original.
+    pub(super) fn export_searchable_ocr_pdf(&mut self, doc_id: &str) {
+        let Some(record) = self.records.iter().find(|r| r.id == doc_id).cloned() else {
+            return;
+        };
+        let pages_words = self
+            .texts
+            .as_ref()
+            .and_then(|ts| ts.document_ocr_words(doc_id).ok())
+            .unwrap_or_default();
+        if pages_words.is_empty() {
+            self.show_toast(woffices_ui::tr(
+                "Este documento aún no tiene coordenadas OCR. Pulsa «Reprocesar con OCR…».",
+                "This document has no OCR word coordinates yet. Click «Re-run OCR…».",
+            ));
+            return;
+        }
+        let source = PathBuf::from(&record.path);
+        let stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("documento");
+        let suggested = format!("{stem}-ocr.pdf");
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(woffices_ui::tr(
+                "Guardar copia PDF con OCR",
+                "Save searchable OCR PDF copy",
+            ))
+            .set_file_name(&suggested)
+            .add_filter("PDF", &["pdf"]);
+        if let Some(parent) = source.parent() {
+            dialog = dialog.set_directory(parent);
+        }
+        let Some(target) = dialog.save_file() else {
+            return;
+        };
+        match woffices_pdf_edit::embed_ocr_text_layer(&source, &target, &pages_words) {
+            Ok(report) => {
+                self.show_toast(if woffices_ui::is_english() {
+                    format!(
+                        "Searchable OCR copy saved ({} words): {}",
+                        report.operations_applied,
+                        target.display()
+                    )
+                } else {
+                    format!(
+                        "Copia PDF con OCR guardada ({} palabras): {}",
+                        report.operations_applied,
+                        target.display()
+                    )
+                });
+            }
+            Err(error) => {
+                self.show_toast(if woffices_ui::is_english() {
+                    format!("Could not save OCR copy: {error}")
+                } else {
+                    format!("No se pudo guardar la copia con OCR: {error}")
+                });
             }
         }
     }
@@ -3712,7 +4151,7 @@ impl WofficesApp {
                     if text.chars.is_empty() {
                         return None;
                     }
-                    let reconstructed = text.text_between(0, usize::MAX);
+                    let reconstructed = text.text_between(0, text.chars.len() - 1);
                     let trimmed = reconstructed.trim();
                     (!trimmed.is_empty()).then(|| (page, trimmed.to_owned()))
                 })
@@ -3862,6 +4301,47 @@ impl WofficesApp {
 
         self.find_due = None;
         self.find_requested = Some(query.clone());
+        // Ruta rápida instantánea para PDFs 100 % OCR: evita escanear PDFium cuando
+        // todas las páginas con contenido ya están en `ocr_words`.
+        if let Some(doc_id) = self.current_document_id.as_deref()
+            && self.records.iter().any(|r| {
+                r.id == doc_id && r.text_source == woffices_core::TextSource::Ocr && !r.scanned
+            })
+            && let Some(texts) = self.texts.as_ref()
+            && let Ok(ocr_pages) = texts.document_ocr_words(doc_id)
+            && !ocr_pages.is_empty()
+            && ocr_pages.len() >= self.total_pages
+        {
+            let mut hits = Vec::new();
+            for (page_u32, words) in ocr_pages {
+                let page = usize::try_from(page_u32).unwrap_or(usize::MAX);
+                let Some(size) = self.page_sizes.get(page) else {
+                    continue;
+                };
+                hits.extend(woffices_core::find_in_ocr_words(
+                    page, &words, size.x, size.y, &query,
+                ));
+            }
+            hits.sort_by(|a, b| {
+                a.page
+                    .cmp(&b.page)
+                    .then_with(|| a.y.total_cmp(&b.y))
+                    .then_with(|| a.x.total_cmp(&b.x))
+            });
+            self.find.searching = false;
+            self.find.hits = hits.len();
+            self.find.active = 0;
+            let start = hits
+                .iter()
+                .position(|hit| hit.page >= self.current_page)
+                .unwrap_or(0);
+            self.find_hits = hits;
+            if !self.find_hits.is_empty() {
+                self.find.active = start;
+                self.goto_find_hit(start);
+            }
+            return;
+        }
         let search_id = self.search_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = self.requests.send(RenderRequest::Find {
             query,
@@ -4369,82 +4849,82 @@ impl WofficesApp {
         let mut delete_note = false;
         let dirty = self.open_note_draft.trim() != annot.contents.trim()
             && !self.open_note_draft.trim().is_empty();
-        egui::Window::new(if woffices_ui::is_english() {
+        let title = if woffices_ui::is_english() {
             format!("Note · Page {}", page + 1)
         } else {
             format!("Nota · Página {}", page + 1)
-        })
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(true)
-        .show(ctx, |ui| {
-            ui.set_min_width(300.0);
-            ui.set_max_width(440.0);
-            ui.label(
-                egui::RichText::new(woffices_ui::tr(
-                    "Guardada en el PDF · puedes copiar, editar o eliminar.",
-                    "Saved in the PDF · you can copy, edit, or delete.",
-                ))
-                .size(10.5)
-                .color(Theme::text_muted()),
-            );
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("saved_pdf_note_scroll")
-                .max_height(240.0)
-                .show(ui, |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), 96.0],
-                        egui::TextEdit::multiline(&mut self.open_note_draft)
-                            .font(egui::TextStyle::Body),
-                    );
-                });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        dirty,
-                        egui::Button::new(format!(
-                            "{} {}",
-                            woffices_ui::icons::FLOPPY_DISK,
-                            woffices_ui::tr("Guardar…", "Save…")
-                        )),
-                    )
-                    .clicked()
-                {
-                    save_edit = true;
-                }
-                if ui
-                    .button(format!(
-                        "{} {}",
-                        woffices_ui::icons::CLIPBOARD,
-                        woffices_ui::tr("Copiar", "Copy")
-                    ))
-                    .clicked()
-                {
-                    copy_text = true;
-                }
-                if ui
-                    .button(
-                        egui::RichText::new(format!(
-                            "{} {}",
-                            woffices_ui::icons::TRASH,
-                            woffices_ui::tr("Eliminar…", "Delete…")
+        };
+        let save_label = format!(
+            "{} {}",
+            woffices_ui::icons::FLOPPY_DISK,
+            woffices_ui::tr("Guardar…", "Save…")
+        );
+        let copy_label = format!(
+            "{} {}",
+            woffices_ui::icons::CLIPBOARD,
+            woffices_ui::tr("Copiar", "Copy")
+        );
+        let delete_label = format!(
+            "{} {}",
+            woffices_ui::icons::TRASH,
+            woffices_ui::tr("Eliminar…", "Delete…")
+        );
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "saved_note_popup",
+                title: &title,
+                icon: woffices_ui::icons::NOTE,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 460.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(woffices_ui::tr(
+                            "Guardada en el PDF · puedes copiar, editar o eliminar.",
+                            "Saved in the PDF · you can copy, edit, or delete.",
                         ))
-                        .color(Theme::danger()),
-                    )
-                    .clicked()
-                {
-                    delete_note = true;
-                }
-                if ui.button(woffices_ui::tr("Cerrar", "Close")).clicked()
-                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    close = true;
-                }
-            });
-        });
+                        .size(11.5)
+                        .color(Theme::text_muted()),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("saved_pdf_note_scroll")
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            ui.add_sized(
+                                [ui.available_width(), 108.0],
+                                egui::TextEdit::multiline(&mut self.open_note_draft)
+                                    .font(egui::TextStyle::Body)
+                                    .margin(egui::Margin::same(10.0)),
+                            );
+                        });
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |ui| {
+                        if woffices_ui::modal_danger_button(ui, &delete_label, false) {
+                            delete_note = true;
+                        }
+                    },
+                    |ui| {
+                        if woffices_ui::modal_primary_button_enabled(ui, dirty, &save_label) {
+                            save_edit = true;
+                        }
+                        if woffices_ui::modal_secondary_button(ui, &copy_label) {
+                            copy_text = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cerrar", "Close"),
+                        ) {
+                            close = true;
+                        }
+                    },
+                );
+            },
+        );
+        close |= close_req;
         if copy_text {
             ctx.copy_text(self.open_note_draft.clone());
             self.show_toast(woffices_ui::tr("Nota copiada.", "Note copied."));
@@ -6267,6 +6747,7 @@ impl eframe::App for WofficesApp {
 
         self.drain_instance_commands(ctx);
         self.drain_responses(ctx);
+        self.tick_ocr(ctx);
         self.upload_pending_bands(ctx);
         self.drain_import_events();
         self.drain_edit_save_events();

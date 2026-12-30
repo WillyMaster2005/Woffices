@@ -66,6 +66,7 @@ pub(crate) struct ImportSummary {
     pub(super) duplicates: usize,
     pub(super) unchanged: usize,
     pub(super) added_paths: Vec<PathBuf>,
+    pub(super) changed_ids: Vec<String>,
 }
 
 impl ImportSummary {
@@ -83,6 +84,7 @@ pub(crate) struct ReconcileSummary {
     pub(super) moved: usize,
     pub(super) stale: usize,
     pub(super) added_paths: Vec<PathBuf>,
+    pub(super) changed_ids: Vec<String>,
 }
 
 impl ReconcileSummary {
@@ -134,6 +136,40 @@ pub(super) fn settings_from_config(config: &Config) -> SettingsModel {
             .collect(),
         exclude_patterns: config.library.exclude.clone(),
         reduce_motion: config.ui.reduce_motion,
+        ocr_engine: ocr_engine_ui_preference(config.ocr.engine),
+        ocr_language: config.ocr.language.clone(),
+        ocr_tesseract_path: config
+            .ocr
+            .tesseract_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        ocr_dpi: config.ocr.dpi,
+        ocr_auto_queue: config.ocr.auto_queue_scanned,
+    }
+}
+
+pub(super) const fn ocr_engine_ui_preference(
+    pref: crate::config::OcrEnginePreference,
+) -> woffices_ui::OcrEngineUiPreference {
+    match pref {
+        crate::config::OcrEnginePreference::Auto => woffices_ui::OcrEngineUiPreference::Auto,
+        crate::config::OcrEnginePreference::Windows => woffices_ui::OcrEngineUiPreference::Windows,
+        crate::config::OcrEnginePreference::Tesseract => {
+            woffices_ui::OcrEngineUiPreference::Tesseract
+        }
+    }
+}
+
+pub(super) const fn ocr_engine_from_ui_preference(
+    pref: woffices_ui::OcrEngineUiPreference,
+) -> crate::config::OcrEnginePreference {
+    match pref {
+        woffices_ui::OcrEngineUiPreference::Auto => crate::config::OcrEnginePreference::Auto,
+        woffices_ui::OcrEngineUiPreference::Windows => crate::config::OcrEnginePreference::Windows,
+        woffices_ui::OcrEngineUiPreference::Tesseract => {
+            crate::config::OcrEnginePreference::Tesseract
+        }
     }
 }
 
@@ -458,6 +494,10 @@ pub(super) fn to_library_document(
         failure: record.failure.clone(),
         read: record.read,
         content_hash: record.content_hash.clone(),
+        text_source: record.text_source,
+        ocr_engine: record.ocr_engine.clone(),
+        ocr_lang: record.ocr_lang.clone(),
+        text_chars: record.text_chars,
     }
 }
 
@@ -554,7 +594,13 @@ pub(crate) fn reconcile_into(
                     && record.status != DocumentStatus::Stale
                 {
                     record.status = DocumentStatus::Stale;
+                    record.text_source = woffices_core::TextSource::Native;
+                    record.ocr_engine = None;
+                    record.ocr_lang = None;
+                    record.text_chars = 0;
+                    record.scanned = false;
                     record.updated_at = now.clone();
+                    summary.changed_ids.push(record.id.clone());
                     updates.push(record);
                     summary.stale += 1;
                 }
@@ -569,6 +615,7 @@ pub(crate) fn reconcile_into(
     summary.added = imported.added;
     summary.updated = imported.updated;
     summary.added_paths = imported.added_paths;
+    summary.changed_ids.extend(imported.changed_ids);
 
     Ok(summary)
 }
@@ -614,7 +661,13 @@ pub(super) fn apply_import_plan(
                     record.status = DocumentStatus::Pending;
                     record.pages_done = 0;
                     record.failure = None;
+                    record.text_source = woffices_core::TextSource::Native;
+                    record.ocr_engine = None;
+                    record.ocr_lang = None;
+                    record.text_chars = 0;
+                    record.scanned = false;
                     record.updated_at = now.to_owned();
+                    summary.changed_ids.push(record.id.clone());
                     batch.push(record);
                     summary.updated += 1;
                 }

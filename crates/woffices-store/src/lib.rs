@@ -24,4 +24,4 @@ pub use schema::{
     CatalogStore, DocumentRecord, DuplicateGroup, ReadingStateRecord, ReadingStatsRecord,
     SCHEMA_VERSION,
 };
-pub use texts::{TextStatsRecord, TextStore};
+pub use texts::{OcrJobRecord, TextStatsRecord, TextStore};

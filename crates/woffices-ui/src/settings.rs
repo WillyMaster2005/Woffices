@@ -163,6 +163,35 @@ impl ZoomPreference {
     }
 }
 
+/// Motor OCR preferido editable en Ajustes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OcrEngineUiPreference {
+    /// Usa Windows OCR si está disponible y Tesseract externo como respaldo.
+    #[default]
+    Auto,
+    /// Usa `Windows.Media.Ocr` nativo de Windows 10/11.
+    Windows,
+    /// Usa `tesseract.exe` externo configurado o en `PATH`.
+    Tesseract,
+}
+
+/// Diagnóstico local de capacidades y cola OCR para **Ajustes → Índice**.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OcrUiStatus {
+    /// `true` si `Windows.Media.Ocr` tiene al menos un paquete de idioma.
+    pub windows_available: bool,
+    /// Idiomas BCP-47 detectados en Windows OCR.
+    pub windows_languages: Vec<String>,
+    /// Ruta detectada de `tesseract.exe`, si existe.
+    pub tesseract_path: Option<String>,
+    /// Idiomas detectados en `tesseract --list-langs`.
+    pub tesseract_languages: Vec<String>,
+    /// Trabajos activos en cola.
+    pub active_jobs: usize,
+    /// Trabajos pausados con checkpoint guardado en disco.
+    pub paused_jobs: usize,
+}
+
 /// Valores de configuración que la pantalla puede editar.
 ///
 /// Es una proyección de `config.toml`, no el archivo: el anfitrión traduce los
@@ -187,6 +216,11 @@ pub struct SettingsModel {
     pub roots: Vec<String>,
     pub exclude_patterns: Vec<String>,
     pub reduce_motion: bool,
+    pub ocr_engine: OcrEngineUiPreference,
+    pub ocr_language: String,
+    pub ocr_tesseract_path: String,
+    pub ocr_dpi: u16,
+    pub ocr_auto_queue: bool,
 }
 
 impl Default for SettingsModel {
@@ -210,6 +244,11 @@ impl Default for SettingsModel {
             roots: Vec::new(),
             exclude_patterns: Vec::new(),
             reduce_motion: false,
+            ocr_engine: OcrEngineUiPreference::Auto,
+            ocr_language: String::new(),
+            ocr_tesseract_path: String::new(),
+            ocr_dpi: woffices_core::OCR_DEFAULT_DPI,
+            ocr_auto_queue: false,
         }
     }
 }
@@ -228,6 +267,8 @@ pub struct SettingsState {
     pub exclude_input: String,
     /// Resultado de la última exportación o importación (`(éxito, mensaje)`).
     pub backup_status: Option<(bool, String)>,
+    /// Capacidades y estado de la cola OCR local.
+    pub ocr_status: OcrUiStatus,
 }
 
 /// Acción que la pantalla delega al anfitrión.
@@ -259,6 +300,14 @@ pub enum SettingsAction {
     ImportBackup,
     /// Envía una notificación nativa de Windows de prueba.
     TestNotification,
+    /// Re-inspecciona motores e idiomas OCR instalados localmente.
+    ProbeOcr,
+    /// Abre un selector de archivo para localizar `tesseract.exe`.
+    BrowseTesseract,
+    /// Reanuda los trabajos OCR pausados guardados en disco.
+    ResumeOcrQueue,
+    /// Cancela y limpia todos los trabajos OCR en cola o pausados.
+    ClearOcrQueue,
 }
 
 /// Dibuja los ajustes y devuelve la acción elegida.
@@ -349,7 +398,7 @@ pub fn render_settings(
                             library(ui, model, &mut state.exclude_input, &mut action);
                         }
                         SettingsSection::Reader => reader(ui, model),
-                        SettingsSection::Index => index(ui, state, counts, &mut action),
+                        SettingsSection::Index => index(ui, state, model, counts, &mut action),
                         SettingsSection::Shortcuts => shortcuts(ui),
                         SettingsSection::Files => file_association(ui, state, &mut action),
                         SettingsSection::About => about(ui, &mut action),
@@ -1593,6 +1642,7 @@ fn reader(ui: &mut egui::Ui, model: &mut SettingsModel) {
 fn index(
     ui: &mut egui::Ui,
     state: &mut SettingsState,
+    model: &mut SettingsModel,
     counts: &LibraryCounts,
     action: &mut Option<SettingsAction>,
 ) {
@@ -1714,6 +1764,241 @@ fn index(
             )
             .wrap(),
         );
+    });
+
+    ui.add_space(12.0);
+    card(ui, |ui| {
+        ui.label(Theme::semibold(tr("OCR LOCAL", "LOCAL OCR"), 9.5).color(Theme::text_muted()));
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    "Convierte PDFs escaneados («Sin texto») en buscables sin salir del equipo ni modificar el archivo original.",
+                    "Makes scanned («No text») PDFs searchable locally without modifying the original file.",
+                ))
+                .size(10.5)
+                .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        let win_summary = if state.ocr_status.windows_available {
+            format!(
+                "Windows OCR: {}",
+                state.ocr_status.windows_languages.join(", ")
+            )
+        } else {
+            tr(
+                "Windows OCR: sin paquetes de idioma detectados",
+                "Windows OCR: no language packs detected",
+            )
+            .to_owned()
+        };
+        let tess_summary = match state.ocr_status.tesseract_path.as_deref() {
+            Some(path) if !state.ocr_status.tesseract_languages.is_empty() => format!(
+                "Tesseract: {} ({})",
+                path,
+                state.ocr_status.tesseract_languages.join(", ")
+            ),
+            Some(path) => format!("Tesseract: {path}"),
+            None => tr(
+                "Tesseract externo: no detectado (opcional)",
+                "External Tesseract: not detected (optional)",
+            )
+            .to_owned(),
+        };
+        ui.label(RichText::new(win_summary).size(10.5).color(
+            if state.ocr_status.windows_available {
+                Theme::success()
+            } else {
+                Theme::text_muted()
+            },
+        ));
+        ui.add(
+            egui::Label::new(
+                RichText::new(tess_summary)
+                    .size(10.5)
+                    .color(Theme::text_secondary()),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            ui.label(
+                RichText::new(tr("Motor:", "Engine:"))
+                    .size(11.0)
+                    .color(Theme::text_secondary()),
+            );
+            for (kind, label) in [
+                (OcrEngineUiPreference::Auto, tr("Automático", "Automatic")),
+                (OcrEngineUiPreference::Windows, "Windows OCR"),
+                (OcrEngineUiPreference::Tesseract, "Tesseract"),
+            ] {
+                if ui
+                    .selectable_label(model.ocr_engine == kind, label)
+                    .clicked()
+                {
+                    model.ocr_engine = kind;
+                }
+            }
+            if crate::theme::ghost_button(
+                ui,
+                format!("{} {}", icons::ARROWS_CLOCKWISE, tr("Detectar", "Detect")),
+                false,
+            )
+            .clicked()
+            {
+                *action = Some(SettingsAction::ProbeOcr);
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            ui.label(
+                RichText::new(tr("Calidad:", "Quality:"))
+                    .size(11.0)
+                    .color(Theme::text_secondary()),
+            );
+            for (dpi, label) in [
+                (
+                    woffices_core::OCR_MIN_DPI,
+                    tr("150 DPI (rápido)", "150 DPI (fast)"),
+                ),
+                (
+                    woffices_core::OCR_DEFAULT_DPI,
+                    tr("200 DPI (equilibrado)", "200 DPI (balanced)"),
+                ),
+                (
+                    woffices_core::OCR_MAX_DPI,
+                    tr("300 DPI (alta)", "300 DPI (high)"),
+                ),
+            ] {
+                if ui.selectable_label(model.ocr_dpi == dpi, label).clicked() {
+                    model.ocr_dpi = dpi;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let mut lang_options: Vec<String> = Vec::new();
+        if matches!(
+            model.ocr_engine,
+            OcrEngineUiPreference::Auto | OcrEngineUiPreference::Windows
+        ) {
+            for lang in &state.ocr_status.windows_languages {
+                if !lang_options.iter().any(|item| item == lang) {
+                    lang_options.push(lang.clone());
+                }
+            }
+        }
+        if matches!(
+            model.ocr_engine,
+            OcrEngineUiPreference::Auto | OcrEngineUiPreference::Tesseract
+        ) {
+            for lang in &state.ocr_status.tesseract_languages {
+                if !lang_options.iter().any(|item| item == lang) {
+                    lang_options.push(lang.clone());
+                }
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            ui.label(
+                RichText::new(tr("Idioma:", "Language:"))
+                    .size(11.0)
+                    .color(Theme::text_secondary()),
+            );
+            let current_label = if model.ocr_language.trim().is_empty() {
+                tr("Automático", "Automatic").to_owned()
+            } else {
+                model.ocr_language.clone()
+            };
+            egui::ComboBox::from_id_salt("ocr_language_combo")
+                .selected_text(current_label)
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut model.ocr_language,
+                        String::new(),
+                        tr("Automático", "Automatic"),
+                    );
+                    for lang in &lang_options {
+                        ui.selectable_value(&mut model.ocr_language, lang.clone(), lang);
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut model.ocr_language)
+                    .desired_width(130.0)
+                    .hint_text(tr("o código (spa+eng)", "or code (spa+eng)")),
+            );
+        });
+        if matches!(
+            model.ocr_engine,
+            OcrEngineUiPreference::Auto | OcrEngineUiPreference::Tesseract
+        ) {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("tesseract.exe:")
+                        .size(11.0)
+                        .color(Theme::text_secondary()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.ocr_tesseract_path)
+                        .desired_width(240.0)
+                        .hint_text(tr("Detectar en PATH", "Auto-detect in PATH")),
+                );
+                if crate::theme::ghost_button(ui, tr("Examinar…", "Browse…"), false).clicked() {
+                    *action = Some(SettingsAction::BrowseTesseract);
+                }
+            });
+        }
+        ui.add_space(6.0);
+        ui.checkbox(
+            &mut model.ocr_auto_queue,
+            tr(
+                "Ejecutar OCR automáticamente en nuevos PDFs escaneados",
+                "Automatically run OCR on newly detected scanned PDFs",
+            ),
+        );
+        if state.ocr_status.active_jobs > 0 || state.ocr_status.paused_jobs > 0 {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(if crate::i18n::is_english() {
+                        format!(
+                            "Queue: {} active · {} paused",
+                            state.ocr_status.active_jobs, state.ocr_status.paused_jobs
+                        )
+                    } else {
+                        format!(
+                            "Cola: {} activos · {} pausados",
+                            state.ocr_status.active_jobs, state.ocr_status.paused_jobs
+                        )
+                    })
+                    .size(10.5)
+                    .color(Theme::text_secondary()),
+                );
+                if state.ocr_status.paused_jobs > 0
+                    && crate::theme::ghost_button(
+                        ui,
+                        format!("{} {}", icons::PLAY, tr("Reanudar cola", "Resume queue")),
+                        false,
+                    )
+                    .clicked()
+                {
+                    *action = Some(SettingsAction::ResumeOcrQueue);
+                }
+                if crate::theme::ghost_button(
+                    ui,
+                    format!("{} {}", icons::X, tr("Limpiar cola", "Clear queue")),
+                    false,
+                )
+                .clicked()
+                {
+                    *action = Some(SettingsAction::ClearOcrQueue);
+                }
+            });
+        }
     });
 
     ui.add_space(12.0);

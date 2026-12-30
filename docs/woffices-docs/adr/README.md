@@ -25,6 +25,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0019](0019-notificaciones-nativas-windows.md) | Notificaciones nativas de Windows (`AUMID` `Woffices.Docs` y `woffices-docs://`) | Aceptada |
 | [0020](0020-impresion-nativa-gdi-pdfium.md) | Impresión nativa Windows GDI mediante `FPDF_RenderPage` en `woffices-pdf` | Aceptada |
 | [0021](0021-aislamiento-pdfium-proceso-hijo.md) | Aislamiento de PDFium en proceso hijo (`--pdf-worker`) | Aceptada |
+| [0022](0022-ocr-local-opcional.md) | OCR local opcional (`woffices-ocr`: `Windows.Media.Ocr` + Tesseract externo) | Aceptada |
 
 ---
 

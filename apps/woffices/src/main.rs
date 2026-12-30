@@ -8,6 +8,7 @@ mod config;
 mod crash;
 mod editor;
 mod fonts;
+mod ocr;
 mod paths;
 mod platform;
 mod single_instance;

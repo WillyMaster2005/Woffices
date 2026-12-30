@@ -18,6 +18,288 @@ pub const SCANNED_MIN_TOTAL_CHARS: u64 = 100;
 /// Umbral de caracteres por página para considerar que una hoja apenas tiene texto.
 pub const SCANNED_SPARSE_PAGE_CHARS: u32 = 20;
 
+/// Resolución OCR rápida en puntos por pulgada (menor uso de RAM/CPU).
+pub const OCR_MIN_DPI: u16 = 150;
+
+/// Resolución OCR equilibrada predeterminada (~3.87 MB `Gray8` por hoja A4).
+pub const OCR_DEFAULT_DPI: u16 = 200;
+
+/// Resolución OCR de alta calidad en puntos por pulgada.
+pub const OCR_MAX_DPI: u16 = 300;
+
+/// Origen de la capa de texto indexada para un documento.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSource {
+    /// Texto extraído directamente del PDF por PDFium.
+    #[default]
+    Native,
+    /// Texto reconocido localmente mediante OCR (al menos en parte del documento).
+    Ocr,
+}
+
+impl TextSource {
+    /// Identificador estable para almacenamiento y diagnóstico.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Ocr => "ocr",
+        }
+    }
+}
+
+/// Palabra reconocida por OCR con coordenadas normalizadas en `[0.0, 1.0]`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OcrWord {
+    /// Texto reconocido de la palabra.
+    pub text: String,
+    /// Posición horizontal izquierda normalizada respecto al ancho de la página.
+    pub x: f32,
+    /// Posición vertical superior normalizada respecto al alto de la página.
+    pub y: f32,
+    /// Ancho normalizado respecto al ancho de la página.
+    pub width: f32,
+    /// Alto normalizado respecto al alto de la página.
+    pub height: f32,
+}
+
+/// Resultado de ejecutar OCR sobre una única página.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OcrPageResult {
+    /// Índice de página (base 0).
+    pub page: u32,
+    /// Texto normalizado de la página.
+    pub text: String,
+    /// Palabras y cajas normalizadas (vacío si se ejecutó sin geometría).
+    pub words: Vec<OcrWord>,
+    /// Identificador del motor usado (por ejemplo `"windows"` o `"tesseract"`).
+    pub engine: String,
+    /// Código de idioma efectivo aplicado en la página.
+    pub language: String,
+}
+
+/// Estado visible de un trabajo OCR en la cola local.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OcrJobStatus {
+    /// Esperando turno en la cola.
+    Queued,
+    /// Procesando activamente páginas.
+    Running {
+        /// Páginas ya procesadas (completadas u omitidas por texto nativo).
+        done: u32,
+        /// Páginas totales del documento.
+        total: u32,
+    },
+    /// Pausado por el usuario con avance guardado en disco.
+    Paused {
+        /// Páginas ya procesadas en el checkpoint.
+        done: u32,
+        /// Páginas totales del documento.
+        total: u32,
+    },
+    /// Falló durante el procesamiento.
+    Failed {
+        /// Motivo legible del fallo.
+        reason: String,
+    },
+}
+
+/// Acota una resolución OCR a los perfiles soportados (`150`, `200` o `300`).
+#[must_use]
+pub const fn clamp_ocr_dpi(dpi: u16) -> u16 {
+    if dpi <= 175 {
+        OCR_MIN_DPI
+    } else if dpi <= 250 {
+        OCR_DEFAULT_DPI
+    } else {
+        OCR_MAX_DPI
+    }
+}
+
+/// Convierte palabras OCR normalizadas en `[0.0, 1.0]` a un [`PageText`] en puntos PDF.
+///
+/// Esto permite reutilizar la selección, copia y detección de bloques de texto
+/// del modo editor sobre documentos escaneados sin modificar el PDF original.
+#[must_use]
+pub fn ocr_words_to_page_text(
+    words: &[OcrWord],
+    page_width: f32,
+    page_height: f32,
+) -> crate::PageText {
+    if words.is_empty()
+        || !page_width.is_finite()
+        || !page_height.is_finite()
+        || page_width <= 0.0
+        || page_height <= 0.0
+    {
+        return crate::PageText::default();
+    }
+
+    let mut chars = Vec::new();
+    let mut prev_right = 0.0_f32;
+    let mut prev_top = 0.0_f32;
+    let mut prev_bottom = 0.0_f32;
+    let mut prev_height = 0.0_f32;
+    let mut has_prev = false;
+
+    for word in words {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let wx = word.x.clamp(0.0, 1.0) * page_width;
+        let wy = word.y.clamp(0.0, 1.0) * page_height;
+        let ww = (word.width.clamp(0.0, 1.0) * page_width).max(1.0);
+        let wh = (word.height.clamp(0.0, 1.0) * page_height).max(1.0);
+        let style = crate::TextStyle {
+            font_size: (wh * 0.92).max(4.0),
+            color: [0, 0, 0],
+            font_id: 1,
+            ..crate::TextStyle::default()
+        };
+
+        if has_prev {
+            let prev_mid = (prev_top + prev_bottom) * 0.5;
+            let curr_mid = wy + wh * 0.5;
+            let same_line =
+                (curr_mid - prev_mid).abs() <= prev_height.max(wh) * 0.6 && wx + 2.0 >= prev_right;
+            if same_line {
+                let gap = (wx - prev_right).max(0.5);
+                chars.push(crate::TextChar {
+                    ch: ' ',
+                    x: prev_right,
+                    y: prev_top,
+                    width: gap.min(wh * 0.8),
+                    height: prev_height,
+                    style,
+                });
+            } else {
+                let vertical_gap = wy - prev_bottom;
+                let is_paragraph_break = vertical_gap > prev_height.max(wh) * 0.85;
+                chars.push(crate::TextChar {
+                    ch: '\n',
+                    x: prev_right,
+                    y: prev_top,
+                    width: 0.0,
+                    height: 0.0,
+                    style,
+                });
+                if is_paragraph_break {
+                    chars.push(crate::TextChar {
+                        ch: '\n',
+                        x: wx,
+                        y: wy,
+                        width: 0.0,
+                        height: 0.0,
+                        style,
+                    });
+                }
+            }
+        }
+
+        let char_count = trimmed.chars().count().max(1) as f32;
+        let char_w = ww / char_count;
+        for (idx, ch) in trimmed.chars().enumerate() {
+            chars.push(crate::TextChar {
+                ch,
+                x: wx + char_w * (idx as f32),
+                y: wy,
+                width: char_w,
+                height: wh,
+                style,
+            });
+        }
+
+        prev_right = wx + ww;
+        prev_top = wy;
+        prev_bottom = wy + wh;
+        prev_height = wh;
+        has_prev = true;
+    }
+
+    crate::PageText {
+        chars,
+        font_names: vec!["Helvetica".to_owned()],
+    }
+}
+
+/// Busca `query` (sin distinguir mayúsculas ni acentos básicos) en las palabras OCR de una página.
+#[must_use]
+pub fn find_in_ocr_words(
+    page: usize,
+    words: &[OcrWord],
+    page_width: f32,
+    page_height: f32,
+    query: &str,
+) -> Vec<crate::TextHit> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty()
+        || words.is_empty()
+        || !page_width.is_finite()
+        || !page_height.is_finite()
+        || page_width <= 0.0
+        || page_height <= 0.0
+    {
+        return Vec::new();
+    }
+
+    let mut flat = String::new();
+    let mut byte_ranges: Vec<(usize, usize, usize)> = Vec::with_capacity(words.len());
+    for (idx, word) in words.iter().enumerate() {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !flat.is_empty() {
+            flat.push(' ');
+        }
+        let start = flat.len();
+        for ch in trimmed.chars().flat_map(char::to_lowercase) {
+            flat.push(ch);
+        }
+        let end = flat.len();
+        byte_ranges.push((start, end, idx));
+    }
+
+    let mut hits = Vec::new();
+    let mut cursor = 0_usize;
+    while let Some(rel) = flat[cursor..].find(&needle) {
+        let m_start = cursor + rel;
+        let m_end = m_start + needle.len();
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        for &(ws, we, idx) in &byte_ranges {
+            if we <= m_start || ws >= m_end {
+                continue;
+            }
+            let w = &words[idx];
+            let wx = w.x.clamp(0.0, 1.0) * page_width;
+            let wy = w.y.clamp(0.0, 1.0) * page_height;
+            let ww = w.width.clamp(0.0, 1.0) * page_width;
+            let wh = w.height.clamp(0.0, 1.0) * page_height;
+            x0 = x0.min(wx);
+            y0 = y0.min(wy);
+            x1 = x1.max(wx + ww);
+            y1 = y1.max(wy + wh);
+        }
+        if x0.is_finite() && y0.is_finite() && x1 > x0 && y1 > y0 {
+            hits.push(crate::TextHit {
+                page,
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            });
+        }
+        cursor = m_end.max(cursor + needle.chars().next().map_or(1, char::len_utf8));
+    }
+
+    hits
+}
+
 /// Texto normalizado extraído de una página individual.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExtractedPage {
@@ -620,5 +902,51 @@ mod tests {
             build_snippet("Arquitectura moderna", &["arquitectura".to_owned()], 40).expect("start");
         assert_eq!(at_start.before, "");
         assert_eq!(at_start.matched, "Arquitectura");
+    }
+
+    #[test]
+    fn converts_ocr_words_into_page_text_and_finds_matches() {
+        let words = vec![
+            OcrWord {
+                text: "Hola".to_owned(),
+                x: 0.10,
+                y: 0.10,
+                width: 0.12,
+                height: 0.04,
+            },
+            OcrWord {
+                text: "mundo".to_owned(),
+                x: 0.24,
+                y: 0.10,
+                width: 0.16,
+                height: 0.04,
+            },
+            OcrWord {
+                text: "Factura".to_owned(),
+                x: 0.10,
+                y: 0.25,
+                width: 0.18,
+                height: 0.04,
+            },
+        ];
+        let pt = ocr_words_to_page_text(&words, 600.0, 800.0);
+        assert_eq!(pt.font_names, vec!["Helvetica"]);
+        assert_eq!(
+            pt.text_between(0, pt.chars.len() - 1),
+            "Hola mundo\nFactura"
+        );
+
+        let hits = find_in_ocr_words(2, &words, 600.0, 800.0, "hola mundo");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].page, 2);
+        assert!((hits[0].x - 60.0).abs() < 1e-2);
+        assert!((hits[0].width - 180.0).abs() < 1e-2);
+
+        // Con una separación vertical grande entre líneas (`0.25 - 0.14 = 0.11 > 0.04 * 0.85`),
+        // `group_page_text_blocks` debe dividir los dos renglones en bloques separados.
+        let blocks = crate::group_page_text_blocks(2, &pt);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].text.contains("Hola mundo"));
+        assert!(blocks[1].text.contains("Factura"));
     }
 }

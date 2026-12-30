@@ -1,0 +1,24 @@
+[package]
+name = "woffices-ocr"
+description = "Adaptador OCR 100 % local para Woffices Docs (Windows.Media.Ocr y Tesseract externo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+woffices-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
+
+[lints]
+workspace = true

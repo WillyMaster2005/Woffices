@@ -119,6 +119,7 @@ pub(super) fn render_details(
                                 if selected.status != DocumentStatus::Ready
                                     || selected.scanned
                                     || selected.read
+                                    || selected.text_source == TextSource::Ocr
                                 {
                                     ui.add_space(10.0);
                                     ui.horizontal_wrapped(|ui| {
@@ -140,6 +141,20 @@ pub(super) fn render_details(
                                                 tr("Sin texto", "No text"),
                                                 Theme::warning(),
                                             );
+                                        } else if selected.text_source == TextSource::Ocr {
+                                            crate::theme::semantic_pill(
+                                                ui,
+                                                icons::FILE_TEXT,
+                                                "OCR",
+                                                Theme::accent_text(),
+                                            );
+                                            let tooltip = ocr_badge_tooltip(selected);
+                                            ui.label(
+                                                RichText::new(icons::INFO)
+                                                    .size(11.0)
+                                                    .color(Theme::text_muted()),
+                                            )
+                                            .on_hover_text(tooltip);
                                         }
                                         if selected.read {
                                             crate::theme::semantic_pill(
@@ -293,7 +308,84 @@ pub(super) fn render_details(
                     ) {
                         *action = Some(LibraryAction::OpenExternal(selected.id.clone()));
                     }
-                    if selected.status == DocumentStatus::Ready && !selected.scanned {
+                    if let Some(job) = view.ocr_jobs.get(&selected.id) {
+                        ui.add_space(6.0);
+                        render_ocr_job_box(ui, content_width, &selected.id, job, action);
+                    } else if selected.status == DocumentStatus::Ready && selected.scanned {
+                        if view.ocr_available {
+                            if crate::theme::panel_action_row(
+                                ui,
+                                content_width,
+                                &format!(
+                                    "{}  {}",
+                                    icons::FILE_TEXT,
+                                    tr("Reconocer texto (OCR)", "Recognize text (OCR)")
+                                ),
+                                Theme::accent_text(),
+                            ) {
+                                *action = Some(LibraryAction::RunOcr(selected.id.clone()));
+                            }
+                        } else {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(tr(
+                                        "Sin motor OCR disponible. Configúralo en Ajustes → Índice.",
+                                        "No OCR engine available. Configure it in Settings → Index.",
+                                    ))
+                                    .size(10.5)
+                                    .color(Theme::text_muted()),
+                                )
+                                .wrap(),
+                            );
+                            if crate::theme::ghost_button(
+                                ui,
+                                format!(
+                                    "{} {}",
+                                    icons::GEAR,
+                                    tr("Abrir Ajustes → Índice", "Open Settings → Index")
+                                ),
+                                false,
+                            )
+                            .clicked()
+                            {
+                                *action = Some(LibraryAction::OpenOcrSettings);
+                            }
+                        }
+                    } else if selected.status == DocumentStatus::Ready
+                        && selected.text_source == TextSource::Ocr
+                    {
+                        if crate::theme::panel_action_row(
+                            ui,
+                            content_width,
+                            &format!(
+                                "{}  {}",
+                                icons::FLOPPY_DISK,
+                                tr("Guardar copia con OCR…", "Save searchable OCR copy…")
+                            ),
+                            Theme::accent_text(),
+                        ) {
+                            *action =
+                                Some(LibraryAction::ExportSearchableOcrPdf(selected.id.clone()));
+                        }
+                        if view.ocr_available
+                            && crate::theme::panel_action_row(
+                                ui,
+                                content_width,
+                                &format!(
+                                    "{}  {}",
+                                    icons::ARROWS_CLOCKWISE,
+                                    tr("Reprocesar con OCR…", "Re-run OCR…")
+                                ),
+                                Theme::text_secondary(),
+                            )
+                        {
+                            *action = Some(LibraryAction::RunOcr(selected.id.clone()));
+                        }
+                    }
+                    if selected.status == DocumentStatus::Ready
+                        && (!selected.scanned || selected.text_source == TextSource::Ocr)
+                    {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -880,6 +972,34 @@ pub(super) fn render_bulk_details(
                     favorite: next_fav,
                 });
             }
+            let scanned_ids: Vec<String> = selected
+                .iter()
+                .filter(|doc| doc.status == DocumentStatus::Ready && doc.scanned)
+                .map(|doc| doc.id.clone())
+                .collect();
+            if view.ocr_available && !scanned_ids.is_empty() {
+                let ocr_label = if crate::i18n::is_english() {
+                    format!(
+                        "{}  Recognize text (OCR) ({})",
+                        icons::FILE_TEXT,
+                        scanned_ids.len()
+                    )
+                } else {
+                    format!(
+                        "{}  Reconocer texto (OCR) ({})",
+                        icons::FILE_TEXT,
+                        scanned_ids.len()
+                    )
+                };
+                if crate::theme::panel_action_row(
+                    ui,
+                    content_width,
+                    &ocr_label,
+                    Theme::accent_text(),
+                ) {
+                    *action = Some(LibraryAction::RunOcrBatch(scanned_ids));
+                }
+            }
 
             crate::theme::hairline_divider(ui);
 
@@ -1116,4 +1236,155 @@ fn reading_lists_chips(
             }
         }
     });
+}
+
+fn render_ocr_job_box(
+    ui: &mut egui::Ui,
+    content_width: f32,
+    doc_id: &str,
+    job: &OcrJobStatus,
+    action: &mut Option<LibraryAction>,
+) {
+    let inner_w = (content_width - 24.0).max(120.0);
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            match job {
+                OcrJobStatus::Queued => {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {}",
+                                icons::CLOCK,
+                                tr("En cola de OCR…", "Queued for OCR…")
+                            ))
+                            .size(11.0)
+                            .color(Theme::text_secondary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if crate::theme::ghost_button(ui, icons::X, false)
+                                .on_hover_text(tr("Cancelar OCR", "Cancel OCR"))
+                                .clicked()
+                            {
+                                *action = Some(LibraryAction::CancelOcr(doc_id.to_owned()));
+                            }
+                        });
+                    });
+                }
+                OcrJobStatus::Running { done, total } | OcrJobStatus::Paused { done, total } => {
+                    let is_paused = matches!(job, OcrJobStatus::Paused { .. });
+                    let ratio = if *total == 0 {
+                        0.0
+                    } else {
+                        (*done as f32 / *total as f32).clamp(0.0, 1.0)
+                    };
+                    let label = if is_paused {
+                        format!(
+                            "{}  OCR {done} / {total} ({})",
+                            icons::PAUSE,
+                            tr("pausado", "paused")
+                        )
+                    } else {
+                        format!("{}  OCR {done} / {total}", icons::FILE_TEXT)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).size(11.0).color(Theme::accent_text()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if crate::theme::ghost_button(ui, icons::X, false)
+                                .on_hover_text(tr("Cancelar OCR", "Cancel OCR"))
+                                .clicked()
+                            {
+                                *action = Some(LibraryAction::CancelOcr(doc_id.to_owned()));
+                            }
+                            if is_paused {
+                                if crate::theme::ghost_button(ui, icons::PLAY, false)
+                                    .on_hover_text(tr("Reanudar OCR", "Resume OCR"))
+                                    .clicked()
+                                {
+                                    *action = Some(LibraryAction::ResumeOcr(doc_id.to_owned()));
+                                }
+                            } else if crate::theme::ghost_button(ui, icons::PAUSE, false)
+                                .on_hover_text(tr("Pausar OCR", "Pause OCR"))
+                                .clicked()
+                            {
+                                *action = Some(LibraryAction::PauseOcr(doc_id.to_owned()));
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let (bar, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 4.0), egui::Sense::hover());
+                    let rounding = Rounding::same(crate::theme::RADIUS_PILL);
+                    ui.painter()
+                        .rect_filled(bar, rounding, Theme::border_subtle());
+                    let fill = Rect::from_min_size(
+                        bar.min,
+                        Vec2::new((bar.width() * ratio).max(4.0), bar.height()),
+                    );
+                    ui.painter().rect_filled(
+                        fill,
+                        rounding,
+                        if is_paused {
+                            Theme::warning()
+                        } else {
+                            Theme::accent()
+                        },
+                    );
+                }
+                OcrJobStatus::Failed { reason } => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if crate::i18n::is_english() {
+                                format!("OCR failed: {reason}")
+                            } else {
+                                format!("OCR falló: {reason}")
+                            })
+                            .size(10.5)
+                            .color(Theme::danger()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if crate::theme::ghost_button(
+                            ui,
+                            format!("{} {}", icons::ARROWS_CLOCKWISE, tr("Reintentar", "Retry")),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            *action = Some(LibraryAction::RunOcr(doc_id.to_owned()));
+                        }
+                        if crate::theme::ghost_button(ui, tr("Descartar", "Dismiss"), false)
+                            .clicked()
+                        {
+                            *action = Some(LibraryAction::CancelOcr(doc_id.to_owned()));
+                        }
+                    });
+                }
+            }
+        });
+}
+
+fn ocr_badge_tooltip(doc: &LibraryDocument) -> String {
+    let engine = match doc.ocr_engine.as_deref() {
+        Some("windows") => "Windows OCR",
+        Some("tesseract") => "Tesseract",
+        Some(other) if !other.trim().is_empty() => other,
+        _ => "OCR",
+    };
+    let lang = doc
+        .ocr_lang
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("auto");
+    if crate::i18n::is_english() {
+        format!("{engine} · {lang} · {} chars", doc.text_chars)
+    } else {
+        format!("{engine} · {lang} · {} caracteres", doc.text_chars)
+    }
 }

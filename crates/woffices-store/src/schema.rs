@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use redb::{Database, ReadableTable, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use woffices_core::{
-    Collection, DocumentFilter, DocumentId, DocumentStatus, QueryDocument, UserBookmark,
+    Collection, DocumentFilter, DocumentId, DocumentStatus, QueryDocument, TextSource, UserBookmark,
 };
 
 use crate::error::{StoreError, table_error};
@@ -66,6 +66,15 @@ pub struct DocumentRecord {
     /// `true` cuando el documento está marcado como leído (`RF-ORG-05`).
     #[serde(default)]
     pub read: bool,
+    /// Origen del texto indexado (`native` u `ocr`, `ADR-0022`).
+    #[serde(default)]
+    pub text_source: TextSource,
+    /// Motor OCR usado cuando `text_source == TextSource::Ocr`.
+    #[serde(default)]
+    pub ocr_engine: Option<String>,
+    /// Idioma efectivo usado cuando `text_source == TextSource::Ocr`.
+    #[serde(default)]
+    pub ocr_lang: Option<String>,
 }
 
 impl DocumentRecord {
@@ -110,6 +119,9 @@ impl DocumentRecord {
             manual_title: false,
             manual_author: false,
             read: false,
+            text_source: TextSource::Native,
+            ocr_engine: None,
+            ocr_lang: None,
         }
     }
 }

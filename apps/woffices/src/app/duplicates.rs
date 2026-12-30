@@ -47,53 +47,71 @@ impl WofficesApp {
         if let Some((doc_id, file_path)) = self.duplicates_dialog.pending_recycle.clone() {
             let mut confirm_recycle = false;
             let mut cancel_recycle = false;
-            egui::Window::new(woffices_ui::tr(
-                "Confirmar envío a la Papelera",
-                "Confirm moving to Recycle Bin",
-            ))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .fixed_size(egui::vec2(420.0, 0.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(woffices_ui::tr(
-                    "Se moverá este archivo a la Papelera de reciclaje de Windows y se quitará del catálogo:",
-                    "This file will be moved to the Windows Recycle Bin and removed from the catalog:",
-                ));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(file_path.display().to_string())
-                            .monospace()
-                            .size(11.0)
-                            .color(Theme::text_secondary()),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(
-                                    woffices_ui::tr("Enviar a Papelera", "Move to Recycle Bin"),
-                                    12.0,
-                                )
-                                .color(egui::Color32::WHITE),
+            let close_req = woffices_ui::modal_dialog(
+                ctx,
+                woffices_ui::ModalConfig {
+                    id: "duplicates_recycle_confirm",
+                    title: woffices_ui::tr(
+                        "Confirmar envío a la Papelera",
+                        "Confirm moving to Recycle Bin",
+                    ),
+                    icon: woffices_ui::icons::TRASH,
+                    tone: woffices_ui::ModalTone::Danger,
+                    width: 440.0,
+                },
+                |ui| {
+                    woffices_ui::modal_body(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(woffices_ui::tr(
+                                    "Se moverá este archivo a la Papelera de reciclaje de Windows y se quitará del catálogo:",
+                                    "This file will be moved to the Windows Recycle Bin and removed from the catalog:",
+                                ))
+                                .size(13.0)
+                                .color(Theme::text_secondary()),
                             )
-                            .fill(Theme::danger()),
-                        )
-                        .clicked()
-                    {
-                        confirm_recycle = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel_recycle = true;
-                    }
-                });
-            });
+                            .wrap(),
+                        );
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+                            .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(file_path.display().to_string())
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(Theme::text_primary()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+                    woffices_ui::modal_footer(
+                        ui,
+                        |_| {},
+                        |ui| {
+                            if woffices_ui::modal_danger_button(
+                                ui,
+                                woffices_ui::tr("Enviar a Papelera", "Move to Recycle Bin"),
+                                true,
+                            ) {
+                                confirm_recycle = true;
+                            }
+                            if woffices_ui::modal_secondary_button(
+                                ui,
+                                woffices_ui::tr("Cancelar", "Cancel"),
+                            ) {
+                                cancel_recycle = true;
+                            }
+                        },
+                    );
+                },
+            );
+            cancel_recycle |= close_req;
 
             if confirm_recycle {
                 self.duplicates_dialog.pending_recycle = None;
@@ -122,168 +140,214 @@ impl WofficesApp {
         let mut reveal_path: Option<PathBuf> = None;
         let mut recycle_request: Option<(String, PathBuf)> = None;
 
-        egui::Window::new(woffices_ui::tr(
-            "Resolver duplicados (BLAKE3)",
-            "Resolve duplicates (BLAKE3)",
-        ))
-        .collapsible(false)
-        .resizable(true)
-        .default_size(egui::vec2(640.0, 440.0))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new(woffices_ui::tr(
-                    "«Conservar esta copia» solo retira las demás entradas del catálogo (no borra archivos en disco). Si deseas eliminar un archivo físico, usa «Papelera…».",
-                    "\"Keep this copy\" only removes the other catalog entries (it keeps files on disk). To delete a physical file, use \"Recycle Bin…\".",
-                ))
-                .size(11.5)
-                .color(Theme::text_secondary()),
-            );
-            ui.add_space(6.0);
-
-            if self.duplicates_dialog.groups.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(
-                        Theme::semibold(
-                            woffices_ui::tr(
-                                "No se encontraron copias duplicadas.",
-                                "No duplicate copies found.",
-                            ),
-                            13.0,
-                        )
-                        .color(Theme::text_primary()),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "duplicates_resolve",
+                title: woffices_ui::tr(
+                    "Resolver duplicados (BLAKE3)",
+                    "Resolve duplicates (BLAKE3)",
+                ),
+                icon: woffices_ui::icons::COPY,
+                tone: woffices_ui::ModalTone::Warning,
+                width: 660.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    woffices_ui::modal_callout(
+                        ui,
+                        woffices_ui::ModalTone::Neutral,
+                        woffices_ui::icons::INFO,
+                        woffices_ui::tr(
+                            "«Conservar esta copia» solo retira las demás entradas del catálogo (no borra archivos en disco). Si deseas eliminar un archivo físico, usa «Papelera…».",
+                            "\"Keep this copy\" only removes the other catalog entries (it keeps files on disk). To delete a physical file, use \"Recycle Bin…\".",
+                        ),
                     );
-                    ui.add_space(24.0);
-                });
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(340.0)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 10.0;
-                        for group in &self.duplicates_dialog.groups {
-                            let short_hash: String = group.content_hash.chars().take(12).collect();
-                            let size_kb = group
-                                .documents
-                                .first()
-                                .map_or(0, |d| d.size_bytes / 1024);
-                            egui::Frame::none()
-                                .fill(Theme::bg_subtle())
-                                .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
-                                .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL))
-                                .inner_margin(egui::Margin::same(10.0))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        Theme::semibold(
-                                            format!(
-                                                "{} {} · {short_hash} · {size_kb} KB",
-                                                group.documents.len(),
-                                                woffices_ui::tr("copias", "copies")
-                                            ),
-                                            11.5,
-                                        )
-                                        .color(Theme::warning()),
-                                    );
-                                    ui.add_space(6.0);
-                                    for doc in &group.documents {
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    Theme::semibold(&doc.title, 12.0)
-                                                        .color(Theme::text_primary()),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(&doc.path)
-                                                            .size(10.0)
-                                                            .monospace()
-                                                            .color(Theme::text_muted()),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            });
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    if woffices_ui::ghost_button(
-                                                        ui,
-                                                        format!(
-                                                            "{} {}",
-                                                            woffices_ui::icons::TRASH,
-                                                            woffices_ui::tr("Papelera…", "Bin…")
-                                                        ),
-                                                        false,
-                                                    )
-                                                    .on_hover_text(woffices_ui::tr(
-                                                        "Mover este archivo a la Papelera de Windows (pide confirmación)",
-                                                        "Move this file to Windows Recycle Bin (asks confirmation)",
-                                                    ))
-                                                    .clicked()
-                                                    {
-                                                        recycle_request = Some((
-                                                            doc.id.clone(),
-                                                            PathBuf::from(&doc.path),
-                                                        ));
-                                                    }
-                                                    if woffices_ui::ghost_button(
-                                                        ui,
-                                                        woffices_ui::icons::FOLDER_OPEN,
-                                                        false,
-                                                    )
-                                                    .on_hover_text(woffices_ui::tr(
-                                                        "Mostrar en el Explorador",
-                                                        "Show in Explorer",
-                                                    ))
-                                                    .clicked()
-                                                    {
-                                                        reveal_path =
-                                                            Some(PathBuf::from(&doc.path));
-                                                    }
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                Theme::semibold(
-                                                                    woffices_ui::tr(
-                                                                        "Conservar esta",
-                                                                        "Keep this",
-                                                                    ),
-                                                                    11.0,
-                                                                )
-                                                                .color(egui::Color32::WHITE),
-                                                            )
-                                                            .fill(Theme::accent_fill()),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        let remove_ids: Vec<String> = group
-                                                            .documents
-                                                            .iter()
-                                                            .filter(|other| other.id != doc.id)
-                                                            .map(|other| other.id.clone())
-                                                            .collect();
-                                                        keep_only =
-                                                            Some((doc.id.clone(), remove_ids));
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(3.0);
-                                    }
-                                });
-                        }
-                    });
-            }
 
-            ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(woffices_ui::tr("Cerrar", "Close")).clicked()
-                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    close = true;
-                }
-            });
-        });
+                    if self.duplicates_dialog.groups.is_empty() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(28.0);
+                            ui.label(
+                                Theme::semibold(
+                                    woffices_ui::tr(
+                                        "No se encontraron copias duplicadas.",
+                                        "No duplicate copies found.",
+                                    ),
+                                    13.0,
+                                )
+                                .color(Theme::text_primary()),
+                            );
+                            ui.add_space(28.0);
+                        });
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("duplicates_groups_scroll")
+                            .max_height(340.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 10.0;
+                                for group in &self.duplicates_dialog.groups {
+                                    let short_hash: String =
+                                        group.content_hash.chars().take(12).collect();
+                                    let size_kb = group
+                                        .documents
+                                        .first()
+                                        .map_or(0, |d| d.size_bytes / 1024);
+                                    egui::Frame::none()
+                                        .fill(Theme::bg_subtle())
+                                        .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+                                        .rounding(egui::Rounding::same(
+                                            woffices_ui::theme::RADIUS_CONTROL,
+                                        ))
+                                        .inner_margin(egui::Margin::same(12.0))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                Theme::semibold(
+                                                    format!(
+                                                        "{} {} · {short_hash} · {size_kb} KB",
+                                                        group.documents.len(),
+                                                        woffices_ui::tr("copias", "copies")
+                                                    ),
+                                                    11.5,
+                                                )
+                                                .color(Theme::warning()),
+                                            );
+                                            ui.add_space(6.0);
+                                            for doc in &group.documents {
+                                                let text_w =
+                                                    (ui.available_width() - 224.0).max(160.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(text_w, 0.0),
+                                                        egui::Layout::top_down(egui::Align::Min),
+                                                        |ui| {
+                                                            ui.set_max_width(text_w);
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    Theme::semibold(
+                                                                        &doc.title, 12.0,
+                                                                    )
+                                                                    .color(Theme::text_primary()),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(&doc.path)
+                                                                        .size(10.0)
+                                                                        .monospace()
+                                                                        .color(Theme::text_muted()),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                                            if woffices_ui::ghost_button(
+                                                                ui,
+                                                                format!(
+                                                                    "{} {}",
+                                                                    woffices_ui::icons::TRASH,
+                                                                    woffices_ui::tr(
+                                                                        "Papelera…",
+                                                                        "Bin…"
+                                                                    )
+                                                                ),
+                                                                false,
+                                                            )
+                                                            .on_hover_text(woffices_ui::tr(
+                                                                "Mover este archivo a la Papelera de Windows (pide confirmación)",
+                                                                "Move this file to Windows Recycle Bin (asks confirmation)",
+                                                            ))
+                                                            .clicked()
+                                                            {
+                                                                recycle_request = Some((
+                                                                    doc.id.clone(),
+                                                                    PathBuf::from(&doc.path),
+                                                                ));
+                                                            }
+                                                            if woffices_ui::ghost_button(
+                                                                ui,
+                                                                woffices_ui::icons::FOLDER_OPEN,
+                                                                false,
+                                                            )
+                                                            .on_hover_text(woffices_ui::tr(
+                                                                "Mostrar en el Explorador",
+                                                                "Show in Explorer",
+                                                            ))
+                                                            .clicked()
+                                                            {
+                                                                reveal_path =
+                                                                    Some(PathBuf::from(&doc.path));
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        Theme::semibold(
+                                                                            woffices_ui::tr(
+                                                                                "Conservar esta",
+                                                                                "Keep this",
+                                                                            ),
+                                                                            11.0,
+                                                                        )
+                                                                        .color(
+                                                                            egui::Color32::WHITE,
+                                                                        ),
+                                                                    )
+                                                                    .fill(Theme::accent_fill())
+                                                                    .stroke(egui::Stroke::NONE)
+                                                                    .rounding(egui::Rounding::same(
+                                                                        woffices_ui::theme::RADIUS_CONTROL,
+                                                                    )),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::PointingHand,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                let remove_ids: Vec<String> = group
+                                                                    .documents
+                                                                    .iter()
+                                                                    .filter(|other| {
+                                                                        other.id != doc.id
+                                                                    })
+                                                                    .map(|other| other.id.clone())
+                                                                    .collect();
+                                                                keep_only = Some((
+                                                                    doc.id.clone(),
+                                                                    remove_ids,
+                                                                ));
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(4.0);
+                                            }
+                                        });
+                                }
+                            });
+                    }
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cerrar", "Close"),
+                        ) {
+                            close = true;
+                        }
+                    },
+                );
+            },
+        );
+        close |= close_req;
 
         if let Some(path) = reveal_path
             && let Err(err) = crate::platform::reveal_in_explorer(&path)

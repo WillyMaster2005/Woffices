@@ -84,6 +84,10 @@ pub enum PaletteAction {
     ExportTextMarkdown,
     /// Exporta el texto completo del documento a JSON.
     ExportTextJson,
+    /// Ejecuta OCR local sobre el documento activo (`ADR-0022`).
+    RunOcr,
+    /// Guarda una copia PDF buscable con capa de texto OCR invisible (`3 Tr`).
+    ExportSearchableOcrPdf,
     /// Abre el diálogo de impresión (`Ctrl + P`, ADR-0020).
     Print,
     /// Abre el diálogo para extraer un rango de páginas a un PDF nuevo.
@@ -423,6 +427,38 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     subtitle: tr(
                         "Extrae metadatos y texto por página en .json",
                         "Exports metadata and text per page as .json",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::RunOcr,
+                    icon: icons::FILE_TEXT,
+                    label: tr("Reconocer texto (OCR)", "Recognize text (OCR)").to_owned(),
+                    subtitle: tr(
+                        "Extrae texto de páginas escaneadas sin modificar el PDF",
+                        "Extracts text from scanned pages without modifying the PDF",
+                    )
+                    .to_owned(),
+                    keys: "",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ExportSearchableOcrPdf,
+                    icon: icons::FLOPPY_DISK,
+                    label: tr("Guardar copia con OCR…", "Save searchable OCR copy…").to_owned(),
+                    subtitle: tr(
+                        "Incrusta texto invisible (3 Tr) en un PDF nuevo",
+                        "Embeds invisible text (3 Tr) in a new PDF copy",
                     )
                     .to_owned(),
                     keys: "",
@@ -1751,6 +1787,10 @@ mod tests {
             failure: None,
             read: false,
             content_hash: "abc".to_owned(),
+            text_source: woffices_core::TextSource::Native,
+            ocr_engine: None,
+            ocr_lang: None,
+            text_chars: 0,
         }];
         let list = items("Guide", &docs, PaletteContext::default());
         assert!(list.iter().any(|item| {

@@ -43,14 +43,16 @@ pub use search::{
     record_search_history, render_search,
 };
 pub use settings::{
-    DensityPreference, FileAssociationStatus, LanguagePreference, SettingsAction, SettingsModel,
-    SettingsSection, SettingsState, StartViewPreference, UiFontPreference, UiThemePreference,
-    ZoomPreference, render_settings,
+    DensityPreference, FileAssociationStatus, LanguagePreference, OcrEngineUiPreference,
+    OcrUiStatus, SettingsAction, SettingsModel, SettingsSection, SettingsState,
+    StartViewPreference, UiFontPreference, UiThemePreference, ZoomPreference, render_settings,
 };
 pub use theme::{
-    Theme, bottom_rule, close_icon_button, context_menu_frame, context_menu_item,
-    context_menu_item_tipped, floating_panel_frame, ghost_button, hairline_divider,
-    hairline_divider_spaced, kbd_pill, left_rule, metric_cell, paint_focus_ring, panel_action_row,
+    ModalConfig, ModalTone, Theme, bottom_rule, close_icon_button, context_menu_frame,
+    context_menu_item, context_menu_item_tipped, floating_panel_frame, ghost_button,
+    hairline_divider, hairline_divider_spaced, kbd_pill, left_rule, metric_cell, modal_body,
+    modal_callout, modal_danger_button, modal_dialog, modal_footer, modal_primary_button,
+    modal_primary_button_enabled, modal_secondary_button, paint_focus_ring, panel_action_row,
     panel_primary_button, panel_secondary_button, paper_swatch, reader_theme_label, right_rule,
     scroll_gutter, semantic_pill, top_rule,
 };

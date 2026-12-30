@@ -10,7 +10,7 @@ use lopdf::{
     content::{Content, Operation},
     dictionary,
 };
-use woffices_core::PdfColor;
+use woffices_core::{OcrWord, PdfColor, PdfFontFamily, estimate_text_width};
 
 use crate::{
     EditReport, PageBox, PdfEditError, add_image_xobject, append_content_to_page, encode_pdf_text,
@@ -582,6 +582,125 @@ pub fn compress_images_in_pdf(
     })
 }
 
+/// Incrusta una capa de texto invisible (`3 Tr`) a partir de palabras OCR normalizadas
+/// en `[0.0, 1.0]` y guarda el resultado en `target` sin modificar `source`.
+///
+/// Usa la fuente estándar `Helvetica` (`WinAnsiEncoding`/Latin-1), adecuada para
+/// español e idiomas europeos occidentales; nunca sobrescribe el archivo original.
+///
+/// # Errors
+///
+/// Devuelve [`PdfEditError::InvalidOperation`] si `target` coincide con `source` o
+/// no hay palabras para incrustar, o errores de carga/guardado de `lopdf`.
+pub fn embed_ocr_text_layer(
+    source: &Path,
+    target: &Path,
+    pages_words: &[(u32, Vec<OcrWord>)],
+) -> Result<EditReport, PdfEditError> {
+    if same_path(source, target) {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no se puede sobrescribir el PDF original al exportar copia OCR".to_owned(),
+        });
+    }
+    let has_any = pages_words.iter().any(|(_, words)| !words.is_empty());
+    if !has_any {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "no hay palabras OCR con coordenadas para incrustar".to_owned(),
+        });
+    }
+
+    let mut doc = Document::load(source).map_err(|detail| PdfEditError::Read {
+        path: source.to_path_buf(),
+        detail,
+    })?;
+    let page_map = doc.get_pages();
+    let font_id = find_or_create_standard_font(&mut doc, "Helvetica");
+    let mut applied_words = 0_usize;
+
+    for (page_zero_based, words) in pages_words {
+        if words.is_empty() {
+            continue;
+        }
+        let page_num = page_zero_based.saturating_add(1);
+        let Some(&page_id) = page_map.get(&page_num) else {
+            continue;
+        };
+        let Some(page_box) = PageBox::from_doc(&doc, page_id) else {
+            continue;
+        };
+
+        let mut ops = Vec::with_capacity(words.len().saturating_mul(7));
+        for word in words {
+            let trimmed = word.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let wx = word.x.clamp(0.0, 1.0) * page_box.width;
+            let wy = word.y.clamp(0.0, 1.0) * page_box.height;
+            let ww = (word.width.clamp(0.0, 1.0) * page_box.width).max(1.0);
+            let wh = (word.height.clamp(0.0, 1.0) * page_box.height).max(1.0);
+            let font_size = (wh * 0.90).max(4.0);
+            let est_w =
+                estimate_text_width(trimmed, font_size, PdfFontFamily::Helvetica, false).max(1.0);
+            let tz = ((ww / est_w) * 100.0).clamp(10.0, 400.0);
+            let baseline_y = wy + wh * 0.85;
+            let tm = page_box.rotated_text_matrix((wx, baseline_y), wx, baseline_y, 0.0);
+            let encoded = encode_pdf_text(trimmed);
+
+            ops.push(Operation::new("BT", vec![]));
+            ops.push(Operation::new(
+                "Tf",
+                vec![Object::Name(b"WoffOcrF".to_vec()), font_size.into()],
+            ));
+            ops.push(Operation::new("Tr", vec![3_i64.into()]));
+            ops.push(Operation::new("Tz", vec![tz.into()]));
+            ops.push(Operation::new(
+                "Tm",
+                tm.into_iter().map(Object::from).collect(),
+            ));
+            ops.push(Operation::new(
+                "Tj",
+                vec![Object::String(encoded, lopdf::StringFormat::Literal)],
+            ));
+            ops.push(Operation::new("ET", vec![]));
+            applied_words += 1;
+        }
+
+        if ops.is_empty() {
+            continue;
+        }
+        let resources_id = ensure_resources_dict(&mut doc, page_id, target)?;
+        let font_dict_id = ensure_subdict(&mut doc, resources_id, b"Font", target)?;
+        if let Ok(fd) = doc
+            .get_object_mut(font_dict_id)
+            .and_then(Object::as_dict_mut)
+        {
+            fd.set("WoffOcrF", Object::Reference(font_id));
+        }
+
+        let content = Content { operations: ops };
+        let mut bytes = content.encode().map_err(|detail| PdfEditError::Save {
+            path: target.to_path_buf(),
+            detail,
+        })?;
+        bytes.insert(0, b'\n');
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), bytes));
+        append_content_to_page(&mut doc, page_id, content_id, target)?;
+    }
+
+    if applied_words == 0 {
+        return Err(PdfEditError::InvalidOperation {
+            detail: "ninguna página válida coincidió con las palabras OCR".to_owned(),
+        });
+    }
+    save_atomically(&mut doc, target)?;
+    Ok(EditReport {
+        output: target.to_path_buf(),
+        operations_applied: applied_words,
+        redactions_applied: 0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,6 +837,50 @@ mod tests {
             )
         });
         assert!(has_dct);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embed_ocr_text_layer_writes_invisible_3_tr_text_and_rejects_same_path() {
+        let dir = temp_dir("ocr_layer");
+        let p1 = dir.join("scan.png");
+        write_test_png(&p1, 200, 100);
+        let src = dir.join("scan.pdf");
+        let dst = dir.join("scan-searchable.pdf");
+        create_pdf_from_images(&[p1], &src, ImagePageFit::FitA4).expect("src");
+
+        let words = vec![(
+            0_u32,
+            vec![
+                OcrWord {
+                    text: "Factura".to_owned(),
+                    x: 0.1,
+                    y: 0.1,
+                    width: 0.2,
+                    height: 0.04,
+                },
+                OcrWord {
+                    text: "2026".to_owned(),
+                    x: 0.35,
+                    y: 0.1,
+                    width: 0.12,
+                    height: 0.04,
+                },
+            ],
+        )];
+        assert!(embed_ocr_text_layer(&src, &src, &words).is_err());
+
+        let rep = embed_ocr_text_layer(&src, &dst, &words).expect("embed");
+        assert_eq!(rep.operations_applied, 2);
+
+        let reloaded = Document::load(&dst).expect("reload");
+        let page1_id = *reloaded.get_pages().get(&1).expect("page 1");
+        let content_bytes = reloaded.get_page_content(page1_id).expect("content");
+        let content_str = String::from_utf8_lossy(&content_bytes);
+        assert!(content_str.contains("3 Tr"), "got: {content_str}");
+        assert!(content_str.contains("Factura"), "got: {content_str}");
+        assert!(content_str.contains("2026"), "got: {content_str}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

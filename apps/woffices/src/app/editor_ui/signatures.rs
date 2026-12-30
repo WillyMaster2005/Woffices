@@ -309,199 +309,239 @@ impl WofficesApp {
         let mut save_current = false;
         let mut import_png = false;
 
-        egui::Window::new(woffices_ui::tr(
-            "Firmas reutilizables",
-            "Reusable signatures",
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .fixed_size(egui::vec2(420.0, 0.0))
-        .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            ui.label(
-                Theme::semibold(
-                    woffices_ui::tr("DIBUJA TU FIRMA O IMPORTA UN PNG", "DRAW OR IMPORT A PNG"),
-                    9.5,
-                )
-                .color(Theme::text_muted()),
-            );
-
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(SIGNATURE_CANVAS_W, SIGNATURE_CANVAS_H),
-                egui::Sense::drag(),
-            );
-            let painter = ui.painter_at(rect);
-            painter.rect(
-                rect,
-                egui::Rounding::same(woffices_ui::theme::RADIUS_SM),
-                egui::Color32::WHITE,
-                egui::Stroke::new(1.0_f32, Theme::border_subtle()),
-            );
-            painter.hline(
-                rect.x_range().shrink(20.0),
-                rect.bottom() - 26.0,
-                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(220)),
-            );
-
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let local = egui::pos2(
-                    (pos.x - rect.left()).clamp(0.0, SIGNATURE_CANVAS_W),
-                    (pos.y - rect.top()).clamp(0.0, SIGNATURE_CANVAS_H),
-                );
-                if resp.drag_started() {
-                    self.signature_dialog.imported_png = None;
-                    self.signature_dialog.active_stroke.clear();
-                    self.signature_dialog.active_stroke.push(local);
-                } else if resp.dragged() {
-                    let should_push = self
-                        .signature_dialog
-                        .active_stroke
-                        .last()
-                        .is_none_or(|prev| prev.distance(local) >= 1.5);
-                    if should_push {
-                        self.signature_dialog.active_stroke.push(local);
-                    }
-                }
-            }
-            if resp.drag_stopped() && !self.signature_dialog.active_stroke.is_empty() {
-                let done = std::mem::take(&mut self.signature_dialog.active_stroke);
-                self.signature_dialog.strokes.push(done);
-            }
-
-            let stroke_style = egui::Stroke::new(
-                self.signature_dialog.stroke_width,
-                self.signature_dialog.ink_color,
-            );
-            for s in self
-                .signature_dialog
-                .strokes
-                .iter()
-                .chain(std::iter::once(&self.signature_dialog.active_stroke))
-            {
-                if s.len() >= 2 {
-                    let pts: Vec<egui::Pos2> = s.iter().map(|p| rect.min + p.to_vec2()).collect();
-                    painter.add(egui::Shape::line(pts, stroke_style));
-                }
-            }
-            if self.signature_dialog.imported_png.is_some()
-                && self.signature_dialog.strokes.is_empty()
-            {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    woffices_ui::tr(
-                        "Imagen PNG cargada (lista para guardar o insertar)",
-                        "PNG loaded (ready to save or insert)",
-                    ),
-                    egui::FontId::proportional(11.5),
-                    egui::Color32::from_gray(70),
-                );
-            }
-
-            ui.horizontal(|ui| {
-                for (color, label) in [
-                    (egui::Color32::from_rgb(20, 28, 48), tr_s("Azul", "Blue")),
-                    (egui::Color32::BLACK, tr_s("Negro", "Black")),
-                    (egui::Color32::from_rgb(160, 28, 28), tr_s("Rojo", "Red")),
-                ] {
-                    let selected = self.signature_dialog.ink_color == color;
-                    if woffices_ui::ghost_button(ui, label, selected).clicked() {
-                        self.signature_dialog.ink_color = color;
-                    }
-                }
-                if woffices_ui::ghost_button(ui, woffices_ui::tr("Limpiar", "Clear"), false)
-                    .clicked()
-                {
-                    self.signature_dialog.strokes.clear();
-                    self.signature_dialog.active_stroke.clear();
-                    self.signature_dialog.imported_png = None;
-                }
-                if woffices_ui::ghost_button(
-                    ui,
-                    woffices_ui::tr("Importar PNG…", "Import PNG…"),
-                    false,
-                )
-                .clicked()
-                {
-                    import_png = true;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.signature_dialog.name)
-                        .desired_width(180.0)
-                        .hint_text(woffices_ui::tr(
-                            "Nombre (ej. Iniciales)",
-                            "Name (e.g. Initials)",
-                        )),
-                );
-                let has_content = self.signature_dialog.imported_png.is_some()
-                    || !self.signature_dialog.strokes.is_empty();
-                if ui
-                    .add_enabled(
-                        has_content,
-                        egui::Button::new(woffices_ui::tr("Guardar", "Save")),
-                    )
-                    .clicked()
-                {
-                    save_current = true;
-                }
-                if ui
-                    .add_enabled(
-                        has_content && self.total_pages > 0,
-                        egui::Button::new(
-                            Theme::semibold(woffices_ui::tr("Insertar", "Insert"), 12.0)
-                                .color(egui::Color32::WHITE),
+        let has_content = self.signature_dialog.imported_png.is_some()
+            || !self.signature_dialog.strokes.is_empty();
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "signatures",
+                title: woffices_ui::tr("Firmas reutilizables", "Reusable signatures"),
+                icon: woffices_ui::icons::PENCIL_SIMPLE,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 460.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.label(
+                        Theme::semibold(
+                            woffices_ui::tr(
+                                "DIBUJA TU FIRMA O IMPORTA UN PNG",
+                                "DRAW OR IMPORT A PNG",
+                            ),
+                            9.5,
                         )
-                        .fill(Theme::accent_fill()),
-                    )
-                    .clicked()
-                {
-                    insert_current = true;
-                }
-            });
-
-            if !self.signature_dialog.saved_cache.is_empty() {
-                woffices_ui::hairline_divider_spaced(ui, 2.0);
-                ui.label(
-                    Theme::semibold(woffices_ui::tr("FIRMAS GUARDADAS", "SAVED SIGNATURES"), 9.5)
                         .color(Theme::text_muted()),
-                );
-                for (name, path) in &self.signature_dialog.saved_cache {
-                    ui.horizontal(|ui| {
-                        ui.label(name);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if woffices_ui::ghost_button(ui, woffices_ui::icons::TRASH, false)
-                                .clicked()
-                            {
-                                delete_path = Some(path.clone());
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.total_pages > 0,
-                                    egui::Button::new(woffices_ui::tr("Insertar", "Insert")),
-                                )
-                                .clicked()
-                            {
-                                insert_path = Some(path.clone());
-                            }
-                        });
-                    });
-                }
-            }
+                    );
 
-            woffices_ui::hairline_divider_spaced(ui, 2.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(woffices_ui::tr("Cerrar", "Close")).clicked()
-                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    close = true;
-                }
-            });
-        });
+                    ui.vertical_centered(|ui| {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(SIGNATURE_CANVAS_W, SIGNATURE_CANVAS_H),
+                            egui::Sense::drag(),
+                        );
+                        let painter = ui.painter_at(rect);
+                        painter.rect(
+                            rect,
+                            egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL),
+                            egui::Color32::WHITE,
+                            egui::Stroke::new(1.0_f32, Theme::border_card()),
+                        );
+                        painter.hline(
+                            rect.x_range().shrink(20.0),
+                            rect.bottom() - 26.0,
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(220)),
+                        );
+
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let local = egui::pos2(
+                                (pos.x - rect.left()).clamp(0.0, SIGNATURE_CANVAS_W),
+                                (pos.y - rect.top()).clamp(0.0, SIGNATURE_CANVAS_H),
+                            );
+                            if resp.drag_started() {
+                                self.signature_dialog.imported_png = None;
+                                self.signature_dialog.active_stroke.clear();
+                                self.signature_dialog.active_stroke.push(local);
+                            } else if resp.dragged() {
+                                let should_push = self
+                                    .signature_dialog
+                                    .active_stroke
+                                    .last()
+                                    .is_none_or(|prev| prev.distance(local) >= 1.5);
+                                if should_push {
+                                    self.signature_dialog.active_stroke.push(local);
+                                }
+                            }
+                        }
+                        if resp.drag_stopped() && !self.signature_dialog.active_stroke.is_empty() {
+                            let done = std::mem::take(&mut self.signature_dialog.active_stroke);
+                            self.signature_dialog.strokes.push(done);
+                        }
+
+                        let stroke_style = egui::Stroke::new(
+                            self.signature_dialog.stroke_width,
+                            self.signature_dialog.ink_color,
+                        );
+                        for s in self
+                            .signature_dialog
+                            .strokes
+                            .iter()
+                            .chain(std::iter::once(&self.signature_dialog.active_stroke))
+                        {
+                            if s.len() >= 2 {
+                                let pts: Vec<egui::Pos2> =
+                                    s.iter().map(|p| rect.min + p.to_vec2()).collect();
+                                painter.add(egui::Shape::line(pts, stroke_style));
+                            }
+                        }
+                        if self.signature_dialog.imported_png.is_some()
+                            && self.signature_dialog.strokes.is_empty()
+                        {
+                            painter.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                woffices_ui::tr(
+                                    "Imagen PNG cargada (lista para guardar o insertar)",
+                                    "PNG loaded (ready to save or insert)",
+                                ),
+                                egui::FontId::proportional(11.5),
+                                egui::Color32::from_gray(70),
+                            );
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        for (color, label) in [
+                            (egui::Color32::from_rgb(20, 28, 48), tr_s("Azul", "Blue")),
+                            (egui::Color32::BLACK, tr_s("Negro", "Black")),
+                            (egui::Color32::from_rgb(160, 28, 28), tr_s("Rojo", "Red")),
+                        ] {
+                            let selected = self.signature_dialog.ink_color == color;
+                            if woffices_ui::ghost_button(ui, label, selected).clicked() {
+                                self.signature_dialog.ink_color = color;
+                            }
+                        }
+                        if woffices_ui::ghost_button(ui, woffices_ui::tr("Limpiar", "Clear"), false)
+                            .clicked()
+                        {
+                            self.signature_dialog.strokes.clear();
+                            self.signature_dialog.active_stroke.clear();
+                            self.signature_dialog.imported_png = None;
+                        }
+                        if woffices_ui::ghost_button(
+                            ui,
+                            woffices_ui::tr("Importar PNG…", "Import PNG…"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            import_png = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        let input_w = (ui.available_width() - 96.0).max(160.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.signature_dialog.name)
+                                .desired_width(input_w)
+                                .margin(egui::Margin::symmetric(10.0, 6.0))
+                                .hint_text(woffices_ui::tr(
+                                    "Nombre (ej. Iniciales)",
+                                    "Name (e.g. Initials)",
+                                )),
+                        );
+                        if ui
+                            .add_enabled(
+                                has_content,
+                                egui::Button::new(woffices_ui::tr("Guardar", "Save"))
+                                    .min_size(egui::vec2(84.0, 30.0))
+                                    .rounding(egui::Rounding::same(
+                                        woffices_ui::theme::RADIUS_CONTROL,
+                                    )),
+                            )
+                            .clicked()
+                        {
+                            save_current = true;
+                        }
+                    });
+
+                    if !self.signature_dialog.saved_cache.is_empty() {
+                        woffices_ui::hairline_divider_spaced(ui, 2.0);
+                        ui.label(
+                            Theme::semibold(
+                                woffices_ui::tr("FIRMAS GUARDADAS", "SAVED SIGNATURES"),
+                                9.5,
+                            )
+                            .color(Theme::text_muted()),
+                        );
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+                            .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for (name, path) in &self.signature_dialog.saved_cache {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            Theme::semibold(name, 12.0)
+                                                .color(Theme::text_primary()),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if woffices_ui::ghost_button(
+                                                    ui,
+                                                    woffices_ui::icons::TRASH,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    delete_path = Some(path.clone());
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        self.total_pages > 0,
+                                                        egui::Button::new(woffices_ui::tr(
+                                                            "Insertar", "Insert",
+                                                        ))
+                                                        .rounding(egui::Rounding::same(
+                                                            woffices_ui::theme::RADIUS_CONTROL,
+                                                        )),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    insert_path = Some(path.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                            });
+                    }
+                });
+
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button_enabled(
+                            ui,
+                            has_content && self.total_pages > 0,
+                            woffices_ui::tr("Insertar", "Insert"),
+                        ) {
+                            insert_current = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cerrar", "Close"),
+                        ) {
+                            close = true;
+                        }
+                    },
+                );
+            },
+        );
+        close |= close_req;
 
         if import_png
             && let Some(path) = rfd::FileDialog::new()
@@ -622,27 +662,42 @@ impl WofficesApp {
         let mut apply = false;
         let mut cancel = false;
 
-        let title = match &dialog {
-            PdfUtilityDialog::Watermark(_) => {
-                woffices_ui::tr("Añadir marca de agua", "Add watermark")
-            }
-            PdfUtilityDialog::PageNumbers(_) => woffices_ui::tr("Numerar páginas", "Number pages"),
-            PdfUtilityDialog::CompressImages { .. } => {
-                woffices_ui::tr("Comprimir imágenes del PDF", "Compress PDF images")
-            }
+        let (title, icon) = match &dialog {
+            PdfUtilityDialog::Watermark(_) => (
+                woffices_ui::tr("Añadir marca de agua", "Add watermark"),
+                woffices_ui::icons::SWATCHES,
+            ),
+            PdfUtilityDialog::PageNumbers(_) => (
+                woffices_ui::tr("Numerar páginas", "Number pages"),
+                woffices_ui::icons::LIST_NUMBERS,
+            ),
+            PdfUtilityDialog::CompressImages { .. } => (
+                woffices_ui::tr("Comprimir imágenes del PDF", "Compress PDF images"),
+                woffices_ui::icons::IMAGE,
+            ),
         };
 
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .fixed_size(egui::vec2(340.0, 0.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                match &mut dialog {
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "pdf_utility",
+                title,
+                icon,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 400.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| match &mut dialog {
                     PdfUtilityDialog::Watermark(opts) => {
-                        ui.label(woffices_ui::tr("Texto:", "Text:"));
-                        ui.text_edit_singleline(&mut opts.text);
+                        ui.label(
+                            Theme::semibold(woffices_ui::tr("Texto:", "Text:"), 12.0)
+                                .color(Theme::text_primary()),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut opts.text)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(10.0, 7.0)),
+                        );
                         ui.add(
                             egui::Slider::new(&mut opts.opacity, 0.08..=0.80)
                                 .text(woffices_ui::tr("Opacidad", "Opacity")),
@@ -657,12 +712,24 @@ impl WofficesApp {
                         );
                     }
                     PdfUtilityDialog::PageNumbers(opts) => {
-                        ui.label(woffices_ui::tr("Posición:", "Position:"));
+                        ui.label(
+                            Theme::semibold(woffices_ui::tr("Posición:", "Position:"), 12.0)
+                                .color(Theme::text_primary()),
+                        );
                         ui.horizontal_wrapped(|ui| {
                             for (pos, label) in [
-                                (PageNumberPosition::BottomLeft, tr_s("Inf. izq.", "Bottom L")),
-                                (PageNumberPosition::BottomCenter, tr_s("Inf. cen.", "Bottom C")),
-                                (PageNumberPosition::BottomRight, tr_s("Inf. der.", "Bottom R")),
+                                (
+                                    PageNumberPosition::BottomLeft,
+                                    tr_s("Inf. izq.", "Bottom L"),
+                                ),
+                                (
+                                    PageNumberPosition::BottomCenter,
+                                    tr_s("Inf. cen.", "Bottom C"),
+                                ),
+                                (
+                                    PageNumberPosition::BottomRight,
+                                    tr_s("Inf. der.", "Bottom R"),
+                                ),
                                 (PageNumberPosition::TopLeft, tr_s("Sup. izq.", "Top L")),
                                 (PageNumberPosition::TopCenter, tr_s("Sup. cen.", "Top C")),
                                 (PageNumberPosition::TopRight, tr_s("Sup. der.", "Top R")),
@@ -684,42 +751,45 @@ impl WofficesApp {
                         );
                     }
                     PdfUtilityDialog::CompressImages { quality } => {
-                        ui.label(
-                            woffices_ui::tr(
-                                "Re-codifica imágenes RGB grandes sin transparencia a JPEG solo si reduce el tamaño del archivo.",
-                                "Re-encodes large opaque RGB images as JPEG only when it reduces file size.",
-                            ),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(woffices_ui::tr(
+                                    "Re-codifica imágenes RGB grandes sin transparencia a JPEG solo si reduce el tamaño del archivo.",
+                                    "Re-encodes large opaque RGB images as JPEG only when it reduces file size.",
+                                ))
+                                .size(12.5)
+                                .color(Theme::text_secondary()),
+                            )
+                            .wrap(),
                         );
                         ui.add(
                             egui::Slider::new(quality, 40..=92)
                                 .text(woffices_ui::tr("Calidad JPEG", "JPEG quality")),
                         );
                     }
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(
-                                    woffices_ui::tr("Guardar copia…", "Save copy…"),
-                                    12.0,
-                                )
-                                .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
-                    }
                 });
-            });
+
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Guardar copia…", "Save copy…"),
+                        ) {
+                            apply = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if apply {
             let stem = source

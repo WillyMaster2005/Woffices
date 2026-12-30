@@ -12,7 +12,7 @@ use details::render_details;
 use sidebar::render_sidebar;
 
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
-use woffices_core::{DocumentScope, DocumentStatus, SortKey};
+use woffices_core::{DocumentScope, DocumentStatus, OcrJobStatus, SortKey, TextSource};
 
 use crate::i18n::tr;
 use crate::icons;
@@ -75,6 +75,14 @@ pub struct LibraryDocument {
     pub read: bool,
     /// Hash BLAKE3 hexadecimal del contenido del archivo (`RF-CAT-06`).
     pub content_hash: String,
+    /// Origen de la capa de texto indexada (`native` u `ocr`).
+    pub text_source: TextSource,
+    /// Motor OCR usado cuando `text_source == TextSource::Ocr`.
+    pub ocr_engine: Option<String>,
+    /// Idioma efectivo usado cuando `text_source == TextSource::Ocr`.
+    pub ocr_lang: Option<String>,
+    /// Total de caracteres extraídos/indexados en el documento.
+    pub text_chars: u64,
 }
 
 /// Ámbitos de la barra lateral, en el orden en que se muestran.
@@ -239,6 +247,10 @@ pub struct LibraryView {
     pub ingest_paused: bool,
     /// Preferencia de superficie de interfaz reflejada en el selector rápido de la barra superior.
     pub ui_theme: UiThemePreference,
+    /// `true` si existe al menos un motor OCR utilizable en el equipo.
+    pub ocr_available: bool,
+    /// Trabajos OCR activos o pausados, indexados por `document_id`.
+    pub ocr_jobs: std::collections::HashMap<String, OcrJobStatus>,
 }
 
 impl Default for LibraryView {
@@ -279,6 +291,8 @@ impl Default for LibraryView {
             saved_searches: Vec::new(),
             ingest_paused: false,
             ui_theme: UiThemePreference::System,
+            ocr_available: false,
+            ocr_jobs: std::collections::HashMap::new(),
         }
     }
 }
@@ -382,6 +396,20 @@ pub enum LibraryAction {
     ExportTextMarkdown(String),
     /// Exporta el texto extraído del documento a JSON.
     ExportTextJson(String),
+    /// Inicia o reanuda el reconocimiento OCR local de un documento (`ADR-0022`).
+    RunOcr(String),
+    /// Encola varios documentos para OCR local en segundo plano.
+    RunOcrBatch(Vec<String>),
+    /// Pausa un trabajo OCR activo conservando el checkpoint por página.
+    PauseOcr(String),
+    /// Reanuda un trabajo OCR pausado desde el último checkpoint.
+    ResumeOcr(String),
+    /// Cancela y limpia el trabajo OCR de un documento.
+    CancelOcr(String),
+    /// Abre Ajustes directamente en la sección Índice / OCR local.
+    OpenOcrSettings,
+    /// Guarda una copia PDF buscable con capa de texto invisible (`3 Tr`).
+    ExportSearchableOcrPdf(String),
     /// Cambia la superficie de la interfaz desde el selector rápido de la barra superior.
     SetUiTheme(UiThemePreference),
     /// Abre la vista de búsqueda profunda con la consulta indicada (vacía para ver recientes).
@@ -1440,6 +1468,17 @@ fn render_header(
         tr("Quitar faltantes", "Remove missing"),
         documents.len()
     );
+    let show_run_ocr_all = view.only_scanned
+        && view.ocr_available
+        && view.search.trim().is_empty()
+        && active_list.is_none()
+        && !documents.is_empty();
+    let run_ocr_all_label = format!(
+        "{}  {} ({})",
+        icons::FILE_TEXT,
+        tr("Reconocer todos (OCR)", "Recognize all (OCR)"),
+        documents.len()
+    );
 
     if stacked {
         header_title_block(
@@ -1468,6 +1507,13 @@ fn render_header(
                 sort_dropdown(ui, &mut view.sort);
             }
             segmented_view_toggle(ui, &mut view.mode);
+            if show_run_ocr_all
+                && crate::theme::ghost_button(ui, &run_ocr_all_label, false).clicked()
+            {
+                *action = Some(LibraryAction::RunOcrBatch(
+                    documents.iter().map(|d| d.id.clone()).collect(),
+                ));
+            }
             if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
                 *action = Some(LibraryAction::ClearMissing);
             }
@@ -1496,6 +1542,13 @@ fn render_header(
                     );
                 } else {
                     sort_dropdown(ui, &mut view.sort);
+                }
+                if show_run_ocr_all
+                    && crate::theme::ghost_button(ui, &run_ocr_all_label, false).clicked()
+                {
+                    *action = Some(LibraryAction::RunOcrBatch(
+                        documents.iter().map(|d| d.id.clone()).collect(),
+                    ));
                 }
                 if show_clear_missing && clear_missing_button(ui, &clear_missing_label) {
                     *action = Some(LibraryAction::ClearMissing);
@@ -2022,6 +2075,7 @@ fn render_grid(
                                 cover_height,
                                 height: card_height,
                                 card_pad,
+                                ocr_job: view.ocr_jobs.get(&doc.id),
                             },
                             selected,
                             order_pos,
@@ -2049,17 +2103,18 @@ fn render_grid(
 }
 
 #[derive(Clone, Copy)]
-struct CardMetrics {
+struct CardMetrics<'a> {
     width: f32,
     cover_height: f32,
     height: f32,
     card_pad: f32,
+    ocr_job: Option<&'a OcrJobStatus>,
 }
 
 fn document_card(
     ui: &mut egui::Ui,
     doc: &LibraryDocument,
-    metrics: CardMetrics,
+    metrics: CardMetrics<'_>,
     selected: bool,
     order_pos: Option<usize>,
     thumbnail: Option<egui::TextureId>,
@@ -2069,6 +2124,7 @@ fn document_card(
         cover_height,
         height,
         card_pad,
+        ocr_job,
     } = metrics;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2280,6 +2336,13 @@ fn document_card(
                 ui.label(RichText::new(icon).size(10.5).color(color));
                 ui.add(egui::Label::new(RichText::new(label).size(10.5).color(color)).truncate());
             });
+        } else if let Some(job) = ocr_job {
+            let (icon, label, color) = ocr_job_compact_label(job);
+            text_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(icon).size(10.5).color(color));
+                ui.add(egui::Label::new(RichText::new(label).size(10.5).color(color)).truncate());
+            });
         } else if doc.scanned {
             text_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -2293,6 +2356,16 @@ fn document_card(
                         .size(10.5)
                         .color(Theme::warning()),
                 );
+            });
+        } else if doc.text_source == TextSource::Ocr {
+            text_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new(icons::FILE_TEXT)
+                        .size(10.5)
+                        .color(Theme::accent_text()),
+                );
+                ui.label(RichText::new("OCR").size(10.5).color(Theme::accent_text()));
             });
         } else if doc.read {
             text_ui.horizontal(|ui| {
@@ -2338,6 +2411,35 @@ fn ellipsize_two_lines(title: &str, max_chars: usize) -> String {
     let mut out: String = title.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+fn ocr_job_compact_label(job: &OcrJobStatus) -> (&'static str, String, Color32) {
+    match job {
+        OcrJobStatus::Queued => (
+            icons::CLOCK,
+            tr("OCR · en cola", "OCR · queued").to_owned(),
+            Theme::text_secondary(),
+        ),
+        OcrJobStatus::Running { done, total } => (
+            icons::FILE_TEXT,
+            format!("OCR {done}/{total}"),
+            Theme::accent_text(),
+        ),
+        OcrJobStatus::Paused { done, total } => (
+            icons::PAUSE,
+            if crate::i18n::is_english() {
+                format!("OCR {done}/{total} · paused")
+            } else {
+                format!("OCR {done}/{total} · pausado")
+            },
+            Theme::warning(),
+        ),
+        OcrJobStatus::Failed { .. } => (
+            icons::WARNING,
+            tr("OCR · error", "OCR · failed").to_owned(),
+            Theme::danger(),
+        ),
+    }
 }
 
 fn status_badge(status: DocumentStatus) -> (Color32, &'static str, &'static str) {
@@ -2521,6 +2623,7 @@ fn render_list(
                         row_height,
                         thumb_w,
                         thumb_h,
+                        ocr_job: view.ocr_jobs.get(&doc.id),
                     },
                 );
                 if let (Some(list_id), Some(row_act)) = (reading_list_id, list_action) {
@@ -2992,11 +3095,12 @@ fn date_only(stamp: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct ListRowMetrics {
+struct ListRowMetrics<'a> {
     compact: bool,
     row_height: f32,
     thumb_w: f32,
     thumb_h: f32,
+    ocr_job: Option<&'a OcrJobStatus>,
 }
 
 fn list_row(
@@ -3006,13 +3110,14 @@ fn list_row(
     order_pos: Option<usize>,
     total_in_list: usize,
     thumbnail: Option<egui::TextureId>,
-    metrics: ListRowMetrics,
+    metrics: ListRowMetrics<'_>,
 ) -> (egui::Response, Option<ListRowAction>) {
     let ListRowMetrics {
         compact,
         row_height,
         thumb_w,
         thumb_h,
+        ocr_job,
     } = metrics;
     let width = ui.available_width();
     let (rect, response) =
@@ -3131,6 +3236,13 @@ fn list_row(
             let (color, icon, label) = status_badge(doc.status);
             ui.label(RichText::new(icon).size(10.5).color(color));
             ui.label(RichText::new(label).size(10.5).color(color));
+        } else if let Some(job) = ocr_job {
+            let (icon, label, color) = ocr_job_compact_label(job);
+            ui.label(
+                RichText::new(format!("{icon} {label}"))
+                    .size(10.5)
+                    .color(color),
+            );
         } else if doc.scanned {
             ui.label(
                 RichText::new(format!(
@@ -3140,6 +3252,12 @@ fn list_row(
                 ))
                 .size(10.5)
                 .color(Theme::warning()),
+            );
+        } else if doc.text_source == TextSource::Ocr {
+            ui.label(
+                RichText::new(format!("{} OCR", icons::FILE_TEXT))
+                    .size(10.5)
+                    .color(Theme::accent_text()),
             );
         } else if doc.read {
             ui.label(

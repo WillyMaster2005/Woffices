@@ -104,6 +104,10 @@ enum InFlightMeta {
     ExtractText {
         document_id: String,
     },
+    RenderOcrPage {
+        document_id: String,
+        page: u32,
+    },
     RenderPreviewPage {
         generation: u64,
         revision: u64,
@@ -331,6 +335,12 @@ impl InFlightMeta {
             RenderRequest::ExtractText { document_id, .. } => Self::ExtractText {
                 document_id: document_id.clone(),
             },
+            RenderRequest::RenderOcrPage {
+                document_id, page, ..
+            } => Self::RenderOcrPage {
+                document_id: document_id.clone(),
+                page: *page,
+            },
             RenderRequest::RenderPreviewPage {
                 generation,
                 revision,
@@ -370,6 +380,7 @@ impl InFlightMeta {
             | Self::Thumbnail { .. }
             | Self::DocumentAnnotations { .. } => Duration::from_secs(30),
             Self::Find { .. } => Duration::from_secs(60),
+            Self::RenderOcrPage { .. } => Duration::from_secs(60),
             Self::ExtractText { .. } | Self::PrintDocument { .. } => Duration::from_secs(120),
         }
     }
@@ -424,6 +435,11 @@ impl InFlightMeta {
             },
             Self::ExtractText { document_id } => RenderResponse::ExtractFailed {
                 document_id,
+                message: message.to_owned(),
+            },
+            Self::RenderOcrPage { document_id, page } => RenderResponse::OcrPageFailed {
+                document_id,
+                page,
                 message: message.to_owned(),
             },
             Self::RenderPreviewPage {
@@ -993,7 +1009,8 @@ fn request_priority(req: &RenderRequest) -> u8 {
         | RenderRequest::PrintDocument { .. }
         | RenderRequest::Probe { .. }
         | RenderRequest::Thumbnail { .. }
-        | RenderRequest::ExtractText { .. } => 4,
+        | RenderRequest::ExtractText { .. }
+        | RenderRequest::RenderOcrPage { .. } => 4,
     }
 }
 
@@ -1329,6 +1346,7 @@ fn is_background_request(req: &RenderRequest) -> bool {
         req,
         RenderRequest::Probe { .. }
             | RenderRequest::ExtractText { .. }
+            | RenderRequest::RenderOcrPage { .. }
             | RenderRequest::Thumbnail { .. }
     )
 }
@@ -1639,6 +1657,19 @@ fn decode_child_request(
         IpcRequest::ExtractText { document_id, path } => {
             RenderRequest::ExtractText { document_id, path }
         }
+        IpcRequest::RenderOcrPage {
+            document_id,
+            path,
+            page,
+            dpi,
+            max_dimension,
+        } => RenderRequest::RenderOcrPage {
+            document_id,
+            path,
+            page,
+            dpi,
+            max_dimension,
+        },
         IpcRequest::RenderPreviewPage {
             has_pdf_bytes,
             page,

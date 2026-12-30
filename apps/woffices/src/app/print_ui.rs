@@ -401,332 +401,373 @@ impl WofficesApp {
         let dirty_edits = !is_override && self.edit_draft.is_dirty();
         let dirty_count = self.edit_draft.operations().len();
 
-        egui::Window::new(format!(
+        let print_btn_label = format!(
             "{}  {}",
             woffices_ui::icons::PRINTER,
-            woffices_ui::tr("Imprimir documento", "Print document")
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.set_max_width(420.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-
-            ui.add_enabled_ui(!is_busy, |ui| {
-                // Impresora
-                ui.horizontal(|ui| {
-                    ui.label(
-                        Theme::semibold(woffices_ui::tr("Impresora", "Printer"), 12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    let selected_label = self
-                        .print_dialog
-                        .selected_printer
-                        .as_deref()
-                        .unwrap_or_else(|| woffices_ui::tr("Sin impresoras", "No printers found"));
-                    egui::ComboBox::from_id_salt("print_printer_combo")
-                        .width(210.0)
-                        .selected_text(selected_label)
-                        .show_ui(ui, |ui| {
-                            for printer in &self.print_dialog.printers {
-                                let label = if printer.is_default {
-                                    format!(
-                                        "{} ({})",
-                                        printer.name,
-                                        woffices_ui::tr("Predeterminada", "Default")
+            woffices_ui::tr("Imprimir", "Print")
+        );
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "print_document",
+                title: woffices_ui::tr("Imprimir documento", "Print document"),
+                icon: woffices_ui::icons::PRINTER,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 440.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add_enabled_ui(!is_busy, |ui| {
+                        // Impresora
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                Theme::semibold(woffices_ui::tr("Impresora", "Printer"), 12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            let selected_label = self
+                                .print_dialog
+                                .selected_printer
+                                .as_deref()
+                                .unwrap_or_else(|| {
+                                    woffices_ui::tr("Sin impresoras", "No printers found")
+                                });
+                            egui::ComboBox::from_id_salt("print_printer_combo")
+                                .width(235.0)
+                                .selected_text(selected_label)
+                                .show_ui(ui, |ui| {
+                                    for printer in &self.print_dialog.printers {
+                                        let label = if printer.is_default {
+                                            format!(
+                                                "{} ({})",
+                                                printer.name,
+                                                woffices_ui::tr("Predeterminada", "Default")
+                                            )
+                                        } else {
+                                            printer.name.clone()
+                                        };
+                                        let selected = self.print_dialog.selected_printer.as_deref()
+                                            == Some(printer.name.as_str());
+                                        if ui.selectable_label(selected, label).clicked() {
+                                            self.print_dialog.selected_printer =
+                                                Some(printer.name.clone());
+                                        }
+                                    }
+                                });
+                            let reload_tip = woffices_ui::tr(
+                                "Actualizar lista de impresoras",
+                                "Refresh printers",
+                            );
+                            let reload_resp = woffices_ui::ghost_button(
+                                ui,
+                                woffices_ui::icons::ARROWS_CLOCKWISE,
+                                false,
+                            )
+                            .on_hover_text(reload_tip);
+                            reload_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    reload_tip,
+                                )
+                            });
+                            if reload_resp.clicked() {
+                                refresh_printers = true;
+                            }
+                            let props_tip = woffices_ui::tr(
+                                "Propiedades de la impresora…",
+                                "Printer properties…",
+                            );
+                            let props_enabled = self.print_dialog.selected_printer.is_some();
+                            let props_resp = ui
+                                .add_enabled(
+                                    props_enabled,
+                                    egui::Button::new(
+                                        egui::RichText::new(woffices_ui::icons::GEAR)
+                                            .size(13.0)
+                                            .color(Theme::text_secondary()),
                                     )
-                                } else {
-                                    printer.name.clone()
-                                };
-                                let selected = self.print_dialog.selected_printer.as_deref()
-                                    == Some(printer.name.as_str());
-                                if ui.selectable_label(selected, label).clicked() {
-                                    self.print_dialog.selected_printer = Some(printer.name.clone());
-                                }
+                                    .fill(egui::Color32::TRANSPARENT)
+                                    .stroke(egui::Stroke::NONE),
+                                )
+                                .on_hover_text(props_tip);
+                            props_resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    props_enabled,
+                                    props_tip,
+                                )
+                            });
+                            if props_resp.clicked() {
+                                open_props = true;
                             }
                         });
-                    let reload_tip =
-                        woffices_ui::tr("Actualizar lista de impresoras", "Refresh printers");
-                    let reload_resp =
-                        woffices_ui::ghost_button(ui, woffices_ui::icons::ARROWS_CLOCKWISE, false)
-                            .on_hover_text(reload_tip);
-                    reload_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, reload_tip)
-                    });
-                    if reload_resp.clicked() {
-                        refresh_printers = true;
-                    }
-                    let props_tip =
-                        woffices_ui::tr("Propiedades de la impresora…", "Printer properties…");
-                    let props_enabled = self.print_dialog.selected_printer.is_some();
-                    let props_resp = ui
-                        .add_enabled(
-                            props_enabled,
-                            egui::Button::new(
-                                egui::RichText::new(woffices_ui::icons::GEAR)
-                                    .size(13.0)
-                                    .color(Theme::text_secondary()),
-                            )
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
-                        .on_hover_text(props_tip);
-                    props_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            props_enabled,
-                            props_tip,
-                        )
-                    });
-                    if props_resp.clicked() {
-                        open_props = true;
-                    }
-                });
-                if let Some(err) = &self.print_dialog.load_error {
-                    ui.label(egui::RichText::new(err).size(11.0).color(Theme::danger()));
-                }
+                        if let Some(err) = &self.print_dialog.load_error {
+                            woffices_ui::modal_callout(
+                                ui,
+                                woffices_ui::ModalTone::Danger,
+                                woffices_ui::icons::X_CIRCLE,
+                                err,
+                            );
+                        }
 
-                // Páginas
-                ui.separator();
-                ui.label(
-                    Theme::semibold(woffices_ui::tr("Páginas", "Pages"), 12.0)
-                        .color(Theme::text_primary()),
-                );
-                ui.horizontal(|ui| {
-                    ui.radio_value(
-                        &mut self.print_dialog.range_mode,
-                        PrintRangeMode::All,
-                        if woffices_ui::is_english() {
-                            format!("All ({effective_pages})")
-                        } else {
-                            format!("Todas ({effective_pages})")
-                        },
-                    );
-                    if !is_override {
-                        ui.radio_value(
-                            &mut self.print_dialog.range_mode,
-                            PrintRangeMode::Current,
-                            if woffices_ui::is_english() {
-                                format!("Current ({})", self.current_page + 1)
-                            } else {
-                                format!("Actual ({})", self.current_page + 1)
-                            },
+                        // Páginas
+                        woffices_ui::hairline_divider_spaced(ui, 2.0);
+                        ui.label(
+                            Theme::semibold(woffices_ui::tr("Páginas", "Pages"), 12.0)
+                                .color(Theme::text_primary()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.print_dialog.range_mode,
+                                PrintRangeMode::All,
+                                if woffices_ui::is_english() {
+                                    format!("All ({effective_pages})")
+                                } else {
+                                    format!("Todas ({effective_pages})")
+                                },
+                            );
+                            if !is_override {
+                                ui.radio_value(
+                                    &mut self.print_dialog.range_mode,
+                                    PrintRangeMode::Current,
+                                    if woffices_ui::is_english() {
+                                        format!("Current ({})", self.current_page + 1)
+                                    } else {
+                                        format!("Actual ({})", self.current_page + 1)
+                                    },
+                                );
+                            }
+                            ui.radio_value(
+                                &mut self.print_dialog.range_mode,
+                                PrintRangeMode::Custom,
+                                woffices_ui::tr("Rango", "Range"),
+                            );
+                        });
+                        if self.print_dialog.range_mode == PrintRangeMode::Custom {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.print_dialog.custom_range)
+                                    .hint_text(woffices_ui::tr("Ej.: 1-3, 5", "E.g.: 1-3, 5"))
+                                    .desired_width(200.0)
+                                    .margin(egui::Margin::symmetric(10.0, 6.0)),
+                            );
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::TextEdit,
+                                    true,
+                                    woffices_ui::tr("Rango de páginas", "Page range"),
+                                )
+                            });
+                        }
+
+                        // Copias, orientación y escala
+                        woffices_ui::hairline_divider_spaced(ui, 2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(woffices_ui::tr("Copias", "Copies"))
+                                    .size(12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false)
+                                .clicked()
+                            {
+                                self.print_dialog.copies =
+                                    self.print_dialog.copies.saturating_sub(1).max(1);
+                            }
+                            ui.label(
+                                Theme::semibold(format!("{}", self.print_dialog.copies), 12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false)
+                                .clicked()
+                            {
+                                self.print_dialog.copies = (self.print_dialog.copies + 1).min(99);
+                            }
+                            ui.add_space(16.0);
+                            ui.label(
+                                egui::RichText::new(woffices_ui::tr("Orientación", "Orientation"))
+                                    .size(12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            egui::ComboBox::from_id_salt("print_orientation_combo")
+                                .width(130.0)
+                                .selected_text(match self.print_dialog.orientation {
+                                    PrintOrientation::Auto => woffices_ui::tr("Automática", "Auto"),
+                                    PrintOrientation::Portrait => {
+                                        woffices_ui::tr("Vertical", "Portrait")
+                                    }
+                                    PrintOrientation::Landscape => {
+                                        woffices_ui::tr("Horizontal", "Landscape")
+                                    }
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.orientation,
+                                        PrintOrientation::Auto,
+                                        woffices_ui::tr("Automática", "Auto"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.orientation,
+                                        PrintOrientation::Portrait,
+                                        woffices_ui::tr("Vertical", "Portrait"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.orientation,
+                                        PrintOrientation::Landscape,
+                                        woffices_ui::tr("Horizontal", "Landscape"),
+                                    );
+                                });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(woffices_ui::tr("Escala", "Scale"))
+                                    .size(12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            ui.radio_value(
+                                &mut self.print_dialog.scale,
+                                PrintScale::FitToPage,
+                                woffices_ui::tr("Ajustar a página", "Fit to page"),
+                            );
+                            ui.radio_value(
+                                &mut self.print_dialog.scale,
+                                PrintScale::ActualSize,
+                                woffices_ui::tr("Tamaño real (100 %)", "Actual size (100%)"),
+                            );
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(woffices_ui::tr("Doble cara", "Duplex"))
+                                    .size(12.0)
+                                    .color(Theme::text_primary()),
+                            );
+                            egui::ComboBox::from_id_salt("print_duplex_combo")
+                                .width(190.0)
+                                .selected_text(match self.print_dialog.duplex {
+                                    PrintDuplex::Simplex => {
+                                        woffices_ui::tr("Una cara", "One-sided")
+                                    }
+                                    PrintDuplex::LongEdge => {
+                                        woffices_ui::tr("Borde largo (libro)", "Long edge")
+                                    }
+                                    PrintDuplex::ShortEdge => {
+                                        woffices_ui::tr("Borde corto (bloc)", "Short edge")
+                                    }
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.duplex,
+                                        PrintDuplex::Simplex,
+                                        woffices_ui::tr("Una cara", "One-sided"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.duplex,
+                                        PrintDuplex::LongEdge,
+                                        woffices_ui::tr("Borde largo (libro)", "Long edge"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.print_dialog.duplex,
+                                        PrintDuplex::ShortEdge,
+                                        woffices_ui::tr("Borde corto (bloc)", "Short edge"),
+                                    );
+                                });
+                        });
+
+                        ui.checkbox(
+                            &mut self.print_dialog.as_image,
+                            woffices_ui::tr(
+                                "Imprimir como imagen (300 DPI)",
+                                "Print as image (300 DPI)",
+                            ),
+                        )
+                        .on_hover_text(woffices_ui::tr(
+                            "Respaldo útil si un controlador antiguo imprime mal transparencias o fuentes.",
+                            "Fallback useful when an older driver misprints transparencies or fonts.",
+                        ));
+
+                        if dirty_edits {
+                            ui.checkbox(
+                                &mut self.print_dialog.include_edits,
+                                if woffices_ui::is_english() {
+                                    format!("Include unsaved edits ({dirty_count}, WIP)")
+                                } else {
+                                    format!("Incluir cambios sin guardar ({dirty_count}, WIP)")
+                                },
+                            );
+                        }
+                    });
+
+                    if let Some(err) = &self.print_dialog.validation_error {
+                        woffices_ui::modal_callout(
+                            ui,
+                            woffices_ui::ModalTone::Danger,
+                            woffices_ui::icons::X_CIRCLE,
+                            err,
                         );
                     }
-                    ui.radio_value(
-                        &mut self.print_dialog.range_mode,
-                        PrintRangeMode::Custom,
-                        woffices_ui::tr("Rango", "Range"),
-                    );
-                });
-                if self.print_dialog.range_mode == PrintRangeMode::Custom {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.print_dialog.custom_range)
-                            .hint_text(woffices_ui::tr("Ej.: 1-3, 5", "E.g.: 1-3, 5"))
-                            .desired_width(180.0),
-                    );
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::TextEdit,
-                            true,
-                            woffices_ui::tr("Rango de páginas", "Page range"),
-                        )
-                    });
-                }
 
-                // Copias, orientación y escala
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr("Copias", "Copies"))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    if woffices_ui::ghost_button(ui, woffices_ui::icons::MINUS, false).clicked() {
-                        self.print_dialog.copies =
-                            self.print_dialog.copies.saturating_sub(1).max(1);
-                    }
-                    ui.label(
-                        Theme::semibold(format!("{}", self.print_dialog.copies), 12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    if woffices_ui::ghost_button(ui, woffices_ui::icons::PLUS, false).clicked() {
-                        self.print_dialog.copies = (self.print_dialog.copies + 1).min(99);
-                    }
-                    ui.add_space(16.0);
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr("Orientación", "Orientation"))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    egui::ComboBox::from_id_salt("print_orientation_combo")
-                        .width(120.0)
-                        .selected_text(match self.print_dialog.orientation {
-                            PrintOrientation::Auto => woffices_ui::tr("Automática", "Auto"),
-                            PrintOrientation::Portrait => woffices_ui::tr("Vertical", "Portrait"),
-                            PrintOrientation::Landscape => {
-                                woffices_ui::tr("Horizontal", "Landscape")
-                            }
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.print_dialog.orientation,
-                                PrintOrientation::Auto,
-                                woffices_ui::tr("Automática", "Auto"),
-                            );
-                            ui.selectable_value(
-                                &mut self.print_dialog.orientation,
-                                PrintOrientation::Portrait,
-                                woffices_ui::tr("Vertical", "Portrait"),
-                            );
-                            ui.selectable_value(
-                                &mut self.print_dialog.orientation,
-                                PrintOrientation::Landscape,
-                                woffices_ui::tr("Horizontal", "Landscape"),
-                            );
-                        });
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr("Escala", "Scale"))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    ui.radio_value(
-                        &mut self.print_dialog.scale,
-                        PrintScale::FitToPage,
-                        woffices_ui::tr("Ajustar a página", "Fit to page"),
-                    );
-                    ui.radio_value(
-                        &mut self.print_dialog.scale,
-                        PrintScale::ActualSize,
-                        woffices_ui::tr("Tamaño real (100 %)", "Actual size (100%)"),
-                    );
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr("Doble cara", "Duplex"))
-                            .size(12.0)
-                            .color(Theme::text_primary()),
-                    );
-                    egui::ComboBox::from_id_salt("print_duplex_combo")
-                        .width(175.0)
-                        .selected_text(match self.print_dialog.duplex {
-                            PrintDuplex::Simplex => woffices_ui::tr("Una cara", "One-sided"),
-                            PrintDuplex::LongEdge => {
-                                woffices_ui::tr("Borde largo (libro)", "Long edge")
-                            }
-                            PrintDuplex::ShortEdge => {
-                                woffices_ui::tr("Borde corto (bloc)", "Short edge")
-                            }
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.print_dialog.duplex,
-                                PrintDuplex::Simplex,
-                                woffices_ui::tr("Una cara", "One-sided"),
-                            );
-                            ui.selectable_value(
-                                &mut self.print_dialog.duplex,
-                                PrintDuplex::LongEdge,
-                                woffices_ui::tr("Borde largo (libro)", "Long edge"),
-                            );
-                            ui.selectable_value(
-                                &mut self.print_dialog.duplex,
-                                PrintDuplex::ShortEdge,
-                                woffices_ui::tr("Borde corto (bloc)", "Short edge"),
-                            );
-                        });
-                });
-
-                ui.checkbox(
-                    &mut self.print_dialog.as_image,
-                    woffices_ui::tr("Imprimir como imagen (300 DPI)", "Print as image (300 DPI)"),
-                )
-                .on_hover_text(woffices_ui::tr(
-                    "Respaldo útil si un controlador antiguo imprime mal transparencias o fuentes.",
-                    "Fallback useful when an older driver misprints transparencies or fonts.",
-                ));
-
-                if dirty_edits {
-                    ui.checkbox(
-                        &mut self.print_dialog.include_edits,
-                        if woffices_ui::is_english() {
-                            format!("Include unsaved edits ({dirty_count}, WIP)")
+                    if is_busy {
+                        let (done, total) = self.print_dialog.progress;
+                        let fraction = if total > 0 {
+                            (done as f32 / total as f32).clamp(0.0, 1.0)
                         } else {
-                            format!("Incluir cambios sin guardar ({dirty_count}, WIP)")
-                        },
-                    );
-                }
-            });
-
-            if let Some(err) = &self.print_dialog.validation_error {
-                ui.label(egui::RichText::new(err).size(11.5).color(Theme::danger()));
-            }
-
-            if is_busy {
-                let (done, total) = self.print_dialog.progress;
-                let fraction = if total > 0 {
-                    (done as f32 / total as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let status = if self.print_dialog.preparing_edits {
-                    woffices_ui::tr("Preparando copia con cambios…", "Preparing edited copy…")
-                        .to_owned()
-                } else if woffices_ui::is_english() {
-                    format!("Printing page {done} of {total}…")
-                } else {
-                    format!("Imprimiendo página {done} de {total}…")
-                };
-                ui.add(egui::ProgressBar::new(fraction).text(status));
-                ctx.request_repaint_after(Duration::from_millis(80));
-            }
-
-            ui.separator();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if is_busy {
-                    if woffices_ui::ghost_button(ui, woffices_ui::tr("Cancelar", "Cancel"), false)
-                        .clicked()
-                    {
-                        do_cancel_job = true;
-                    }
-                } else {
-                    let can_print = self.print_dialog.selected_printer.is_some();
-                    if ui
-                        .add_enabled(
-                            can_print,
-                            egui::Button::new(
-                                Theme::semibold(
-                                    format!(
-                                        "{} {}",
-                                        woffices_ui::icons::PRINTER,
-                                        woffices_ui::tr("Imprimir", "Print")
-                                    ),
-                                    12.5,
-                                )
-                                .color(egui::Color32::WHITE),
+                            0.0
+                        };
+                        let status = if self.print_dialog.preparing_edits {
+                            woffices_ui::tr(
+                                "Preparando copia con cambios…",
+                                "Preparing edited copy…",
                             )
-                            .fill(Theme::accent_fill())
-                            .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL)),
-                        )
-                        .clicked()
-                    {
-                        do_print = true;
+                            .to_owned()
+                        } else if woffices_ui::is_english() {
+                            format!("Printing page {done} of {total}…")
+                        } else {
+                            format!("Imprimiendo página {done} de {total}…")
+                        };
+                        ui.add(egui::ProgressBar::new(fraction).text(status));
+                        ctx.request_repaint_after(Duration::from_millis(80));
                     }
-                    if woffices_ui::ghost_button(ui, woffices_ui::tr("Cerrar", "Close"), false)
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                }
-            });
-        });
+                });
+
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if is_busy {
+                            if woffices_ui::modal_secondary_button(
+                                ui,
+                                woffices_ui::tr("Cancelar", "Cancel"),
+                            ) {
+                                do_cancel_job = true;
+                            }
+                        } else {
+                            let can_print = self.print_dialog.selected_printer.is_some();
+                            if woffices_ui::modal_primary_button_enabled(
+                                ui,
+                                can_print,
+                                &print_btn_label,
+                            ) {
+                                do_print = true;
+                            }
+                            if woffices_ui::modal_secondary_button(
+                                ui,
+                                woffices_ui::tr("Cerrar", "Close"),
+                            ) {
+                                close = true;
+                            }
+                        }
+                    },
+                );
+            },
+        );
+        if close_req {
+            if is_busy {
+                do_cancel_job = true;
+            } else {
+                close = true;
+            }
+        }
 
         if refresh_printers {
             self.refresh_print_dialog_printers();

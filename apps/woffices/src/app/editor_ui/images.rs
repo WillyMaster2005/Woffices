@@ -516,66 +516,64 @@ impl WofficesApp {
         };
         let mut cancel = false;
         let mut proceed = false;
-        egui::Window::new(woffices_ui::tr(
-            "Texto superpuesto sobre la imagen",
-            "Text overlaps this image",
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.set_max_width(400.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(woffices_ui::icons::WARNING)
-                        .size(18.0)
-                        .color(Theme::warning()),
-                );
-                ui.label(
-                    Theme::bold(
-                        woffices_ui::tr(
-                            "Hay texto dentro del área de esta imagen.",
-                            "There is text inside this image's area.",
-                        ),
-                        13.0,
-                    )
-                    .color(Theme::text_primary()),
-                );
-            });
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(woffices_ui::tr(
-                    "Eliminar definitivamente esta imagen borra su rectángulo original del PDF al guardar la copia, lo que también podría afectar al texto que esté encima (p. ej. marcas de agua o fondos).",
-                    "Permanently removing this image deletes its original rectangle from the PDF on save, which may also affect overlapping text (e.g. watermarks or backgrounds).",
-                ))
-                .size(12.0)
-                .color(Theme::text_secondary()),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if woffices_ui::ghost_button(ui, woffices_ui::tr("Cancelar", "Cancel"), false)
-                    .clicked()
-                {
-                    cancel = true;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "image_overlap_confirm",
+                title: woffices_ui::tr(
+                    "Texto superpuesto sobre la imagen",
+                    "Text overlaps this image",
+                ),
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Warning,
+                width: 440.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
                             Theme::semibold(
-                                woffices_ui::tr("Continuar de todos modos", "Continue anyway"),
-                                12.5,
+                                woffices_ui::tr(
+                                    "Hay texto dentro del área de esta imagen.",
+                                    "There is text inside this image's area.",
+                                ),
+                                13.5,
                             )
-                            .color(egui::Color32::WHITE),
+                            .color(Theme::text_primary()),
                         )
-                        .fill(Theme::accent_fill())
-                        .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL)),
-                    )
-                    .clicked()
-                {
-                    proceed = true;
-                }
-            });
-        });
+                        .wrap(),
+                    );
+                    woffices_ui::modal_callout(
+                        ui,
+                        woffices_ui::ModalTone::Warning,
+                        woffices_ui::icons::INFO,
+                        woffices_ui::tr(
+                            "Eliminar definitivamente esta imagen borra su rectángulo original del PDF al guardar la copia, lo que también podría afectar al texto que esté encima (p. ej. marcas de agua o fondos).",
+                            "Permanently removing this image deletes its original rectangle from the PDF on save, which may also affect overlapping text (e.g. watermarks or backgrounds).",
+                        ),
+                    );
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Continuar de todos modos", "Continue anyway"),
+                        ) {
+                            proceed = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
         if cancel {
             self.pending_image_overlap_confirm = None;
         } else if proceed {

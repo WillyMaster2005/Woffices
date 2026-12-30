@@ -349,6 +349,47 @@ impl Default for Ingest {
     }
 }
 
+/// Motor OCR preferido en `[ocr]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OcrEnginePreference {
+    /// Usa `Windows.Media.Ocr` si está disponible; si no, `tesseract.exe`.
+    #[default]
+    Auto,
+    /// Usa `Windows.Media.Ocr` nativo de Windows 10/11.
+    Windows,
+    /// Usa `tesseract.exe` externo.
+    Tesseract,
+}
+
+/// Sección `[ocr]` (`ADR-0022`).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ocr {
+    /// Motor preferido.
+    pub engine: OcrEnginePreference,
+    /// Código de idioma (`es-ES`, `en-US`, `spa`, `eng` o vacío = auto).
+    pub language: String,
+    /// Ruta opcional a `tesseract.exe`.
+    pub tesseract_path: Option<std::path::PathBuf>,
+    /// Resolución de rasterizado en DPI (`150`, `200` o `300`).
+    pub dpi: u16,
+    /// Si se encolan automáticamente nuevos PDFs escaneados.
+    pub auto_queue_scanned: bool,
+}
+
+impl Default for Ocr {
+    fn default() -> Self {
+        Self {
+            engine: OcrEnginePreference::Auto,
+            language: String::new(),
+            tesseract_path: None,
+            dpi: woffices_core::OCR_DEFAULT_DPI,
+            auto_queue_scanned: false,
+        }
+    }
+}
+
 /// Sección `[reader]`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -516,6 +557,8 @@ pub struct Config {
     pub search: Search,
     /// Ingesta.
     pub ingest: Ingest,
+    /// OCR local opcional (`ADR-0022`).
+    pub ocr: Ocr,
     /// Lector.
     pub reader: Reader,
     /// Última configuración de impresión.
@@ -534,6 +577,7 @@ impl Default for Config {
             ui: Ui::default(),
             search: Search::default(),
             ingest: Ingest::default(),
+            ocr: Ocr::default(),
             reader: Reader::default(),
             print: PrintSettings::default(),
             privacy: Privacy::default(),
@@ -580,6 +624,14 @@ impl Config {
             "ingest.max_pages",
             warnings,
         );
+        let normalized_dpi = woffices_core::clamp_ocr_dpi(self.ocr.dpi);
+        if self.ocr.dpi != normalized_dpi {
+            warnings.push(format!(
+                "«ocr.dpi»={} fuera de los perfiles admitidos; se ajusta a {normalized_dpi}.",
+                self.ocr.dpi
+            ));
+            self.ocr.dpi = normalized_dpi;
+        }
         clamp(
             &mut self.library.rescan_interval_minutes,
             0,
@@ -689,13 +741,15 @@ pub fn load(path: &Path) -> LoadedConfig {
     config.print = section(&table, "print", &mut warnings);
     config.privacy = section(&table, "privacy", &mut warnings);
     config.advanced = section(&table, "advanced", &mut warnings);
+    config.ocr = section(&table, "ocr", &mut warnings);
 
-    let known: [(&str, &[&str]); 9] = [
+    let known: [(&str, &[&str]); 10] = [
         ("", TOP_LEVEL_KEYS.as_slice()),
         ("library", LIBRARY_KEYS.as_slice()),
         ("ui", UI_KEYS.as_slice()),
         ("search", SEARCH_KEYS.as_slice()),
         ("ingest", INGEST_KEYS.as_slice()),
+        ("ocr", OCR_KEYS.as_slice()),
         ("reader", READER_KEYS.as_slice()),
         ("print", PRINT_KEYS.as_slice()),
         ("privacy", PRIVACY_KEYS.as_slice()),
@@ -744,8 +798,15 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigSaveError> {
     })
 }
 
-const TOP_LEVEL_KEYS: [&str; 9] = [
-    "version", "library", "ui", "search", "ingest", "reader", "print", "privacy", "advanced",
+const TOP_LEVEL_KEYS: [&str; 10] = [
+    "version", "library", "ui", "search", "ingest", "ocr", "reader", "print", "privacy", "advanced",
+];
+const OCR_KEYS: [&str; 5] = [
+    "engine",
+    "language",
+    "tesseract_path",
+    "dpi",
+    "auto_queue_scanned",
 ];
 const PRINT_KEYS: [&str; 5] = ["last_printer", "orientation", "scale", "duplex", "as_image"];
 const LIBRARY_KEYS: [&str; 6] = [

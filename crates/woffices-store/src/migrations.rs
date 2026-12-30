@@ -313,6 +313,9 @@ impl LegacyDocument {
             manual_title: false,
             manual_author: false,
             read: false,
+            text_source: woffices_core::TextSource::Native,
+            ocr_engine: None,
+            ocr_lang: None,
         }
     }
 }
@@ -542,6 +545,9 @@ mod tests {
             manual_title: false,
             manual_author: false,
             read: false,
+            text_source: woffices_core::TextSource::Native,
+            ocr_engine: None,
+            ocr_lang: None,
         }
     }
 

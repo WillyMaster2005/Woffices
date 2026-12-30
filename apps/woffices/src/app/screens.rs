@@ -851,6 +851,17 @@ impl WofficesApp {
             Some(LibraryAction::ExportTextJson(id)) => {
                 self.export_document_text_dialog(Some(&id), "documento", true);
             }
+            Some(LibraryAction::RunOcr(id)) => self.enqueue_ocr_doc(&id, false),
+            Some(LibraryAction::RunOcrBatch(ids)) => self.enqueue_ocr_batch(&ids),
+            Some(LibraryAction::PauseOcr(id)) => self.pause_ocr_doc(&id),
+            Some(LibraryAction::ResumeOcr(id)) => self.resume_ocr_doc(&id),
+            Some(LibraryAction::CancelOcr(id)) => self.cancel_ocr_doc(&id),
+            Some(LibraryAction::OpenOcrSettings) => {
+                self.open_settings_at(SettingsSection::Index);
+            }
+            Some(LibraryAction::ExportSearchableOcrPdf(id)) => {
+                self.export_searchable_ocr_pdf(&id);
+            }
             Some(LibraryAction::SetUiTheme(pref)) => {
                 self.set_ui_theme(ctx, ui_theme_from_preference(pref));
             }
@@ -1203,6 +1214,35 @@ impl WofficesApp {
                     )),
                     Err(error) => self.settings.notice = Some(error),
                 },
+                SettingsAction::ProbeOcr => {
+                    self.ocr_scheduler.refresh_capabilities(&self.config.ocr);
+                    self.sync_ocr_ui_state();
+                    self.show_toast(if self.ocr_scheduler.capabilities.has_any_engine() {
+                        woffices_ui::tr("Motores OCR actualizados.", "OCR engines refreshed.")
+                    } else {
+                        woffices_ui::tr(
+                            "No se detectó ningún motor OCR.",
+                            "No OCR engine detected.",
+                        )
+                    });
+                }
+                SettingsAction::BrowseTesseract => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title(woffices_ui::tr(
+                            "Seleccionar tesseract.exe",
+                            "Select tesseract.exe",
+                        ))
+                        .add_filter("Executable", &["exe"])
+                        .pick_file()
+                    {
+                        self.settings_model.ocr_tesseract_path = path.display().to_string();
+                        self.save_settings();
+                        self.ocr_scheduler.refresh_capabilities(&self.config.ocr);
+                        self.sync_ocr_ui_state();
+                    }
+                }
+                SettingsAction::ResumeOcrQueue => self.resume_all_ocr_jobs(),
+                SettingsAction::ClearOcrQueue => self.clear_all_ocr_jobs(),
             }
         }
 

@@ -1191,6 +1191,385 @@ pub fn metric_cell(ui: &mut egui::Ui, width: f32, label: &str, value: &str, prom
     );
 }
 
+/// Tono semántico de cabecera y avisos dentro de un diálogo modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalTone {
+    /// Acción informativa o de utilidad sin riesgo.
+    Neutral,
+    /// Acción principal alineada con el acento activo.
+    Accent,
+    /// Aviso o decisión que requiere atención (cambios sin guardar, duplicados).
+    Warning,
+    /// Acción destructiva o de sobrescritura de archivos.
+    Danger,
+}
+
+impl ModalTone {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Neutral => Theme::text_secondary(),
+            Self::Accent => Theme::accent_text(),
+            Self::Warning => Theme::warning(),
+            Self::Danger => Theme::danger(),
+        }
+    }
+
+    fn badge_colors(self) -> (Color32, Color32) {
+        match self {
+            Self::Neutral => (Theme::bg_subtle(), Theme::border_subtle()),
+            other => {
+                let c = other.color();
+                (
+                    lerp_color(Theme::bg_card(), c, 0.13),
+                    lerp_color(Theme::bg_card(), c, 0.30),
+                )
+            }
+        }
+    }
+}
+
+/// Configuración visual de un diálogo modal unificado.
+#[derive(Clone, Copy, Debug)]
+pub struct ModalConfig<'a> {
+    /// Identificador único de la capa y del velo en `egui`.
+    pub id: &'a str,
+    /// Título breve mostrado en la cabecera.
+    pub title: &'a str,
+    /// Icono Phosphor Regular de `crate::icons`.
+    pub icon: &'a str,
+    /// Tono semántico de la insignia de cabecera.
+    pub tone: ModalTone,
+    /// Ancho preferido en puntos lógicos (se acota al viewport si hace falta).
+    pub width: f32,
+}
+
+/// Dibuja un diálogo modal centrado con velo atenuado, tarjeta elevada, cabecera
+/// con insignia de icono + botón de cierre y soporte de `Escape`.
+///
+/// Devuelve `true` si el usuario solicitó cerrar mediante la `×` o `Escape`.
+/// El velo se sitúa en `Order::Middle` para bloquear clics en la interfaz base
+/// sin poder tapar nunca la tarjeta (`Order::Foreground`) ni los desplegables
+/// (`ComboBox`) que se abren desde dentro del propio modal.
+pub fn modal_dialog(
+    ctx: &egui::Context,
+    cfg: ModalConfig<'_>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let screen = ctx.screen_rect();
+    let backdrop_resp = egui::Area::new(egui::Id::new(("modal_backdrop", cfg.id)))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::ZERO, Theme::shadow_color(95, 155));
+        })
+        .response;
+    ctx.move_to_top(backdrop_resp.layer_id);
+
+    let max_width = (screen.width() - 32.0).max(280.0);
+    let width = cfg.width.min(max_width);
+    let mut close_requested = false;
+
+    egui::Area::new(egui::Id::new(("modal_card", cfg.id)))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .constrain(true)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::none()
+                .fill(Theme::bg_card())
+                .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+                .rounding(egui::Rounding::same(RADIUS_PANEL))
+                .shadow(egui::Shadow {
+                    offset: egui::vec2(0.0, 14.0),
+                    blur: 36.0,
+                    spread: 0.0,
+                    color: Theme::shadow_color(52, 160),
+                })
+                .inner_margin(egui::Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.set_max_width(width);
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+
+                    // Cabecera: insignia de icono + título alineado a la izquierda + ×
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin {
+                            left: 22.0,
+                            right: 16.0,
+                            top: 18.0,
+                            bottom: 14.0,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                let (badge_bg, badge_border) = cfg.tone.badge_colors();
+                                let (badge_rect, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(30.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    badge_rect,
+                                    egui::Rounding::same(RADIUS_CONTROL),
+                                    badge_bg,
+                                    egui::Stroke::new(1.0_f32, badge_border),
+                                );
+                                ui.painter().text(
+                                    badge_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    cfg.icon,
+                                    egui::FontId::proportional(15.0),
+                                    cfg.tone.color(),
+                                );
+
+                                let title_max = (ui.available_width() - 36.0).max(120.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(title_max, 0.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                Theme::display_bold(cfg.title, 15.5)
+                                                    .color(Theme::text_primary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                );
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if close_icon_button(
+                                            ui,
+                                            crate::i18n::tr("Cerrar (Esc)", "Close (Esc)"),
+                                        ) {
+                                            close_requested = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+
+                    add_contents(ui);
+                });
+
+            paint_top_highlight(ui.painter(), frame.response.rect, RADIUS_PANEL);
+        });
+
+    let escape_pressed = !ctx.memory(egui::Memory::any_popup_open)
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    close_requested || escape_pressed
+}
+
+/// Cuerpo interior con márgenes y ritmo vertical consistentes para [`modal_dialog`].
+pub fn modal_body(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .inner_margin(egui::Margin {
+            left: 22.0,
+            right: 22.0,
+            top: 2.0,
+            bottom: 18.0,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+            add_contents(ui);
+        });
+}
+
+/// Pie separado con regla superior y fondo sutil para las acciones del modal.
+///
+/// `add_left` aloja acciones destructivas o auxiliares (p. ej. *Descartar* o
+/// *Eliminar…*). `add_right` se distribuye de derecha a izquierda: pon primero
+/// la acción primaria (quedará más a la derecha) y después *Cancelar*.
+pub fn modal_footer(
+    ui: &mut egui::Ui,
+    add_left: impl FnOnce(&mut egui::Ui),
+    add_right: impl FnOnce(&mut egui::Ui),
+) {
+    hairline_divider_spaced(ui, 0.0);
+    let inner_radius = (RADIUS_PANEL - 1.0).max(0.0);
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .rounding(egui::Rounding {
+            nw: 0.0,
+            ne: 0.0,
+            sw: inner_radius,
+            se: inner_radius,
+        })
+        .outer_margin(egui::Margin {
+            left: 1.0,
+            right: 1.0,
+            top: 0.0,
+            bottom: 1.0,
+        })
+        .inner_margin(egui::Margin::symmetric(20.0, 12.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                add_left(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    add_right(ui);
+                });
+            });
+        });
+}
+
+/// Bloque de aviso suave (color + icono + texto) dentro de un modal.
+pub fn modal_callout(ui: &mut egui::Ui, tone: ModalTone, icon: &str, text: &str) {
+    let (bg, border, text_color, icon_color) = match tone {
+        ModalTone::Neutral => (
+            Theme::bg_subtle(),
+            Theme::border_subtle(),
+            Theme::text_secondary(),
+            Theme::text_secondary(),
+        ),
+        other => {
+            let c = other.color();
+            (
+                lerp_color(Theme::bg_card(), c, 0.09),
+                lerp_color(Theme::bg_card(), c, 0.25),
+                c,
+                c,
+            )
+        }
+    };
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .rounding(egui::Rounding::same(RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(RichText::new(icon).size(13.5).color(icon_color));
+                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(text_color)).wrap());
+            });
+        });
+}
+
+/// Botón primario sólido del pie de modal (texto blanco sobre `ACCENT_FILL`).
+pub fn modal_primary_button(ui: &mut egui::Ui, label: &str) -> bool {
+    modal_primary_button_enabled(ui, true, label)
+}
+
+/// Variante habilitable del botón primario de modal.
+pub fn modal_primary_button_enabled(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = Theme::accent_fill();
+        visuals.widgets.inactive.bg_fill = Theme::accent_fill();
+        visuals.widgets.hovered.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.hovered.bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.weak_bg_fill = Theme::accent_fill_hover();
+        visuals.widgets.active.bg_fill = Theme::accent_fill_hover();
+        let text_color = if enabled {
+            Color32::WHITE
+        } else {
+            Theme::text_muted()
+        };
+        let fill = if enabled {
+            Theme::accent_fill()
+        } else {
+            Theme::bg_hover()
+        };
+        let button = egui::Button::new(Theme::semibold(label, 12.5).color(text_color))
+            .fill(fill)
+            .stroke(egui::Stroke::NONE)
+            .rounding(egui::Rounding::same(RADIUS_CONTROL))
+            .min_size(egui::vec2(0.0, 34.0));
+        let response = ui.add_enabled(enabled, button);
+        let response = if enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response
+        };
+        if response.has_focus() {
+            paint_focus_ring(
+                ui.painter(),
+                response.rect,
+                egui::Rounding::same(RADIUS_CONTROL),
+            );
+        }
+        response.clicked()
+    })
+    .inner
+}
+
+/// Botón secundario con superficie de tarjeta y contorno sutil para pies de modal.
+pub fn modal_secondary_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let button = egui::Button::new(RichText::new(label).size(12.5).color(Theme::text_primary()))
+        .fill(Theme::bg_card())
+        .stroke(egui::Stroke::new(1.0_f32, Theme::border_card()))
+        .rounding(egui::Rounding::same(RADIUS_CONTROL))
+        .min_size(egui::vec2(0.0, 34.0));
+    let response = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.has_focus() {
+        paint_focus_ring(
+            ui.painter(),
+            response.rect,
+            egui::Rounding::same(RADIUS_CONTROL),
+        );
+    }
+    response.clicked()
+}
+
+/// Botón destructivo de modal: sólido (`filled = true`, blanco sobre `DANGER_FILL`)
+/// o discreto delineado (`filled = false`, texto `DANGER` para la zona izquierda).
+pub fn modal_danger_button(ui: &mut egui::Ui, label: &str, filled: bool) -> bool {
+    ui.scope(|ui| {
+        let danger = Theme::danger();
+        let (fill, hover_fill, stroke, text_color) = if filled {
+            let fill = Theme::danger_fill();
+            (
+                fill,
+                lerp_color(fill, Color32::BLACK, 0.14),
+                egui::Stroke::NONE,
+                Color32::WHITE,
+            )
+        } else {
+            (
+                Color32::TRANSPARENT,
+                lerp_color(Theme::bg_subtle(), danger, 0.12),
+                egui::Stroke::new(1.0_f32, lerp_color(Theme::bg_subtle(), danger, 0.35)),
+                danger,
+            )
+        };
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = fill;
+        visuals.widgets.inactive.bg_fill = fill;
+        visuals.widgets.hovered.weak_bg_fill = hover_fill;
+        visuals.widgets.hovered.bg_fill = hover_fill;
+        visuals.widgets.active.weak_bg_fill = hover_fill;
+        visuals.widgets.active.bg_fill = hover_fill;
+        let text = if filled {
+            Theme::semibold(label, 12.5).color(text_color)
+        } else {
+            RichText::new(label).size(12.5).color(text_color)
+        };
+        let button = egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .rounding(egui::Rounding::same(RADIUS_CONTROL))
+            .min_size(egui::vec2(0.0, 34.0));
+        let response = ui
+            .add(button)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.has_focus() {
+            paint_focus_ring(
+                ui.painter(),
+                response.rect,
+                egui::Rounding::same(RADIUS_CONTROL),
+            );
+        }
+        response.clicked()
+    })
+    .inner
+}
+
 /// Colores de una paleta completa.
 ///
 /// Existe dos veces, clara y oscura, para que ninguna vista tenga que saber en
@@ -1981,6 +2360,112 @@ mod tests {
                 4.5,
                 &format!("{preset:?} noche cálida: blanco/fill"),
             );
+        }
+    }
+
+    #[test]
+    fn modal_dialog_renders_and_respects_escape_and_open_popups() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let make_input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..egui::RawInput::default()
+        };
+        let draw = |ctx: &egui::Context| {
+            modal_dialog(
+                ctx,
+                ModalConfig {
+                    id: "unit_test_modal",
+                    title: "Guardar antes de cerrar",
+                    icon: crate::icons::WARNING,
+                    tone: ModalTone::Warning,
+                    width: 440.0,
+                },
+                |ui| {
+                    modal_body(ui, |ui| {
+                        ui.label("Cuerpo de prueba");
+                        modal_callout(
+                            ui,
+                            ModalTone::Warning,
+                            crate::icons::WARNING,
+                            "Aviso de prueba",
+                        );
+                    });
+                    modal_footer(
+                        ui,
+                        |ui| {
+                            let _ = modal_danger_button(ui, "Descartar", false);
+                        },
+                        |ui| {
+                            let _ = modal_primary_button(ui, "Guardar");
+                            let _ = modal_secondary_button(ui, "Cancelar");
+                        },
+                    );
+                },
+            )
+        };
+
+        // Un fotograma de asentamiento permite que `egui::Area` mida el ancho
+        // del contenido antes de centrarlo.
+        let _ = ctx.run(make_input(vec![]), |ctx| {
+            let _ = draw(ctx);
+        });
+        let mut closed = false;
+        let out = ctx.run(make_input(vec![]), |ctx| {
+            closed = draw(ctx);
+        });
+        assert!(!closed);
+        assert!(out.shapes.iter().any(|c| matches!(
+            &c.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("Guardar antes de cerrar")
+        )));
+
+        let popup_id = egui::Id::new("unit_test_popup");
+        let esc_event = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+
+        // Con un popup abierto (p. ej. ComboBox de impresión), Esc no debe cerrar el modal.
+        let mut closed_with_popup = false;
+        let _ = ctx.run(make_input(esc_event()), |ctx| {
+            ctx.memory_mut(|m| m.open_popup(popup_id));
+            closed_with_popup = draw(ctx);
+        });
+        assert!(!closed_with_popup);
+
+        // Sin popups abiertos, Esc cierra el modal.
+        let mut closed_on_esc = false;
+        let _ = ctx.run(make_input(esc_event()), |ctx| {
+            ctx.memory_mut(|m| m.close_popup());
+            closed_on_esc = draw(ctx);
+        });
+        assert!(closed_on_esc);
+
+        // Contraste de los avisos suaves sobre bg_card en los tres temas.
+        for (name, tokens) in [
+            ("oscuro", &DARK_TOKENS),
+            ("noche cálida", &WARM_DARK_TOKENS),
+            ("claro", &LIGHT_TOKENS),
+        ] {
+            for (tone_name, color) in [
+                ("warning", tokens.warning),
+                ("danger", tokens.danger),
+                (
+                    "accent",
+                    accent_colors(AccentPreset::Ink, name == "claro").accent_text,
+                ),
+            ] {
+                let bg = lerp_color(tokens.bg_card, color, 0.09);
+                assert_contrast(color, bg, 4.5, &format!("{name} callout {tone_name}"));
+            }
         }
     }
 }

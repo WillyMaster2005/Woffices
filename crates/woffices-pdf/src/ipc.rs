@@ -323,6 +323,13 @@ pub(crate) enum IpcRequest {
         document_id: String,
         path: PathBuf,
     },
+    RenderOcrPage {
+        document_id: String,
+        path: PathBuf,
+        page: u32,
+        dpi: u16,
+        max_dimension: u32,
+    },
     RenderPreviewPage {
         has_pdf_bytes: bool,
         page: usize,
@@ -401,6 +408,18 @@ pub(crate) enum IpcResponse {
     },
     ExtractFailed {
         document_id: String,
+        message: String,
+    },
+    OcrPageRendered {
+        document_id: String,
+        page: u32,
+        width: u32,
+        height: u32,
+        native_text: Option<String>,
+    },
+    OcrPageFailed {
+        document_id: String,
+        page: u32,
         message: String,
     },
     Thumbnail {
@@ -842,6 +861,22 @@ pub(crate) fn encode_render_request(req: RenderRequest) -> (IpcRequest, Vec<u8>)
         RenderRequest::ExtractText { document_id, path } => {
             (IpcRequest::ExtractText { document_id, path }, vec![])
         }
+        RenderRequest::RenderOcrPage {
+            document_id,
+            path,
+            page,
+            dpi,
+            max_dimension,
+        } => (
+            IpcRequest::RenderOcrPage {
+                document_id,
+                path,
+                page,
+                dpi,
+                max_dimension,
+            },
+            vec![],
+        ),
         RenderRequest::RenderPreviewPage {
             pdf_bytes,
             page,
@@ -975,6 +1010,35 @@ pub(crate) fn encode_render_response(resp: RenderResponse) -> (IpcResponse, Vec<
         } => (
             IpcResponse::ExtractFailed {
                 document_id,
+                message,
+            },
+            vec![],
+        ),
+        RenderResponse::OcrPageRendered {
+            document_id,
+            page,
+            width,
+            height,
+            gray8,
+            native_text,
+        } => (
+            IpcResponse::OcrPageRendered {
+                document_id,
+                page,
+                width,
+                height,
+                native_text,
+            },
+            gray8,
+        ),
+        RenderResponse::OcrPageFailed {
+            document_id,
+            page,
+            message,
+        } => (
+            IpcResponse::OcrPageFailed {
+                document_id,
+                page,
                 message,
             },
             vec![],
@@ -1266,6 +1330,38 @@ pub(crate) fn decode_render_response(
             message,
         } => RenderResponse::ExtractFailed {
             document_id,
+            message,
+        },
+        IpcResponse::OcrPageRendered {
+            document_id,
+            page,
+            width,
+            height,
+            native_text,
+        } => {
+            let expected = (width as usize).saturating_mul(height as usize);
+            if native_text.is_none() && payload.len() != expected {
+                return Err(IpcError::BadImageSize {
+                    expected,
+                    actual: payload.len(),
+                });
+            }
+            RenderResponse::OcrPageRendered {
+                document_id,
+                page,
+                width,
+                height,
+                gray8: payload,
+                native_text,
+            }
+        }
+        IpcResponse::OcrPageFailed {
+            document_id,
+            page,
+            message,
+        } => RenderResponse::OcrPageFailed {
+            document_id,
+            page,
             message,
         },
         IpcResponse::Thumbnail {

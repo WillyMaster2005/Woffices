@@ -303,6 +303,26 @@ pub fn run_diagnose(out_path: Option<&Path>) -> Result<(), CliError> {
     let _ = writeln!(report, "índice en disco: {index_bytes} bytes");
     let crash_count = crate::crash::count_reports(&paths.data_dir);
     let _ = writeln!(report, "informes de fallo locales: {crash_count}");
+    let ocr_caps = woffices_ocr::probe_capabilities(loaded.config.ocr.tesseract_path.as_deref());
+    let _ = writeln!(
+        report,
+        "ocr windows: {} ({})",
+        if ocr_caps.windows_available {
+            "disponible"
+        } else {
+            "no disponible"
+        },
+        ocr_caps.windows_languages.join(", ")
+    );
+    let _ = writeln!(
+        report,
+        "ocr tesseract: {}",
+        if ocr_caps.tesseract_path.is_some() {
+            format!("disponible ({})", ocr_caps.tesseract_languages.join(", "))
+        } else {
+            "no detectado".to_owned()
+        }
+    );
 
     let mut pages = 0_u64;
     let mut size = 0_u64;

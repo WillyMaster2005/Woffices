@@ -26,7 +26,7 @@ try {
                     $failures.Add("woffices-core no debe tener dependencias internas: $($internalDeps -join ', ')")
                 }
             }
-            { $_ -in @("woffices-pdf", "woffices-pdf-edit", "woffices-store", "woffices-search", "woffices-import", "woffices-ui") } {
+            { $_ -in @("woffices-pdf", "woffices-pdf-edit", "woffices-ocr", "woffices-store", "woffices-search", "woffices-import", "woffices-ui") } {
                 $invalid = $internalDeps | Where-Object { $_ -ne "woffices-core" }
                 if ($invalid) {
                     $failures.Add("$($pkg.name) solo puede depender de woffices-core, pero depende de: $($invalid -join ', ')")

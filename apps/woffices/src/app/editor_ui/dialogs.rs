@@ -12,47 +12,62 @@ impl WofficesApp {
         let mut discard = false;
         let mut cancel = false;
 
-        egui::Window::new(woffices_ui::tr("Cambios sin guardar", "Unsaved changes"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.set_max_width(420.0);
-                ui.label(if woffices_ui::is_english() {
-                    format!("There are {count} unsaved edit(s) in this tab.")
-                } else {
-                    format!("Hay {count} cambio(s) de edición sin guardar en esta pestaña.")
-                });
-                ui.add_space(8.0);
-                render_wip_edit_warning(ui);
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(
-                                    woffices_ui::tr("Guardar copia…", "Save copy…"),
-                                    12.5,
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "close_tab_confirm",
+                title: woffices_ui::tr("Cambios sin guardar", "Unsaved changes"),
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Warning,
+                width: 440.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if woffices_ui::is_english() {
+                                format!("There are {count} unsaved edit(s) in this tab.")
+                            } else {
+                                format!(
+                                    "Hay {count} cambio(s) de edición sin guardar en esta pestaña."
                                 )
-                                .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
+                            })
+                            .size(13.0)
+                            .color(Theme::text_secondary()),
                         )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui.button(woffices_ui::tr("Descartar", "Discard")).clicked() {
-                        discard = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
-                    }
+                        .wrap(),
+                    );
+                    render_wip_edit_warning(ui);
                 });
-            });
+                woffices_ui::modal_footer(
+                    ui,
+                    |ui| {
+                        if woffices_ui::modal_danger_button(
+                            ui,
+                            woffices_ui::tr("Descartar", "Discard"),
+                            false,
+                        ) {
+                            discard = true;
+                        }
+                    },
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Guardar copia…", "Save copy…"),
+                        ) {
+                            save = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if save {
             self.pending_close_tab = None;
@@ -161,57 +176,73 @@ impl WofficesApp {
         let mut submit = false;
         let mut cancel = false;
 
-        egui::Window::new(woffices_ui::tr("Extraer páginas", "Extract pages"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.set_max_width(420.0);
-                ui.label(if woffices_ui::is_english() {
-                    format!(
-                        "Enter pages or ranges from 1 to {} (e.g. 1-3, 5):",
-                        dialog.total_pages
-                    )
-                } else {
-                    format!(
-                        "Indica páginas o rangos del 1 al {} (p. ej. 1-3, 5):",
-                        dialog.total_pages
-                    )
-                });
-                ui.add_space(6.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut dialog.range_input)
-                        .desired_width(f32::INFINITY),
-                );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    submit = true;
-                }
-                if let Some(err) = &dialog.error {
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(err).size(11.5).color(Theme::danger()));
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(woffices_ui::tr("Extraer…", "Extract…"), 12.5)
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "extract_pages",
+                title: woffices_ui::tr("Extraer páginas", "Extract pages"),
+                icon: woffices_ui::icons::SCISSORS,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 430.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if woffices_ui::is_english() {
+                                format!(
+                                    "Enter pages or ranges from 1 to {} (e.g. 1-3, 5):",
+                                    dialog.total_pages
+                                )
+                            } else {
+                                format!(
+                                    "Indica páginas o rangos del 1 al {} (p. ej. 1-3, 5):",
+                                    dialog.total_pages
+                                )
+                            })
+                            .size(13.0)
+                            .color(Theme::text_secondary()),
                         )
-                        .clicked()
-                    {
+                        .wrap(),
+                    );
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut dialog.range_input)
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::Margin::symmetric(10.0, 8.0)),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         submit = true;
                     }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
+                    if let Some(err) = &dialog.error {
+                        woffices_ui::modal_callout(
+                            ui,
+                            woffices_ui::ModalTone::Danger,
+                            woffices_ui::icons::X_CIRCLE,
+                            err,
+                        );
                     }
                 });
-            });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Extraer…", "Extract…"),
+                        ) {
+                            submit = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if cancel {
             return;
@@ -301,27 +332,24 @@ impl WofficesApp {
         let mut close_anyway = false;
         let mut cancel = false;
 
-        egui::Window::new(woffices_ui::tr(
-            "Guardar antes de cerrar",
-            "Save before closing",
-        ))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.set_max_width(440.0);
-            if saving {
-                ui.add(
-                    egui::Label::new(woffices_ui::tr(
-                        "Hay un guardado de PDF en curso. Si cierras ahora, el archivo podría quedar incompleto.",
-                        "A PDF save operation is still running. Closing now could leave the file incomplete.",
-                    ))
-                    .wrap(),
-                );
-            } else {
-                ui.add(
-                    egui::Label::new(if woffices_ui::is_english() {
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "close_app_confirm",
+                title: woffices_ui::tr("Guardar antes de cerrar", "Save before closing"),
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Warning,
+                width: 460.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    let message = if saving {
+                        woffices_ui::tr(
+                            "Hay un guardado de PDF en curso. Si cierras ahora, el archivo podría quedar incompleto.",
+                            "A PDF save operation is still running. Closing now could leave the file incomplete.",
+                        )
+                        .to_owned()
+                    } else if woffices_ui::is_english() {
                         format!(
                             "You have {total_ops} unsaved edit(s) in {total_docs} document(s). Save a copy before closing?"
                         )
@@ -329,79 +357,106 @@ impl WofficesApp {
                         format!(
                             "Tienes {total_ops} cambio(s) sin guardar en {total_docs} documento(s). ¿Quieres guardar una copia antes de cerrar?"
                         )
-                    })
-                    .wrap(),
-                );
-            }
-            if !dirty_items.is_empty() {
-                ui.add_space(6.0);
-                for (_, name, count) in dirty_items.iter().take(5) {
-                    ui.label(
-                        egui::RichText::new(if woffices_ui::is_english() {
-                            format!("• {name} ({count})")
-                        } else {
-                            format!("• {name} ({count} cambio/s)")
-                        })
-                        .size(11.5)
-                        .color(Theme::text_secondary()),
-                    );
-                }
-                if dirty_items.len() > 5 {
-                    let extra = dirty_items.len() - 5;
-                    ui.label(
-                        egui::RichText::new(if woffices_ui::is_english() {
-                            format!("… and {extra} more")
-                        } else {
-                            format!("… y {extra} más")
-                        })
-                        .size(11.0)
-                        .color(Theme::text_muted()),
-                    );
-                }
-            }
-            ui.add_space(8.0);
-            render_wip_edit_warning(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if !saving && !dirty_items.is_empty() {
-                    let save_label = if current_dirty {
-                        woffices_ui::tr("Guardar copia…", "Save copy…")
-                    } else {
-                        woffices_ui::tr("Ir a guardar…", "Go to save…")
                     };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(save_label, 12.5).color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(message)
+                                .size(13.0)
+                                .color(Theme::text_secondary()),
                         )
-                        .clicked()
-                    {
-                        save_action = true;
+                        .wrap(),
+                    );
+                    if !dirty_items.is_empty() {
+                        egui::Frame::none()
+                            .fill(Theme::bg_subtle())
+                            .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
+                            .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for (_, name, count) in dirty_items.iter().take(5) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(
+                                            egui::RichText::new(woffices_ui::icons::FILE_PDF)
+                                                .size(13.0)
+                                                .color(Theme::text_muted()),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                Theme::semibold(name, 12.0)
+                                                    .color(Theme::text_primary()),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        if woffices_ui::is_english() {
+                                                            format!("{count}")
+                                                        } else {
+                                                            format!("{count} cambio/s")
+                                                        },
+                                                    )
+                                                    .size(11.0)
+                                                    .color(Theme::text_muted()),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
+                                if dirty_items.len() > 5 {
+                                    let extra = dirty_items.len() - 5;
+                                    ui.label(
+                                        egui::RichText::new(if woffices_ui::is_english() {
+                                            format!("… and {extra} more")
+                                        } else {
+                                            format!("… y {extra} más")
+                                        })
+                                        .size(11.0)
+                                        .color(Theme::text_muted()),
+                                    );
+                                }
+                            });
                     }
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(woffices_ui::tr(
-                                "Cerrar sin guardar",
-                                "Close without saving",
-                            ))
-                            .color(Theme::danger()),
-                        ),
-                    )
-                    .clicked()
-                {
-                    close_anyway = true;
-                }
-                if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    cancel = true;
-                }
-            });
-        });
+                    render_wip_edit_warning(ui);
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |ui| {
+                        if woffices_ui::modal_danger_button(
+                            ui,
+                            woffices_ui::tr("Cerrar sin guardar", "Close without saving"),
+                            false,
+                        ) {
+                            close_anyway = true;
+                        }
+                    },
+                    |ui| {
+                        if !saving && !dirty_items.is_empty() {
+                            let save_label = if current_dirty {
+                                woffices_ui::tr("Guardar copia…", "Save copy…")
+                            } else {
+                                woffices_ui::tr("Ir a guardar…", "Go to save…")
+                            };
+                            if woffices_ui::modal_primary_button(ui, save_label) {
+                                save_action = true;
+                            }
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if save_action {
             self.pending_close_app = false;
@@ -486,38 +541,50 @@ impl WofficesApp {
             )
         };
 
-        egui::Window::new(title)
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.set_max_width(420.0);
-                ui.add(egui::Label::new(lead).wrap());
-                ui.add_space(8.0);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(warning).color(Theme::text_secondary()))
-                        .wrap(),
-                );
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(button_label, 12.5).color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "redaction_fallback",
+                title,
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Warning,
+                width: 450.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(lead)
+                                .size(13.0)
+                                .color(Theme::text_secondary()),
                         )
-                        .clicked()
-                    {
-                        convert_and_save = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked() {
-                        cancel = true;
-                    }
+                        .wrap(),
+                    );
+                    woffices_ui::modal_callout(
+                        ui,
+                        woffices_ui::ModalTone::Warning,
+                        woffices_ui::icons::INFO,
+                        warning,
+                    );
                 });
-            });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button(ui, button_label) {
+                            convert_and_save = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if convert_and_save {
             self.pending_redaction_fallback = None;
@@ -803,64 +870,69 @@ impl WofficesApp {
         let mut save = false;
         let mut cancel = false;
 
-        egui::Window::new(woffices_ui::tr("Nota adhesiva PDF", "PDF sticky note"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(300.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut draft.contents)
-                        .desired_rows(4)
-                        .desired_width(300.0)
-                        .hint_text(woffices_ui::tr(
-                            "Escribe el contenido de la nota…",
-                            "Write the note contents…",
-                        )),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(woffices_ui::tr("Color:", "Color:"))
-                            .size(11.5)
-                            .color(Theme::text_secondary()),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "sticky_note",
+                title: woffices_ui::tr("Nota adhesiva PDF", "PDF sticky note"),
+                icon: woffices_ui::icons::NOTE_PENCIL,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 400.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut draft.contents)
+                            .desired_rows(5)
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::Margin::same(10.0))
+                            .hint_text(woffices_ui::tr(
+                                "Escribe el contenido de la nota…",
+                                "Write the note contents…",
+                            )),
                     );
-                    for (r, g, b, label) in [
-                        (1.0, 0.88, 0.32, woffices_ui::tr("Ámbar", "Amber")),
-                        (0.45, 0.78, 1.0, woffices_ui::tr("Azul", "Blue")),
-                        (0.48, 0.88, 0.62, woffices_ui::tr("Verde", "Green")),
-                    ] {
-                        let c = PdfColor::rgba(r, g, b, 1.0);
-                        let active = (draft.color.r - r).abs() < 0.05
-                            && (draft.color.g - g).abs() < 0.05
-                            && (draft.color.b - b).abs() < 0.05;
-                        if woffices_ui::ghost_button(ui, label, active).clicked() {
-                            draft.color = c;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(woffices_ui::tr("Color:", "Color:"))
+                                .size(12.0)
+                                .color(Theme::text_secondary()),
+                        );
+                        for (r, g, b, label) in [
+                            (1.0, 0.88, 0.32, woffices_ui::tr("Ámbar", "Amber")),
+                            (0.45, 0.78, 1.0, woffices_ui::tr("Azul", "Blue")),
+                            (0.48, 0.88, 0.62, woffices_ui::tr("Verde", "Green")),
+                        ] {
+                            let c = PdfColor::rgba(r, g, b, 1.0);
+                            let active = (draft.color.r - r).abs() < 0.05
+                                && (draft.color.g - g).abs() < 0.05
+                                && (draft.color.b - b).abs() < 0.05;
+                            if woffices_ui::ghost_button(ui, label, active).clicked() {
+                                draft.color = c;
+                            }
                         }
-                    }
+                    });
                 });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(woffices_ui::tr("Guardar nota", "Save note"), 12.5)
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
-                        )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
-                    }
-                });
-            });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Guardar nota", "Save note"),
+                        ) {
+                            save = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if save {
             let op = EditOperation::StickyNote {
@@ -899,61 +971,64 @@ impl WofficesApp {
             .and_then(|n| n.to_str())
             .unwrap_or("PDF");
 
-        egui::Window::new(woffices_ui::tr(
-            "Sobrescribir archivo original",
-            "Overwrite original file",
-        ))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_min_width(340.0);
-            ui.set_max_width(420.0);
-            ui.add(
-                egui::Label::new(if woffices_ui::is_english() {
-                    format!("Overwrite \"{filename}\" directly on disk?")
-                } else {
-                    format!("¿Sobrescribir \"{filename}\" directamente en disco?")
-                })
-                .wrap(),
-            );
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(woffices_ui::tr(
-                        "Antes de escribir se guardará una copia de respaldo (.bak) junto al archivo original.",
-                        "A backup copy (.bak) will be saved next to the original file before writing.",
-                    ))
-                    .color(Theme::text_secondary()),
-                )
-                .wrap(),
-            );
-            ui.add_space(8.0);
-            render_wip_edit_warning(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            Theme::semibold(
-                                woffices_ui::tr("Sobrescribir con .bak", "Overwrite with .bak"),
-                                12.5,
-                            )
-                            .color(egui::Color32::WHITE),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "overwrite_confirm",
+                title: woffices_ui::tr("Sobrescribir archivo original", "Overwrite original file"),
+                icon: woffices_ui::icons::WARNING,
+                tone: woffices_ui::ModalTone::Danger,
+                width: 450.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(if woffices_ui::is_english() {
+                                format!("Overwrite \"{filename}\" directly on disk?")
+                            } else {
+                                format!("¿Sobrescribir \"{filename}\" directamente en disco?")
+                            })
+                            .size(13.0)
+                            .color(Theme::text_primary()),
                         )
-                        .fill(Theme::danger_fill()),
-                    )
-                    .clicked()
-                {
-                    confirm = true;
-                }
-                if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    cancel = true;
-                }
-            });
-        });
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(woffices_ui::tr(
+                                "Antes de escribir se guardará una copia de respaldo (.bak) junto al archivo original.",
+                                "A backup copy (.bak) will be saved next to the original file before writing.",
+                            ))
+                            .size(12.5)
+                            .color(Theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
+                    render_wip_edit_warning(ui);
+                });
+                woffices_ui::modal_footer(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        if woffices_ui::modal_danger_button(
+                            ui,
+                            woffices_ui::tr("Sobrescribir con .bak", "Overwrite with .bak"),
+                            true,
+                        ) {
+                            confirm = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if confirm {
             self.pending_overwrite_confirm = false;
@@ -971,62 +1046,75 @@ impl WofficesApp {
         let mut overwrite = false;
         let mut cancel = false;
 
-        let title = match dialog.op {
-            PendingFileOp::Page(_) => woffices_ui::tr("Operación de página", "Page operation"),
-            PendingFileOp::Annotation(_) => {
-                woffices_ui::tr("Anotación guardada", "Saved annotation")
-            }
+        let (title, icon) = match dialog.op {
+            PendingFileOp::Page(_) => (
+                woffices_ui::tr("Operación de página", "Page operation"),
+                woffices_ui::icons::FILE_PDF,
+            ),
+            PendingFileOp::Annotation(_) => (
+                woffices_ui::tr("Anotación guardada", "Saved annotation"),
+                woffices_ui::icons::NOTE,
+            ),
         };
-        egui::Window::new(title)
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.set_max_width(420.0);
-                ui.add(egui::Label::new(&dialog.label).wrap());
-                ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(woffices_ui::tr(
-                            "Elige guardar una copia nueva (recomendado) o sobrescribir el original creando respaldo .bak.",
-                            "Choose saving a new copy (recommended) or overwriting the original with a .bak backup.",
-                        ))
-                        .color(Theme::text_secondary()),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                Theme::semibold(
-                                    woffices_ui::tr("Guardar copia…", "Save copy…"),
-                                    12.5,
-                                )
-                                .color(egui::Color32::WHITE),
-                            )
-                            .fill(Theme::accent_fill()),
+        let close_req = woffices_ui::modal_dialog(
+            ctx,
+            woffices_ui::ModalConfig {
+                id: "page_op",
+                title,
+                icon,
+                tone: woffices_ui::ModalTone::Accent,
+                width: 450.0,
+            },
+            |ui| {
+                woffices_ui::modal_body(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&dialog.label)
+                                .size(13.0)
+                                .color(Theme::text_primary()),
                         )
-                        .clicked()
-                    {
-                        save_copy = true;
-                    }
-                    if ui
-                        .button(woffices_ui::tr("Sobrescribir (.bak)", "Overwrite (.bak)"))
-                        .clicked()
-                    {
-                        overwrite = true;
-                    }
-                    if ui.button(woffices_ui::tr("Cancelar", "Cancel")).clicked()
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel = true;
-                    }
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(woffices_ui::tr(
+                                "Elige guardar una copia nueva (recomendado) o sobrescribir el original creando respaldo .bak.",
+                                "Choose saving a new copy (recommended) or overwriting the original with a .bak backup.",
+                            ))
+                            .size(12.5)
+                            .color(Theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
                 });
-            });
+                woffices_ui::modal_footer(
+                    ui,
+                    |ui| {
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Sobrescribir (.bak)", "Overwrite (.bak)"),
+                        ) {
+                            overwrite = true;
+                        }
+                    },
+                    |ui| {
+                        if woffices_ui::modal_primary_button(
+                            ui,
+                            woffices_ui::tr("Guardar copia…", "Save copy…"),
+                        ) {
+                            save_copy = true;
+                        }
+                        if woffices_ui::modal_secondary_button(
+                            ui,
+                            woffices_ui::tr("Cancelar", "Cancel"),
+                        ) {
+                            cancel = true;
+                        }
+                    },
+                );
+            },
+        );
+        cancel |= close_req;
 
         if save_copy {
             self.pending_page_op_dialog = None;
@@ -1085,29 +1173,13 @@ impl WofficesApp {
 }
 
 pub(super) fn render_wip_edit_warning(ui: &mut egui::Ui) {
-    egui::Frame::none()
-        .fill(Theme::warning().gamma_multiply(0.12))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            Theme::warning().gamma_multiply(0.6),
-        ))
-        .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_SM))
-        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
-                        "{} {}",
-                        woffices_ui::icons::WARNING,
-                        woffices_ui::tr(
-                            "Edición en desarrollo (WIP): el resultado puede variar o fallar en algunos PDFs. Revisa la copia guardada antes de sustituir el original.",
-                            "Editing is work in progress (WIP): results may vary or fail on some PDFs. Review the saved copy before replacing the original.",
-                        )
-                    ))
-                    .size(11.5)
-                    .color(Theme::warning()),
-                )
-                .wrap(),
-            );
-        });
+    woffices_ui::modal_callout(
+        ui,
+        woffices_ui::ModalTone::Warning,
+        woffices_ui::icons::WARNING,
+        woffices_ui::tr(
+            "Edición en desarrollo (WIP): el resultado puede variar o fallar en algunos PDFs. Revisa la copia guardada antes de sustituir el original.",
+            "Editing is work in progress (WIP): results may vary or fail on some PDFs. Review the saved copy before replacing the original.",
+        ),
+    );
 }

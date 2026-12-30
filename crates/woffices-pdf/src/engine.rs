@@ -114,6 +114,17 @@ pub enum RenderRequest {
         document_id: String,
         path: PathBuf,
     },
+    /// Renderiza una página en escala de grises (`Gray8`) para OCR local (`ADR-0022`).
+    ///
+    /// Si la página ya tiene `>= SCANNED_SPARSE_PAGE_CHARS` caracteres nativos,
+    /// omite el rasterizado y devuelve `gray8` vacío junto con `native_text`.
+    RenderOcrPage {
+        document_id: String,
+        path: PathBuf,
+        page: u32,
+        dpi: u16,
+        max_dimension: u32,
+    },
     /// Renderiza una página desde bytes PDF en memoria (vista previa de edición en vivo).
     RenderPreviewPage {
         pdf_bytes: Vec<u8>,
@@ -182,6 +193,21 @@ pub enum RenderResponse {
     /// Error al extraer texto de un documento en segundo plano.
     ExtractFailed {
         document_id: String,
+        message: String,
+    },
+    /// Página renderizada en `Gray8` lista para OCR (o texto nativo si ya existía).
+    OcrPageRendered {
+        document_id: String,
+        page: u32,
+        width: u32,
+        height: u32,
+        gray8: Vec<u8>,
+        native_text: Option<String>,
+    },
+    /// Error al rasterizar una página para OCR.
+    OcrPageFailed {
+        document_id: String,
+        page: u32,
         message: String,
     },
     Thumbnail {
@@ -410,6 +436,13 @@ pub struct PdfEngine {
     pdfium: &'static Pdfium,
     current_doc: Option<PdfDocument<'static>>,
     image_region_cache: Mutex<ImageRegionCache>,
+    ocr_doc_cache: Mutex<Option<OcrDocCacheEntry>>,
+}
+
+struct OcrDocCacheEntry {
+    path: PathBuf,
+    len: u64,
+    doc: PdfDocument<'static>,
 }
 
 // Una sola inicialización de PDFium por proceso, incluso con tests en paralelo.
@@ -532,6 +565,7 @@ impl PdfEngine {
             pdfium,
             current_doc: None,
             image_region_cache: Mutex::new(ImageRegionCache::default()),
+            ocr_doc_cache: Mutex::new(None),
         })
     }
 
@@ -540,6 +574,9 @@ impl PdfEngine {
         self.current_doc = None;
         if let Ok(mut cache) = self.image_region_cache.lock() {
             cache.clear();
+        }
+        if let Ok(mut cache) = self.ocr_doc_cache.lock() {
+            *cache = None;
         }
     }
 
@@ -1245,6 +1282,161 @@ impl PdfEngine {
 
         Ok(ExtractedDocument::new(metadata, extracted_pages))
     }
+
+    /// Prepara una página de `path` para OCR local reutilizando el último documento abierto.
+    ///
+    /// Si la hoja ya posee al menos [`woffices_core::SCANNED_SPARSE_PAGE_CHARS`] caracteres
+    /// nativos, omite el renderizado y devuelve `native_text = Some(...)`. En caso contrario
+    /// devuelve el buffer `Gray8` a la resolución `dpi` solicitada (acotada por `max_dimension`).
+    ///
+    /// # Errors
+    ///
+    /// Devuelve [`PdfError::Open`], [`PdfError::PageOutOfRange`], [`PdfError::Page`] o
+    /// [`PdfError::Render`] si el documento no se puede abrir o rasterizar.
+    pub fn render_ocr_page(
+        &self,
+        path: &Path,
+        page_index: u32,
+        dpi: u16,
+        max_dimension: u32,
+    ) -> Result<(u32, u32, Vec<u8>, Option<String>), PdfError> {
+        let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let mut cache = self
+            .ocr_doc_cache
+            .lock()
+            .map_err(|_| PdfError::Init("caché OCR bloqueada".to_owned()))?;
+        let needs_load = match cache.as_ref() {
+            Some(entry) => entry.path != path || entry.len != file_len,
+            None => true,
+        };
+        if needs_load {
+            let doc = self
+                .pdfium
+                .load_pdf_from_file(path, None)
+                .map_err(|error| PdfError::Open(error.to_string()))?;
+            *cache = Some(OcrDocCacheEntry {
+                path: path.to_path_buf(),
+                len: file_len,
+                doc,
+            });
+        }
+        let Some(entry) = cache.as_ref() else {
+            return Err(PdfError::NoDocument);
+        };
+
+        let pages = entry.doc.pages();
+        let total = usize::from(pages.len());
+        let idx = usize::try_from(page_index).unwrap_or(usize::MAX);
+        if idx >= total || idx > usize::from(u16::MAX) {
+            return Err(PdfError::PageOutOfRange {
+                page: idx.saturating_add(1),
+                total,
+            });
+        }
+        let page = pages.get(idx as u16).map_err(|error| PdfError::Page {
+            page: idx + 1,
+            detail: error.to_string(),
+        })?;
+
+        let raw_text = page.text().map(|t| t.all()).unwrap_or_default();
+        let normalized = woffices_core::normalize_page_text(&raw_text);
+        let native_chars = u32::try_from(normalized.chars().count()).unwrap_or(u32::MAX);
+        if native_chars >= woffices_core::SCANNED_SPARSE_PAGE_CHARS {
+            return Ok((0, 0, Vec::new(), Some(normalized)));
+        }
+
+        let base_w = page.width().value.max(1.0);
+        let base_h = page.height().value.max(1.0);
+        let clamped_dpi = f32::from(woffices_core::clamp_ocr_dpi(dpi));
+        let mut scale = clamped_dpi / 72.0;
+        let max_side = max_dimension.max(64) as f32;
+        if (base_w * scale).max(base_h * scale) > max_side {
+            scale = max_side / base_w.max(base_h);
+        }
+        let target_w = (base_w * scale).round().max(1.0) as i32;
+        let target_h = (base_h * scale).round().max(1.0) as i32;
+
+        let render_config = PdfRenderConfig::new()
+            .set_target_width(target_w)
+            .set_target_height(target_h)
+            .set_clear_color(pdfium_render::prelude::PdfColor::WHITE);
+        let bitmap = page
+            .render_with_config(&render_config)
+            .map_err(|error| PdfError::Render {
+                page: idx + 1,
+                detail: error.to_string(),
+            })?;
+        let (width, height, rgba) = bitmap_to_rgba(&bitmap);
+        drop(bitmap);
+
+        let mut gray8 = rgba_to_gray8(&rgba);
+        enhance_low_contrast_gray8(&mut gray8);
+        let w_u32 = u32::try_from(width).unwrap_or(0);
+        let h_u32 = u32::try_from(height).unwrap_or(0);
+        Ok((w_u32, h_u32, gray8, None))
+    }
+}
+
+/// Convierte píxeles `RGBA8` en `Gray8` componiendo sobre fondo blanco.
+fn rgba_to_gray8(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len() / 4);
+    for px in rgba.as_chunks::<4>().0 {
+        let a = u32::from(px[3]);
+        let r = (u32::from(px[0]) * a + 255 * (255 - a)) / 255;
+        let g = (u32::from(px[1]) * a + 255 * (255 - a)) / 255;
+        let b = (u32::from(px[2]) * a + 255 * (255 - a)) / 255;
+        let luma = (77 * r + 150 * g + 29 * b) >> 8;
+        out.push(luma as u8);
+    }
+    out
+}
+
+/// Estira linealmente el contraste de escaneos apagados o amarillentos (`p99 - p1` en `16..180`).
+///
+/// Deja intactas las hojas en blanco (`< 16`) y las capturas ya nítidas (`>= 180`).
+fn enhance_low_contrast_gray8(gray8: &mut [u8]) {
+    if gray8.is_empty() {
+        return;
+    }
+    let mut hist = [0_usize; 256];
+    for &px in gray8.iter() {
+        hist[usize::from(px)] += 1;
+    }
+    let total = gray8.len();
+    let low_target = total / 100;
+    let high_target = total.saturating_sub(total / 100);
+
+    let mut acc = 0_usize;
+    let mut p1 = 0_u8;
+    let mut p99 = 255_u8;
+    let mut found_low = false;
+    for (level, &count) in hist.iter().enumerate() {
+        acc = acc.saturating_add(count);
+        if !found_low && acc >= low_target {
+            p1 = level as u8;
+            found_low = true;
+        }
+        if acc >= high_target {
+            p99 = level as u8;
+            break;
+        }
+    }
+
+    let range = p99.saturating_sub(p1);
+    if !(16..180).contains(&range) {
+        return;
+    }
+    let denom = u32::from(range);
+    let min_v = u32::from(p1);
+    for px in gray8.iter_mut() {
+        let stretched = u32::from(*px)
+            .saturating_sub(min_v)
+            .saturating_mul(255)
+            .checked_div(denom)
+            .unwrap_or(0)
+            .min(255);
+        *px = stretched as u8;
+    }
 }
 
 /// Recolecta las regiones de objetos `Image` en píxeles junto con su bitmap
@@ -1633,6 +1825,40 @@ pub fn spawn_render_worker(
                         };
                         let _ = bg_responses.send(response);
                     }
+                    RenderRequest::RenderOcrPage {
+                        document_id,
+                        path,
+                        page,
+                        dpi,
+                        max_dimension,
+                    } => {
+                        let response = match &bg_engine {
+                            Some(eng) => match eng.render_ocr_page(&path, page, dpi, max_dimension)
+                            {
+                                Ok((width, height, gray8, native_text)) => {
+                                    RenderResponse::OcrPageRendered {
+                                        document_id,
+                                        page,
+                                        width,
+                                        height,
+                                        gray8,
+                                        native_text,
+                                    }
+                                }
+                                Err(error) => RenderResponse::OcrPageFailed {
+                                    document_id,
+                                    page,
+                                    message: error.to_string(),
+                                },
+                            },
+                            None => RenderResponse::OcrPageFailed {
+                                document_id,
+                                page,
+                                message: "el motor PDFium no está disponible".to_string(),
+                            },
+                        };
+                        let _ = bg_responses.send(response);
+                    }
                     RenderRequest::Thumbnail {
                         document_id,
                         path,
@@ -1668,6 +1894,7 @@ pub fn spawn_render_worker(
                     match req {
                         RenderRequest::Probe { .. }
                         | RenderRequest::ExtractText { .. }
+                        | RenderRequest::RenderOcrPage { .. }
                         | RenderRequest::Thumbnail { .. } => {
                             let _ = bg_tx.send(req);
                         }
@@ -1683,6 +1910,7 @@ pub fn spawn_render_worker(
                         Ok(req) => match req {
                             RenderRequest::Probe { .. }
                             | RenderRequest::ExtractText { .. }
+                            | RenderRequest::RenderOcrPage { .. }
                             | RenderRequest::Thumbnail { .. } => {
                                 let _ = bg_tx.send(req);
                                 continue;
@@ -2100,6 +2328,37 @@ pub(crate) fn handle_render_request(
                 },
                 None => RenderResponse::ExtractFailed {
                     document_id,
+                    message: "el motor PDFium no está disponible".to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::RenderOcrPage {
+            document_id,
+            path,
+            page,
+            dpi,
+            max_dimension,
+        } => {
+            let response = match engine.as_ref() {
+                Some(eng) => match eng.render_ocr_page(&path, page, dpi, max_dimension) {
+                    Ok((width, height, gray8, native_text)) => RenderResponse::OcrPageRendered {
+                        document_id,
+                        page,
+                        width,
+                        height,
+                        gray8,
+                        native_text,
+                    },
+                    Err(error) => RenderResponse::OcrPageFailed {
+                        document_id,
+                        page,
+                        message: error.to_string(),
+                    },
+                },
+                None => RenderResponse::OcrPageFailed {
+                    document_id,
+                    page,
                     message: "el motor PDFium no está disponible".to_string(),
                 },
             };
@@ -2579,5 +2838,25 @@ mod tests {
             digits.record(ch, 0.50);
         }
         assert!(!digits.looks_monospace());
+    }
+
+    #[test]
+    fn enhance_low_contrast_gray8_leaves_blank_and_sharp_and_stretches_muted() {
+        let mut blank = vec![250_u8; 400];
+        enhance_low_contrast_gray8(&mut blank);
+        assert!(blank.iter().all(|&b| b == 250));
+
+        let mut sharp = vec![0_u8; 200];
+        sharp.extend(std::iter::repeat_n(255_u8, 200));
+        enhance_low_contrast_gray8(&mut sharp);
+        assert_eq!(sharp[0], 0);
+        assert_eq!(sharp[399], 255);
+
+        // Escaneo apagado: texto gris (90) sobre fondo crema/gris claro (210) -> rango 120.
+        let mut muted = vec![90_u8; 200];
+        muted.extend(std::iter::repeat_n(210_u8, 200));
+        enhance_low_contrast_gray8(&mut muted);
+        assert_eq!(muted[0], 0);
+        assert_eq!(muted[399], 255);
     }
 }

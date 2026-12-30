@@ -19,6 +19,10 @@ fn sample_document() -> LibraryDocument {
         failure: None,
         read: false,
         content_hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+        text_source: TextSource::Native,
+        ocr_engine: None,
+        ocr_lang: None,
+        text_chars: 0,
     }
 }
 

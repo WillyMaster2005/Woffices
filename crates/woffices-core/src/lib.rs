@@ -47,8 +47,10 @@ pub use query::{
     normalize_folder_key,
 };
 pub use text::{
-    DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, TextSnippet,
-    build_snippet, is_scanned_document, normalize_page_text,
+    DEFAULT_SNIPPET_CHARS, ExtractedDocument, ExtractedPage, MAX_PAGE_TEXT_BYTES, OCR_DEFAULT_DPI,
+    OCR_MAX_DPI, OCR_MIN_DPI, OcrJobStatus, OcrPageResult, OcrWord, SCANNED_MIN_TOTAL_CHARS,
+    SCANNED_SPARSE_PAGE_CHARS, TextSnippet, TextSource, build_snippet, clamp_ocr_dpi,
+    find_in_ocr_words, is_scanned_document, normalize_page_text, ocr_words_to_page_text,
 };
 pub use theme::{
     AccentPreset, ReaderTheme, RenderQuality, approx_unmap_rgb_from_reader_theme,

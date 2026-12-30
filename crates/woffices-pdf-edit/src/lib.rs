@@ -27,7 +27,7 @@ pub use pages::{
 pub use risks::{EditRisks, page_edit_risks, page_edit_risks_in_doc};
 pub use utilities::{
     ImagePageFit, PageNumberOptions, PageNumberPosition, WatermarkOptions, apply_page_numbers,
-    apply_watermark, compress_images_in_pdf, create_pdf_from_images,
+    apply_watermark, compress_images_in_pdf, create_pdf_from_images, embed_ocr_text_layer,
 };
 
 use std::collections::BTreeMap;

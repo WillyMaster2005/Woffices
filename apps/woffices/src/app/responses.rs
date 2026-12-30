@@ -209,6 +209,41 @@ impl WofficesApp {
                     self.indexed_docs.insert(document_id);
                     self.refresh_library();
                 }
+                RenderResponse::OcrPageRendered {
+                    document_id,
+                    page,
+                    width,
+                    height,
+                    gray8,
+                    native_text,
+                } => {
+                    let now = crate::clock::now_rfc3339();
+                    let events = self.ocr_scheduler.handle_rendered_page(
+                        crate::ocr::RenderedOcrPage {
+                            document_id,
+                            page,
+                            width,
+                            height,
+                            gray8,
+                            native_text,
+                        },
+                        &self.config.ocr,
+                        &now,
+                    );
+                    self.apply_ocr_events(events);
+                    ctx.request_repaint();
+                }
+                RenderResponse::OcrPageFailed {
+                    document_id,
+                    message,
+                    ..
+                } => {
+                    let event = self
+                        .ocr_scheduler
+                        .handle_render_failed(&document_id, message);
+                    self.apply_ocr_events(vec![event]);
+                    ctx.request_repaint();
+                }
                 RenderResponse::Thumbnail { document_id, image } => {
                     self.handle_library_thumbnail(ctx, document_id, image);
                 }
@@ -322,7 +357,22 @@ impl WofficesApp {
     ) {
         self.texts_pending.remove(&page);
         if generation == self.generation {
-            self.page_texts.insert(page, text);
+            let effective_text = if text.chars.is_empty()
+                && let Some(doc_id) = self.current_document_id.as_deref()
+                && let Some(size) = self.page_sizes.get(page)
+                && let Ok(page_u32) = u32::try_from(page)
+                && let Some(words) = self
+                    .texts
+                    .as_ref()
+                    .and_then(|ts| ts.get_ocr_words(doc_id, page_u32).ok().flatten())
+                && !words.is_empty()
+            {
+                woffices_core::ocr_words_to_page_text(&words, size.x, size.y)
+            } else {
+                text
+            };
+            self.cached_text_blocks.remove(&page);
+            self.page_texts.insert(page, effective_text);
             if let Some(selection) = self.pending_copy
                 && !self.request_missing_text(selection)
             {
@@ -467,8 +517,34 @@ impl WofficesApp {
         }
     }
 
-    fn handle_found_response(&mut self, query: &str, hits: Vec<woffices_core::TextHit>) {
+    fn handle_found_response(&mut self, query: &str, mut hits: Vec<woffices_core::TextHit>) {
         if self.find.open && self.find_requested.as_deref() == Some(query) {
+            if let Some(doc_id) = self.current_document_id.as_deref()
+                && let Some(texts) = self.texts.as_ref()
+                && let Ok(ocr_pages) = texts.document_ocr_words(doc_id)
+                && !ocr_pages.is_empty()
+            {
+                let native_pages: std::collections::HashSet<usize> =
+                    hits.iter().map(|h| h.page).collect();
+                for (page_u32, words) in ocr_pages {
+                    let page = usize::try_from(page_u32).unwrap_or(usize::MAX);
+                    if native_pages.contains(&page) {
+                        continue;
+                    }
+                    let Some(size) = self.page_sizes.get(page) else {
+                        continue;
+                    };
+                    hits.extend(woffices_core::find_in_ocr_words(
+                        page, &words, size.x, size.y, query,
+                    ));
+                }
+                hits.sort_by(|a, b| {
+                    a.page
+                        .cmp(&b.page)
+                        .then_with(|| a.y.total_cmp(&b.y))
+                        .then_with(|| a.x.total_cmp(&b.x))
+                });
+            }
             self.find.searching = false;
             self.find.hits = hits.len();
             self.find.active = 0;
@@ -518,7 +594,13 @@ impl WofficesApp {
             }
         }
         if persisted {
-            self.indexed_docs.insert(document_id);
+            self.indexed_docs.insert(document_id.clone());
+        }
+        if self.config.ocr.auto_queue_scanned
+            && extracted.scanned
+            && self.ocr_scheduler.capabilities.has_any_engine()
+        {
+            self.enqueue_ocr_doc(&document_id, false);
         }
         self.refresh_library();
     }
