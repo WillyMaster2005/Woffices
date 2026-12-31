@@ -267,6 +267,7 @@ impl WofficesApp {
             return;
         }
         self.save_reading_state();
+        self.remember_position();
         if let Some(path) = self.current_path.as_ref() {
             self.edit_drafts.remove(path);
             self.jump_histories.remove(path);
@@ -401,6 +402,48 @@ impl WofficesApp {
         }
     }
 
+    /// Reabre la última pestaña cerrada en esta sesión (`Ctrl+Shift+T`).
+    pub(super) fn reopen_closed_tab(&mut self) {
+        if !self.tabs.can_reopen_closed() {
+            return;
+        }
+        if self.tabs.len() >= crate::tabs::MAX_TABS {
+            self.notify_max_tabs_reached();
+            return;
+        }
+        while let Some(tab) = self.tabs.take_last_closed() {
+            if !tab.path.is_file() {
+                continue;
+            }
+            if let Some(index) = self.tabs.paths().iter().position(|open| *open == tab.path) {
+                self.switch_to_tab(index);
+                return;
+            }
+            if self.screen == Screen::Reader {
+                self.save_reading_state();
+            }
+            if self.screen == Screen::Settings {
+                self.flush_settings();
+            }
+            self.remember_position();
+            let path = tab.path.clone();
+            let restore = tab.position.map(|pos| (pos.page, pos.zoom, pos.scroll));
+            if self.tabs.push(tab).is_some() {
+                self.clear_stale_max_tabs_error();
+                self.persist_tabs();
+                self.load_active(&path, restore);
+            }
+            return;
+        }
+    }
+
+    /// Reordena una pestaña por arrastre horizontal en la barra superior.
+    pub(super) fn reorder_tab(&mut self, from: usize, to: usize) {
+        if self.tabs.move_tab(from, to) {
+            self.persist_tabs();
+        }
+    }
+
     /// Cierra todas las pestañas abiertas, salvo si la activa tiene cambios sin guardar.
     pub(super) fn close_all_tabs(&mut self) {
         if self.tabs.is_empty() {
@@ -500,6 +543,8 @@ impl WofficesApp {
             TabAction::Close(index) => self.close_tab_at(index),
             TabAction::CloseOthers(index) => self.close_other_tabs(index),
             TabAction::CloseAll => self.close_all_tabs(),
+            TabAction::Reorder { from, to } => self.reorder_tab(from, to),
+            TabAction::ReopenClosedTab => self.reopen_closed_tab(),
             TabAction::Reveal(index) => self.reveal_tab_at(index),
             TabAction::OpenInSplit(index) => {
                 if let Some(tab) = self.tabs.items().get(index) {

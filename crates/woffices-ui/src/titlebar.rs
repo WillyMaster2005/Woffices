@@ -49,6 +49,8 @@ pub struct TitlebarTabOptions {
     pub can_split: bool,
     /// Estado actual de pausa de la ingesta en segundo plano.
     pub ingest_paused: bool,
+    /// `true` si hay pestañas cerradas recuperables en esta sesión (`Ctrl+Shift+T`).
+    pub can_reopen_tab: bool,
 }
 
 /// Dibuja la barra de título estilo navegador con las pestañas integradas en la misma fila
@@ -349,6 +351,16 @@ fn pinned_home_tab(
             ui.close_menu();
         }
         crate::theme::hairline_divider_spaced(ui, 4.0);
+        if crate::theme::context_menu_item(
+            ui,
+            icons::ARROW_COUNTER_CLOCKWISE,
+            tr("Reabrir pestaña cerrada", "Reopen closed tab"),
+            Some("Ctrl Shift T"),
+            options.can_reopen_tab,
+        ) {
+            action = Some(TabAction::ReopenClosedTab);
+            ui.close_menu();
+        }
         if crate::theme::context_menu_item(
             ui,
             icons::X,
@@ -797,6 +809,7 @@ mod tests {
                         active_emphasized: true,
                         can_split: true,
                         ingest_paused: false,
+                        can_reopen_tab: false,
                     },
                 );
             },
@@ -910,6 +923,7 @@ mod tests {
                         active_emphasized: true,
                         can_split: true,
                         ingest_paused: false,
+                        can_reopen_tab: false,
                     },
                 );
             },
@@ -959,6 +973,7 @@ mod tests {
                 active_emphasized: true,
                 can_split: true,
                 ingest_paused: paused,
+                can_reopen_tab: true,
             };
             // Primer frame para registrar el rect interactivo de la pestaña fija.
             let _ = ctx.run(input(vec![]), |ctx| {

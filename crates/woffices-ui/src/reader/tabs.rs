@@ -33,6 +33,10 @@ pub enum TabAction {
     CloseOthers(usize),
     /// Cierra todas las pestañas abiertas.
     CloseAll,
+    /// Reordena una pestaña moviéndola de `from` a `to`.
+    Reorder { from: usize, to: usize },
+    /// Reabre la última pestaña cerrada en esta sesión (`Ctrl+Shift+T`).
+    ReopenClosedTab,
     /// Muestra en el Explorador el archivo de esa pestaña.
     Reveal(usize),
     /// Abre la pestaña en el panel derecho de la vista dividida.
@@ -138,11 +142,16 @@ pub fn render_tabs(
                         ui,
                         index,
                         tab,
-                        index == active,
-                        tabs.len() > 1,
-                        can_split,
-                        None,
-                    ) {
+                        TabButtonStyle {
+                            active: index == active,
+                            can_close_others: tabs.len() > 1,
+                            can_split,
+                            max_width: None,
+                            dimmed: false,
+                        },
+                    )
+                    .action
+                    {
                         action = Some(next);
                     }
                 }
@@ -224,16 +233,99 @@ fn tab_chevron_button(ui: &mut egui::Ui, icon: &str, enabled: bool) -> egui::Res
     }
 }
 
-/// Una pestaña estilizada: cierre visible en activa/hover y soporte de clic central.
-fn tab_button(
-    ui: &mut egui::Ui,
-    index: usize,
-    tab: &TabView<'_>,
+#[derive(Clone, Copy)]
+struct TabButtonStyle {
     active: bool,
     can_close_others: bool,
     can_split: bool,
     max_width: Option<f32>,
-) -> Option<TabAction> {
+    dimmed: bool,
+}
+
+struct TabButtonOutput {
+    action: Option<TabAction>,
+    rect: egui::Rect,
+    drag_started: bool,
+}
+
+/// Calcula el índice destino de una pestaña arrastrada desde `from` hasta `pointer_x`.
+fn tab_drop_index(rects: &[egui::Rect], from: usize, pointer_x: f32) -> (usize, usize) {
+    let insert_pos = rects
+        .iter()
+        .position(|rect| pointer_x < rect.center().x)
+        .unwrap_or(rects.len());
+    let target = if insert_pos > from {
+        insert_pos.saturating_sub(1)
+    } else {
+        insert_pos
+    };
+    (insert_pos, target.min(rects.len().saturating_sub(1)))
+}
+
+/// Dibuja la guía vertical de inserción y la píldora flotante durante el arrastre de pestañas.
+fn paint_tab_drag_overlay(
+    ui: &egui::Ui,
+    tabs: &[TabView<'_>],
+    rects: &[egui::Rect],
+    from: usize,
+    insert_pos: usize,
+    target: usize,
+    pointer: egui::Pos2,
+) {
+    if target != from
+        && let Some(line_x) = rects
+            .get(insert_pos)
+            .map(|r| r.left() - 1.5)
+            .or_else(|| rects.last().map(|r| r.right() + 1.5))
+        && let Some(first) = rects.first()
+    {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(line_x - 1.0, first.top() + 3.0),
+                egui::pos2(line_x + 1.0, first.bottom() - 3.0),
+            ),
+            Rounding::same(RADIUS_XS),
+            Theme::accent(),
+        );
+    }
+
+    if let Some(tab) = tabs.get(from) {
+        let label = shorten(crate::display::clean_display_title(tab.title), 22);
+        let layer = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("tab_drag_ghost"),
+        ));
+        let font = FontId::proportional(11.5);
+        let galley = layer.layout_no_wrap(label, font, Theme::text_primary());
+        let pill_rect = egui::Rect::from_min_size(
+            egui::pos2(pointer.x + 10.0, pointer.y + 12.0),
+            galley.size() + egui::vec2(18.0, 10.0),
+        );
+        layer.rect_filled(pill_rect, Rounding::same(RADIUS_CONTROL), Theme::bg_card());
+        layer.rect_stroke(
+            pill_rect,
+            Rounding::same(RADIUS_CONTROL),
+            Stroke::new(1.0_f32, Theme::accent()),
+        );
+        layer.galley(
+            pill_rect.center() - galley.size() * 0.5,
+            galley,
+            Theme::text_primary(),
+        );
+    }
+}
+
+/// Una pestaña estilizada: cierre visible en activa/hover, arrastre y clic central.
+fn tab_button(
+    ui: &mut egui::Ui,
+    index: usize,
+    tab: &TabView<'_>,
+    style: TabButtonStyle,
+) -> TabButtonOutput {
+    let active = style.active;
+    let can_close_others = style.can_close_others;
+    let can_split = style.can_split;
+    let max_width = style.max_width;
     let mut action = None;
     let font = FontId::proportional(12.0);
     let title = shorten(
@@ -253,8 +345,12 @@ fn tab_button(
         None => natural_width.max(102.0),
     };
 
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(if style.dimmed {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::PointingHand
+    });
     let close_rect = egui::Rect::from_center_size(
         egui::pos2(
             rect.right() - TAB_PADDING * 0.7 - CLOSE_SIZE / 2.0,
@@ -280,18 +376,20 @@ fn tab_button(
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
+        let alpha = if style.dimmed { 0.45 } else { 1.0 };
         let fill = if active {
-            Theme::bg_card()
+            Theme::bg_card().gamma_multiply(alpha)
         } else {
             crate::theme::lerp_color(Color32::TRANSPARENT, Theme::bg_hover(), hover_t * 0.75)
+                .gamma_multiply(alpha)
         };
         let stroke = if active {
-            Stroke::new(1.0_f32, Theme::border_subtle())
+            Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(alpha))
         } else {
             Stroke::NONE
         };
         painter.rect(rect, Rounding::same(RADIUS_CONTROL), fill, stroke);
-        if active {
+        if active && !style.dimmed {
             crate::theme::paint_top_highlight(painter, rect, RADIUS_CONTROL);
         }
         if response.has_focus() {
@@ -304,8 +402,9 @@ fn tab_button(
             Theme::text_secondary()
         } else {
             Theme::text_muted()
-        };
-        let show_close = active || hover_t > 0.05;
+        }
+        .gamma_multiply(alpha);
+        let show_close = (active || hover_t > 0.05) && !style.dimmed;
         let text_right = if show_close {
             close_rect.left() - 4.0
         } else {
@@ -351,14 +450,21 @@ fn tab_button(
                 egui::pos2(rect.left() + 10.0, rect.bottom() - 2.0),
                 egui::pos2(rect.right() - 10.0, rect.bottom()),
             );
-            painter.rect_filled(line, Rounding::same(RADIUS_XS), Theme::accent());
+            painter.rect_filled(
+                line,
+                Rounding::same(RADIUS_XS),
+                Theme::accent().gamma_multiply(alpha),
+            );
         }
     }
 
-    if close.clicked() || response.middle_clicked() {
-        action = Some(TabAction::Close(index));
-    } else if response.clicked() {
-        action = Some(TabAction::Select(index));
+    let drag_started = response.drag_started_by(egui::PointerButton::Primary);
+    if !style.dimmed {
+        if close.clicked() || response.middle_clicked() {
+            action = Some(TabAction::Close(index));
+        } else if response.clicked() {
+            action = Some(TabAction::Select(index));
+        }
     }
 
     response.context_menu(|ui| {
@@ -423,7 +529,11 @@ fn tab_button(
         ));
     }
 
-    action
+    TabButtonOutput {
+        action,
+        rect,
+        drag_started,
+    }
 }
 
 /// Dibuja la barra compacta de pestañas inline (estilo navegador): las pestañas
@@ -462,6 +572,14 @@ pub(crate) fn render_tabstrip_inline(
     let mut scroll_delta_x = 0.0_f32;
     let mut end_x = ui.cursor().left();
 
+    let drag_id = ui.make_persistent_id("reader_tabs_drag_state");
+    let mut dragged_index = ui.data(|d| d.get_temp::<usize>(drag_id));
+    if dragged_index.is_some_and(|i| i >= tabs.len() || tabs.len() < 2) {
+        dragged_index = None;
+        ui.data_mut(|d| d.remove::<usize>(drag_id));
+    }
+    let mut tab_rects = Vec::with_capacity(tabs.len());
+
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
 
@@ -494,20 +612,44 @@ pub(crate) fn render_tabstrip_inline(
                             Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
                         );
                     }
-                    if let Some(next) = tab_button(
+                    let btn = tab_button(
                         ui,
                         index,
                         tab,
-                        is_active,
-                        tabs.len() > 1,
-                        can_split,
-                        Some(per_tab_cap),
-                    ) {
-                        action = Some(next);
+                        TabButtonStyle {
+                            active: is_active,
+                            can_close_others: tabs.len() > 1,
+                            can_split,
+                            max_width: Some(per_tab_cap),
+                            dimmed: dragged_index == Some(index),
+                        },
+                    );
+                    tab_rects.push(btn.rect);
+                    if btn.drag_started && tabs.len() > 1 {
+                        dragged_index = Some(index);
+                        ui.data_mut(|d| d.insert_temp(drag_id, index));
+                    }
+                    if btn.action.is_some() {
+                        action = btn.action;
                     }
                 }
             });
         });
+
+        if let Some(from) = dragged_index {
+            let (primary_down, pointer_pos) =
+                ui.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+            let pointer = pointer_pos.unwrap_or_else(|| output.inner_rect.center());
+            let (insert_pos, target) = tab_drop_index(&tab_rects, from, pointer.x);
+            if primary_down {
+                paint_tab_drag_overlay(ui, tabs, &tab_rects, from, insert_pos, target, pointer);
+            } else {
+                ui.data_mut(|d| d.remove::<usize>(drag_id));
+                if target != from && from < tabs.len() && target < tabs.len() {
+                    action = Some(TabAction::Reorder { from, to: target });
+                }
+            }
+        }
 
         let hovered_strip = ui.rect_contains_pointer(output.inner_rect);
         if hovered_strip && has_overflow {
@@ -1300,5 +1442,85 @@ mod tests {
             max_y > 180.0,
             "el popover se encogió demasiado (max_y={max_y})"
         );
+    }
+
+    #[test]
+    fn tab_drop_index_computes_target_slot_without_off_by_one() {
+        let r = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(100.0, 28.0));
+        let rects = [r(0.0), r(106.0), r(212.0), r(318.0)];
+        // Antes del primer centro: se inserta al principio.
+        assert_eq!(tab_drop_index(&rects, 2, 10.0), (0, 0));
+        // Entre tab 0 y tab 1 (centro 50..156): mover desde 0 queda en 0.
+        assert_eq!(tab_drop_index(&rects, 0, 120.0), (1, 0));
+        // Arrastrar tab 0 más allá del centro de tab 2 (262) -> destino 2.
+        assert_eq!(tab_drop_index(&rects, 0, 290.0), (3, 2));
+        // Arrastrar tab 0 al final derecho -> destino 3.
+        assert_eq!(tab_drop_index(&rects, 0, 500.0), (4, 3));
+        // Arrastrar tab 3 entre tab 0 y tab 1 -> destino 1.
+        assert_eq!(tab_drop_index(&rects, 3, 120.0), (1, 1));
+    }
+
+    #[test]
+    fn inline_tabstrip_drag_emits_reorder_action() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let tabs = [
+            TabView {
+                title: "Uno",
+                path: r"C:\d\1.pdf",
+            },
+            TabView {
+                title: "Dos",
+                path: r"C:\d\2.pdf",
+            },
+            TabView {
+                title: "Tres",
+                path: r"C:\d\3.pdf",
+            },
+        ];
+        let step = |events: Vec<egui::Event>| {
+            let mut action = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 200.0),
+                    )),
+                    events,
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    egui::TopBottomPanel::top("drag_test")
+                        .exact_height(36.0)
+                        .show(ctx, |ui| {
+                            let (next, _) = render_tabstrip_inline(ui, &tabs, 0, true, &[], false);
+                            action = next;
+                        });
+                },
+            );
+            (action, out)
+        };
+        let (_, out0) = step(vec![]);
+        let uno = find_text_center(&out0, "Uno").expect("tab Uno visible");
+        let tres = find_text_center(&out0, "Tres").expect("tab Tres visible");
+        let drop_pos = egui::pos2(tres.x + 70.0, uno.y);
+
+        let _ = step(vec![
+            egui::Event::PointerMoved(uno),
+            egui::Event::PointerButton {
+                pos: uno,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let _ = step(vec![egui::Event::PointerMoved(drop_pos)]);
+        let (action, _) = step(vec![egui::Event::PointerButton {
+            pos: drop_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(action, Some(TabAction::Reorder { from: 0, to: 2 }));
     }
 }

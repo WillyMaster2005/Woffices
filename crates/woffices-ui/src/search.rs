@@ -576,14 +576,14 @@ fn render_preview(
                                                 ui.label(
                                                     Theme::semibold(
                                                         if crate::i18n::is_english() {
-                                                            format!("MATCH ON PAGE {}", page + 1)
+                                                            format!("Match on page {}", page + 1)
                                                         } else {
                                                             format!(
-                                                                "COINCIDENCIA EN PÁGINA {}",
+                                                                "Coincidencia en página {}",
                                                                 page + 1
                                                             )
                                                         },
-                                                        9.0,
+                                                        10.0,
                                                     )
                                                     .color(Theme::accent_text()),
                                                 );
@@ -781,12 +781,16 @@ fn render_results(
                         .color(Theme::text_secondary()),
                     );
                     ui.add_space(16.0);
-                    const SUGGESTED_CHIPS: [&str; 4] =
-                        ["\"cláusula\"", "is:favorite", "is:unread", "is:scanned"];
+                    let suggested_chips: [&str; 4] = [
+                        tr("\"cláusula\"", "\"clause\""),
+                        "is:favorite",
+                        "is:unread",
+                        "is:scanned",
+                    ];
                     ui.horizontal(|ui| {
                         let total_w = 340.0_f32.min(ui.available_width());
                         ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
-                        for chip in SUGGESTED_CHIPS {
+                        for chip in suggested_chips {
                             let btn = egui::Button::new(
                                 RichText::new(chip)
                                     .size(11.0)
@@ -865,7 +869,7 @@ fn render_results(
                         .history
                         .iter()
                         .filter(|entry| {
-                            !SUGGESTED_CHIPS
+                            !suggested_chips
                                 .iter()
                                 .any(|chip| entry.eq_ignore_ascii_case(chip))
                         })
@@ -947,9 +951,10 @@ fn render_results(
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "Nada en la biblioteca coincide con esa búsqueda. Prueba sin comillas o cambia el ámbito.",
-                        )
+                            "Nothing in the library matches this search. Try removing quotes or changing the scope.",
+                        ))
                         .size(12.5)
                         .color(Theme::text_secondary()),
                     );
@@ -1150,7 +1155,7 @@ fn suggestion_card(
         let text_left = cover.right() + 12.0;
         let max_w = (rect.right() - 12.0 - text_left).max(40.0);
         let mut title_job = egui::text::LayoutJob::simple(
-            doc.title.clone(),
+            crate::display::clean_display_title(&doc.title).to_owned(),
             FontId::proportional(12.5),
             Theme::text_primary(),
             max_w,
@@ -1164,12 +1169,15 @@ fn suggestion_card(
             Theme::text_primary(),
         );
 
-        let author = doc
-            .author
-            .as_deref()
+        let author = crate::display::clean_display_author(doc.author.as_deref())
             .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
         let meta = if doc.page_count > 0 {
-            format!("{author} · {} pág.", doc.page_count)
+            let unit = if crate::i18n::is_english() {
+                "pp."
+            } else {
+                "pág."
+            };
+            format!("{author} · {} {unit}", doc.page_count)
         } else {
             author.to_owned()
         };
@@ -1293,7 +1301,8 @@ fn result_row(
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(
-                            Theme::semibold(&doc.title, 13.0).color(Theme::text_primary()),
+                            Theme::semibold(crate::display::clean_display_title(&doc.title), 13.0)
+                                .color(Theme::text_primary()),
                         )
                         .truncate(),
                     );
@@ -1301,8 +1310,11 @@ fn result_row(
             });
         } else {
             ui.add(
-                egui::Label::new(Theme::semibold(&doc.title, 13.0).color(Theme::text_primary()))
-                    .truncate(),
+                egui::Label::new(
+                    Theme::semibold(crate::display::clean_display_title(&doc.title), 13.0)
+                        .color(Theme::text_primary()),
+                )
+                .truncate(),
             );
         }
     });

@@ -185,6 +185,8 @@ impl WofficesApp {
     /// refrescando el catálogo solo si hubo cambios pendientes.
     pub(super) fn exit_reader_to_library(&mut self) {
         self.screen = Screen::Library;
+        // La rotación es temporal de sesión: al volver a Biblioteca se restablece a 0°.
+        self.reset_view_rotation();
         self.release_inactive_reader_caches();
         if self.library_dirty {
             self.refresh_library();

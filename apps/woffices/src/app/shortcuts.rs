@@ -885,6 +885,10 @@ impl WofficesApp {
     fn apply_view_rotation(&mut self, steps: u8) {
         let next = steps % 4;
         self.view_rotation_steps = next;
+        self.selection = None;
+        self.object_selection = None;
+        self.object_marquee = None;
+        self.open_note_popup = None;
         self.page_sizes = self
             .base_page_sizes
             .iter()

@@ -397,7 +397,7 @@ impl WofficesApp {
         &self,
         screen: egui::Pos2,
     ) -> Option<(usize, PageAnnotation, egui::Rect)> {
-        if !self.canvas_rect.contains(screen) {
+        if self.view_rotation_steps != 0 || !self.canvas_rect.contains(screen) {
             return None;
         }
         let (page, page_rect) = self
@@ -426,7 +426,7 @@ impl WofficesApp {
         &self,
         screen: egui::Pos2,
     ) -> Option<(usize, woffices_core::PageObject, egui::Rect)> {
-        if !self.canvas_rect.contains(screen) {
+        if self.view_rotation_steps != 0 || !self.canvas_rect.contains(screen) {
             return None;
         }
         let (page, page_rect) = self

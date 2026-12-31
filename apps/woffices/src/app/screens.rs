@@ -415,7 +415,7 @@ impl WofficesApp {
             }
         }
 
-        if !self.split.active {
+        if !self.split.active && !self.overlays.any_open() {
             let hud_opacity = self.reader_hud_opacity(ctx, has_document);
             if let Some(hud_action) = render_reader_hud(
                 ctx,
@@ -708,7 +708,10 @@ impl WofficesApp {
                         page,
                         objects: vec![img_obj],
                     });
-                    self.show_toast("Imagen seleccionada · clic derecho para extraer o cubrir");
+                    self.show_toast(woffices_ui::tr(
+                        "Imagen seleccionada · clic derecho para extraer o cubrir",
+                        "Image selected · right-click to extract or cover",
+                    ));
                 } else if self.object_selection.is_some()
                     && self
                         .edit_page_rects
@@ -1470,6 +1473,7 @@ impl WofficesApp {
         let mut toggle_presentation = false;
         let mut leave = false;
         let mut close_find = false;
+        let mut reopen_tab = false;
 
         ctx.input(|input| {
             if input.modifiers.ctrl && input.key_pressed(egui::Key::K) {
@@ -1481,6 +1485,9 @@ impl WofficesApp {
                 && self.screen != Screen::Reader
             {
                 open_search = true;
+            }
+            if input.modifiers.ctrl && input.modifiers.shift && input.key_pressed(egui::Key::T) {
+                reopen_tab = true;
             }
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Comma) {
                 open_settings = true;
@@ -1568,6 +1575,9 @@ impl WofficesApp {
                 self.go_to(Screen::Search);
                 self.focus_search = true;
             }
+        }
+        if reopen_tab {
+            self.reopen_closed_tab();
         }
         if open_settings {
             self.open_settings();

@@ -1370,6 +1370,7 @@ impl eframe::App for WofficesApp {
                         active_emphasized: self.screen == Screen::Reader,
                         can_split: self.screen == Screen::Reader && !self.edit_mode,
                         ingest_paused: self.config.ingest.paused,
+                        can_reopen_tab: self.tabs.can_reopen_closed(),
                     },
                 );
                 if let Some(action) = action {

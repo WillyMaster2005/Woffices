@@ -11,6 +11,9 @@ use std::path::PathBuf;
 /// llene la interfaz de pestañas.
 pub const MAX_TABS: usize = 20;
 
+/// Pestañas cerradas recordadas en sesión para `Ctrl+Shift+T`.
+pub const MAX_CLOSED_TABS: usize = 12;
+
 /// Entradas máximas conservadas por pila de historial de saltos.
 pub const MAX_JUMP_HISTORY: usize = 64;
 
@@ -131,6 +134,8 @@ impl Tab {
 pub struct Tabs {
     items: Vec<Tab>,
     active: usize,
+    /// Pila LIFO acotada de pestañas cerradas en esta sesión (`Ctrl+Shift+T`).
+    closed: Vec<Tab>,
 }
 
 impl Tabs {
@@ -205,7 +210,8 @@ impl Tabs {
         if index >= self.items.len() {
             return None;
         }
-        self.items.remove(index);
+        let removed = self.items.remove(index);
+        self.record_closed(removed);
         if self.items.is_empty() {
             self.active = 0;
             return None;
@@ -216,6 +222,43 @@ impl Tabs {
             self.active = self.active.min(self.items.len() - 1);
         }
         Some(self.active)
+    }
+
+    fn record_closed(&mut self, tab: Tab) {
+        self.closed.retain(|entry| entry.path != tab.path);
+        self.closed.push(tab);
+        if self.closed.len() > MAX_CLOSED_TABS {
+            let overflow = self.closed.len() - MAX_CLOSED_TABS;
+            self.closed.drain(..overflow);
+        }
+    }
+
+    /// Extrae la última pestaña cerrada en esta sesión (LIFO).
+    pub fn take_last_closed(&mut self) -> Option<Tab> {
+        self.closed.pop()
+    }
+
+    /// `true` si hay al menos una pestaña cerrada recuperable con `Ctrl+Shift+T`.
+    #[must_use]
+    pub fn can_reopen_closed(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Mueve una pestaña de `from` a `to`, manteniendo activa la misma hoja.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.items.len() || to >= self.items.len() || from == to {
+            return false;
+        }
+        let tab = self.items.remove(from);
+        self.items.insert(to, tab);
+        if self.active == from {
+            self.active = to;
+        } else if from < self.active && self.active <= to {
+            self.active -= 1;
+        } else if to <= self.active && self.active < from {
+            self.active += 1;
+        }
+        true
     }
 
     /// Reemplaza la pestaña activa por otra; si no hay ninguna, la añade.
@@ -248,6 +291,57 @@ mod tests {
 
     fn tabs(names: &[&str]) -> Tabs {
         Tabs::from_paths(names.iter().map(|name| path(name)))
+    }
+
+    fn push_and_reopen_helper(tabs: &mut Tabs) {
+        tabs.close(0);
+    }
+
+    #[test]
+    fn move_tab_reorders_items_and_keeps_active_document() {
+        let mut list = tabs(&["a", "b", "c", "d"]);
+        list.set_active(1); // "b"
+        assert!(list.move_tab(1, 3));
+        assert_eq!(
+            list.paths(),
+            vec![path("a"), path("c"), path("d"), path("b")]
+        );
+        assert_eq!(list.active_index(), 3);
+
+        assert!(list.move_tab(0, 2));
+        assert_eq!(
+            list.paths(),
+            vec![path("c"), path("d"), path("a"), path("b")]
+        );
+        assert_eq!(list.active_index(), 3);
+
+        assert!(list.move_tab(3, 1));
+        assert_eq!(
+            list.paths(),
+            vec![path("c"), path("b"), path("d"), path("a")]
+        );
+        assert_eq!(list.active_index(), 1);
+
+        assert!(!list.move_tab(1, 1));
+        assert!(!list.move_tab(9, 0));
+    }
+
+    #[test]
+    fn closing_tabs_records_history_and_reopens_lifo_with_cap() {
+        let mut list = Tabs::from_paths(
+            (0..=super::MAX_CLOSED_TABS + 2).map(|i| PathBuf::from(format!("C:/docs/t{i}.pdf"))),
+        );
+        while !list.is_empty() {
+            push_and_reopen_helper(&mut list);
+        }
+        assert!(list.can_reopen_closed());
+        let mut reopened = Vec::new();
+        while let Some(tab) = list.take_last_closed() {
+            reopened.push(tab.title());
+        }
+        assert_eq!(reopened.len(), super::MAX_CLOSED_TABS);
+        assert_eq!(reopened[0], format!("t{}.pdf", super::MAX_CLOSED_TABS + 2));
+        assert!(!list.can_reopen_closed());
     }
 
     #[test]

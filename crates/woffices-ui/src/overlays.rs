@@ -1441,6 +1441,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Importar carpeta", "Ctrl O"),
             ("Ajustes", "Ctrl ,"),
             ("Buscar en la biblioteca", "Ctrl F"),
+            ("Reabrir pestaña cerrada", "Ctrl Shift T"),
             ("Reconciliar biblioteca", "F5"),
             ("Modo lectura inmersivo", "F11"),
             ("Vista a doble página", "D"),
@@ -1494,6 +1495,7 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Importar carpeta" => tr("Importar carpeta", "Import folder"),
         "Ajustes" => tr("Ajustes", "Settings"),
         "Buscar en la biblioteca" => tr("Buscar en la biblioteca", "Search library"),
+        "Reabrir pestaña cerrada" => tr("Reabrir pestaña cerrada", "Reopen closed tab"),
         "Reconciliar biblioteca" => tr("Reconciliar biblioteca", "Reconcile library"),
         "Modo lectura inmersivo" => tr("Modo lectura inmersivo", "Immersive reading mode"),
         "Vista a doble página" => tr("Vista a doble página", "Two-page view"),
@@ -1564,70 +1566,41 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}  {}",
-                                            icons::X,
-                                            tr("Cerrar", "Close")
-                                        ))
-                                        .size(11.0)
-                                        .color(Theme::text_primary()),
-                                    )
-                                    .fill(Theme::bg_card())
-                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-                                )
-                                .clicked()
-                            {
+                            if crate::theme::close_icon_button(
+                                ui,
+                                tr("Cerrar (Esc)", "Close (Esc)"),
+                            ) {
                                 *open = false;
                             }
                         });
                     });
 
                     ui.add_space(12.0);
+                    let max_scroll_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 520.0);
                     crate::scroll::smooth_scroll_show(
                         ui,
                         "shortcuts_scroll",
                         egui::ScrollArea::vertical()
-                            .max_height(420.0)
+                            .max_height(max_scroll_h)
                             .auto_shrink([false, true]),
                         |ui| {
-                            for group in SHORTCUT_GROUPS {
-                                ui.add_space(6.0);
-                                ui.label(
-                                    Theme::semibold(
-                                        shortcut_group_title(group.title).to_uppercase(),
-                                        9.5,
-                                    )
-                                    .color(Theme::text_muted()),
-                                );
-                                ui.add_space(4.0);
-                                for (label, keys) in group.rows {
-                                    shortcut_row(ui, shortcut_row_label(label), keys);
+                            // Reserva espacio a la derecha para que la barra de scroll
+                            // nunca se monte encima de las teclas (`Ctrl K`, `F11`, etc.).
+                            crate::theme::scroll_gutter(ui, |ui| {
+                                for group in SHORTCUT_GROUPS {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        Theme::semibold(shortcut_group_title(group.title), 11.0)
+                                            .color(Theme::text_muted()),
+                                    );
+                                    ui.add_space(4.0);
+                                    for (label, keys) in group.rows {
+                                        shortcut_row(ui, shortcut_row_label(label), keys);
+                                    }
                                 }
-                            }
+                            });
                         },
                     );
-
-                    crate::theme::hairline_divider_spaced(ui, 4.0);
-                    ui.add_space(6.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    Theme::semibold(tr("Entendido", "Got it"), 12.0)
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Theme::accent_fill())
-                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-                            )
-                            .clicked()
-                        {
-                            *open = false;
-                        }
-                    });
                 });
             crate::theme::paint_top_highlight(
                 ui.painter(),
@@ -1690,107 +1663,76 @@ pub fn render_licenses_dialog(
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}  {}",
-                                            icons::X,
-                                            tr("Cerrar", "Close")
-                                        ))
-                                        .size(11.0)
-                                        .color(Theme::text_primary()),
-                                    )
-                                    .fill(Theme::bg_card())
-                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-                                )
-                                .clicked()
-                            {
+                            if crate::theme::close_icon_button(
+                                ui,
+                                tr("Cerrar (Esc)", "Close (Esc)"),
+                            ) {
                                 *open = false;
                             }
                         });
                     });
 
                     ui.add_space(12.0);
+                    let max_scroll_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 520.0);
                     crate::scroll::smooth_scroll_show(
                         ui,
                         "licenses_scroll",
                         egui::ScrollArea::vertical()
-                            .max_height(420.0)
+                            .max_height(max_scroll_h)
                             .auto_shrink([false, true]),
                         |ui| {
-                            ui.label(
-                                Theme::semibold(
-                                    tr("WOFFICES DOCS (MIT)", "WOFFICES DOCS (MIT)"),
-                                    9.5,
-                                )
-                                .color(Theme::text_muted()),
-                            );
-                            ui.add_space(4.0);
-                            egui::Frame::none()
-                                .fill(Theme::bg_card())
-                                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-                                .inner_margin(egui::Margin::same(10.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(app_license)
-                                                .monospace()
-                                                .size(10.0)
-                                                .color(Theme::text_primary()),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                });
-                            ui.add_space(12.0);
-                            ui.label(
-                                Theme::semibold(
-                                    tr("COMPONENTES DE TERCEROS", "THIRD-PARTY COMPONENTS"),
-                                    9.5,
-                                )
-                                .color(Theme::text_muted()),
-                            );
-                            ui.add_space(4.0);
-                            egui::Frame::none()
-                                .fill(Theme::bg_card())
-                                .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
-                                .inner_margin(egui::Margin::same(10.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(third_party)
-                                                .monospace()
-                                                .size(9.5)
-                                                .color(Theme::text_secondary()),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                });
+                            crate::theme::scroll_gutter(ui, |ui| {
+                                ui.label(
+                                    Theme::semibold(tr("Woffices Docs (MIT)", "Woffices Docs (MIT)"), 11.0)
+                                        .color(Theme::text_muted()),
+                                );
+                                ui.add_space(4.0);
+                                egui::Frame::none()
+                                    .fill(Theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                                    .inner_margin(egui::Margin::same(10.0))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(app_license)
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .color(Theme::text_primary()),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
+                                        );
+                                    });
+                                ui.add_space(12.0);
+                                ui.label(
+                                    Theme::semibold(
+                                        tr("Componentes de terceros", "Third-party components"),
+                                        11.0,
+                                    )
+                                    .color(Theme::text_muted()),
+                                );
+                                ui.add_space(4.0);
+                                egui::Frame::none()
+                                    .fill(Theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
+                                    .rounding(Rounding::same(crate::theme::RADIUS_CONTROL))
+                                    .inner_margin(egui::Margin::same(10.0))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(third_party)
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(Theme::text_secondary()),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
+                                        );
+                                    });
+                            });
                         },
                     );
-
-                    crate::theme::hairline_divider_spaced(ui, 4.0);
-                    ui.add_space(6.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    Theme::semibold(tr("Cerrar", "Close"), 12.0)
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Theme::accent_fill())
-                                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-                            )
-                            .clicked()
-                        {
-                            *open = false;
-                        }
-                    });
                 });
             crate::theme::paint_top_highlight(
                 ui.painter(),
