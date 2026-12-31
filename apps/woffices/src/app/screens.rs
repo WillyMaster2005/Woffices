@@ -27,7 +27,11 @@ impl WofficesApp {
             self.page_input = (self.current_page + 1).to_string();
         }
 
-        self.handle_shortcuts(ctx);
+        if self.book_mode {
+            self.handle_book_shortcuts(ctx);
+        } else {
+            self.handle_shortcuts(ctx);
+        }
         self.sync_find(ctx);
         self.drain_preview_events();
         self.drain_live_font_events(ctx);
@@ -62,6 +66,25 @@ impl WofficesApp {
             });
 
         if !self.fullscreen {
+            let toolbar_state = woffices_ui::ToolbarState {
+                has_document,
+                has_tabs: !self.tabs.is_empty(),
+                doc_meta,
+                current_page: self.current_page,
+                total_pages: self.total_pages,
+                current_theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
+                sidebar_open: self.sidebar_open,
+                find_open: self.find.open,
+                fullscreen: self.fullscreen,
+                presentation_mode: self.presentation_mode,
+                split_open: self.split.active,
+                edit_mode: self.edit_mode,
+                can_go_back: self.jump_history.can_go_back(),
+                can_go_forward: self.jump_history.can_go_forward(),
+                page_bookmarked: self.current_page_is_bookmarked(),
+                view_rotation_deg: u16::from(self.view_rotation_steps) * 90,
+            };
             let action = egui::TopBottomPanel::top("top_toolbar")
                 .frame(
                     egui::Frame::none()
@@ -70,28 +93,7 @@ impl WofficesApp {
                 )
                 .show(ctx, |ui| {
                     woffices_ui::bottom_rule(ui, egui::vec2(14.0, 8.0));
-                    render_toolbar(
-                        ui,
-                        woffices_ui::ToolbarState {
-                            has_document,
-                            has_tabs: !self.tabs.is_empty(),
-                            doc_meta,
-                            current_page: self.current_page,
-                            total_pages: self.total_pages,
-                            current_theme: self.page_theme,
-                            preserve_images: self.preserve_images_for_theme(self.page_theme),
-                            sidebar_open: self.sidebar_open,
-                            find_open: self.find.open,
-                            fullscreen: self.fullscreen,
-                            presentation_mode: self.presentation_mode,
-                            split_open: self.split.active,
-                            edit_mode: self.edit_mode,
-                            can_go_back: self.jump_history.can_go_back(),
-                            can_go_forward: self.jump_history.can_go_forward(),
-                            page_bookmarked: self.current_page_is_bookmarked(),
-                            view_rotation_deg: u16::from(self.view_rotation_steps) * 90,
-                        },
-                    )
+                    render_toolbar(ui, toolbar_state)
                 })
                 .inner;
 
@@ -298,28 +300,113 @@ impl WofficesApp {
         }
 
         self.ensure_row_layout();
-        let scroll_to = self.desired_scroll_offset.take();
+        let scroll_to = if self.book_mode {
+            None
+        } else {
+            self.desired_scroll_offset.take()
+        };
         if scroll_to.is_some() {
             self.scroll_spring.stop();
         }
-        if self.total_pages > 0 {
+        if self.total_pages > 0 && !self.book_mode {
             self.capture_canvas_wheel(ctx, scroll_to.is_some());
         }
-        let animated = self.step_wheel_scroll(ctx);
+        let animated = if self.book_mode {
+            None
+        } else {
+            self.step_wheel_scroll(ctx)
+        };
         let target_scroll = scroll_to.or(animated);
-        // El rango visible se pide con el destino del desplazamiento: así las
-        // páginas del salto o del tramo de rueda ya están en marcha al llegar.
-        self.request_visible_pages(target_scroll);
-        self.pump_text_requests();
-        self.render_edit_mode_bar(ctx);
-        self.sync_detected_text_blocks();
-        self.ensure_live_pdf_fonts_for_visible_pages(ctx);
+        if !self.book_mode {
+            // El rango visible se pide con el destino del desplazamiento: así las
+            // páginas del salto o del tramo de rueda ya están en marcha al llegar.
+            self.request_visible_pages(target_scroll);
+            self.pump_text_requests();
+            self.render_edit_mode_bar(ctx);
+            self.sync_detected_text_blocks();
+            self.ensure_live_pdf_fonts_for_visible_pages(ctx);
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Theme::bg_reader()))
             .show(ctx, |ui| {
                 let full_rect = ui.max_rect();
-                if self.split.active && self.total_pages > 0 {
+                if self.book_mode && self.total_pages > 0 {
+                    self.canvas_rect = full_rect;
+                    self.viewport_width = full_rect.width();
+                    self.viewport_height = full_rect.height();
+                    let spread_count = woffices_ui::book_spread_count(
+                        self.total_pages,
+                        self.book_standalone_cover,
+                    );
+                    let spread_idx = woffices_ui::book_page_spread(
+                        self.current_page,
+                        self.total_pages,
+                        self.book_standalone_cover,
+                    );
+                    let spread = woffices_ui::book_spread_pages(
+                        spread_idx,
+                        self.total_pages,
+                        self.book_standalone_cover,
+                    );
+                    let left_size = spread.left.and_then(|p| self.page_sizes.get(p).copied());
+                    let right_size = spread.right.and_then(|p| self.page_sizes.get(p).copied());
+                    let (ll, rl) = woffices_ui::book_edge_counts(spread_idx, spread_count);
+                    let fit_zoom = woffices_ui::book_fit_zoom_for_mode(
+                        full_rect.size(),
+                        left_size,
+                        right_size,
+                        woffices_ui::book_edge_padding(ll.max(rl)),
+                        self.book_fit,
+                        self.book_zoom_mult,
+                    );
+                    self.request_book_spread(fit_zoom);
+
+                    let turn_state = self.book_turn.and_then(|anim| {
+                        let elapsed = anim.started_at.elapsed().as_secs_f32() * 1000.0;
+                        let dur = woffices_ui::BOOK_TURN_DURATION_MS as f32;
+                        if elapsed >= dur || Theme::reduce_motion() {
+                            self.book_turn = None;
+                            None
+                        } else {
+                            ctx.request_repaint_after(Duration::from_millis(16));
+                            Some(woffices_ui::BookTurnState {
+                                direction: anim.direction,
+                                progress: (elapsed / dur).clamp(0.0, 1.0),
+                            })
+                        }
+                    });
+                    let output = woffices_ui::render_book(
+                        ui,
+                        woffices_ui::BookViewState {
+                            left_size,
+                            right_size,
+                            left_view: spread.left.and_then(|p| self.page_views.get(&p)),
+                            right_view: spread.right.and_then(|p| self.page_views.get(&p)),
+                            spread: spread_idx,
+                            spread_count,
+                            page_theme: self.page_theme,
+                            fit: self.book_fit,
+                            zoom_multiplier: self.book_zoom_mult,
+                            scroll_y: self.book_scroll_y,
+                            interactive: !self.reader_modal_open(),
+                            turn: turn_state,
+                        },
+                    );
+                    self.book_scroll_y = output.scroll_y;
+                    self.book_max_scroll_y = output.max_scroll_y;
+                    match output.action {
+                        Some(woffices_ui::BookAction::PrevSpread) => {
+                            self.step_book_spread(-1);
+                            ctx.request_repaint();
+                        }
+                        Some(woffices_ui::BookAction::NextSpread) => {
+                            self.step_book_spread(1);
+                            ctx.request_repaint();
+                        }
+                        None => {}
+                    }
+                } else if self.split.active && self.total_pages > 0 {
                     let (left_rect, divider_rect, right_rect) =
                         Self::split_pane_rects(full_rect, self.split.split_ratio);
                     if ui.input(|i| i.pointer.any_pressed())
@@ -428,6 +515,10 @@ impl WofficesApp {
                     total_pages: self.total_pages,
                     zoom: self.zoom,
                     two_page: self.two_page,
+                    book_mode: self.book_mode,
+                    book_standalone_cover: self.book_standalone_cover,
+                    book_fit_width: self.book_fit == woffices_ui::BookFit::Width,
+                    fullscreen: self.fullscreen,
                     hud_opacity,
                 },
                 &mut self.page_input,
@@ -436,26 +527,29 @@ impl WofficesApp {
             }
         }
 
-        self.handle_edit_overlay_interactions(ctx);
-        self.render_active_text_box_editor(ctx);
-        self.render_edit_text_dialog(ctx);
-        self.render_sticky_note_dialog(ctx);
-        self.render_saved_note_popup(ctx);
-        self.render_edit_pending_pill(ctx);
-        self.render_overwrite_confirm_dialog(ctx);
-        self.render_page_op_dialog(ctx);
+        if !self.book_mode {
+            self.handle_edit_overlay_interactions(ctx);
+            self.render_active_text_box_editor(ctx);
+            self.render_edit_text_dialog(ctx);
+            self.render_sticky_note_dialog(ctx);
+            self.render_saved_note_popup(ctx);
+            self.render_edit_pending_pill(ctx);
+            self.render_overwrite_confirm_dialog(ctx);
+            self.render_page_op_dialog(ctx);
+            self.render_redaction_fallback_dialog(ctx);
+            self.render_context_menu(ctx);
+            self.render_text_box_context_menu(ctx);
+            self.render_image_context_menu(ctx);
+            self.render_image_overlap_confirm(ctx);
+            self.render_minimap(ctx);
+        }
         self.render_close_tab_confirm(ctx);
-        self.render_redaction_fallback_dialog(ctx);
-        self.render_context_menu(ctx);
-        self.render_text_box_context_menu(ctx);
-        self.render_image_context_menu(ctx);
-        self.render_image_overlap_confirm(ctx);
         self.poll_print_preparation();
         self.render_print_dialog(ctx);
-        self.render_minimap(ctx);
 
         // En modo continuo el indicador sigue a la hoja que encabeza el viewport (`O(log N)`).
-        if has_document && scroll_to.is_none() && self.row_layout.row_count() > 0 {
+        if has_document && !self.book_mode && scroll_to.is_none() && self.row_layout.row_count() > 0
+        {
             let row = self.row_layout.row_at_y(self.scroll_offset.y + 4.0);
             let visible_page = self.row_pages(row).0;
             if visible_page != self.current_page {
@@ -1471,6 +1565,7 @@ impl WofficesApp {
         let mut shortcuts = false;
         let mut toggle_fullscreen = false;
         let mut toggle_presentation = false;
+        let mut exit_book = false;
         let mut leave = false;
         let mut close_find = false;
         let mut reopen_tab = false;
@@ -1551,9 +1646,11 @@ impl WofficesApp {
             {
                 import_folder = true;
             }
-            // `Esc` sale primero de presentación, luego cierra búsqueda, luego pantalla completa.
+            // `Esc` sale primero de presentación, luego modo libro, búsqueda o pantalla completa.
             if esc_pressed && self.screen == Screen::Reader && self.presentation_mode {
                 toggle_presentation = true;
+            } else if esc_pressed && self.screen == Screen::Reader && self.book_mode {
+                exit_book = true;
             } else if esc_pressed && self.screen == Screen::Reader && self.find.open {
                 close_find = true;
             } else if esc_pressed && self.fullscreen {
@@ -1566,6 +1663,9 @@ impl WofficesApp {
         if open_palette {
             self.overlays.open_palette();
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(PALETTE_INPUT_ID)));
+        }
+        if exit_book {
+            self.exit_book_mode();
         }
         if open_search {
             if self.screen == Screen::Library && !self.library_view.search.trim().is_empty() {
@@ -1635,6 +1735,7 @@ impl WofficesApp {
             total_pages: self.total_pages,
             fullscreen: self.fullscreen,
             presentation_mode: self.presentation_mode,
+            book_mode: self.book_mode,
             split_open: self.split.active,
             split_sync: self.split.sync_scroll,
             edit_mode: self.edit_mode,

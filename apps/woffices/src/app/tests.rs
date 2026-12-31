@@ -400,6 +400,45 @@ fn prune_and_prioritize_uploads_drops_skipped_slides_and_moves_current_first() {
 }
 
 #[test]
+fn prune_and_prioritize_window_keeps_book_spread_and_preload() {
+    let make_upload = |page: usize, generation: u64, next: usize| PendingUpload {
+        page,
+        quality: RenderQuality::Sharp,
+        generation,
+        data: woffices_core::RasterImage {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+        },
+        display_width: 1.0,
+        display_height: 1.0,
+        bands: 1,
+        next,
+        uploaded: Vec::new(),
+    };
+    let mut queue = VecDeque::from([
+        make_upload(10, 5, 0),
+        make_upload(4, 5, 0),
+        make_upload(2, 5, 0),
+        make_upload(1, 5, 0),
+        make_upload(0, 5, 0),
+    ]);
+    let mut pending = FxHashMap::from_iter([
+        (0, RenderQuality::Sharp),
+        (1, RenderQuality::Sharp),
+        (2, RenderQuality::Sharp),
+        (4, RenderQuality::Sharp),
+        (10, RenderQuality::Sharp),
+    ]);
+    // Pliego actual [1,2] (índice 0-based), ventana [0..=4] con prioridad 1.
+    reader_render::prune_and_prioritize_window(&mut queue, &mut pending, 5, Some((0, 4, 1)));
+    let pages: Vec<usize> = queue.iter().map(|job| job.page).collect();
+    assert_eq!(pages, vec![1, 4, 2, 0]);
+    assert!(!pending.contains_key(&10));
+    assert!(pending.contains_key(&4));
+}
+
+#[test]
 fn page_export_filename_uses_stem_and_one_based_page() {
     assert_eq!(
         page_export_filename(Some(Path::new(r"C:\docs\informe.pdf")), 0),

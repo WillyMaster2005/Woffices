@@ -185,6 +185,9 @@ impl WofficesApp {
     /// refrescando el catálogo solo si hubo cambios pendientes.
     pub(super) fn exit_reader_to_library(&mut self) {
         self.screen = Screen::Library;
+        self.book_mode = false;
+        self.book_turn = None;
+        self.last_book_wheel = None;
         // La rotación es temporal de sesión: al volver a Biblioteca se restablece a 0°.
         self.reset_view_rotation();
         self.release_inactive_reader_caches();
@@ -340,6 +343,7 @@ impl WofficesApp {
             }
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::TogglePresentation => self.toggle_presentation(ctx),
+            PaletteAction::ToggleBookMode => self.toggle_book_mode(),
             PaletteAction::ToggleSplit => self.toggle_split_view(),
             PaletteAction::ToggleSplitSync => self.toggle_split_sync(),
             PaletteAction::SwapSplitPanes => self.swap_split_panes(),

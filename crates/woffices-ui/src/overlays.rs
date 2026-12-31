@@ -42,6 +42,7 @@ pub struct PaletteContext {
     pub total_pages: usize,
     pub fullscreen: bool,
     pub presentation_mode: bool,
+    pub book_mode: bool,
     pub split_open: bool,
     pub split_sync: bool,
     pub edit_mode: bool,
@@ -90,6 +91,8 @@ pub enum PaletteAction {
     ToggleFullscreen,
     /// Alterna el modo presentación sin HUD (`F5`).
     TogglePresentation,
+    /// Alterna el Modo libro / Hojear (`B`).
+    ToggleBookMode,
     /// Alterna la vista dividida del lector (`Ctrl + \`).
     ToggleSplit,
     /// Activa o desactiva el scroll sincronizado en vista dividida.
@@ -453,6 +456,25 @@ fn items_with_tabs(
                         "Page fit to fullscreen with no HUD",
                     )),
                     keys: "F5",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ToggleBookMode,
+                    icon: icons::BOOK,
+                    label: Cow::Borrowed(if context.book_mode {
+                        tr("Salir del modo libro", "Exit book mode")
+                    } else {
+                        tr("Modo libro (hojear)", "Book mode (flip)")
+                    }),
+                    subtitle: Cow::Borrowed(tr(
+                        "Pliegos centrados con portada suelta opcional",
+                        "Centered spreads with optional standalone cover",
+                    )),
+                    keys: "B",
                 },
             );
             if !context.edit_mode {
@@ -1470,6 +1492,9 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Rotar vista 90° (temporal)", "Ctrl Shift R"),
             ("Modo presentación", "F5"),
             ("Ajustar página / ancho (presentación)", "F"),
+            ("Modo libro (hojear)", "B"),
+            ("Ajustar pliego / ancho (modo libro)", "F"),
+            ("Portada suelta (modo libro)", "C"),
             ("Imprimir documento", "Ctrl P"),
             ("Zoom", "Ctrl + / − / 0"),
             ("Volver a la biblioteca", "Esc"),
@@ -1518,6 +1543,15 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Ajustar página / ancho (presentación)" => tr(
             "Ajustar página / ancho (presentación)",
             "Fit page / width (presentation)",
+        ),
+        "Modo libro (hojear)" => tr("Modo libro (hojear)", "Book mode (flip)"),
+        "Ajustar pliego / ancho (modo libro)" => tr(
+            "Ajustar pliego / ancho (modo libro)",
+            "Fit spread / width (book mode)",
+        ),
+        "Portada suelta (modo libro)" => tr(
+            "Portada suelta (modo libro)",
+            "Standalone cover (book mode)",
         ),
         "Imprimir documento" => tr("Imprimir documento", "Print document"),
         "Volver a la biblioteca" => tr("Volver a la biblioteca", "Back to library"),
@@ -1783,6 +1817,7 @@ mod tests {
             total_pages: 5,
             fullscreen: false,
             presentation_mode: false,
+            book_mode: false,
             split_open: false,
             split_sync: false,
             edit_mode: false,
@@ -1818,6 +1853,7 @@ mod tests {
             total_pages: 0,
             fullscreen: false,
             presentation_mode: false,
+            book_mode: false,
             split_open: false,
             split_sync: false,
             edit_mode: false,
@@ -2199,6 +2235,38 @@ mod tests {
                 .any(|item| item.action == PaletteAction::CloseTabAt(1)
                     && item.label == "Close tab: Don Quijote")
         );
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+    }
+
+    #[test]
+    fn palette_offers_book_mode_in_es_and_en() {
+        let base = PaletteContext {
+            in_reader: true,
+            total_pages: 10,
+            ..PaletteContext::default()
+        };
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let es_enter = items("libro", &[], base);
+        assert!(es_enter.iter().any(|item| {
+            item.action == PaletteAction::ToggleBookMode && item.label == "Modo libro (hojear)"
+        }));
+        let es_exit = items(
+            "salir",
+            &[],
+            PaletteContext {
+                book_mode: true,
+                ..base
+            },
+        );
+        assert!(es_exit.iter().any(|item| {
+            item.action == PaletteAction::ToggleBookMode && item.label == "Salir del modo libro"
+        }));
+
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let en_enter = items("book", &[], base);
+        assert!(en_enter.iter().any(|item| {
+            item.action == PaletteAction::ToggleBookMode && item.label == "Book mode (flip)"
+        }));
         crate::i18n::set_locale(crate::i18n::Locale::Es);
     }
 }

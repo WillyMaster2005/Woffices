@@ -1,3 +1,4 @@
+pub mod book;
 pub mod canvas;
 pub mod find;
 pub mod outline;
@@ -7,6 +8,12 @@ pub mod split;
 pub mod tabs;
 pub mod toolbar;
 
+pub use book::{
+    BOOK_TURN_DURATION_MS, BookAction, BookFit, BookOutput, BookSpread, BookTurnState,
+    BookViewState, book_edge_counts, book_edge_padding, book_fit_zoom, book_fit_zoom_for_mode,
+    book_page_spread, book_spread_count, book_spread_pages, book_spread_rects,
+    book_spread_rects_with_fit, render_book,
+};
 pub use canvas::{
     AUTO_SCROLL_BAND, AUTO_SCROLL_MAX_SPEED, BoxHandle, CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN,
     CanvasDocument, CanvasEditState, CanvasInteraction, CanvasOutput, ObjectDrag, PAGE_GAP,

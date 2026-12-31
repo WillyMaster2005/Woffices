@@ -57,6 +57,12 @@ pub enum ToolbarAction {
     ToggleSplit,
     /// Alterna entre vista de 1 página y vista de 2 páginas lado a lado (`D`).
     ToggleTwoPage,
+    /// Alterna el Modo libro / Hojear (`B`).
+    ToggleBookMode,
+    /// Alterna la portada suelta dentro del Modo libro (`C`).
+    ToggleBookCover,
+    /// Alterna entre ajuste de pliego completo y ancho de ventana en Modo libro (`F`).
+    ToggleBookFit,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
     ExportPage,
     /// Abre el diálogo nativo de impresión (`Ctrl + P`, ADR-0020).
@@ -99,7 +105,7 @@ pub struct ToolbarState<'a> {
     pub view_rotation_deg: u16,
 }
 
-/// Dibuja la barra superior minimalista del lector (botones *ghost* y selector de papel).
+/// Dibuja la barra superior minimalista del lector (contexto a la izquierda y controles a la derecha).
 pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<ToolbarAction> {
     let ToolbarState {
         has_document,
@@ -379,84 +385,95 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 action = Some(ToolbarAction::ToggleFind);
             }
 
-            if let Some(meta) = doc_meta {
-                let remaining = (ui.available_width() - 8.0).max(0.0);
-                if remaining > 72.0 {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_max_width(remaining);
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if !has_tabs {
-                            if let Some(tex_id) = meta.thumbnail {
-                                let (thumb_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(21.0, 28.0),
-                                    egui::Sense::hover(),
-                                );
-                                let rounding = Rounding::same(RADIUS_XS);
-                                ui.painter().add(egui::epaint::RectShape {
-                                    rect: thumb_rect,
-                                    rounding,
-                                    fill: Color32::WHITE,
-                                    stroke: Stroke::NONE,
-                                    blur_width: 0.0,
-                                    fill_texture_id: tex_id,
-                                    uv: Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                });
-                                ui.painter().rect_stroke(
-                                    thumb_rect,
-                                    rounding,
-                                    Stroke::new(1.0_f32, Theme::border_subtle()),
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(icons::FILE_PDF)
-                                        .size(14.5)
-                                        .color(Theme::accent_text()),
-                                );
-                            }
-                        }
-                        let clean_title = crate::display::clean_display_title(meta.title);
-                        let author = crate::display::clean_display_author(meta.author);
-                        if has_tabs && !fullscreen {
-                            if let Some(author) = author {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(author)
-                                            .size(11.5)
-                                            .color(Theme::text_muted()),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        } else if let Some(author) = author {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.add(
-                                    egui::Label::new(
-                                        Theme::semibold(clean_title, 12.5)
-                                            .color(Theme::text_primary()),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(author).size(10.0).color(Theme::text_muted()),
-                                    )
-                                    .truncate(),
-                                );
+            let remaining = (ui.available_width() - 8.0).max(0.0);
+            if let Some(meta) = doc_meta
+                && remaining > 72.0
+            {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(remaining);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if !has_tabs {
+                        if let Some(tex_id) = meta.thumbnail {
+                            let (thumb_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(21.0, 28.0), egui::Sense::hover());
+                            let rounding = Rounding::same(RADIUS_XS);
+                            ui.painter().add(egui::epaint::RectShape {
+                                rect: thumb_rect,
+                                rounding,
+                                fill: Color32::WHITE,
+                                stroke: Stroke::NONE,
+                                blur_width: 0.0,
+                                fill_texture_id: tex_id,
+                                uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                             });
+                            ui.painter().rect_stroke(
+                                thumb_rect,
+                                rounding,
+                                Stroke::new(1.0_f32, Theme::border_subtle()),
+                            );
                         } else {
+                            ui.label(
+                                RichText::new(icons::FILE_PDF)
+                                    .size(14.5)
+                                    .color(Theme::accent_text()),
+                            );
+                        }
+                    }
+                    let clean_title = crate::display::clean_display_title(meta.title);
+                    let author = crate::display::clean_display_author(meta.author);
+                    if has_tabs && !fullscreen {
+                        let page_unit = if crate::i18n::is_english() {
+                            "pp."
+                        } else {
+                            "pág."
+                        };
+                        let meta_line = match (author, total_pages > 0) {
+                            (Some(a), true) => format!("·  {a}  ·  {total_pages} {page_unit}"),
+                            (Some(a), false) => format!("·  {a}"),
+                            (None, true) => format!("·  {total_pages} {page_unit}"),
+                            (None, false) => String::new(),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                Theme::semibold(clean_title, 12.0).color(Theme::text_secondary()),
+                            )
+                            .truncate(),
+                        );
+                        if !meta_line.is_empty() && remaining > 240.0 {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(meta_line)
+                                        .size(11.5)
+                                        .color(Theme::text_muted()),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    } else if let Some(author) = author {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             ui.add(
                                 egui::Label::new(
                                     Theme::semibold(clean_title, 12.5).color(Theme::text_primary()),
                                 )
                                 .truncate(),
                             );
-                        }
-                    });
-                }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(author).size(10.0).color(Theme::text_muted()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                Theme::semibold(clean_title, 12.5).color(Theme::text_primary()),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
             }
         });
     });
@@ -837,6 +854,10 @@ pub struct ReaderHudState<'a> {
     pub total_pages: usize,
     pub zoom: f32,
     pub two_page: bool,
+    pub book_mode: bool,
+    pub book_standalone_cover: bool,
+    pub book_fit_width: bool,
+    pub fullscreen: bool,
     pub hud_opacity: f32,
 }
 
@@ -855,7 +876,9 @@ pub fn render_reader_hud(
         total_pages,
         zoom,
         two_page,
+        book_mode,
         hud_opacity,
+        ..
     } = state;
     if let Some(error) = error_message {
         egui::Area::new(egui::Id::new("reader_hud_status"))
@@ -899,6 +922,10 @@ pub fn render_reader_hud(
         return None;
     }
 
+    if book_mode {
+        return render_book_hud(ctx, state);
+    }
+
     let mut action = None;
     egui::Area::new(egui::Id::new("reader_floating_hud"))
         .order(egui::Order::Foreground)
@@ -909,171 +936,395 @@ pub fn render_reader_hud(
             let pill = hud_pill_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
-
-                    // Bloque de paginación.
-                    let prev_enabled = current_page > 0;
-                    let prev_label = tr("Página anterior (← / RePág)", "Previous page (← / PgUp)");
-                    let prev_resp = ui
-                        .add_enabled(
-                            prev_enabled,
-                            egui::Button::new(RichText::new(icons::CARET_LEFT).size(13.0).color(
-                                if prev_enabled {
-                                    Theme::text_primary()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                            ))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(RADIUS_PILL)),
-                        )
-                        .on_hover_text(prev_label);
-                    prev_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            prev_enabled,
-                            prev_label,
-                        )
-                    });
-                    if prev_resp.clicked() {
-                        action = Some(ToolbarAction::PrevPage);
-                    }
-
-                    egui::Frame::none()
-                        .fill(Theme::bg_subtle())
-                        .rounding(Rounding::same(RADIUS_SM))
-                        .inner_margin(Margin::symmetric(6.0, 2.0))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let input = egui::TextEdit::singleline(page_input)
-                                .id(egui::Id::new(PAGE_INPUT_ID))
-                                .frame(false)
-                                .desired_width(28.0)
-                                .char_limit(5)
-                                .font(egui::TextStyle::Monospace);
-                            let response = ui.add(input);
-                            let commit = response.lost_focus()
-                                || (response.has_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                            if commit {
-                                if let Ok(number) = page_input.trim().parse::<usize>()
-                                    && (1..=total_pages).contains(&number)
-                                {
-                                    action = Some(ToolbarAction::SetPage(number - 1));
-                                }
-                                response.surrender_focus();
-                            }
-                            ui.label(
-                                RichText::new(format!("/ {total_pages}"))
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(Theme::text_muted()),
-                            );
-                        });
-
-                    let next_enabled = current_page + 1 < total_pages;
-                    let next_label = tr("Página siguiente (→ / AvPág)", "Next page (→ / PgDn)");
-                    let next_resp = ui
-                        .add_enabled(
-                            next_enabled,
-                            egui::Button::new(RichText::new(icons::CARET_RIGHT).size(13.0).color(
-                                if next_enabled {
-                                    Theme::text_primary()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                            ))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(RADIUS_PILL)),
-                        )
-                        .on_hover_text(next_label);
-                    next_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            next_enabled,
-                            next_label,
-                        )
-                    });
-                    if next_resp.clicked() {
-                        action = Some(ToolbarAction::NextPage);
-                    }
-
-                    // Divisor vertical fino.
-                    let (_, sep) = ui.allocate_space(Vec2::new(10.0, 16.0));
-                    ui.painter().vline(
-                        sep.center().x,
-                        sep.y_range(),
-                        Stroke::new(1.0_f32, Theme::border_subtle()),
-                    );
-
-                    // Bloque de zoom.
-                    let zoom_out_label = tr("Reducir zoom (Ctrl −)", "Zoom out (Ctrl −)");
-                    let zoom_out_resp =
-                        ghost_button(ui, icons::MINUS, false).on_hover_text(zoom_out_label);
-                    zoom_out_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_out_label)
-                    });
-                    if zoom_out_resp.clicked() {
-                        action = Some(ToolbarAction::ZoomOut);
-                    }
-
-                    let zoom_percent = (zoom * 100.0).round() as i32;
-                    let reset_btn = egui::Button::new(
-                        RichText::new(format!("{zoom_percent}%"))
-                            .size(11.5)
-                            .monospace()
-                            .color(Theme::text_primary()),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .rounding(Rounding::same(RADIUS_SM));
-                    if ui
-                        .add(reset_btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tr(
-                            "Restablecer zoom al 100 % (Ctrl 0)",
-                            "Reset zoom to 100% (Ctrl 0)",
-                        ))
-                        .clicked()
+                    if let Some(a) =
+                        render_pager_controls(ui, current_page, total_pages, page_input)
                     {
-                        action = Some(ToolbarAction::ResetZoom);
+                        action = Some(a);
                     }
+                    draw_toolbar_divider(ui);
+                    if let Some(a) = render_zoom_controls(ui, zoom) {
+                        action = Some(a);
+                    }
+                    if let Some(a) = render_view_mode_toggles(ui, two_page, book_mode, false) {
+                        action = Some(a);
+                    }
+                });
+            });
+            crate::theme::paint_top_highlight(ui.painter(), pill.response.rect, RADIUS_PILL);
+        });
 
-                    let zoom_in_label = tr("Aumentar zoom (Ctrl +)", "Zoom in (Ctrl +)");
-                    let zoom_in_resp =
-                        ghost_button(ui, icons::PLUS, false).on_hover_text(zoom_in_label);
-                    zoom_in_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_in_label)
-                    });
-                    if zoom_in_resp.clicked() {
-                        action = Some(ToolbarAction::ZoomIn);
-                    }
+    action
+}
 
-                    let fit_label = tr("Ajustar al ancho de la ventana", "Fit to window width");
-                    let fit_resp =
-                        ghost_button(ui, icons::ARROWS_HORIZONTAL, false).on_hover_text(fit_label);
-                    fit_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, fit_label)
-                    });
-                    if fit_resp.clicked() {
-                        action = Some(ToolbarAction::FitWidth);
-                    }
+fn draw_toolbar_divider(ui: &mut egui::Ui) {
+    let (_, sep) = ui.allocate_space(Vec2::new(10.0, 16.0));
+    ui.painter().vline(
+        sep.center().x,
+        sep.y_range(),
+        Stroke::new(1.0_f32, Theme::border_subtle()),
+    );
+}
 
-                    let two_page_label = tr("Vista a doble página (D)", "Two-page view (D)");
-                    let two_page_resp =
-                        ghost_button(ui, icons::BOOK_OPEN, two_page).on_hover_text(two_page_label);
-                    two_page_resp.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::Button,
-                            true,
-                            two_page,
-                            two_page_label,
-                        )
-                    });
-                    if two_page_resp.clicked() {
-                        action = Some(ToolbarAction::ToggleTwoPage);
-                    }
+fn render_pager_controls(
+    ui: &mut egui::Ui,
+    current_page: usize,
+    total_pages: usize,
+    page_input: &mut String,
+) -> Option<ToolbarAction> {
+    let mut action = None;
+    let prev_enabled = current_page > 0;
+    let prev_label = tr("Página anterior (← / RePág)", "Previous page (← / PgUp)");
+    let prev_resp = ui
+        .add_enabled(
+            prev_enabled,
+            egui::Button::new(
+                RichText::new(icons::CARET_LEFT)
+                    .size(13.0)
+                    .color(if prev_enabled {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_muted()
+                    }),
+            )
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(RADIUS_PILL)),
+        )
+        .on_hover_text(prev_label);
+    prev_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, prev_enabled, prev_label)
+    });
+    if prev_resp.clicked() {
+        action = Some(ToolbarAction::PrevPage);
+    }
+
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .rounding(Rounding::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let input = egui::TextEdit::singleline(page_input)
+                .id(egui::Id::new(PAGE_INPUT_ID))
+                .frame(false)
+                .desired_width(28.0)
+                .char_limit(5)
+                .font(egui::TextStyle::Monospace);
+            let response = ui.add(input);
+            let commit = response.lost_focus()
+                || (response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if commit {
+                if let Ok(number) = page_input.trim().parse::<usize>()
+                    && (1..=total_pages).contains(&number)
+                {
+                    action = Some(ToolbarAction::SetPage(number - 1));
+                }
+                response.surrender_focus();
+            }
+            ui.label(
+                RichText::new(format!("/ {total_pages}"))
+                    .size(11.5)
+                    .monospace()
+                    .color(Theme::text_muted()),
+            );
+        });
+
+    let next_enabled = current_page + 1 < total_pages;
+    let next_label = tr("Página siguiente (→ / AvPág)", "Next page (→ / PgDn)");
+    let next_resp = ui
+        .add_enabled(
+            next_enabled,
+            egui::Button::new(RichText::new(icons::CARET_RIGHT).size(13.0).color(
+                if next_enabled {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_muted()
+                },
+            ))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(RADIUS_PILL)),
+        )
+        .on_hover_text(next_label);
+    next_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, next_enabled, next_label)
+    });
+    if next_resp.clicked() {
+        action = Some(ToolbarAction::NextPage);
+    }
+    action
+}
+
+fn render_zoom_controls(ui: &mut egui::Ui, zoom: f32) -> Option<ToolbarAction> {
+    let mut action = None;
+    let zoom_out_label = tr("Reducir zoom (Ctrl −)", "Zoom out (Ctrl −)");
+    let zoom_out_resp = ghost_button(ui, icons::MINUS, false).on_hover_text(zoom_out_label);
+    zoom_out_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_out_label));
+    if zoom_out_resp.clicked() {
+        action = Some(ToolbarAction::ZoomOut);
+    }
+
+    let zoom_percent = (zoom * 100.0).round() as i32;
+    let reset_btn = egui::Button::new(
+        RichText::new(format!("{zoom_percent}%"))
+            .size(11.5)
+            .monospace()
+            .color(Theme::text_primary()),
+    )
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(RADIUS_SM));
+    if ui
+        .add(reset_btn)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr(
+            "Restablecer zoom al 100 % (Ctrl 0)",
+            "Reset zoom to 100% (Ctrl 0)",
+        ))
+        .clicked()
+    {
+        action = Some(ToolbarAction::ResetZoom);
+    }
+
+    let zoom_in_label = tr("Aumentar zoom (Ctrl +)", "Zoom in (Ctrl +)");
+    let zoom_in_resp = ghost_button(ui, icons::PLUS, false).on_hover_text(zoom_in_label);
+    zoom_in_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, zoom_in_label));
+    if zoom_in_resp.clicked() {
+        action = Some(ToolbarAction::ZoomIn);
+    }
+
+    let fit_label = tr("Ajustar al ancho de la ventana", "Fit to window width");
+    let fit_resp = ghost_button(ui, icons::ARROWS_HORIZONTAL, false).on_hover_text(fit_label);
+    fit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, fit_label));
+    if fit_resp.clicked() {
+        action = Some(ToolbarAction::FitWidth);
+    }
+    action
+}
+
+fn render_view_mode_toggles(
+    ui: &mut egui::Ui,
+    two_page: bool,
+    book_mode: bool,
+    show_labels: bool,
+) -> Option<ToolbarAction> {
+    let mut action = None;
+    let two_page_text = if show_labels {
+        format!("{}  {}", icons::BOOK_OPEN, tr("Doble", "Spread"))
+    } else {
+        icons::BOOK_OPEN.to_owned()
+    };
+    let two_page_label = tr("Vista a doble página (D)", "Two-page view (D)");
+    let two_page_resp = ghost_button(ui, two_page_text, two_page);
+    two_page_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, two_page, two_page_label)
+    });
+    if crate::theme::non_interactive_hover_text(two_page_resp, two_page_label).clicked() {
+        action = Some(ToolbarAction::ToggleTwoPage);
+    }
+
+    let book_text = if show_labels {
+        format!("{}  {}", icons::BOOK, tr("Libro", "Book"))
+    } else {
+        icons::BOOK.to_owned()
+    };
+    let book_label = tr("Modo libro / hojear (B)", "Book mode / flip (B)");
+    let book_resp = ghost_button(ui, book_text, book_mode);
+    book_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, book_mode, book_label)
+    });
+    if crate::theme::non_interactive_hover_text(book_resp, book_label).clicked() {
+        action = Some(ToolbarAction::ToggleBookMode);
+    }
+    action
+}
+
+#[derive(Clone, Copy)]
+struct BookHudControls {
+    current_page: usize,
+    total_pages: usize,
+    standalone_cover: bool,
+    fit_width: bool,
+    fullscreen: bool,
+    include_fullscreen: bool,
+    show_labels: bool,
+}
+
+fn render_book_controls(ui: &mut egui::Ui, ctrl: BookHudControls) -> Option<ToolbarAction> {
+    let spread_idx =
+        crate::reader::book_page_spread(ctrl.current_page, ctrl.total_pages, ctrl.standalone_cover);
+    let spread_count = crate::reader::book_spread_count(ctrl.total_pages, ctrl.standalone_cover);
+    let spread =
+        crate::reader::book_spread_pages(spread_idx, ctrl.total_pages, ctrl.standalone_cover);
+    let range_text = match (spread.left, spread.right) {
+        (Some(l), Some(r)) => format!("{}–{} / {}", l + 1, r + 1, ctrl.total_pages),
+        (Some(p), None) | (None, Some(p)) => format!("{} / {}", p + 1, ctrl.total_pages),
+        (None, None) => format!("0 / {}", ctrl.total_pages),
+    };
+
+    let mut action = None;
+    let prev_enabled = spread_idx > 0;
+    let prev_label = tr("Pliego anterior (← / RePág)", "Previous spread (← / PgUp)");
+    let prev_resp = ui.add_enabled(
+        prev_enabled,
+        egui::Button::new(
+            RichText::new(icons::CARET_LEFT)
+                .size(13.0)
+                .color(if prev_enabled {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_muted()
+                }),
+        )
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(RADIUS_PILL)),
+    );
+    prev_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, prev_enabled, prev_label)
+    });
+    if crate::theme::non_interactive_hover_text(prev_resp, prev_label).clicked() {
+        action = Some(ToolbarAction::PrevPage);
+    }
+
+    ui.label(
+        RichText::new(range_text)
+            .size(11.5)
+            .monospace()
+            .color(Theme::text_primary()),
+    );
+
+    let next_enabled = spread_idx + 1 < spread_count;
+    let next_label = tr("Pliego siguiente (→ / AvPág)", "Next spread (→ / PgDn)");
+    let next_resp =
+        ui.add_enabled(
+            next_enabled,
+            egui::Button::new(RichText::new(icons::CARET_RIGHT).size(13.0).color(
+                if next_enabled {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_muted()
+                },
+            ))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(RADIUS_PILL)),
+        );
+    next_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, next_enabled, next_label)
+    });
+    if crate::theme::non_interactive_hover_text(next_resp, next_label).clicked() {
+        action = Some(ToolbarAction::NextPage);
+    }
+
+    draw_toolbar_divider(ui);
+
+    let fit_text = if ctrl.show_labels {
+        format!(
+            "{}  {}",
+            icons::ARROWS_HORIZONTAL,
+            if ctrl.fit_width {
+                tr("Pliego", "Spread")
+            } else {
+                tr("Ancho", "Width")
+            }
+        )
+    } else {
+        icons::ARROWS_HORIZONTAL.to_owned()
+    };
+    let fit_tip = tr(
+        "Alternar entre pliego completo y ancho para ampliar texto (F)",
+        "Toggle between full spread and width fit for larger text (F)",
+    );
+    let fit_resp = ghost_button(ui, fit_text, ctrl.fit_width);
+    fit_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, ctrl.fit_width, fit_tip)
+    });
+    if crate::theme::non_interactive_hover_text(fit_resp, fit_tip).clicked() {
+        action = Some(ToolbarAction::ToggleBookFit);
+    }
+
+    let cover_text = if ctrl.show_labels {
+        format!("{}  {}", icons::BOOK, tr("Portada", "Cover"))
+    } else {
+        icons::BOOK.to_owned()
+    };
+    let cover_tip = tr(
+        "Mostrar primera página sola (C)",
+        "Show first page alone (C)",
+    );
+    let cover_resp = ghost_button(ui, cover_text, ctrl.standalone_cover);
+    cover_resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            true,
+            ctrl.standalone_cover,
+            cover_tip,
+        )
+    });
+    if crate::theme::non_interactive_hover_text(cover_resp, cover_tip).clicked() {
+        action = Some(ToolbarAction::ToggleBookCover);
+    }
+
+    if ctrl.include_fullscreen {
+        let fs_tip = tr(
+            "Pantalla completa sin barras (F11)",
+            "Fullscreen without bars (F11)",
+        );
+        let fs_resp = ghost_button(ui, icons::CORNERS_OUT, ctrl.fullscreen);
+        fs_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, ctrl.fullscreen, fs_tip)
+        });
+        if crate::theme::non_interactive_hover_text(fs_resp, fs_tip).clicked() {
+            action = Some(ToolbarAction::ToggleFullscreen);
+        }
+    }
+
+    let exit_tip = tr("Salir del modo libro (B / Esc)", "Exit book mode (B / Esc)");
+    let exit_resp = ghost_button(ui, icons::X, false);
+    exit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, exit_tip));
+    if crate::theme::non_interactive_hover_text(exit_resp, exit_tip).clicked() {
+        action = Some(ToolbarAction::ToggleBookMode);
+    }
+    action
+}
+
+fn render_book_hud(ctx: &egui::Context, state: ReaderHudState<'_>) -> Option<ToolbarAction> {
+    let ReaderHudState {
+        canvas_rect,
+        current_page,
+        total_pages,
+        book_standalone_cover: standalone_cover,
+        book_fit_width: fit_width,
+        fullscreen,
+        hud_opacity,
+        ..
+    } = state;
+
+    let mut action = None;
+    egui::Area::new(egui::Id::new("reader_book_hud"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -18.0))
+        .constrain_to(canvas_rect)
+        .show(ctx, |ui| {
+            ui.set_opacity(hud_opacity.clamp(0.0, 1.0));
+            let pill = hud_pill_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                    action = render_book_controls(
+                        ui,
+                        BookHudControls {
+                            current_page,
+                            total_pages,
+                            standalone_cover,
+                            fit_width,
+                            fullscreen,
+                            include_fullscreen: true,
+                            show_labels: true,
+                        },
+                    );
                 });
             });
             crate::theme::paint_top_highlight(ui.painter(), pill.response.rect, RADIUS_PILL);
@@ -1171,6 +1422,10 @@ mod tests {
                     total_pages: 13,
                     zoom: 1.64,
                     two_page: false,
+                    book_mode: false,
+                    book_standalone_cover: true,
+                    book_fit_width: false,
+                    fullscreen: false,
                     hud_opacity: 1.0,
                 },
                 &mut page_input,
@@ -1400,5 +1655,67 @@ mod tests {
             matches!(last_action, Some(ToolbarAction::ExportPage)),
             "clic en Exportar no devolvió ToolbarAction::ExportPage"
         );
+    }
+
+    #[test]
+    fn book_hud_renders_spread_label_and_cover_toggle_in_es_and_en() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 700.0));
+        let run_hud = |locale: crate::i18n::Locale, current_page: usize, cover: bool| {
+            crate::i18n::set_locale(locale);
+            let mut page_input = "1".to_owned();
+            let mut draw = |ctx: &egui::Context| {
+                let _ = render_reader_hud(
+                    ctx,
+                    ReaderHudState {
+                        canvas_rect: screen,
+                        has_document: true,
+                        is_loading: false,
+                        error_message: None,
+                        current_page,
+                        total_pages: 10,
+                        zoom: 1.0,
+                        two_page: false,
+                        book_mode: true,
+                        book_standalone_cover: cover,
+                        book_fit_width: false,
+                        fullscreen: false,
+                        hud_opacity: 1.0,
+                    },
+                    &mut page_input,
+                );
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                &mut draw,
+            );
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                &mut draw,
+            );
+            out.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let es_cover = run_hud(crate::i18n::Locale::Es, 0, true);
+        assert!(es_cover.iter().any(|t| t.contains("1 / 10")));
+        assert!(es_cover.iter().any(|t| t.contains("Portada")));
+
+        let en_spread = run_hud(crate::i18n::Locale::En, 1, true);
+        assert!(en_spread.iter().any(|t| t.contains("2–3 / 10")));
+        assert!(en_spread.iter().any(|t| t.contains("Cover")));
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
     }
 }

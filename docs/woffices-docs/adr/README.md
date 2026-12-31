@@ -27,6 +27,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0021](0021-aislamiento-pdfium-proceso-hijo.md) | Aislamiento de PDFium en proceso hijo (`--pdf-worker`) | Aceptada |
 | [0022](0022-ocr-local-opcional.md) | OCR local opcional (`woffices-ocr`: `Windows.Media.Ocr` + Tesseract externo) | Aceptada |
 | [0023](0023-vista-dividida-lector.md) | Vista dividida del lector (mismo PDF o segundo `--pdf-worker` perezoso) | Aceptada |
+| [0024](0024-modo-libro-lector.md) | Modo libro (*Hojear*) con pliegos centrados, portada suelta y lomo editorial | Aceptada |
 
 ---
 

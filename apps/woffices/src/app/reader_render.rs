@@ -71,12 +71,22 @@ impl WofficesApp {
     /// milisegundos y se sentía como un tirón al deslizar. Al trocearla, el
     /// peor fotograma cuesta una fracción y la hoja aparece mientras llega.
     pub(super) fn upload_pending_bands(&mut self, ctx: &egui::Context) {
-        let presentation_current = self.presentation_mode.then_some(self.current_page);
-        prune_and_prioritize_uploads(
+        let window = if self.presentation_mode {
+            Some((
+                self.current_page.saturating_sub(1),
+                self.current_page.saturating_add(1),
+                self.current_page,
+            ))
+        } else if self.book_mode {
+            self.book_keep_window()
+        } else {
+            None
+        };
+        prune_and_prioritize_window(
             &mut self.upload_queue,
             &mut self.pending,
             self.generation,
-            presentation_current,
+            window,
         );
 
         let mut finished = false;
@@ -388,6 +398,135 @@ impl WofficesApp {
             self.pending.insert(page, RenderQuality::Sharp);
         }
     }
+    /// Rango de páginas válidas `(keep_min, keep_max, priority)` en Modo libro.
+    pub(super) fn book_keep_window(&self) -> Option<(usize, usize, usize)> {
+        if self.total_pages == 0 {
+            return None;
+        }
+        let spread_count =
+            woffices_ui::book_spread_count(self.total_pages, self.book_standalone_cover);
+        if spread_count == 0 {
+            return None;
+        }
+        let idx = woffices_ui::book_page_spread(
+            self.current_page,
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        let cur = woffices_ui::book_spread_pages(idx, self.total_pages, self.book_standalone_cover);
+        let prev = woffices_ui::book_spread_pages(
+            idx.saturating_sub(1),
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        let next = woffices_ui::book_spread_pages(
+            (idx + 1).min(spread_count - 1),
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        let keep_min = prev.first_page().or_else(|| cur.first_page())?;
+        let keep_max = next.last_page().or_else(|| cur.last_page())?;
+        let priority = cur.first_page()?;
+        Some((keep_min, keep_max, priority))
+    }
+
+    /// Pide en calidad nítida el pliego actual (prioritario) y precarga los
+    /// pliegos vecinos dentro de un presupuesto máximo de 3 pliegos (≤ 6 hojas).
+    pub(super) fn request_book_spread(&mut self, book_zoom: f32) {
+        if self.total_pages == 0 || self.page_sizes.len() != self.total_pages {
+            return;
+        }
+        let Some((keep_min, keep_max, _)) = self.book_keep_window() else {
+            return;
+        };
+        let spread_count =
+            woffices_ui::book_spread_count(self.total_pages, self.book_standalone_cover);
+        let idx = woffices_ui::book_page_spread(
+            self.current_page,
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        let cur = woffices_ui::book_spread_pages(idx, self.total_pages, self.book_standalone_cover);
+        let next = (idx + 1 < spread_count).then(|| {
+            woffices_ui::book_spread_pages(idx + 1, self.total_pages, self.book_standalone_cover)
+        });
+        let prev = (idx > 0).then(|| {
+            woffices_ui::book_spread_pages(idx - 1, self.total_pages, self.book_standalone_cover)
+        });
+
+        self.visible_range.store(
+            pack_range(cur.first_page().unwrap_or(0), cur.last_page().unwrap_or(0)),
+            Ordering::Relaxed,
+        );
+        self.page_views
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+        self.pending
+            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+
+        let generation = self.generation;
+        let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
+        let mut targets: Vec<usize> = Vec::with_capacity(6);
+        for spread in [Some(cur), next, prev].into_iter().flatten() {
+            for page in [spread.left, spread.right].into_iter().flatten() {
+                if !targets.contains(&page) {
+                    targets.push(page);
+                }
+            }
+        }
+        for page in targets {
+            let ready_sharp = self.page_views.get(&page).is_some_and(|view| {
+                view.generation == generation
+                    && view.complete
+                    && view.quality == RenderQuality::Sharp
+            });
+            if ready_sharp
+                || self.pending.get(&page) == Some(&RenderQuality::Sharp)
+                || queued.contains(&page)
+            {
+                continue;
+            }
+            let _ = self.requests.send(RenderRequest::Render {
+                page,
+                zoom: book_zoom,
+                pixels_per_point: self.pixels_per_point,
+                theme: self.page_theme,
+                preserve_images: self.preserve_images_for_theme(self.page_theme),
+                quality: RenderQuality::Sharp,
+                rotation_quarter_turns: self.view_rotation_steps,
+                generation,
+            });
+            self.pending.insert(page, RenderQuality::Sharp);
+        }
+    }
+}
+
+/// Descarta subidas obsoletas (otra generación o fuera de la ventana activa) y
+/// prioriza `priority_page` si el frente aún no ha subido franjas.
+pub(super) fn prune_and_prioritize_window(
+    queue: &mut std::collections::VecDeque<super::PendingUpload>,
+    pending: &mut rustc_hash::FxHashMap<usize, RenderQuality>,
+    generation: u64,
+    window: Option<(usize, usize, usize)>,
+) {
+    queue.retain(|job| {
+        let out_of_window = window
+            .is_some_and(|(keep_min, keep_max, _)| job.page < keep_min || job.page > keep_max);
+        let stale = job.generation != generation || out_of_window;
+        if stale && pending.get(&job.page) == Some(&job.quality) {
+            pending.remove(&job.page);
+        }
+        !stale
+    });
+
+    if let Some((_, _, priority_page)) = window
+        && queue
+            .front()
+            .is_some_and(|job| job.next == 0 && job.page != priority_page)
+        && let Some(pos) = queue.iter().position(|job| job.page == priority_page)
+        && let Some(job) = queue.remove(pos)
+    {
+        queue.push_front(job);
+    }
 }
 
 /// Descarta subidas obsoletas (otra generación o fuera de la ventana de
@@ -398,24 +537,10 @@ pub(super) fn prune_and_prioritize_uploads(
     generation: u64,
     presentation_current: Option<usize>,
 ) {
-    queue.retain(|job| {
-        let out_of_presentation_window = presentation_current.is_some_and(|current| {
-            job.page < current.saturating_sub(1) || job.page > current.saturating_add(1)
-        });
-        let stale = job.generation != generation || out_of_presentation_window;
-        if stale && pending.get(&job.page) == Some(&job.quality) {
-            pending.remove(&job.page);
-        }
-        !stale
-    });
-
-    if let Some(current) = presentation_current
-        && queue
-            .front()
-            .is_some_and(|job| job.next == 0 && job.page != current)
-        && let Some(pos) = queue.iter().position(|job| job.page == current)
-        && let Some(job) = queue.remove(pos)
-    {
-        queue.push_front(job);
-    }
+    prune_and_prioritize_window(
+        queue,
+        pending,
+        generation,
+        presentation_current.map(|c| (c.saturating_sub(1), c.saturating_add(1), c)),
+    );
 }

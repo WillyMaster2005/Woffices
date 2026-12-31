@@ -194,7 +194,7 @@ impl WofficesApp {
                 {
                     self.error_message = Some(message);
                     self.is_loading = false;
-                    if self.presentation_mode {
+                    if self.presentation_mode || self.book_mode {
                         ctx.request_repaint();
                     }
                 }
@@ -335,6 +335,16 @@ impl WofficesApp {
         if self.presentation_mode
             && (page < self.current_page.saturating_sub(1)
                 || page > self.current_page.saturating_add(1))
+        {
+            if self.pending.get(&page) == Some(&quality) {
+                self.pending.remove(&page);
+            }
+            return;
+        }
+        if self.book_mode
+            && self
+                .book_keep_window()
+                .is_some_and(|(keep_min, keep_max, _)| page < keep_min || page > keep_max)
         {
             if self.pending.get(&page) == Some(&quality) {
                 self.pending.remove(&page);

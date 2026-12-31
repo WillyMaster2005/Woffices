@@ -312,6 +312,12 @@ fn clamp_position(
 }
 
 /// Geometría previa de la ventana para restaurarla al salir de `F11`.
+#[derive(Clone, Copy)]
+struct BookTurnAnim {
+    started_at: Instant,
+    direction: i8,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SavedWindowState {
     outer_pos: Option<egui::Pos2>,
@@ -589,6 +595,14 @@ pub struct WofficesApp {
     presentation_fit: woffices_ui::PresentationFit,
     presentation_scroll_y: f32,
     last_presentation_wheel: Option<Instant>,
+    book_mode: bool,
+    book_standalone_cover: bool,
+    book_fit: woffices_ui::BookFit,
+    book_zoom_mult: f32,
+    book_scroll_y: f32,
+    book_max_scroll_y: f32,
+    book_turn: Option<BookTurnAnim>,
+    last_book_wheel: Option<Instant>,
     hud_last_active: Instant,
     screen: Screen,
     catalog: Option<Arc<CatalogStore>>,
@@ -977,6 +991,14 @@ impl WofficesApp {
             presentation_fit: woffices_ui::PresentationFit::Page,
             presentation_scroll_y: 0.0,
             last_presentation_wheel: None,
+            book_mode: false,
+            book_standalone_cover: true,
+            book_fit: woffices_ui::BookFit::Spread,
+            book_zoom_mult: 1.0,
+            book_scroll_y: 0.0,
+            book_max_scroll_y: 0.0,
+            book_turn: None,
+            last_book_wheel: None,
             hud_last_active: Instant::now(),
             screen,
             catalog,
@@ -1199,6 +1221,7 @@ impl eframe::App for WofficesApp {
         if self.screen == Screen::Reader
             && self.total_pages > 0
             && !self.presentation_mode
+            && !self.book_mode
             && !self.reader_modal_open()
         {
             let pointer_pos = raw_input
@@ -1254,7 +1277,7 @@ impl eframe::App for WofficesApp {
         // En el resto de la interfaz (Biblioteca, Búsqueda, Ajustes, Onboarding,
         // índice, paleta, diálogos y popups del editor), la rueda vertical pasa
         // al motor unificado `ScrollSpring`.
-        if !self.presentation_mode || self.overlays.any_open() {
+        if (!self.presentation_mode && !self.book_mode) || self.overlays.any_open() {
             woffices_ui::route_smooth_wheel(ctx, raw_input);
         }
     }
@@ -1331,6 +1354,9 @@ impl eframe::App for WofficesApp {
         self.handle_global_shortcuts(ctx);
         if self.presentation_mode && (self.screen != Screen::Reader || self.total_pages == 0) {
             self.exit_presentation(ctx);
+        }
+        if self.book_mode && (self.screen != Screen::Reader || self.total_pages == 0) {
+            self.exit_book_mode();
         }
         self.handle_dropped_files(ctx);
 

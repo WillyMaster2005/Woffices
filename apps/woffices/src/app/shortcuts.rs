@@ -86,6 +86,7 @@ impl WofficesApp {
         let mut redo_edit = false;
 
         let mut toggle_two_page = false;
+        let mut toggle_book_mode = false;
         let mut toggle_split = false;
         let mut rotate_view = false;
         let mut open_print = false;
@@ -229,6 +230,15 @@ impl WofficesApp {
             }
             if input.key_pressed(egui::Key::D) && !input.modifiers.ctrl {
                 toggle_two_page = true;
+            }
+            if input.key_pressed(egui::Key::B)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+                && !editing_text
+                && !editing_page
+            {
+                toggle_book_mode = true;
             }
 
             if input.key_pressed(egui::Key::Space) {
@@ -388,6 +398,9 @@ impl WofficesApp {
         if toggle_two_page {
             self.toggle_two_page();
         }
+        if toggle_book_mode {
+            self.toggle_book_mode();
+        }
         if toggle_split {
             self.toggle_split_view();
         }
@@ -414,11 +427,324 @@ impl WofficesApp {
     }
 
     pub(super) fn toggle_two_page(&mut self) {
+        if self.book_mode {
+            self.exit_book_mode();
+        }
         self.two_page = !self.two_page;
         let anchor_page = self.current_page;
         self.fit_current_width();
         self.desired_scroll_offset = Some(egui::vec2(0.0, self.page_top(anchor_page, self.zoom)));
         self.mark_interacted();
+    }
+
+    pub(super) fn toggle_book_mode(&mut self) {
+        if self.book_mode {
+            self.exit_book_mode();
+        } else {
+            self.enter_book_mode();
+        }
+    }
+
+    pub(super) fn enter_book_mode(&mut self) {
+        if self.screen != super::Screen::Reader || self.total_pages == 0 || self.book_mode {
+            return;
+        }
+        self.presentation_mode = false;
+        if self.split.active {
+            self.split.close();
+            self.split.sync_scroll = false;
+        }
+        if self.edit_mode {
+            self.edit_mode = false;
+            self.edit_tool = EditorTool::Select;
+        }
+        self.find.close();
+        self.context_menu = None;
+        self.scroll_spring.stop();
+        self.book_mode = true;
+        self.book_fit = woffices_ui::BookFit::Spread;
+        self.book_zoom_mult = 1.0;
+        self.book_scroll_y = 0.0;
+        self.book_max_scroll_y = 0.0;
+        self.book_turn = None;
+        self.last_book_wheel = None;
+        self.invalidate_render_cache();
+        self.mark_interacted();
+        self.show_toast(woffices_ui::tr(
+            "Modo libro · ←/→ hojear · F ancho/pliego · F11 sin barras · B/Esc salir",
+            "Book mode · ←/→ flip · F width/spread · F11 fullscreen · B/Esc exit",
+        ));
+    }
+
+    pub(super) fn exit_book_mode(&mut self) {
+        if !self.book_mode {
+            return;
+        }
+        self.book_mode = false;
+        self.book_fit = woffices_ui::BookFit::Spread;
+        self.book_zoom_mult = 1.0;
+        self.book_scroll_y = 0.0;
+        self.book_max_scroll_y = 0.0;
+        self.book_turn = None;
+        self.last_book_wheel = None;
+        if self.total_pages > 0 {
+            self.desired_scroll_offset =
+                Some(egui::vec2(0.0, self.page_top(self.current_page, self.zoom)));
+            self.scroll_spring.stop();
+            self.invalidate_render_cache();
+            self.mark_interacted();
+        }
+    }
+
+    pub(super) fn toggle_book_cover(&mut self) {
+        self.book_standalone_cover = !self.book_standalone_cover;
+        self.book_scroll_y = 0.0;
+        self.book_turn = None;
+        self.mark_interacted();
+        self.show_toast(if self.book_standalone_cover {
+            woffices_ui::tr("Portada suelta activada", "Standalone cover on")
+        } else {
+            woffices_ui::tr("Portada suelta desactivada", "Standalone cover off")
+        });
+    }
+
+    pub(super) fn toggle_book_fit(&mut self) {
+        self.book_fit = match self.book_fit {
+            woffices_ui::BookFit::Spread => woffices_ui::BookFit::Width,
+            woffices_ui::BookFit::Width => woffices_ui::BookFit::Spread,
+        };
+        self.book_zoom_mult = 1.0;
+        self.book_scroll_y = 0.0;
+        self.book_turn = None;
+        self.invalidate_render_cache();
+        self.mark_interacted();
+        self.show_toast(match self.book_fit {
+            woffices_ui::BookFit::Spread => {
+                woffices_ui::tr("Ajuste: pliego completo", "Fit: full spread")
+            }
+            woffices_ui::BookFit::Width => woffices_ui::tr(
+                "Ajuste: ancho (rueda desplaza)",
+                "Fit: width (wheel scrolls)",
+            ),
+        });
+    }
+
+    pub(super) fn step_book_spread(&mut self, delta: isize) {
+        if self.total_pages == 0 {
+            return;
+        }
+        let spread_count =
+            woffices_ui::book_spread_count(self.total_pages, self.book_standalone_cover);
+        if spread_count == 0 {
+            return;
+        }
+        let current_spread = woffices_ui::book_page_spread(
+            self.current_page,
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        let max_spread = spread_count - 1;
+        let next_spread = if delta >= 0 {
+            current_spread
+                .saturating_add(delta.unsigned_abs())
+                .min(max_spread)
+        } else {
+            current_spread.saturating_sub(delta.unsigned_abs())
+        };
+        if next_spread == current_spread {
+            return;
+        }
+        let spread = woffices_ui::book_spread_pages(
+            next_spread,
+            self.total_pages,
+            self.book_standalone_cover,
+        );
+        if let Some(first) = spread.first_page() {
+            self.current_page = first;
+            self.book_scroll_y = 0.0;
+            self.book_turn = if !Theme::reduce_motion() {
+                Some(super::BookTurnAnim {
+                    started_at: Instant::now(),
+                    direction: if delta >= 0 { 1 } else { -1 },
+                })
+            } else {
+                None
+            };
+            self.mark_interacted();
+        }
+    }
+
+    pub(super) fn handle_book_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.reader_modal_open() || self.total_pages == 0 {
+            return;
+        }
+        let mut spread_delta: isize = 0;
+        let mut jump_page: Option<usize> = None;
+        let mut toggle_cover = false;
+        let mut toggle_fit = false;
+        let mut exit_book = false;
+        let mut rotate_view = false;
+        let mut wheel_step: isize = 0;
+        let mut scroll_delta_y = 0.0_f32;
+        let mut zoom_wheel_delta = 0.0_f32;
+        let mut open_print = false;
+        let mut toggle_bookmark = false;
+        let can_scroll = self.book_max_scroll_y > 0.5;
+
+        ctx.input(|input| {
+            if input.key_pressed(egui::Key::ArrowRight)
+                || input.key_pressed(egui::Key::PageDown)
+                || (input.key_pressed(egui::Key::Space) && !input.modifiers.shift)
+                || (!can_scroll && input.key_pressed(egui::Key::ArrowDown))
+            {
+                spread_delta += 1;
+            }
+            if input.key_pressed(egui::Key::ArrowLeft)
+                || input.key_pressed(egui::Key::PageUp)
+                || input.key_pressed(egui::Key::Backspace)
+                || (input.key_pressed(egui::Key::Space) && input.modifiers.shift)
+                || (!can_scroll && input.key_pressed(egui::Key::ArrowUp))
+            {
+                spread_delta -= 1;
+            }
+            if can_scroll && input.key_pressed(egui::Key::ArrowDown) {
+                scroll_delta_y -= ARROW_SCROLL_STEP;
+            }
+            if can_scroll && input.key_pressed(egui::Key::ArrowUp) {
+                scroll_delta_y += ARROW_SCROLL_STEP;
+            }
+            if input.key_pressed(egui::Key::Home) {
+                jump_page = Some(0);
+            }
+            if input.key_pressed(egui::Key::End) {
+                jump_page = Some(self.total_pages - 1);
+            }
+            if input.key_pressed(egui::Key::F)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+            {
+                toggle_fit = true;
+            }
+            if input.key_pressed(egui::Key::C)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+            {
+                toggle_cover = true;
+            }
+            if input.key_pressed(egui::Key::B)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+            {
+                exit_book = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::B) {
+                toggle_bookmark = true;
+            }
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::P) {
+                open_print = true;
+            }
+            if input.modifiers.ctrl
+                && input.modifiers.shift
+                && !input.modifiers.alt
+                && input.key_pressed(egui::Key::R)
+            {
+                rotate_view = true;
+            }
+            if input.key_pressed(egui::Key::I) && !input.modifiers.ctrl {
+                self.sidebar_open = !self.sidebar_open;
+            }
+            if input.modifiers.ctrl && input.raw_scroll_delta.y != 0.0 {
+                zoom_wheel_delta = input.raw_scroll_delta.y.clamp(-300.0, 300.0);
+            } else {
+                for event in &input.events {
+                    if let egui::Event::MouseWheel { unit, delta, .. } = event
+                        && delta.y != 0.0
+                    {
+                        if can_scroll {
+                            let scale = match unit {
+                                egui::MouseWheelUnit::Point => 1.0,
+                                egui::MouseWheelUnit::Line => 64.0,
+                                egui::MouseWheelUnit::Page => 400.0,
+                            };
+                            scroll_delta_y += delta.y * scale;
+                        } else {
+                            wheel_step = if delta.y < 0.0 { 1 } else { -1 };
+                        }
+                    }
+                }
+            }
+        });
+
+        if exit_book {
+            self.exit_book_mode();
+            ctx.request_repaint();
+            return;
+        }
+        if rotate_view {
+            self.rotate_view_cw();
+            ctx.request_repaint();
+        }
+        if toggle_fit {
+            self.toggle_book_fit();
+            ctx.request_repaint();
+        }
+        if toggle_cover {
+            self.toggle_book_cover();
+            ctx.request_repaint();
+        }
+        if zoom_wheel_delta != 0.0 {
+            let next = (self.book_zoom_mult * (zoom_wheel_delta * 0.0015).exp()).clamp(0.85, 2.2);
+            if (next - self.book_zoom_mult).abs() > 0.005 {
+                self.book_zoom_mult = next;
+                self.zoom_settle_deadline = Some(Instant::now() + Duration::from_millis(140));
+                self.mark_interacted();
+                ctx.request_repaint();
+            }
+        }
+        if scroll_delta_y != 0.0 {
+            self.book_scroll_y =
+                (self.book_scroll_y - scroll_delta_y).clamp(0.0, self.book_max_scroll_y);
+            self.mark_interacted();
+        }
+        if toggle_bookmark {
+            self.toggle_bookmark_on_current_page();
+        }
+        if open_print {
+            self.open_print_dialog();
+        }
+        if let Some(target) = jump_page {
+            if target != self.current_page {
+                let dir = if target > self.current_page { 1 } else { -1 };
+                self.current_page = target;
+                self.book_scroll_y = 0.0;
+                self.book_turn = if !Theme::reduce_motion() {
+                    Some(super::BookTurnAnim {
+                        started_at: Instant::now(),
+                        direction: dir,
+                    })
+                } else {
+                    None
+                };
+                self.mark_interacted();
+                ctx.request_repaint();
+            }
+        } else if spread_delta != 0 {
+            self.step_book_spread(spread_delta);
+            ctx.request_repaint();
+        }
+        if wheel_step != 0 {
+            let ready = self
+                .last_book_wheel
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(160));
+            if ready {
+                self.last_book_wheel = Some(Instant::now());
+                self.step_book_spread(wheel_step);
+                ctx.request_repaint();
+            }
+        }
     }
 
     pub(super) fn fit_current_width(&mut self) {
@@ -532,6 +858,9 @@ impl WofficesApp {
     pub(super) fn enter_presentation(&mut self, ctx: &egui::Context) {
         if self.screen != super::Screen::Reader || self.total_pages == 0 || self.presentation_mode {
             return;
+        }
+        if self.book_mode {
+            self.exit_book_mode();
         }
         self.find.close();
         self.context_menu = None;
@@ -766,13 +1095,17 @@ impl WofficesApp {
             ToolbarAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             ToolbarAction::ToggleFind => self.toggle_find(),
             ToolbarAction::PrevPage => {
-                if self.current_page > 0 {
+                if self.book_mode {
+                    self.step_book_spread(-1);
+                } else if self.current_page > 0 {
                     let page = self.current_page - 1;
                     self.goto_page(page);
                 }
             }
             ToolbarAction::NextPage => {
-                if self.current_page + 1 < self.total_pages {
+                if self.book_mode {
+                    self.step_book_spread(1);
+                } else if self.current_page + 1 < self.total_pages {
                     let page = self.current_page + 1;
                     self.goto_page(page);
                 }
@@ -827,11 +1160,18 @@ impl WofficesApp {
             ToolbarAction::TogglePresentation => self.toggle_presentation(ctx),
             ToolbarAction::ToggleSplit => self.toggle_split_view(),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
+            ToolbarAction::ToggleBookMode => self.toggle_book_mode(),
+            ToolbarAction::ToggleBookCover => self.toggle_book_cover(),
+            ToolbarAction::ToggleBookFit => self.toggle_book_fit(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
             ToolbarAction::Print => self.open_print_dialog(),
             ToolbarAction::ToggleEditMode => {
                 self.edit_mode = !self.edit_mode;
                 if self.edit_mode {
+                    self.show_content_borders = true;
+                    if self.book_mode {
+                        self.exit_book_mode();
+                    }
                     if self.split.active {
                         self.split.close();
                         self.split.sync_scroll = false;
@@ -905,6 +1245,8 @@ impl WofficesApp {
         }
         if self.presentation_mode {
             self.presentation_scroll_y = 0.0;
+        } else if self.book_mode {
+            self.book_turn = None;
         } else {
             if let Some(size) = self.page_sizes.get(self.current_page) {
                 let avail = (self.viewport_width - 56.0).max(160.0);

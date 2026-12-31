@@ -314,10 +314,16 @@ impl WofficesApp {
             );
             return;
         }
+        if self.book_mode {
+            self.exit_book_mode();
+        }
         if self.split.active {
             self.split.close();
             self.split.sync_scroll = false;
             return;
+        }
+        if self.book_mode {
+            self.exit_book_mode();
         }
         let fit_zoom = self.split_half_fit_zoom(self.current_page, self.zoom);
         if (fit_zoom - self.zoom).abs() > 0.01 {
@@ -348,6 +354,9 @@ impl WofficesApp {
                 .to_owned(),
             );
             return;
+        }
+        if self.book_mode {
+            self.exit_book_mode();
         }
         let same_as_left = self.current_path.as_ref().is_some_and(|left| {
             left.display()
@@ -443,6 +452,9 @@ impl WofficesApp {
                 .to_owned(),
             );
             return;
+        }
+        if self.book_mode {
+            self.exit_book_mode();
         }
         if let Some(path) = rfd::FileDialog::new()
             .set_title(woffices_ui::tr(
