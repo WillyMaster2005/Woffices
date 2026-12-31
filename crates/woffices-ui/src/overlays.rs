@@ -44,6 +44,7 @@ pub struct PaletteContext {
     pub presentation_mode: bool,
     pub split_open: bool,
     pub split_sync: bool,
+    pub edit_mode: bool,
     pub doc_read: bool,
     pub ingest_paused: bool,
 }
@@ -384,44 +385,46 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     keys: "F5",
                 },
             );
-            push_if_matches(
-                &mut items,
-                &needle,
-                Item {
-                    group: tr("LECTOR", "READER"),
-                    action: PaletteAction::ToggleSplit,
-                    icon: icons::COLUMNS,
-                    label: Cow::Borrowed(if context.split_open {
-                        tr("Cerrar vista dividida", "Close split view")
-                    } else {
-                        tr("Vista dividida (lado a lado)", "Split view (side by side)")
-                    }),
-                    subtitle: Cow::Borrowed(tr(
-                        "Compara dos páginas o dos PDFs en paralelo",
-                        "Compare two pages or two PDFs side by side",
-                    )),
-                    keys: "Ctrl \\",
-                },
-            );
-            push_if_matches(
-                &mut items,
-                &needle,
-                Item {
-                    group: tr("LECTOR", "READER"),
-                    action: PaletteAction::OpenSplitFile,
-                    icon: icons::FOLDER_OPEN,
-                    label: Cow::Borrowed(tr(
-                        "Abrir otro PDF en panel derecho…",
-                        "Open another PDF in right pane…",
-                    )),
-                    subtitle: Cow::Borrowed(tr(
-                        "Muestra un segundo archivo junto al documento actual",
-                        "Shows a second file beside the current document",
-                    )),
-                    keys: "",
-                },
-            );
-            if context.split_open {
+            if !context.edit_mode {
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::ToggleSplit,
+                        icon: icons::COLUMNS,
+                        label: Cow::Borrowed(if context.split_open {
+                            tr("Cerrar vista dividida", "Close split view")
+                        } else {
+                            tr("Vista dividida (lado a lado)", "Split view (side by side)")
+                        }),
+                        subtitle: Cow::Borrowed(tr(
+                            "Compara dos páginas o dos PDFs en paralelo",
+                            "Compare two pages or two PDFs side by side",
+                        )),
+                        keys: "Ctrl \\",
+                    },
+                );
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::OpenSplitFile,
+                        icon: icons::FOLDER_OPEN,
+                        label: Cow::Borrowed(tr(
+                            "Abrir otro PDF en panel derecho…",
+                            "Open another PDF in right pane…",
+                        )),
+                        subtitle: Cow::Borrowed(tr(
+                            "Muestra un segundo archivo junto al documento actual",
+                            "Shows a second file beside the current document",
+                        )),
+                        keys: "",
+                    },
+                );
+            }
+            if context.split_open && !context.edit_mode {
                 push_if_matches(
                     &mut items,
                     &needle,
@@ -1645,6 +1648,7 @@ mod tests {
             presentation_mode: false,
             split_open: false,
             split_sync: false,
+            edit_mode: false,
             doc_read: false,
             ingest_paused: false,
         };
@@ -1678,9 +1682,21 @@ mod tests {
             presentation_mode: false,
             split_open: false,
             split_sync: false,
+            edit_mode: false,
             doc_read: false,
             ingest_paused: false,
         };
+        let editing_ctx = PaletteContext {
+            edit_mode: true,
+            ..reader_ctx
+        };
+        assert!(
+            !items("dividida", &[], editing_ctx)
+                .iter()
+                .any(|item| item.action == PaletteAction::ToggleSplit
+                    || item.action == PaletteAction::OpenSplitFile),
+            "la paleta no debe ofrecer Vista dividida mientras edit_mode está activo"
+        );
         assert!(
             !items("exportar", &[], empty_ctx)
                 .iter()

@@ -218,12 +218,30 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 action = Some(ToolbarAction::TogglePresentation);
             }
 
-            let split_btn = ghost_button(ui, icons::COLUMNS, split_open);
-            let split_label = tr("Vista dividida (Ctrl \\)", "Split view (Ctrl \\)");
+            let split_label = if edit_mode {
+                tr(
+                    "Sal de Editar para usar Vista dividida",
+                    "Exit Edit mode to use Split view",
+                )
+            } else {
+                tr("Vista dividida (Ctrl \\)", "Split view (Ctrl \\)")
+            };
+            let split_btn = ui
+                .add_enabled_ui(!edit_mode, |ui| {
+                    ghost_button(ui, icons::COLUMNS, split_open && !edit_mode)
+                })
+                .inner;
             split_btn.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Button, true, split_open, split_label)
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    !edit_mode,
+                    split_open && !edit_mode,
+                    split_label,
+                )
             });
-            if crate::theme::non_interactive_hover_text(split_btn, split_label).clicked() {
+            if crate::theme::non_interactive_hover_text(split_btn, split_label).clicked()
+                && !edit_mode
+            {
                 action = Some(ToolbarAction::ToggleSplit);
             }
 
@@ -991,7 +1009,7 @@ fn hud_pill_frame() -> egui::Frame {
 
 fn short_theme_label(theme: ReaderTheme) -> &'static str {
     match theme {
-        ReaderTheme::Light => tr("Claro", "Light"),
+        ReaderTheme::Light => tr("Original", "Light"),
         ReaderTheme::Sepia => "Sepia",
         ReaderTheme::DarkSoft => tr("Oscuro", "Dark"),
         ReaderTheme::DarkInverted => tr("Invertido", "Inverted"),
@@ -1000,7 +1018,7 @@ fn short_theme_label(theme: ReaderTheme) -> &'static str {
 
 fn reader_themes() -> [(ReaderTheme, &'static str); 4] {
     [
-        (ReaderTheme::Light, tr("Papel claro", "Light paper")),
+        (ReaderTheme::Light, tr("Papel original", "Original paper")),
         (ReaderTheme::Sepia, tr("Sepia cálido", "Warm sepia")),
         (ReaderTheme::DarkSoft, tr("Hoja oscura", "Dark paper")),
         (
@@ -1103,10 +1121,86 @@ mod tests {
                 "falta el indicador de zoom en el HUD a {size:?}: {texts:?}"
             );
             assert!(
+                texts.iter().any(|(text, _)| text == "Original"),
+                "falta la etiqueta unificada 'Original' en {size:?}: {texts:?}"
+            );
+            assert!(
                 texts.iter().any(|(text, _)| text == "/ 13"),
                 "falta el total de páginas en el HUD a {size:?}: {texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn split_button_is_disabled_while_editing() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::apply(&ctx);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut emitted = None;
+        let mut draw = |ctx: &egui::Context| {
+            egui::TopBottomPanel::top("tb_edit_split_test").show(ctx, |ui| {
+                emitted = render_toolbar(
+                    ui,
+                    ToolbarState {
+                        has_document: true,
+                        has_tabs: true,
+                        doc_meta: None,
+                        current_page: 0,
+                        total_pages: 4,
+                        current_theme: ReaderTheme::Light,
+                        preserve_images: true,
+                        sidebar_open: false,
+                        find_open: false,
+                        fullscreen: false,
+                        presentation_mode: false,
+                        split_open: false,
+                        edit_mode: true,
+                        can_go_back: false,
+                        can_go_forward: false,
+                        page_bookmarked: false,
+                    },
+                );
+            });
+        };
+        let out = ctx.run(input(), &mut draw);
+        let split_center = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == icons::COLUMNS => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("no se encontró el botón Vista dividida");
+        let click_input = |pressed| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 720.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(split_center),
+                egui::Event::PointerButton {
+                    pos: split_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(click_input(true), &mut draw);
+        let _ = ctx.run(click_input(false), &mut draw);
+        assert!(
+            emitted.is_none(),
+            "Vista dividida no debe disparar ToolbarAction::ToggleSplit en edit_mode"
+        );
     }
 
     #[test]

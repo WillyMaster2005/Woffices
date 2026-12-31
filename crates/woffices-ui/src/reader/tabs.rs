@@ -63,6 +63,7 @@ pub fn render_tabs(
     tabs: &[TabView<'_>],
     active: usize,
     recents: &[RecentTabItem<'_>],
+    can_split: bool,
 ) -> Option<TabAction> {
     let mut action = None;
     let state_id = ui.make_persistent_id("reader_tabs_overflow");
@@ -113,7 +114,8 @@ pub fn render_tabs(
                             Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
                         );
                     }
-                    if let Some(next) = tab_button(ui, index, tab, index == active, tabs.len() > 1)
+                    if let Some(next) =
+                        tab_button(ui, index, tab, index == active, tabs.len() > 1, can_split)
                     {
                         action = Some(next);
                     }
@@ -193,6 +195,7 @@ fn tab_button(
     tab: &TabView<'_>,
     active: bool,
     can_close_others: bool,
+    can_split: bool,
 ) -> Option<TabAction> {
     let mut action = None;
     let font = FontId::proportional(12.0);
@@ -335,12 +338,18 @@ fn tab_button(
             ui.close_menu();
         }
         crate::theme::hairline_divider_spaced(ui, 4.0);
-        if crate::theme::context_menu_item(
+        if crate::theme::context_menu_item_tipped(
             ui,
             icons::COLUMNS,
             tr("Abrir en panel derecho", "Open in right pane"),
             None,
-            true,
+            can_split,
+            (!can_split).then(|| {
+                tr(
+                    "Sal de Editar para usar Vista dividida",
+                    "Exit Edit mode to use Split view",
+                )
+            }),
         ) {
             action = Some(TabAction::OpenInSplit(index));
             ui.close_menu();

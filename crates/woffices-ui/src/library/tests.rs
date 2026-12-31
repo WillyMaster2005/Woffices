@@ -386,7 +386,7 @@ fn the_details_panel_says_where_to_continue() {
     });
 
     assert!(
-        texts.iter().any(|text| text == "Continuar en la página 3"),
+        texts.iter().any(|text| text == "Continuar en pág. 3"),
         "faltó la página de continuación: {texts:?}"
     );
 }
@@ -556,7 +556,7 @@ fn the_continue_link_opens_the_document() {
         .shapes
         .iter()
         .find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) if text.galley.job.text == "Continuar en la página 3" => {
+            egui::Shape::Text(text) if text.galley.job.text == "Continuar en pág. 3" => {
                 Some(text.visual_bounding_rect().center())
             }
             _ => None,

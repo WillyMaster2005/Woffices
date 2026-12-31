@@ -331,19 +331,39 @@ pub fn render_settings(
                 .inner_margin(egui::Margin {
                     left: 24.0,
                     right: 24.0,
-                    top: 16.0,
-                    bottom: 6.0,
+                    top: 12.0,
+                    bottom: 4.0,
                 }),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let compact = ui.available_width() < 660.0;
+                let back_label = if compact {
+                    icons::ARROW_LEFT.to_owned()
+                } else {
+                    format!("{}  {}", icons::ARROW_LEFT, tr("Biblioteca", "Library"))
+                };
+                if crate::theme::ghost_button(ui, back_label, false)
+                    .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
+                    .clicked()
+                {
+                    action = Some(SettingsAction::Back);
+                }
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 26.0), Sense::hover());
+                ui.painter().vline(
+                    sep_rect.center().x,
+                    sep_rect.y_range(),
+                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                );
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
                         Theme::semibold(tr("CONFIGURACIÓN", "CONFIGURATION"), 9.5)
                             .color(Theme::text_muted()),
                     );
                     ui.label(
-                        Theme::display_bold(tr("Ajustes", "Settings"), 24.0)
+                        Theme::display_bold(tr("Ajustes", "Settings"), 22.0)
                             .color(Theme::text_primary()),
                     );
                     ui.label(
@@ -354,27 +374,6 @@ pub fn render_settings(
                         .size(11.0)
                         .color(Theme::text_secondary()),
                     );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!(
-                                    "{}  {}",
-                                    icons::ARROW_LEFT,
-                                    tr("Biblioteca", "Library")
-                                ))
-                                .size(11.5)
-                                .color(Theme::text_primary()),
-                            )
-                            .fill(Theme::bg_card())
-                            .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
-                            .rounding(Rounding::same(crate::theme::RADIUS_CONTROL)),
-                        )
-                        .clicked()
-                    {
-                        action = Some(SettingsAction::Back);
-                    }
                 });
             });
         });
@@ -853,7 +852,11 @@ fn accent_picker(ui: &mut egui::Ui, current: &mut AccentPreset) {
     }
 }
 
-fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
+fn theme_palette_picker(
+    ui: &mut egui::Ui,
+    current: &mut UiThemePreference,
+    active_accent: AccentPreset,
+) {
     let options = [
         (
             UiThemePreference::System,
@@ -931,7 +934,7 @@ fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
                         egui::pos2(rect.left() + pad, rect.top() + pad),
                         Vec2::new(tile_w - pad * 2.0, preview_h),
                     );
-                    paint_theme_preview(painter, preview, value);
+                    paint_theme_preview(painter, preview, value, active_accent);
 
                     let label_pos = egui::pos2(rect.left() + 8.0, preview.bottom() + 13.0);
                     painter.text(
@@ -975,9 +978,15 @@ fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
     }
 }
 
-fn paint_theme_preview(painter: &egui::Painter, rect: Rect, pref: UiThemePreference) {
+fn paint_theme_preview(
+    painter: &egui::Painter,
+    rect: Rect,
+    pref: UiThemePreference,
+    active_accent: AccentPreset,
+) {
     let rounding = Rounding::same(crate::theme::RADIUS_XS);
-    let paint_half = |sub: Rect, tokens: &crate::theme::Tokens| {
+    let paint_half = |sub: Rect, tokens: &crate::theme::Tokens, light: bool| {
+        let preview_accent = crate::theme::accent_colors(active_accent, light).accent;
         painter.rect_filled(sub, Rounding::ZERO, tokens.bg_canvas);
         let top_bar = Rect::from_min_size(sub.min, Vec2::new(sub.width(), 9.0));
         painter.rect_filled(top_bar, Rounding::ZERO, tokens.bg_surface);
@@ -1010,7 +1019,7 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, pref: UiThemePrefere
                 Vec2::new((first.width() - 6.0).max(2.0), 3.0),
             ),
             Rounding::same(1.0),
-            tokens.accent,
+            preview_accent,
         );
         let second_x = first.right() + 4.0;
         if second_x + card_w <= sub.right() - 2.0 {
@@ -1040,10 +1049,12 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, pref: UiThemePrefere
             paint_half(
                 Rect::from_min_max(rect.min, egui::pos2(mid, rect.bottom())),
                 &crate::theme::DARK_TOKENS,
+                false,
             );
             paint_half(
                 Rect::from_min_max(egui::pos2(mid, rect.top()), rect.max),
                 &crate::theme::LIGHT_TOKENS,
+                true,
             );
             clipped.vline(
                 mid,
@@ -1051,9 +1062,9 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, pref: UiThemePrefere
                 Stroke::new(1.0_f32, Theme::border_strong()),
             );
         }
-        UiThemePreference::Dark => paint_half(rect, &crate::theme::DARK_TOKENS),
-        UiThemePreference::WarmDark => paint_half(rect, &crate::theme::WARM_DARK_TOKENS),
-        UiThemePreference::Light => paint_half(rect, &crate::theme::LIGHT_TOKENS),
+        UiThemePreference::Dark => paint_half(rect, &crate::theme::DARK_TOKENS, false),
+        UiThemePreference::WarmDark => paint_half(rect, &crate::theme::WARM_DARK_TOKENS, false),
+        UiThemePreference::Light => paint_half(rect, &crate::theme::LIGHT_TOKENS, true),
     }
     painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, Theme::border_subtle()));
 }
@@ -1063,8 +1074,8 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
         ui,
         tr("Apariencia", "Appearance"),
         tr(
-            "Elige el acento de la interfaz; el color de la hoja es independiente del color de la aplicación.",
-            "Choose the interface accent; paper color is independent from app theme.",
+            "Configura idioma, papel del lector, superficie, tipografía y acento de la interfaz.",
+            "Configure language, reader paper, surface theme, typography, and interface accent.",
         ),
     );
 
@@ -1146,7 +1157,7 @@ fn appearance(ui: &mut egui::Ui, model: &mut SettingsModel) {
             .wrap(),
         );
         ui.add_space(8.0);
-        theme_palette_picker(ui, &mut model.ui_theme);
+        theme_palette_picker(ui, &mut model.ui_theme, model.accent);
     });
 
     card(ui, |ui| {

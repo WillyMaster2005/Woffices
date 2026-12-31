@@ -41,6 +41,11 @@ pub(super) fn render_grid(
     let rows = documents.len().div_ceil(columns);
 
     view.visible_doc_range = 0..0;
+    let mut title_counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+    for doc in documents {
+        let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+        *title_counts.entry(key).or_default() += 1;
+    }
     let scroll_id = ui.make_persistent_id("library_grid_scroll");
     if std::mem::take(&mut view.reset_scroll) {
         crate::scroll::reset_smooth_scroll(ui.ctx(), scroll_id);
@@ -88,6 +93,10 @@ pub(super) fn render_grid(
                             .unwrap_or(false);
                         let thumb = thumbnails.get(&doc.id).copied();
                         let mat_colors = thumb.and_then(|id| view.thumbnail_mats.get(&id).copied());
+                        let title_key =
+                            crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+                        let disambiguate = (title_counts.get(&title_key).copied().unwrap_or(0) > 1)
+                            .then(|| filename_stem(&doc.path));
                         let response = document_card(
                             ui,
                             doc,
@@ -98,6 +107,7 @@ pub(super) fn render_grid(
                                 card_pad,
                                 ocr_job: view.ocr_jobs.get(&doc.id),
                                 mat_colors,
+                                disambiguate,
                             },
                             selected,
                             order_pos,
@@ -133,6 +143,14 @@ struct CardMetrics<'a> {
     card_pad: f32,
     ocr_job: Option<&'a OcrJobStatus>,
     mat_colors: Option<[Color32; 2]>,
+    disambiguate: Option<&'a str>,
+}
+
+/// Extrae el nombre de archivo sin `.pdf` usando solo operaciones de cadena
+/// (sin `std::fs`) para desambiguar tarjetas con títulos idénticos.
+fn filename_stem(path: &str) -> &str {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    crate::display::clean_display_title(base)
 }
 
 fn document_card(
@@ -150,6 +168,7 @@ fn document_card(
         card_pad,
         ocr_job,
         mat_colors,
+        disambiguate,
     } = metrics;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -380,15 +399,22 @@ fn document_card(
 
         let author = crate::display::clean_display_author(doc.author.as_deref())
             .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
+        let meta_line = if let Some(stem) = disambiguate {
+            if crate::i18n::is_english() {
+                format!("{stem} · {} pp.", doc.page_count)
+            } else {
+                format!("{stem} · {} pág.", doc.page_count)
+            }
+        } else if crate::i18n::is_english() {
+            format!("{author} · {} pp.", doc.page_count)
+        } else {
+            format!("{author} · {} pág.", doc.page_count)
+        };
         text_ui.add(
             egui::Label::new(
-                RichText::new(if crate::i18n::is_english() {
-                    format!("{author} · {} pp.", doc.page_count)
-                } else {
-                    format!("{author} · {} pág.", doc.page_count)
-                })
-                .size(10.5)
-                .color(Theme::text_secondary()),
+                RichText::new(meta_line)
+                    .size(10.5)
+                    .color(Theme::text_secondary()),
             )
             .truncate(),
         );
@@ -819,7 +845,7 @@ pub(crate) fn paint_cover_facsimile(
 
 #[cfg(test)]
 mod tests {
-    use super::is_landscape_thumbnail;
+    use super::{filename_stem, is_landscape_thumbnail};
 
     #[test]
     fn only_landscape_thumbnails_trigger_presentation_badge() {
@@ -831,5 +857,18 @@ mod tests {
         assert!(!is_landscape_thumbnail(Some([100, 0])));
         assert!(is_landscape_thumbnail(Some([1280, 720]))); // 16:9
         assert!(is_landscape_thumbnail(Some([1024, 768]))); // 4:3
+    }
+
+    #[test]
+    fn filename_stem_cleans_windows_and_unix_paths() {
+        assert_eq!(
+            filename_stem(r"C:\Users\User\Downloads\Programación en Rust.pdf"),
+            "Programación en Rust"
+        );
+        assert_eq!(
+            filename_stem("/docs/presentation (1).PDF"),
+            "presentation (1)"
+        );
+        assert_eq!(filename_stem("simple.pdf"), "simple");
     }
 }

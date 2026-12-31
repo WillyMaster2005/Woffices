@@ -141,9 +141,9 @@ impl WofficesApp {
                                 ui,
                                 woffices_ui::icons::WARNING,
                                 "WIP",
-                                Theme::warning(),
-                                0.14,
-                                0.65,
+                                Theme::text_muted(),
+                                0.06,
+                                0.28,
                             )
                             .on_hover_text(woffices_ui::tr(
                                 "Edición en desarrollo (WIP): puede variar o fallar en algunos PDFs. Revisa el resultado antes de sobrescribir el original; por defecto se guarda una copia segura.",
@@ -503,23 +503,25 @@ impl WofficesApp {
                                     {
                                         do_overwrite_prompt = true;
                                     }
-                                    ribbon_divider(ui);
-                                    if woffices_ui::ghost_button(
-                                        ui,
-                                        format!(
-                                            "{} {}",
-                                            woffices_ui::icons::X,
-                                            woffices_ui::tr("Salir", "Exit")
-                                        ),
-                                        false,
-                                    )
-                                    .on_hover_text(woffices_ui::tr(
-                                        "Salir del modo edición",
-                                        "Exit edit mode",
-                                    ))
-                                    .clicked()
-                                    {
-                                        close_mode = true;
+                                    if self.fullscreen {
+                                        ribbon_divider(ui);
+                                        if woffices_ui::ghost_button(
+                                            ui,
+                                            format!(
+                                                "{} {}",
+                                                woffices_ui::icons::X,
+                                                woffices_ui::tr("Salir", "Exit")
+                                            ),
+                                            false,
+                                        )
+                                        .on_hover_text(woffices_ui::tr(
+                                            "Salir del modo edición",
+                                            "Exit edit mode",
+                                        ))
+                                        .clicked()
+                                        {
+                                            close_mode = true;
+                                        }
                                     }
                                 })
                                 .response

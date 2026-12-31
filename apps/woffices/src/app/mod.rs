@@ -892,7 +892,7 @@ impl WofficesApp {
             edit_marquee: None,
             overlay_drag: None,
             active_text_box: None,
-            show_content_borders: true,
+            show_content_borders: false,
             cached_text_blocks: FxHashMap::default(),
             hovered_block: None,
             live_pdf_fonts_loaded_pages: HashSet::new(),

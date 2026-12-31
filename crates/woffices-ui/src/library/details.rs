@@ -215,27 +215,14 @@ pub(super) fn render_details(
                                 ui.set_min_width(progress_inner_w);
                                 ui.set_max_width(progress_inner_w);
                                 ui.horizontal(|ui| {
-                                    let link = egui::Link::new(
-                                        Theme::semibold(
-                                            if crate::i18n::is_english() {
-                                                format!("Continue on page {page}")
-                                            } else {
-                                                format!("Continuar en la página {page}")
-                                            },
-                                            12.0,
-                                        )
-                                        .color(Theme::accent_text()),
-                                    );
-                                    if ui
-                                        .add(link)
-                                        .on_hover_text(tr(
-                                            "Abrir el documento y seguir en esa página",
-                                            "Open the document and resume at this page",
+                                    ui.label(
+                                        RichText::new(tr(
+                                            "Progreso de lectura",
+                                            "Reading progress",
                                         ))
-                                        .clicked()
-                                    {
-                                        *action = Some(LibraryAction::Open(selected.id.clone()));
-                                    }
+                                        .size(11.0)
+                                        .color(Theme::text_secondary()),
+                                    );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
                                             RichText::new(format!("{percent}%"))
@@ -272,11 +259,21 @@ pub(super) fn render_details(
                     }
 
                     ui.add_space(14.0);
+                    let open_cta: std::borrow::Cow<'static, str> = if let Some(page) = continue_page
+                    {
+                        std::borrow::Cow::Owned(if crate::i18n::is_english() {
+                            format!("Continue on page {page}")
+                        } else {
+                            format!("Continuar en pág. {page}")
+                        })
+                    } else {
+                        std::borrow::Cow::Borrowed(tr("Abrir documento", "Open document"))
+                    };
                     if crate::theme::panel_primary_button_icon(
                         ui,
                         content_width,
                         icons::FILE_PDF,
-                        tr("Abrir documento", "Open document"),
+                        &open_cta,
                     ) {
                         *action = Some(LibraryAction::Open(selected.id.clone()));
                     }
@@ -402,39 +399,43 @@ pub(super) fn render_details(
                     {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
-                                RichText::new(tr("Exportar texto:", "Export text:"))
+                                RichText::new(tr("Exportar texto", "Export text"))
                                     .size(11.0)
                                     .color(Theme::text_muted()),
                             );
-                            if crate::theme::ghost_button(
-                                ui,
-                                format!("{} MD", icons::FILE_TEXT),
-                                false,
-                            )
-                            .on_hover_text(tr(
-                                "Exportar el texto completo del PDF a Markdown",
-                                "Export full PDF text to Markdown",
-                            ))
-                            .clicked()
-                            {
-                                *action =
-                                    Some(LibraryAction::ExportTextMarkdown(selected.id.clone()));
-                            }
-                            if crate::theme::ghost_button(
-                                ui,
-                                format!("{} JSON", icons::ARROW_SQUARE_OUT),
-                                false,
-                            )
-                            .on_hover_text(tr(
-                                "Exportar el texto completo del PDF a JSON",
-                                "Export full PDF text to JSON",
-                            ))
-                            .clicked()
-                            {
-                                *action = Some(LibraryAction::ExportTextJson(selected.id.clone()));
-                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if crate::theme::ghost_button(
+                                    ui,
+                                    format!("{} JSON", icons::ARROW_SQUARE_OUT),
+                                    false,
+                                )
+                                .on_hover_text(tr(
+                                    "Exportar el texto completo del PDF a JSON",
+                                    "Export full PDF text to JSON",
+                                ))
+                                .clicked()
+                                {
+                                    *action =
+                                        Some(LibraryAction::ExportTextJson(selected.id.clone()));
+                                }
+                                if crate::theme::ghost_button(
+                                    ui,
+                                    format!("{} MD", icons::FILE_TEXT),
+                                    false,
+                                )
+                                .on_hover_text(tr(
+                                    "Exportar el texto completo del PDF a Markdown",
+                                    "Export full PDF text to Markdown",
+                                ))
+                                .clicked()
+                                {
+                                    *action = Some(LibraryAction::ExportTextMarkdown(
+                                        selected.id.clone(),
+                                    ));
+                                }
+                            });
                         });
                     }
                     if matches!(

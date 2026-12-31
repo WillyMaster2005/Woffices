@@ -1439,27 +1439,39 @@ pub(super) fn render_text_color_picker(
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
 
-    egui::popup_below_widget(
+    let custom_open_id = popup_id.with("custom_open");
+    if !is_open {
+        ui.data_mut(|d| d.remove::<bool>(custom_open_id));
+    }
+
+    woffices_ui::styled_popup_below_widget(
         ui,
         popup_id,
         &response,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(136.0);
-            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+            const PICKER_W: f32 = 196.0;
+            const SWATCH_GAP: f32 = 6.0;
+            const SWATCH_W: f32 = (PICKER_W - SWATCH_GAP * 3.0) / 4.0;
+            let mut custom_open = ui
+                .data(|d| d.get_temp::<bool>(custom_open_id))
+                .unwrap_or(false);
+            ui.set_min_width(PICKER_W);
+            ui.set_max_width(PICKER_W);
+            ui.spacing_mut().item_spacing = egui::vec2(SWATCH_GAP, 6.0);
             ui.label(
                 Theme::semibold(woffices_ui::tr("COLOR DE TEXTO", "TEXT COLOR"), 9.5)
                     .color(Theme::text_muted()),
             );
             for row in TEXT_COLOR_PRESETS.chunks(4) {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.spacing_mut().item_spacing.x = SWATCH_GAP;
                     for &(preset, es_name, en_name) in row {
                         let active = (color.r - preset.r).abs() < 0.02
                             && (color.g - preset.g).abs() < 0.02
                             && (color.b - preset.b).abs() < 0.02;
-                        let (sw_rect, sw_resp) =
-                            ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::click());
+                        let (sw_rect, sw_resp) = ui
+                            .allocate_exact_size(egui::vec2(SWATCH_W, 22.0), egui::Sense::click());
                         let sw_resp = sw_resp
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(woffices_ui::tr(es_name, en_name));
@@ -1472,7 +1484,7 @@ pub(super) fn render_text_color_picker(
                             } else if sw_resp.hovered() {
                                 egui::Stroke::new(1.0_f32, Theme::text_secondary())
                             } else {
-                                egui::Stroke::new(1.0_f32, Theme::border_subtle())
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(20))
                             };
                             p.rect_stroke(sw_rect, rounding, stroke);
                         }
@@ -1483,25 +1495,267 @@ pub(super) fn render_text_color_picker(
                     }
                 });
             }
-            ui.add_space(2.0);
-            let mut rgb = [
-                color.r.clamp(0.0, 1.0),
-                color.g.clamp(0.0, 1.0),
-                color.b.clamp(0.0, 1.0),
-            ];
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    egui::RichText::new(woffices_ui::tr("Otro", "Custom"))
-                        .size(11.0)
-                        .color(Theme::text_secondary()),
-                );
-                if ui.color_edit_button_rgb(&mut rgb).changed() {
-                    *next_color = Some(PdfColor::rgba(rgb[0], rgb[1], rgb[2], 1.0));
+            woffices_ui::hairline_divider_spaced(ui, 2.0);
+            let mut cur_c32 = pdf_color_to_color32(color);
+            let (toggle_rect, toggle_resp) =
+                ui.allocate_exact_size(egui::vec2(PICKER_W, 26.0), egui::Sense::click());
+            let toggle_resp = toggle_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if ui.is_rect_visible(toggle_rect) {
+                let p = ui.painter();
+                let rounding = egui::Rounding::same(woffices_ui::theme::RADIUS_SM);
+                if custom_open || toggle_resp.hovered() {
+                    p.rect_filled(
+                        toggle_rect,
+                        rounding,
+                        if custom_open {
+                            Theme::bg_hover()
+                        } else {
+                            Theme::bg_subtle()
+                        },
+                    );
                 }
-            });
+                p.text(
+                    egui::pos2(toggle_rect.left() + 8.0, toggle_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    woffices_ui::tr("Otro", "Custom"),
+                    egui::FontId::proportional(11.5),
+                    if custom_open {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_secondary()
+                    },
+                );
+                let caret = if custom_open {
+                    woffices_ui::icons::CARET_UP
+                } else {
+                    woffices_ui::icons::CARET_DOWN
+                };
+                p.text(
+                    egui::pos2(toggle_rect.right() - 8.0, toggle_rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    caret,
+                    egui::FontId::proportional(10.0),
+                    Theme::text_muted(),
+                );
+                let sw_rect = egui::Rect::from_center_size(
+                    egui::pos2(toggle_rect.right() - 32.0, toggle_rect.center().y),
+                    egui::vec2(22.0, 14.0),
+                );
+                p.rect_filled(sw_rect, egui::Rounding::same(4.0), cur_c32);
+                p.rect_stroke(
+                    sw_rect,
+                    egui::Rounding::same(4.0),
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(28)),
+                );
+                let hex = format!("#{:02X}{:02X}{:02X}", cur_c32.r(), cur_c32.g(), cur_c32.b());
+                p.text(
+                    egui::pos2(sw_rect.left() - 8.0, toggle_rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    hex,
+                    egui::FontId::monospace(10.0),
+                    Theme::text_muted(),
+                );
+            }
+            if toggle_resp.clicked() {
+                custom_open = !custom_open;
+                ui.data_mut(|d| d.insert_temp(custom_open_id, custom_open));
+            }
+            if custom_open {
+                // Selector inline moderno: `color_edit_button_rgb` abre un segundo
+                // `egui::popup` que cierra inmediatamente este panel en egui 0.29.
+                if render_modern_inline_color_picker(ui, popup_id, PICKER_W, &mut cur_c32) {
+                    *next_color = Some(PdfColor::rgba(
+                        cur_c32.r() as f32 / 255.0,
+                        cur_c32.g() as f32 / 255.0,
+                        cur_c32.b() as f32 / 255.0,
+                        1.0,
+                    ));
+                }
+            }
         },
     );
+}
+
+/// Selector HSV compacto y moderno (cuadro SV + barra de tono + campo `#RRGGBB`)
+/// que vive completamente dentro del popover padre sin abrir popups anidados.
+fn render_modern_inline_color_picker(
+    ui: &mut egui::Ui,
+    popup_id: egui::Id,
+    width: f32,
+    color: &mut egui::Color32,
+) -> bool {
+    let mut changed = false;
+    let hsv_id = popup_id.with("custom_hsv");
+    let hex_id = popup_id.with("custom_hex");
+    let derived = egui::ecolor::Hsva::from(*color);
+    let mut hsv = ui
+        .data(|d| d.get_temp::<[f32; 3]>(hsv_id))
+        .unwrap_or([derived.h, derived.s, derived.v]);
+    // Sincroniza si el color cambió externamente (p. ej. al pulsar otro párrafo).
+    let roundtrip = egui::Color32::from(egui::ecolor::Hsva::new(hsv[0], hsv[1], hsv[2], 1.0));
+    if roundtrip != *color {
+        if derived.s > 0.001 && derived.v > 0.001 {
+            hsv[0] = derived.h;
+        }
+        hsv[1] = derived.s;
+        hsv[2] = derived.v;
+    }
+
+    ui.add_space(2.0);
+    // 1. Lienzo de saturación/valor (196 × 118 px) con vértices bilineales exactos.
+    let sv_h = 118.0_f32;
+    let (sv_rect, sv_resp) =
+        ui.allocate_exact_size(egui::vec2(width, sv_h), egui::Sense::click_and_drag());
+    let sv_resp = sv_resp.on_hover_cursor(egui::CursorIcon::Crosshair);
+    if (sv_resp.clicked() || sv_resp.dragged())
+        && let Some(pos) = sv_resp.interact_pointer_pos()
+    {
+        hsv[1] = ((pos.x - sv_rect.left()) / sv_rect.width()).clamp(0.0, 1.0);
+        hsv[2] = (1.0 - (pos.y - sv_rect.top()) / sv_rect.height()).clamp(0.0, 1.0);
+        *color = egui::Color32::from(egui::ecolor::Hsva::new(hsv[0], hsv[1], hsv[2], 1.0));
+        changed = true;
+    }
+    if ui.is_rect_visible(sv_rect) {
+        let hue_pure = egui::Color32::from(egui::ecolor::Hsva::new(hsv[0], 1.0, 1.0, 1.0));
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(sv_rect.left_top(), egui::Color32::WHITE);
+        mesh.colored_vertex(sv_rect.right_top(), hue_pure);
+        mesh.colored_vertex(sv_rect.left_bottom(), egui::Color32::BLACK);
+        mesh.colored_vertex(sv_rect.right_bottom(), egui::Color32::BLACK);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        let p = ui.painter();
+        p.add(egui::Shape::mesh(mesh));
+        p.rect_stroke(
+            sv_rect,
+            egui::Rounding::same(2.0),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(24)),
+        );
+        let knob = egui::pos2(
+            sv_rect.left() + hsv[1] * sv_rect.width(),
+            sv_rect.top() + (1.0 - hsv[2]) * sv_rect.height(),
+        );
+        p.circle_filled(knob, 6.5, egui::Color32::from_black_alpha(120));
+        p.circle_filled(knob, 5.5, *color);
+        p.circle_stroke(knob, 5.5, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+    }
+
+    ui.add_space(4.0);
+    // 2. Barra de tono (Hue) limpia de ancho completo (196 × 10 px).
+    let (hue_rect, hue_resp) =
+        ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::click_and_drag());
+    let hue_resp = hue_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if (hue_resp.clicked() || hue_resp.dragged())
+        && let Some(pos) = hue_resp.interact_pointer_pos()
+    {
+        hsv[0] = ((pos.x - hue_rect.left()) / hue_rect.width()).clamp(0.0, 1.0);
+        *color = egui::Color32::from(egui::ecolor::Hsva::new(hsv[0], hsv[1], hsv[2], 1.0));
+        changed = true;
+    }
+    if ui.is_rect_visible(hue_rect) {
+        let mut mesh = egui::Mesh::default();
+        const STOPS: usize = 6;
+        for i in 0..=STOPS {
+            let t = i as f32 / STOPS as f32;
+            let x = hue_rect.left() + t * hue_rect.width();
+            let stop_color = egui::Color32::from(egui::ecolor::Hsva::new(t, 1.0, 1.0, 1.0));
+            mesh.colored_vertex(egui::pos2(x, hue_rect.top()), stop_color);
+            mesh.colored_vertex(egui::pos2(x, hue_rect.bottom()), stop_color);
+            if i < STOPS {
+                let b = (i * 2) as u32;
+                mesh.add_triangle(b, b + 1, b + 2);
+                mesh.add_triangle(b + 1, b + 3, b + 2);
+            }
+        }
+        let p = ui.painter();
+        p.add(egui::Shape::mesh(mesh));
+        p.rect_stroke(
+            hue_rect,
+            egui::Rounding::same(2.0),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(20)),
+        );
+        let knob_x = hue_rect.left() + hsv[0] * hue_rect.width();
+        let knob = egui::pos2(knob_x, hue_rect.center().y);
+        let hue_col = egui::Color32::from(egui::ecolor::Hsva::new(hsv[0], 1.0, 1.0, 1.0));
+        p.circle_filled(knob, 7.0, egui::Color32::from_black_alpha(120));
+        p.circle_filled(knob, 6.0, hue_col);
+        p.circle_stroke(knob, 6.0, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+    }
+
+    ui.add_space(4.0);
+    // 3. Entrada hexadecimal limpia con lectura RGB discreta a la derecha.
+    let expected_hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+    let mut hex_buf = ui
+        .data(|d| d.get_temp::<String>(hex_id))
+        .unwrap_or_else(|| expected_hex.clone());
+    let hex_widget_id = popup_id.with("hex_input");
+    let hex_focused = ui.memory(|m| m.has_focus(hex_widget_id));
+    if !hex_focused || changed {
+        hex_buf.clone_from(&expected_hex);
+    }
+
+    egui::Frame::none()
+        .fill(Theme::bg_subtle())
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            if hex_focused {
+                Theme::accent()
+            } else {
+                Theme::border_subtle()
+            },
+        ))
+        .rounding(egui::Rounding::same(woffices_ui::theme::RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .show(ui, |ui| {
+            ui.set_min_width(width - 16.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let edit = egui::TextEdit::singleline(&mut hex_buf)
+                    .id(hex_widget_id)
+                    .frame(false)
+                    .desired_width(74.0)
+                    .font(egui::FontId::monospace(11.0))
+                    .text_color(Theme::text_primary());
+                let resp = ui.add(edit);
+                if resp.changed()
+                    && let Some(parsed) = parse_hex_color(&hex_buf)
+                {
+                    *color = parsed;
+                    let next = egui::ecolor::Hsva::from(parsed);
+                    if next.s > 0.001 && next.v > 0.001 {
+                        hsv[0] = next.h;
+                    }
+                    hsv[1] = next.s;
+                    hsv[2] = next.v;
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{},{},{}", color.r(), color.g(), color.b()))
+                            .size(9.5)
+                            .monospace()
+                            .color(Theme::text_muted()),
+                    );
+                });
+            });
+        });
+
+    ui.data_mut(|d| {
+        d.insert_temp(hsv_id, hsv);
+        d.insert_temp(hex_id, hex_buf);
+    });
+    changed
+}
+
+fn parse_hex_color(input: &str) -> Option<egui::Color32> {
+    let raw = input.trim().trim_start_matches('#');
+    if raw.len() != 6 || !raw.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+    Some(egui::Color32::from_rgb(r, g, b))
 }
 
 pub(super) fn pdf_color_to_color32(color: PdfColor) -> egui::Color32 {
@@ -1795,5 +2049,93 @@ mod tests {
         let clean = woffices_core::clean_pdf_font_name(&lower).to_ascii_lowercase();
         let matched = live.values().find(|entry| entry.clean_name_lower == clean);
         assert!(matched.is_some());
+    }
+
+    #[test]
+    fn custom_text_color_picker_stays_open_inline_without_closing_popup() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let click_at =
+            |ctx: &egui::Context, pos: egui::Pos2, draw: &mut dyn FnMut(&egui::Context)| {
+                let _ = ctx.run(
+                    input(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]),
+                    &mut *draw,
+                );
+                let _ = ctx.run(
+                    input(vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]),
+                    &mut *draw,
+                );
+            };
+        let mut color = PdfColor::rgba(0.1, 0.1, 0.1, 1.0);
+        let mut draw = |ctx: &egui::Context| {
+            egui::TopBottomPanel::top("color_test_bar").show(ctx, |ui| {
+                let mut next = None;
+                render_text_color_picker(ui, color, "test_color_popup", &mut next);
+                if let Some(c) = next {
+                    color = c;
+                }
+            });
+        };
+
+        let out1 = ctx.run(input(vec![]), &mut draw);
+        let trigger = out1
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "A" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("no se encontró el botón A");
+        click_at(&ctx, trigger, &mut draw);
+        let out2 = ctx.run(input(vec![]), &mut draw);
+        let otro = out2
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Otro" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("no se encontró la opción Otro");
+        click_at(&ctx, otro, &mut draw);
+        let out3 = ctx.run(input(vec![]), &mut draw);
+        let still_open = ctx.memory(egui::Memory::any_popup_open);
+        assert!(still_open, "el popup de color se cerró al abrir Otro");
+        let texts: Vec<&str> = out3
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("COLOR DE TEXTO")),
+            "el selector inline no se mantuvo visible: {texts:?}"
+        );
     }
 }

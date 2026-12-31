@@ -708,9 +708,9 @@ impl WofficesApp {
             self.hud_last_active = Instant::now();
         }
         let timeout = if self.fullscreen {
-            Duration::from_millis(2400)
+            Duration::from_millis(2200)
         } else {
-            Duration::from_millis(3800)
+            Duration::from_millis(2500)
         };
         let elapsed = self.hud_last_active.elapsed();
         if elapsed < timeout {
@@ -808,7 +808,12 @@ impl WofficesApp {
             ToolbarAction::Print => self.open_print_dialog(),
             ToolbarAction::ToggleEditMode => {
                 self.edit_mode = !self.edit_mode;
-                if !self.edit_mode {
+                if self.edit_mode {
+                    if self.split.active {
+                        self.split.close();
+                        self.split.sync_scroll = false;
+                    }
+                } else {
                     self.edit_tool = EditorTool::Select;
                 }
             }

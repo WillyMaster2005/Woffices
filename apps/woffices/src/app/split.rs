@@ -304,6 +304,16 @@ impl WofficesApp {
         if self.total_pages == 0 {
             return;
         }
+        if self.edit_mode {
+            self.show_toast(
+                woffices_ui::tr(
+                    "Sal de Editar para abrir Vista dividida",
+                    "Exit Edit mode to open Split view",
+                )
+                .to_owned(),
+            );
+            return;
+        }
         if self.split.active {
             self.split.close();
             self.split.sync_scroll = false;
@@ -327,6 +337,16 @@ impl WofficesApp {
     pub(super) fn open_path_in_split(&mut self, path: PathBuf, restore: Option<(usize, f32, f32)>) {
         if self.total_pages == 0 {
             self.open_file(&path);
+            return;
+        }
+        if self.edit_mode {
+            self.show_toast(
+                woffices_ui::tr(
+                    "Sal de Editar para abrir Vista dividida",
+                    "Exit Edit mode to open Split view",
+                )
+                .to_owned(),
+            );
             return;
         }
         let same_as_left = self.current_path.as_ref().is_some_and(|left| {
@@ -414,6 +434,16 @@ impl WofficesApp {
     }
 
     pub(super) fn open_split_file_dialog(&mut self) {
+        if self.edit_mode {
+            self.show_toast(
+                woffices_ui::tr(
+                    "Sal de Editar para abrir Vista dividida",
+                    "Exit Edit mode to open Split view",
+                )
+                .to_owned(),
+            );
+            return;
+        }
         if let Some(path) = rfd::FileDialog::new()
             .set_title(woffices_ui::tr(
                 "Abrir otro PDF en panel derecho",

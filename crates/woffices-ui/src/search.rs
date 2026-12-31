@@ -9,7 +9,7 @@ use crate::icons;
 use crate::library::{LibraryDocument, format_bytes, paint_cover_or_thumbnail};
 use crate::theme::{
     RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, RADIUS_SM, RADIUS_XS, Theme, floating_panel_frame,
-    ghost_button, hairline_divider, kbd_pill, metric_cell, paint_focus_ring, panel_action_row_icon,
+    ghost_button, kbd_pill, metric_cell, paint_focus_ring, panel_action_row_icon,
     panel_primary_button_icon, scroll_gutter, semantic_pill,
 };
 
@@ -527,8 +527,11 @@ fn render_preview(
                                         ui.set_max_width(text_width);
                                         ui.add(
                                             egui::Label::new(
-                                                Theme::display_bold(&doc.title, 17.0)
-                                                    .color(Theme::text_primary()),
+                                                Theme::display_bold(
+                                                    crate::display::clean_display_title(&doc.title),
+                                                    17.0,
+                                                )
+                                                .color(Theme::text_primary()),
                                             )
                                             .wrap(),
                                         );
@@ -536,7 +539,12 @@ fn render_preview(
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(
-                                                    doc.author.as_deref().unwrap_or("Sin autor"),
+                                                    crate::display::clean_display_author(
+                                                        doc.author.as_deref(),
+                                                    )
+                                                    .unwrap_or_else(|| {
+                                                        tr("Sin autor", "Unknown author")
+                                                    }),
                                                 )
                                                 .size(12.0)
                                                 .color(Theme::text_secondary()),
@@ -669,7 +677,7 @@ fn render_preview(
                                 *action = Some(SearchAction::Reveal(doc.id.clone()));
                             }
 
-                            hairline_divider(ui);
+                            crate::theme::hairline_divider_spaced(ui, 10.0);
 
                             let col_gap = 14.0_f32;
                             let col_width = ((content_width - col_gap) * 0.5).max(80.0);
@@ -764,10 +772,12 @@ fn render_results(
                         .color(Theme::text_secondary()),
                     );
                     ui.add_space(16.0);
+                    const SUGGESTED_CHIPS: [&str; 4] =
+                        ["\"cláusula\"", "is:favorite", "is:unread", "is:scanned"];
                     ui.horizontal(|ui| {
                         let total_w = 340.0_f32.min(ui.available_width());
                         ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
-                        for chip in ["\"cláusula\"", "is:favorite", "is:unread", "is:scanned"] {
+                        for chip in SUGGESTED_CHIPS {
                             let btn = egui::Button::new(
                                 RichText::new(chip)
                                     .size(11.0)
@@ -842,63 +852,69 @@ fn render_results(
                             *action = Some(SearchAction::RemoveSavedSearch(query));
                         }
                     }
-                    if !view.history.is_empty() {
-                        ui.add_space(24.0);
-                        let box_w = 420.0_f32.min(ui.available_width().max(200.0));
+                    let recent_filtered: Vec<&String> = view
+                        .history
+                        .iter()
+                        .filter(|entry| {
+                            !SUGGESTED_CHIPS
+                                .iter()
+                                .any(|chip| entry.eq_ignore_ascii_case(chip))
+                        })
+                        .take(12)
+                        .collect();
+                    if !recent_filtered.is_empty() {
+                        ui.add_space(22.0);
+                        let row_w = 460.0_f32.min(ui.available_width().max(200.0));
                         let mut picked = None;
                         let mut clear = false;
-                        egui::Frame::none()
-                            .fill(Theme::bg_surface())
-                            .stroke(Stroke::new(1.0_f32, Theme::border_card()))
-                            .rounding(Rounding::same(RADIUS_CARD))
-                            .inner_margin(Margin::symmetric(14.0, 12.0))
-                            .show(ui, |ui| {
-                                ui.set_width((box_w - 28.0).max(160.0));
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
-                                            .color(Theme::text_muted()),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(tr("Limpiar", "Clear"))
-                                                        .size(10.5)
-                                                        .color(Theme::text_muted()),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            clear = true;
-                                        }
-                                    });
-                                });
-                                ui.add_space(6.0);
-                                let row_w = ui.available_width();
-                                crate::scroll::smooth_scroll_show(
-                                    ui,
-                                    "search_history_scroll",
-                                    egui::ScrollArea::vertical()
-                                        .max_height(260.0)
-                                        .auto_shrink([false, true]),
-                                    |ui| {
-                                        for entry in &view.history {
-                                            if panel_action_row_icon(
-                                                ui,
-                                                row_w,
-                                                icons::CLOCK,
-                                                entry,
-                                                Theme::text_secondary(),
-                                            ) {
-                                                picked = Some(entry.clone());
-                                            }
-                                        }
-                                    },
+                        ui.allocate_ui(Vec2::new(row_w, 0.0), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
+                                        .color(Theme::text_muted()),
                                 );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(tr("Limpiar", "Clear"))
+                                                    .size(10.5)
+                                                    .color(Theme::text_muted()),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        clear = true;
+                                    }
+                                });
                             });
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for entry in recent_filtered {
+                                    let btn = egui::Button::new(
+                                        RichText::new(format!("{}  {entry}", icons::CLOCK))
+                                            .size(11.0)
+                                            .color(Theme::text_secondary()),
+                                    )
+                                    .fill(Theme::bg_subtle())
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        Theme::border_subtle().gamma_multiply(0.6),
+                                    ))
+                                    .rounding(Rounding::same(RADIUS_PILL));
+                                    if ui
+                                        .add(btn)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        picked = Some(entry.clone());
+                                    }
+                                }
+                            });
+                        });
                         if let Some(query) = picked {
                             view.query = query;
                         } else if clear {

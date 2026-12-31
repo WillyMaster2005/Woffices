@@ -166,7 +166,13 @@ impl WofficesApp {
                         })
                         .collect();
 
-                    render_tabs(ui, &views, self.tabs.active_index(), &recents)
+                    render_tabs(
+                        ui,
+                        &views,
+                        self.tabs.active_index(),
+                        &recents,
+                        !self.edit_mode,
+                    )
                 })
                 .inner;
 
@@ -966,7 +972,14 @@ impl WofficesApp {
 
         self.request_missing_thumbnails(true);
 
-        let continue_title = self.tabs.active().map(|tab| tab.title());
+        let continue_title = self.tabs.active().map(|tab| {
+            let path_str = tab.path.display().to_string();
+            self.all_documents
+                .iter()
+                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned())
+        });
         let continue_reading = continue_title.as_deref();
 
         let library_action = render_library(
@@ -1696,6 +1709,7 @@ impl WofficesApp {
             presentation_mode: self.presentation_mode,
             split_open: self.split.active,
             split_sync: self.split.sync_scroll,
+            edit_mode: self.edit_mode,
             doc_read,
             ingest_paused: self.config.ingest.paused,
         };
