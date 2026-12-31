@@ -110,23 +110,30 @@ pub fn render_find_bar(
                         state.focus = false;
                     }
 
-                    let counter = if state.query.trim().is_empty() {
+                    let has_query = !state.query.trim().is_empty();
+                    let counter = if !has_query {
                         String::new()
                     } else if state.searching {
-                        "Buscando…".to_owned()
+                        tr("Buscando…", "Searching…").to_owned()
                     } else if state.hits == 0 {
-                        "Sin resultados".to_owned()
+                        tr("Sin resultados", "No results").to_owned()
+                    } else if crate::i18n::is_english() {
+                        format!("{} of {}", state.active + 1, state.hits)
                     } else {
                         format!("{} de {}", state.active + 1, state.hits)
                     };
-                    let counter_color =
-                        if !state.searching && !state.query.trim().is_empty() && state.hits == 0 {
-                            Theme::warning()
-                        } else {
-                            Theme::text_secondary()
-                        };
+                    let counter_color = if !state.searching && has_query && state.hits == 0 {
+                        Theme::warning()
+                    } else {
+                        Theme::text_secondary()
+                    };
+                    let right_max_w = if has_query {
+                        COUNTER_WIDTH + 96.0
+                    } else {
+                        92.0
+                    };
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.set_max_width(COUNTER_WIDTH + 96.0);
+                        ui.set_max_width(right_max_w);
                         ui.spacing_mut().item_spacing.x = 3.0;
 
                         if ghost_button(ui, icons::X, false)
@@ -156,23 +163,25 @@ pub fn render_find_bar(
                             action = Some(FindAction::Previous);
                         }
 
-                        let (_, sep) = ui.allocate_space(Vec2::new(6.0, 16.0));
-                        ui.painter().vline(
-                            sep.center().x,
-                            sep.y_range(),
-                            Stroke::new(1.0_f32, Theme::border_subtle()),
-                        );
+                        if has_query {
+                            let (_, sep) = ui.allocate_space(Vec2::new(6.0, 16.0));
+                            ui.painter().vline(
+                                sep.center().x,
+                                sep.y_range(),
+                                Stroke::new(1.0_f32, Theme::border_subtle()),
+                            );
 
-                        ui.add_sized(
-                            [COUNTER_WIDTH, 18.0],
-                            egui::Label::new(
-                                RichText::new(counter)
-                                    .size(11.0)
-                                    .monospace()
-                                    .color(counter_color),
-                            )
-                            .truncate(),
-                        );
+                            ui.add_sized(
+                                [COUNTER_WIDTH, 18.0],
+                                egui::Label::new(
+                                    RichText::new(counter)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(counter_color),
+                                )
+                                .truncate(),
+                            );
+                        }
                     });
 
                     let focused =
@@ -289,5 +298,38 @@ mod tests {
                 .any(|text| text == "Buscando…"),
             "falta el aviso de búsqueda en curso"
         );
+    }
+
+    #[test]
+    fn the_find_bar_translates_status_in_english() {
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let mut searching = FindState {
+            open: true,
+            query: "audit".to_owned(),
+            searching: true,
+            ..FindState::default()
+        };
+        assert!(
+            drawn_texts(&mut searching)
+                .iter()
+                .any(|t| t == "Searching…")
+        );
+
+        let mut empty = FindState {
+            open: true,
+            query: "zzz".to_owned(),
+            ..FindState::default()
+        };
+        assert!(drawn_texts(&mut empty).iter().any(|t| t == "No results"));
+
+        let mut hits = FindState {
+            open: true,
+            query: "audit".to_owned(),
+            hits: 3,
+            active: 0,
+            ..FindState::default()
+        };
+        assert!(drawn_texts(&mut hits).iter().any(|t| t == "1 of 3"));
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
     }
 }

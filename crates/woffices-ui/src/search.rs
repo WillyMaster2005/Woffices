@@ -577,7 +577,14 @@ fn render_preview(
                                         if let Some(page) = item.matched_page {
                                             ui.label(
                                                 Theme::semibold(
-                                                    format!("COINCIDENCIA EN PÁGINA {}", page + 1),
+                                                    if crate::i18n::is_english() {
+                                                        format!("MATCH ON PAGE {}", page + 1)
+                                                    } else {
+                                                        format!(
+                                                            "COINCIDENCIA EN PÁGINA {}",
+                                                            page + 1
+                                                        )
+                                                    },
                                                     9.0,
                                                 )
                                                 .color(Theme::accent_text()),
@@ -686,14 +693,14 @@ fn render_preview(
                                 metric_cell(
                                     ui,
                                     col_width,
-                                    "PÁGINAS",
+                                    tr("PÁGINAS", "PAGES"),
                                     &doc.page_count.to_string(),
                                     true,
                                 );
                                 metric_cell(
                                     ui,
                                     col_width,
-                                    "TAMAÑO",
+                                    tr("TAMAÑO", "SIZE"),
                                     &format_bytes(doc.size_bytes),
                                     true,
                                 );
@@ -765,9 +772,10 @@ fn render_results(
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "Busca palabras sueltas, \"frases exactas\" dentro de cualquier página o combina filtros.",
-                        )
+                            "Search words, \"exact phrases\" inside any page, or combine filters.",
+                        ))
                         .size(12.5)
                         .color(Theme::text_secondary()),
                     );
@@ -951,9 +959,13 @@ fn render_results(
                             .min(ui.available_width());
                         ui.add_space(((ui.available_width() - btns_w) * 0.5).max(0.0));
                         let clear_btn = egui::Button::new(
-                            RichText::new(format!("{}  Limpiar búsqueda", icons::X))
-                                .size(11.5)
-                                .color(Theme::text_primary()),
+                            RichText::new(format!(
+                                "{}  {}",
+                                icons::X,
+                                tr("Limpiar búsqueda", "Clear search")
+                            ))
+                            .size(11.5)
+                            .color(Theme::text_primary()),
                         )
                         .fill(Theme::bg_card())
                         .stroke(Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -1312,9 +1324,15 @@ fn result_row(
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
             RichText::new(format!(
-                "{} · {} págs. · {}",
-                doc.author.as_deref().unwrap_or("Sin autor"),
+                "{} · {} {} · {}",
+                crate::display::clean_display_author(doc.author.as_deref())
+                    .unwrap_or_else(|| tr("Sin autor", "Unknown author")),
                 doc.page_count,
+                if crate::i18n::is_english() {
+                    "pp."
+                } else {
+                    "pág."
+                },
                 format_bytes(doc.size_bytes)
             ))
             .size(10.5)

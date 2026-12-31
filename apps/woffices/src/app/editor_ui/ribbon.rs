@@ -68,7 +68,6 @@ impl WofficesApp {
                 first_line_indent: self.text_box_defaults.first_line_indent,
             });
 
-        let mut close_mode = false;
         let mut select_clicked = false;
         let mut do_undo = false;
         let mut do_redo = false;
@@ -249,6 +248,7 @@ impl WofficesApp {
                             {
                                 do_open_signatures = true;
                             }
+                            ribbon_divider(ui);
                             let highlight_active = self.edit_tool == EditorTool::Highlight;
                             if woffices_ui::ghost_button(
                                 ui,
@@ -312,40 +312,43 @@ impl WofficesApp {
                             }
 
                             ribbon_divider(ui);
-                            ui.add_enabled_ui(self.edit_draft.can_undo(), |ui| {
-                                if woffices_ui::ghost_button(
-                                    ui,
-                                    format!(
-                                        "{} {}",
-                                        woffices_ui::icons::ARROW_COUNTER_CLOCKWISE,
-                                        woffices_ui::tr("Deshacer", "Undo")
-                                    ),
-                                    false,
+                            let compact_ribbon = ctx.screen_rect().width() < 960.0;
+                            let undo_label = if compact_ribbon {
+                                woffices_ui::icons::ARROW_COUNTER_CLOCKWISE.to_owned()
+                            } else {
+                                format!(
+                                    "{} {}",
+                                    woffices_ui::icons::ARROW_COUNTER_CLOCKWISE,
+                                    woffices_ui::tr("Deshacer", "Undo")
                                 )
-                                .on_hover_text(woffices_ui::tr(
-                                    "Deshacer (Ctrl Z)",
-                                    "Undo (Ctrl Z)",
-                                ))
-                                .clicked()
+                            };
+                            ui.add_enabled_ui(self.edit_draft.can_undo(), |ui| {
+                                if woffices_ui::ghost_button(ui, undo_label, false)
+                                    .on_hover_text(woffices_ui::tr(
+                                        "Deshacer (Ctrl Z)",
+                                        "Undo (Ctrl Z)",
+                                    ))
+                                    .clicked()
                                 {
                                     do_undo = true;
                                 }
                             });
-                            ui.add_enabled_ui(self.edit_draft.can_redo(), |ui| {
-                                if woffices_ui::ghost_button(
-                                    ui,
-                                    format!(
-                                        "{} {}",
-                                        woffices_ui::icons::ARROW_CLOCKWISE,
-                                        woffices_ui::tr("Rehacer", "Redo")
-                                    ),
-                                    false,
+                            let redo_label = if compact_ribbon {
+                                woffices_ui::icons::ARROW_CLOCKWISE.to_owned()
+                            } else {
+                                format!(
+                                    "{} {}",
+                                    woffices_ui::icons::ARROW_CLOCKWISE,
+                                    woffices_ui::tr("Rehacer", "Redo")
                                 )
-                                .on_hover_text(woffices_ui::tr(
-                                    "Rehacer (Ctrl Y)",
-                                    "Redo (Ctrl Y)",
-                                ))
-                                .clicked()
+                            };
+                            ui.add_enabled_ui(self.edit_draft.can_redo(), |ui| {
+                                if woffices_ui::ghost_button(ui, redo_label, false)
+                                    .on_hover_text(woffices_ui::tr(
+                                        "Rehacer (Ctrl Y)",
+                                        "Redo (Ctrl Y)",
+                                    ))
+                                    .clicked()
                                 {
                                     do_redo = true;
                                 }
@@ -502,26 +505,6 @@ impl WofficesApp {
                                         .clicked()
                                     {
                                         do_overwrite_prompt = true;
-                                    }
-                                    if self.fullscreen {
-                                        ribbon_divider(ui);
-                                        if woffices_ui::ghost_button(
-                                            ui,
-                                            format!(
-                                                "{} {}",
-                                                woffices_ui::icons::X,
-                                                woffices_ui::tr("Salir", "Exit")
-                                            ),
-                                            false,
-                                        )
-                                        .on_hover_text(woffices_ui::tr(
-                                            "Salir del modo edición",
-                                            "Exit edit mode",
-                                        ))
-                                        .clicked()
-                                        {
-                                            close_mode = true;
-                                        }
                                     }
                                 })
                                 .response
@@ -989,19 +972,6 @@ impl WofficesApp {
             self.commit_active_text_box();
             self.pending_overwrite_confirm = true;
         }
-        if close_mode {
-            self.commit_active_text_box();
-            close_changes_popup_if_open(ctx);
-            self.edit_mode = false;
-            self.edit_tool = EditorTool::Select;
-            self.selected_edit_id = None;
-            self.overlay_drag = None;
-            self.hovered_block = None;
-            self.text_box_context_menu = None;
-            self.image_context_menu = None;
-            self.pending_image_overlap_confirm = None;
-            self.format_painter_style = None;
-        }
     }
 
     pub(super) fn render_changes_popover(
@@ -1027,7 +997,7 @@ impl WofficesApp {
 
         let mut jump_to = None;
         let mut remove_id = None;
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &response,

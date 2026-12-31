@@ -150,20 +150,16 @@ pub fn render_onboarding(
         .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_TOP, Vec2::new(-24.0, 20.0))
         .show(ctx, |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(format!(
-                            "{}  {}",
-                            icons::X,
-                            tr("Saltar introducción", "Skip introduction")
-                        ))
-                        .size(11.0)
-                        .color(Theme::text_muted()),
-                    )
-                    .frame(false),
-                )
-                .clicked()
+            if crate::theme::ghost_button(
+                ui,
+                format!(
+                    "{}  {}",
+                    icons::X,
+                    tr("Saltar introducción", "Skip introduction")
+                ),
+                false,
+            )
+            .clicked()
             {
                 action = Some(OnboardingAction::Skip);
             }
@@ -216,7 +212,7 @@ fn aside(ui: &mut egui::Ui, width: f32, wide: bool) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(tr(
-                            "Encuentra un PDF por su título o su autor. Sin cuenta, sin nube y sin suscripción.",
+                            "Encuentra un PDF por su título, autor o contenido. Sin cuenta, sin nube y sin suscripción.",
                             "Find any PDF by title, author, or content. No account, no cloud, no subscription.",
                         ))
                         .size(12.0)

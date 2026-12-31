@@ -7,8 +7,8 @@ use woffices_core::ReaderTheme;
 use crate::reader::PageView;
 use crate::theme::paper_swatch;
 
-/// Fondo mate neutro para que tanto diapositivas claras como páginas oscuras destaquen.
-const STAGE_BG: Color32 = Color32::from_rgb(10, 10, 12);
+/// Fondo mate en modo claro para conservar el efecto de proyección sin deslumbrar.
+const LIGHT_MODE_STAGE_BG: Color32 = Color32::from_rgb(0x14, 0x12, 0x10);
 /// Porcentaje izquierdo de la pantalla que retrocede de página al hacer clic primario.
 const PREV_CLICK_FRACTION: f32 = 0.20;
 /// Escala mínima y máxima admitidas al ajustar una página al monitor.
@@ -130,7 +130,12 @@ pub fn render_presentation(ui: &mut egui::Ui, state: PresentationState<'_>) -> P
     };
     let response = ui.allocate_rect(screen, sense);
     let painter = ui.painter().with_clip_rect(screen);
-    painter.rect_filled(screen, Rounding::ZERO, STAGE_BG);
+    let stage_bg = if crate::theme::Theme::is_light_mode() {
+        LIGHT_MODE_STAGE_BG
+    } else {
+        crate::theme::Theme::bg_reader()
+    };
+    painter.rect_filled(screen, Rounding::ZERO, stage_bg);
 
     let effective_zoom = presentation_fit_zoom(screen.size(), state.page_size, state.fit);
     let (page_rect, clamped_scroll, _) =

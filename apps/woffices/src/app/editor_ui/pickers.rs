@@ -50,7 +50,7 @@ impl WofficesApp {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
 
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &response,
@@ -86,7 +86,7 @@ impl WofficesApp {
                             egui::pos2(row_rect.left() + 12.0, row_rect.center().y),
                             5.5,
                             pdf_color_to_color32(color),
-                            egui::Stroke::new(1.0_f32, Theme::border_subtle()),
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(20)),
                         );
                         p.text(
                             egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
@@ -132,7 +132,7 @@ impl WofficesApp {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
 
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
@@ -245,7 +245,7 @@ impl WofficesApp {
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
@@ -320,7 +320,7 @@ impl WofficesApp {
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
@@ -385,7 +385,7 @@ impl WofficesApp {
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
@@ -455,7 +455,7 @@ impl WofficesApp {
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
         }
-        egui::popup_below_widget(
+        woffices_ui::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
