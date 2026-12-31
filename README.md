@@ -75,11 +75,13 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 - **Organización flexible:** árbol de carpetas importadas, filtros combinables, etiquetas con `+` y acciones masivas, **Listas de lectura ordenadas** (progreso, **Continuar lista**, **Abrir en pestañas** y **Unir en PDF**), resolución guiada de duplicados `BLAKE3`, favoritos, estado leído/no leído y búsquedas guardadas.
 - **Recuperación segura de faltantes:** **Reubicar archivo…** (conservando etiquetas y progreso), borrado individual y **Quitar faltantes (N)** sin tocar archivos en disco.
 - **Búsqueda full-text instantánea** con **Tantivy** (`texts.redb` comprimido con **LZ4**) y fragmentos resaltados en el resultado.
+- **OCR local opcional:** reconoce PDFs escaneados con `Windows.Media.Ocr` nativo o Tesseract externo aislado, integra coordenadas de palabras en lectura/edición/`Ctrl + F` y exporta copias PDF buscables (`3 Tr`).
 - **Respaldo portable JSON** de metadatos y progreso.
 - **Notificaciones nativas de Windows** para PDFs nuevos (`AUMID` `Woffices.Docs` y protocolo `woffices-docs://` en el MSI; respaldo PowerShell en modo portable).
 
 ### Lector, impresión y anotaciones
-- **Lectura fluida:** PDFium aislado en proceso hijo, scroll continuo virtualizado, historial de saltos (`Alt + ← / →`), marcadores personales (`Ctrl + B`), pestañas múltiples, doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
+- **Lectura fluida:** PDFium aislado en proceso hijo, barra de título sin marco con pestañas estilo navegador (reordenar por arrastre, `Ctrl + Shift + T` para reabrir pestañas cerradas, selector con filtro y menú contextual en **Woffices**), scroll unificado (`ScrollSpring`), historial de saltos (`Alt + ← / →`), marcadores personales (`Ctrl + B`), doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
+- **Vista dividida, presentación y rotación:** compara dos PDFs o dos páginas del mismo documento lado a lado (`Ctrl + \`, scroll sincronizado opcional), presenta a pantalla completa sin HUD (`F5`, ajustar página/ancho con `F`) y rota escaneos temporalmente en pasos de 90° (`Ctrl + Shift + R`) sin tocar el archivo.
 - **Panel lateral (`I`)** con **Índ./Capítulos**, **Páginas** (miniaturas, acciones y reordenamiento con arrastrar y soltar), **Notas** (notas adhesivas `/Text`, resaltado, subrayado y tachado con citas, filtros y exportación MD/JSON) y **Marc.** (marcadores personales).
 - **Impresión nativa Windows GDI (`Ctrl + P` / `Imprimir…`, ADR-0020):** rango de páginas, orientación, escala, copias, doble cara, modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en `config.toml`.
 - **Herramientas de página y utilidades offline:** exportar página actual o texto completo (MD/JSON), extraer rango de páginas, unir varios PDFs, PDF desde imágenes, marca de agua, numeración de páginas y compresión JPEG.
@@ -90,7 +92,8 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 - **Imágenes existentes (`TransformImage`):** mover, redimensionar, rotar 90°, voltear H/V y reemplazar en el sitio (`cm`) sin dañar texto solapado.
 - **Avisos de seguridad:** pastilla discreta en la cinta cuando una página o sus `Form XObjects` anidados usan fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o `Type0` sin `/ToUnicode`, además de confirmación al cerrar con cambios pendientes y bordes discontinuos adaptados al tema de hoja.
 
-### Accesibilidad y cumplimiento
+### Accesibilidad, temas y cumplimiento
+- **Temas y paleta de comandos:** 4 temas de interfaz (*Sistema*, *Obsidiana*, *Noche cálida* y *Papel claro*) con 4 presets de acento calibrados, paneles laterales planos unificados, **paleta de comandos (`Ctrl + K`)** y diálogo de atajos (`F1`).
 - Navegación por teclado con foco visible, etiquetas **AccessKit** y contraste WCAG AA/AAA verificado por pruebas.
 - Asociación opt-in de `.pdf` en Windows sin modificar `UserChoice` (ADR-0018).
 - **Diagnóstico redactado** (`woffices --diagnose --out informe.txt`), reportes locales de fallo en `<data_dir>/crashes/` (máx. 10) y visor integrado **Ajustes → Acerca de → Ver licencias de terceros**.

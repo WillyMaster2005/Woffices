@@ -76,10 +76,12 @@ A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit,
 - **Flexible organization:** real folder tree, combinable filters, **tags** with inline `+` creation and bulk actions, **Reading Lists** (manual order, progress bar, **Continue list**, **Open in tabs**, **Merge PDF**, and JSON backup), **BLAKE3 duplicate resolver** (with optional Recycle Bin confirmation), favorites, read/unread state, and saved searches.
 - **Safe missing-file recovery:** **Relocate file…** (preserving tags and progress) and catalog-only removal without deleting files on disk.
 - **Instant full-text search** powered by **Tantivy** (`texts.redb` compressed with **LZ4**) with highlighted snippets.
+- **Optional local OCR:** recognizes scanned PDFs via native `Windows.Media.Ocr` or isolated external Tesseract, integrates word coordinates into reading/editing/`Ctrl + F`, and exports searchable PDF copies (`3 Tr`).
 - **Portable JSON backup** of metadata, tags, reading progress, personal bookmarks, and reading lists.
 
 ### Reader, Printing & Annotations
-- **Fluid reading:** PDFium isolated in a child process, virtualized continuous scroll, jump history (`Alt + ← / →`), personal bookmarks (`Ctrl + B`), multi-tab bar, two-page spread, and 4 sheet themes (*Light*, *Soft dark*, *Inverted dark*, *Sepia*) with optional image color preservation.
+- **Fluid reading:** PDFium isolated in a child process, frameless browser-style window with unified tabs (drag-to-reorder, `Ctrl + Shift + T` to reopen closed tabs, searchable tab list, and pinned **Woffices** quick menu), unified spring-physics scrolling (`ScrollSpring`), jump history (`Alt + ← / →`), personal bookmarks (`Ctrl + B`), two-page spread, and 4 sheet themes (*Original*, *Soft dark*, *Inverted dark*, *Sepia*) with optional image color preservation.
+- **Split view, Presentation & View rotation:** compare two PDFs or two pages of the same document side by side (`Ctrl + \`, optional synchronized scroll), present fullscreen without HUD (`F5`, fit page/width with `F`), and temporarily rotate skewed scans in 90° steps (`Ctrl + Shift + R`) without modifying the file.
 - **Sidebar (`I`):** **Outline**, **Pages** (thumbnails + drag-and-drop reordering), **Notes** (sticky notes, highlight, underline, strikeout, quoted snippets, Markdown/JSON export), and **Bookmarks**.
 - **Native Windows GDI printing (`Ctrl + P`):** page ranges, orientation, scaling, copies, duplex, 300 DPI image fallback, and saved defaults.
 - **Offline PDF utilities:** export current page as PNG, export full extracted text (Markdown/JSON), extract page ranges, merge PDFs, PDF from images (PNG/JPEG), text watermark, page numbers, and JPEG image compression.
@@ -89,7 +91,8 @@ A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit,
 - Free rotation for text boxes/images/objects, **smart snap guides** (`Alt` disables), precision `X/Y/W/H/°` & Z-order inspector, marquee multi-selection, live single-page preview, and **7 embedded SIL OFL 1.1 fonts**.
 - Safety badge on pages containing risky constructs (`Type3`, inline images, or `Type0` without `/ToUnicode`) and confirmation before closing with unsaved edits.
 
-### Accessibility & Compliance
+### Accessibility, Themes & Compliance
+- **Themes & Command palette:** 4 interface themes (*System*, *Obsidian*, *Warm night*, *Warm paper*) with 4 calibrated accent presets, unified flat sidebars, **Command palette (`Ctrl + K`)**, and keyboard shortcuts dialog (`F1`).
 - Full keyboard navigation with visible focus rings, **AccessKit** labels, WCAG AA/AAA contrast tests, and built-in **Third-party licenses** viewer.
 - Opt-in `.pdf` association on Windows without touching `UserChoice`.
 - Redacted diagnostics via `woffices --diagnose --out report.txt`.
