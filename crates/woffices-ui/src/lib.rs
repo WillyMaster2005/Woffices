@@ -29,7 +29,7 @@ pub use onboarding::{
     render_onboarding,
 };
 pub use overlays::{
-    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, SHORTCUT_GROUPS,
+    PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, PaletteTabItem, SHORTCUT_GROUPS,
     render_licenses_dialog, render_palette, render_shortcuts_dialog,
 };
 pub use reader::{

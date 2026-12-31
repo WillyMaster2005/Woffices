@@ -275,6 +275,8 @@ pub(crate) enum IpcRequest {
         theme: ReaderTheme,
         preserve_images: bool,
         quality: RenderQuality,
+        #[serde(default)]
+        rotation_quarter_turns: u8,
         generation: u64,
     },
     Probe {
@@ -773,6 +775,7 @@ pub(crate) fn encode_render_request(req: RenderRequest) -> (IpcRequest, Vec<u8>)
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
             generation,
         } => (
             IpcRequest::Render {
@@ -782,6 +785,7 @@ pub(crate) fn encode_render_request(req: RenderRequest) -> (IpcRequest, Vec<u8>)
                 theme,
                 preserve_images,
                 quality,
+                rotation_quarter_turns,
                 generation,
             },
             vec![],

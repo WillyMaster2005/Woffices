@@ -96,6 +96,8 @@ impl WofficesApp {
             .store(pack_range(0, 0), Ordering::Relaxed);
         self.total_pages = 0;
         self.page_sizes.clear();
+        self.base_page_sizes.clear();
+        self.view_rotation_steps = 0;
         self.outline.clear();
         self.outline_state = OutlineState::default();
         self.clear_outline_thumbnails();
@@ -259,6 +261,7 @@ impl WofficesApp {
                     self.edit_drafts.remove(path);
                     self.jump_histories.remove(path);
                 }
+                self.clear_stale_max_tabs_error();
                 self.persist_tabs();
             }
             return;
@@ -307,6 +310,7 @@ impl WofficesApp {
             self.pending_image_overlap_confirm = None;
             self.image_context_menu = None;
             self.refresh_library();
+            self.clear_stale_max_tabs_error();
             self.persist_tabs();
             return;
         }
@@ -342,7 +346,9 @@ impl WofficesApp {
     /// Abre un documento en una pestaña nueva y la activa.
     ///
     /// Si el documento ya está abierto, solo se activa su pestaña.
-    pub fn open_in_new_tab<P: AsRef<Path>>(&mut self, path: P) {
+    /// Devuelve `false` si se alcanzó el máximo de pestañas y avisa en la
+    /// pantalla activa (`library_error` en Biblioteca/Búsqueda, toast en las demás).
+    pub fn open_in_new_tab<P: AsRef<Path>>(&mut self, path: P) -> bool {
         let path = path.as_ref().to_path_buf();
         if let Some(index) = self.tabs.paths().iter().position(|open| *open == path) {
             if index == self.tabs.active_index()
@@ -353,10 +359,14 @@ impl WofficesApp {
                     .active()
                     .and_then(|tab| tab.position.map(|pos| (pos.page, pos.zoom, pos.scroll)));
                 self.load_active(&path, restore);
-                return;
+                return true;
             }
             self.switch_to_tab(index);
-            return;
+            return true;
+        }
+        if self.tabs.len() >= crate::tabs::MAX_TABS {
+            self.notify_max_tabs_reached();
+            return false;
         }
         if self.screen == Screen::Reader {
             self.save_reading_state();
@@ -366,11 +376,53 @@ impl WofficesApp {
         }
         self.remember_position();
         if self.tabs.push(Tab::new(path.clone())).is_none() {
-            self.error_message = Some(messages::max_tabs_reached(crate::tabs::MAX_TABS));
-            return;
+            self.notify_max_tabs_reached();
+            return false;
         }
+        self.clear_stale_max_tabs_error();
         self.persist_tabs();
         self.load_active(&path, None);
+        true
+    }
+
+    fn notify_max_tabs_reached(&mut self) {
+        let msg = messages::max_tabs_reached(crate::tabs::MAX_TABS);
+        if matches!(self.screen, Screen::Library | Screen::Search) {
+            self.library_error = Some(msg);
+        } else {
+            self.show_toast(msg);
+        }
+    }
+
+    fn clear_stale_max_tabs_error(&mut self) {
+        let max_msg = messages::max_tabs_reached(crate::tabs::MAX_TABS);
+        if self.library_error.as_deref() == Some(max_msg.as_str()) {
+            self.library_error = None;
+        }
+    }
+
+    /// Cierra todas las pestañas abiertas, salvo si la activa tiene cambios sin guardar.
+    pub(super) fn close_all_tabs(&mut self) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        if self.edit_draft.is_dirty() {
+            self.show_toast(woffices_ui::tr(
+                "Guarda o descarta los cambios de la pestaña activa antes de cerrar todas.",
+                "Save or discard changes in the active tab before closing all.",
+            ));
+            return;
+        }
+        for tab in self.tabs.items() {
+            self.edit_drafts.remove(&tab.path);
+            self.jump_histories.remove(&tab.path);
+        }
+        while self.tabs.len() > 1 {
+            let active = self.tabs.active_index();
+            let victim = if active == 0 { 1 } else { 0 };
+            let _ = self.tabs.close(victim);
+        }
+        self.force_close_tab(0);
     }
 
     /// Pide un PDF y lo abre en una pestaña nueva.

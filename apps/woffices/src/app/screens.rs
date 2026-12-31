@@ -89,6 +89,7 @@ impl WofficesApp {
                             can_go_back: self.jump_history.can_go_back(),
                             can_go_forward: self.jump_history.can_go_forward(),
                             page_bookmarked: self.current_page_is_bookmarked(),
+                            view_rotation_deg: u16::from(self.view_rotation_steps) * 90,
                         },
                     )
                 })
@@ -109,23 +110,7 @@ impl WofficesApp {
                 )
                 .show(ctx, |ui| {
                     woffices_ui::bottom_rule(ui, egui::vec2(14.0, 5.0));
-                    let entries: Vec<(String, String)> = self
-                        .tabs
-                        .items()
-                        .iter()
-                        .map(|tab| {
-                            let path_str = tab.path.display().to_string();
-                            let title = self
-                                .all_documents
-                                .iter()
-                                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
-                                .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
-                                .unwrap_or_else(|| {
-                                    woffices_ui::clean_display_title(&tab.title()).to_owned()
-                                });
-                            (title, path_str)
-                        })
-                        .collect();
+                    let entries = self.open_tab_entries();
                     let views: Vec<TabView<'_>> = entries
                         .iter()
                         .map(|(title, path)| TabView {
@@ -180,6 +165,7 @@ impl WofficesApp {
                 Some(TabAction::Select(index)) => self.switch_to_tab(index),
                 Some(TabAction::Close(index)) => self.close_tab_at(index),
                 Some(TabAction::CloseOthers(index)) => self.close_other_tabs(index),
+                Some(TabAction::CloseAll) => self.close_all_tabs(),
                 Some(TabAction::Reveal(index)) => self.reveal_tab_at(index),
                 Some(TabAction::OpenInSplit(index)) => {
                     if let Some(tab) = self.tabs.items().get(index) {
@@ -628,6 +614,15 @@ impl WofficesApp {
                     ),
                 ))
             });
+            let empty_texts = rustc_hash::FxHashMap::default();
+            let rotated = self.view_rotation_steps != 0;
+            let canvas_texts = if rotated {
+                &empty_texts
+            } else {
+                &self.page_texts
+            };
+            let canvas_find_hits: &[TextHit] = if rotated { &[] } else { &self.find_hits };
+            let canvas_selection = if rotated { None } else { self.selection };
             let output: CanvasOutput = render_canvas(
                 ui,
                 woffices_ui::CanvasDocument {
@@ -635,16 +630,16 @@ impl WofficesApp {
                     page_sizes: &self.page_sizes,
                     zoom: self.zoom,
                     views: &self.page_views,
-                    texts: &self.page_texts,
+                    texts: canvas_texts,
                     total_pages: self.total_pages,
                     page_theme: self.page_theme,
                 },
                 woffices_ui::CanvasInteraction {
-                    selection: self.selection,
+                    selection: canvas_selection,
                     object_selections: &object_selections,
                     object_marquee: self.object_marquee,
-                    find_hits: &self.find_hits,
-                    find_active: (self.find.open && !self.find_hits.is_empty())
+                    find_hits: canvas_find_hits,
+                    find_active: (self.find.open && !canvas_find_hits.is_empty())
                         .then_some(self.find.active),
                     scroll_to_offset: target_scroll,
                     scroll_top: target_scroll.unwrap_or(self.scroll_offset),
@@ -1696,6 +1691,23 @@ impl WofficesApp {
         }
     }
 
+    fn open_tab_entries(&self) -> Vec<(String, String)> {
+        self.tabs
+            .items()
+            .iter()
+            .map(|tab| {
+                let path_str = tab.path.display().to_string();
+                let title = self
+                    .all_documents
+                    .iter()
+                    .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                    .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                    .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
+                (title, path_str)
+            })
+            .collect()
+    }
+
     pub(super) fn render_layers(&mut self, ctx: &egui::Context) {
         let doc_read = self.current_document_id.as_deref().is_some_and(|id| {
             self.records
@@ -1710,16 +1722,32 @@ impl WofficesApp {
             split_open: self.split.active,
             split_sync: self.split.sync_scroll,
             edit_mode: self.edit_mode,
+            view_rotation_deg: u16::from(self.view_rotation_steps) * 90,
             doc_read,
             ingest_paused: self.config.ingest.paused,
         };
-        if let Some(action) = render_palette(
-            ctx,
-            &mut self.overlays.palette,
-            &self.all_documents,
-            palette_ctx,
-        ) {
-            self.handle_palette_action(ctx, action);
+        if self.overlays.palette.open {
+            let tab_entries = self.open_tab_entries();
+            let active_tab = self.tabs.active_index();
+            let open_tabs: Vec<woffices_ui::PaletteTabItem<'_>> = tab_entries
+                .iter()
+                .enumerate()
+                .map(|(index, (title, path))| woffices_ui::PaletteTabItem {
+                    index,
+                    title: title.as_str(),
+                    path: path.as_str(),
+                    active: index == active_tab,
+                })
+                .collect();
+            if let Some(action) = render_palette(
+                ctx,
+                &mut self.overlays.palette,
+                &self.all_documents,
+                palette_ctx,
+                &open_tabs,
+            ) {
+                self.handle_palette_action(ctx, action);
+            }
         }
         self.render_shortcuts_dialog_and_overlays(ctx);
 
@@ -1811,7 +1839,9 @@ impl WofficesApp {
         if let Some(first_pdf) = pdfs.first() {
             if self.screen == Screen::Reader {
                 for pdf in pdfs {
-                    self.open_in_new_tab(pdf);
+                    if !self.open_in_new_tab(pdf) {
+                        break;
+                    }
                 }
             } else {
                 self.open_file(first_pdf);

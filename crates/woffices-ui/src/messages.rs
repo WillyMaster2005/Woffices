@@ -44,9 +44,11 @@ pub const RECONCILE_NO_CHANGES: &str = "Reconciliación completada: sin cambios.
 /// Mensaje cuando no caben más pestañas.
 pub fn max_tabs_reached(max: usize) -> String {
     if crate::i18n::is_english() {
-        format!("Cannot open more tabs: maximum is {max}.")
+        format!("Cannot open more tabs: maximum is {max}. Close one to open another document.")
     } else {
-        format!("No caben más pestañas: el máximo es {max}.")
+        format!(
+            "No caben más pestañas: el máximo es {max}. Cierra alguna para abrir otro documento."
+        )
     }
 }
 

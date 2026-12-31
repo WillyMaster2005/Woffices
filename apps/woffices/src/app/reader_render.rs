@@ -330,6 +330,7 @@ impl WofficesApp {
                 theme: self.page_theme,
                 preserve_images: self.preserve_images_for_theme(self.page_theme),
                 quality,
+                rotation_quarter_turns: self.view_rotation_steps,
                 generation,
             });
             self.pending.insert(page, quality);
@@ -381,6 +382,7 @@ impl WofficesApp {
                 theme: self.page_theme,
                 preserve_images: self.preserve_images_for_theme(self.page_theme),
                 quality: RenderQuality::Sharp,
+                rotation_quarter_turns: self.view_rotation_steps,
                 generation,
             });
             self.pending.insert(page, RenderQuality::Sharp);

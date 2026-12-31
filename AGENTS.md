@@ -58,6 +58,19 @@ Flujo:
 Las reglas tienen prioridad sobre las preferencias personales, salvo que el
 diseño del producto exija lo contrario; en ese caso, documenta el motivo.
 
+### 3.1 Skills locales del proyecto (`.agents/skills/`)
+
+Además de `rust-skills`, el repositorio incluye skills específicas que se activan
+según el tipo de tarea:
+
+| Skill | Cuándo usarla |
+| :--- | :--- |
+| `impeccable` | Diseño, revisión visual y pulido de interfaz. |
+| `egui-perf-check` | CPU en reposo, scroll (`ScrollSpring`), animaciones, tooltips o cachés GPU. |
+| `a11y-i18n-audit` | Paridad `es`/`en`, contraste WCAG, foco `Tab`, iconos Phosphor y popovers/modales. |
+| `pdf-edit-safety` | `woffices-pdf-edit`, `editor_ui`, anotaciones, redacción, colores inline o guardado seguro. |
+| `woffices-release` | Bump de versión, gate de CI, `build-release.ps1`, MSI/ZIP y `pdfium.dll` SHA-256. |
+
 ## 4. Workspace y fronteras
 
 ```text

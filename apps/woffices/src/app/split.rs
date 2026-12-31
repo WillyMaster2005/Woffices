@@ -935,6 +935,7 @@ impl WofficesApp {
                         theme: self.page_theme,
                         preserve_images,
                         quality: RenderQuality::Fast,
+                        rotation_quarter_turns: 0,
                         generation,
                     });
                     ext.pending.insert(page, RenderQuality::Fast);
@@ -951,6 +952,7 @@ impl WofficesApp {
                     theme: self.page_theme,
                     preserve_images,
                     quality: RenderQuality::Sharp,
+                    rotation_quarter_turns: 0,
                     generation,
                 });
                 ext.pending.insert(page, RenderQuality::Sharp);

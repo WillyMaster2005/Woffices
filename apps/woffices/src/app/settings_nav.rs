@@ -342,7 +342,12 @@ impl WofficesApp {
             PaletteAction::ToggleSplitSync => self.toggle_split_sync(),
             PaletteAction::SwapSplitPanes => self.swap_split_panes(),
             PaletteAction::OpenSplitFile => self.open_split_file_dialog(),
+            PaletteAction::RotateViewCw => self.rotate_view_cw(),
+            PaletteAction::ResetViewRotation => self.reset_view_rotation(),
             PaletteAction::CloseTab => self.close_active_tab(),
+            PaletteAction::SwitchTab(index) => self.switch_to_tab(index),
+            PaletteAction::CloseTabAt(index) => self.close_tab_at(index),
+            PaletteAction::CloseAllTabs => self.close_all_tabs(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
             PaletteAction::ExportTextMarkdown => {
                 let id = self.current_document_id.clone();

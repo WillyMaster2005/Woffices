@@ -205,8 +205,9 @@ impl WofficesApp {
             };
             PathBuf::from(&record.path)
         };
-        self.open_in_new_tab(path);
-        self.touch_opened(id);
+        if self.open_in_new_tab(path) {
+            self.touch_opened(id);
+        }
     }
 
     /// Muestra el archivo del catálogo en el Explorador.

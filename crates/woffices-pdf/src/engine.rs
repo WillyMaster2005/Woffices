@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use pdfium_render::prelude::*;
 use woffices_core::{
     AnnotationKind, DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem,
-    PageAnnotation, PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfColor, PdfRect,
+    PageAnnotation, PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfRect,
     RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
 };
 
@@ -57,6 +57,8 @@ pub enum RenderRequest {
         /// Conserva los colores originales de fotos/capturas en modos oscuros.
         preserve_images: bool,
         quality: RenderQuality,
+        /// Rotación temporal de vista en pasos de 90° horarios (`0..=3`), sin mutar el PDF.
+        rotation_quarter_turns: u8,
         generation: u64,
     },
     /// Lee título, autor y número de páginas sin abrir el documento en el lector.
@@ -634,6 +636,10 @@ impl PdfEngine {
         Ok(DocumentMetadata::new(page_count, title, author))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recibe opciones de render de la vista incluyendo rotación temporal de lectura"
+    )]
     pub fn render_page(
         &self,
         page_index: usize,
@@ -642,6 +648,7 @@ impl PdfEngine {
         theme: ReaderTheme,
         preserve_images: bool,
         quality: RenderQuality,
+        rotation_quarter_turns: u8,
     ) -> Result<RenderedPage, PdfError> {
         let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
 
@@ -666,7 +673,7 @@ impl PdfEngine {
             .lock()
             .ok()
             .and_then(|mut c| c.get(page_index));
-        let (rendered, updated_cache) = render_pdf_page(
+        let (mut rendered, updated_cache) = render_pdf_page(
             doc,
             &mut page,
             page_index,
@@ -677,6 +684,21 @@ impl PdfEngine {
             quality,
             cached,
         )?;
+        let steps = rotation_quarter_turns % 4;
+        if steps != 0 {
+            let (rw, rh, r_rgba) = rotate_rgba_clockwise(
+                rendered.image.width,
+                rendered.image.height,
+                rendered.image.rgba,
+                steps,
+            );
+            rendered.image.width = rw;
+            rendered.image.height = rh;
+            rendered.image.rgba = r_rgba;
+            if steps % 2 == 1 {
+                std::mem::swap(&mut rendered.display_width, &mut rendered.display_height);
+            }
+        }
         if let Some(entry) = updated_cache
             && let Ok(mut c) = self.image_region_cache.lock()
         {
@@ -1096,6 +1118,7 @@ impl PdfEngine {
             theme,
             false,
             RenderQuality::Sharp,
+            0,
         )?;
         let page_w = (rendered.display_width / clamped_zoom).max(1.0);
         let page_h = (rendered.display_height / clamped_zoom).max(1.0);
@@ -1646,6 +1669,45 @@ fn render_pdf_page(
         },
         updated_cache,
     ))
+}
+
+/// Rota un buffer RGBA en pasos de 90° en sentido horario sin tocar el PDF.
+fn rotate_rgba_clockwise(
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+    quarter_turns: u8,
+) -> (usize, usize, Vec<u8>) {
+    let steps = quarter_turns % 4;
+    if steps == 0 || width == 0 || height == 0 {
+        return (width, height, rgba);
+    }
+    let Some(expected) = width.checked_mul(height).and_then(|px| px.checked_mul(4)) else {
+        return (width, height, rgba);
+    };
+    if rgba.len() != expected {
+        return (width, height, rgba);
+    }
+    let (dst_w, dst_h) = if steps % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut out = vec![0_u8; expected];
+    for y in 0..height {
+        for x in 0..width {
+            let (dx, dy) = match steps {
+                1 => (height - 1 - y, x),
+                2 => (width - 1 - x, height - 1 - y),
+                3 => (y, width - 1 - x),
+                _ => (x, y),
+            };
+            let src = (y * width + x) * 4;
+            let dst = (dy * dst_w + dx) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    (dst_w, dst_h, out)
 }
 
 /// Renderiza una página como miniatura con el tema de lectura aplicado.
@@ -2220,6 +2282,7 @@ pub(crate) fn handle_render_request(
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
             generation: request_generation,
         } => {
             // Descartamos trabajos de una generación ya superada o de
@@ -2248,6 +2311,7 @@ pub(crate) fn handle_render_request(
                     theme,
                     preserve_images,
                     quality,
+                    rotation_quarter_turns,
                 ),
                 None => Err(PdfError::Init(
                     "el motor PDFium no está disponible".to_string(),
@@ -2404,18 +2468,13 @@ fn extract_page_annotations(
         {
             continue;
         }
-        let color = annot
-            .fill_color()
-            .or_else(|_| annot.stroke_color())
-            .ok()
-            .map(|c| {
-                PdfColor::rgba(
-                    f32::from(c.red()) / 255.0,
-                    f32::from(c.green()) / 255.0,
-                    f32::from(c.blue()) / 255.0,
-                    1.0,
-                )
-            });
+        // Evitamos `annot.fill_color()` / `annot.stroke_color()`: en `pdfium-render 0.8.37`
+        // (`annotation/private.rs`), cuando `FPDFAnnot_GetColor` devuelve `false` (p. ej. en
+        // anotaciones con stream de apariencia `/AP`), el crate convierte erróneamente
+        // `FPDF_ANNOTATION` en `FPDF_PAGEOBJECT` y llama a `FPDFPageObj_Get{Fill,Stroke}Color`,
+        // provocando `STATUS_ACCESS_VIOLATION` (`0xC0000005`). La UI (`annotation_swatch_color`)
+        // y la exportación ya usan colores por defecto cuando `color` es `None`.
+        let color = None;
         annotations.push(PageAnnotation {
             page: page_index,
             annot_index,
@@ -2538,6 +2597,7 @@ mod tests {
                 ReaderTheme::DarkSoft,
                 true,
                 RenderQuality::Sharp,
+                0,
             )
             .expect("Should render dark page");
         assert!(rendered.image.width > 0 && rendered.image.height > 0);
@@ -2555,6 +2615,7 @@ mod tests {
                 ReaderTheme::DarkInverted,
                 true,
                 RenderQuality::Sharp,
+                0,
             )
             .expect("Should render inverted");
         assert_eq!(inverted.image.rgba.len(), rendered.image.rgba.len());
@@ -2567,7 +2628,8 @@ mod tests {
                     1.0,
                     ReaderTheme::Light,
                     true,
-                    RenderQuality::Fast
+                    RenderQuality::Fast,
+                    0,
                 )
                 .is_err()
         );
@@ -2649,7 +2711,8 @@ mod tests {
                     1.0,
                     ReaderTheme::DarkSoft,
                     true,
-                    RenderQuality::Fast
+                    RenderQuality::Fast,
+                    0,
                 )
                 .is_ok()
         );
@@ -2725,7 +2788,7 @@ mod tests {
             for zoom in [0.5_f32, 1.0, 2.0] {
                 let start = std::time::Instant::now();
                 let page = engine
-                    .render_page(0, zoom, 1.0, ReaderTheme::DarkSoft, true, quality)
+                    .render_page(0, zoom, 1.0, ReaderTheme::DarkSoft, true, quality, 0)
                     .expect("Should render");
                 println!(
                     "{quality:?} zoom {zoom:.1}: {}x{} en {:?}",
@@ -2757,7 +2820,15 @@ mod tests {
         );
 
         let last = engine
-            .render_page(2, 1.0, 1.0, ReaderTheme::Light, true, RenderQuality::Sharp)
+            .render_page(
+                2,
+                1.0,
+                1.0,
+                ReaderTheme::Light,
+                true,
+                RenderQuality::Sharp,
+                0,
+            )
             .expect("Should render last page");
         assert_eq!(
             last.image.rgba.len(),
@@ -2858,5 +2929,98 @@ mod tests {
         enhance_low_contrast_gray8(&mut muted);
         assert_eq!(muted[0], 0);
         assert_eq!(muted[399], 255);
+    }
+
+    #[test]
+    fn rotate_rgba_clockwise_maps_corners_and_returns_home_after_four_turns() {
+        // 2×3: TL=1, TR=2, ML=3, MR=4, BL=5, BR=6 (guardado en el canal R).
+        let src: Vec<u8> = [1_u8, 2, 3, 4, 5, 6]
+            .into_iter()
+            .flat_map(|v| [v, 0, 0, 255])
+            .collect();
+        let reds = |buf: &[u8]| {
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect::<Vec<_>>()
+        };
+
+        let (w1, h1, r1) = rotate_rgba_clockwise(2, 3, src.clone(), 1);
+        assert_eq!((w1, h1), (3, 2));
+        assert_eq!(reds(&r1), vec![5, 3, 1, 6, 4, 2]);
+
+        let (w2, h2, r2) = rotate_rgba_clockwise(2, 3, src.clone(), 2);
+        assert_eq!((w2, h2), (2, 3));
+        assert_eq!(reds(&r2), vec![6, 5, 4, 3, 2, 1]);
+
+        let (w3, h3, r3) = rotate_rgba_clockwise(2, 3, src.clone(), 3);
+        assert_eq!((w3, h3), (3, 2));
+        assert_eq!(reds(&r3), vec![2, 4, 6, 1, 3, 5]);
+
+        let (w4, h4, r4) = rotate_rgba_clockwise(w3, h3, r3, 1);
+        assert_eq!((w4, h4), (2, 3));
+        assert_eq!(r4, src);
+    }
+
+    fn build_highlight_with_appearance_pdf() -> Vec<u8> {
+        let mut pdf = Vec::from(b"%PDF-1.4\n".as_slice());
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &str| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body.as_bytes());
+        };
+        let ap_stream = "q 1 1 0 rg 10 10 100 20 re f Q";
+        push_obj("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        push_obj("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        push_obj(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>\nendobj\n",
+        );
+        push_obj(
+            "4 0 obj\n<< /Type /Annot /Subtype /Highlight /Rect [10 10 110 30] /QuadPoints [10 30 110 30 10 10 110 10] /AP << /N 5 0 R >> >>\nendobj\n",
+        );
+        push_obj(&format!(
+            "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length {} >>\nstream\n{ap_stream}\nendstream\nendobj\n",
+            ap_stream.len()
+        ));
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", offsets.len()).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn extracts_highlight_annotation_with_appearance_stream_without_crashing() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("woffices_highlight_ap_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_highlight_with_appearance_pdf()).expect("write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine.open_file(&path).expect("open temp PDF");
+
+        let objects = engine.page_objects(0).expect("page_objects should succeed");
+        assert_eq!(objects.annotations.len(), 1);
+        assert_eq!(objects.annotations[0].kind, AnnotationKind::Highlight);
+
+        let all = engine
+            .document_annotations()
+            .expect("document_annotations should succeed");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, AnnotationKind::Highlight);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

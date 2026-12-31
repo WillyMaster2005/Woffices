@@ -1602,6 +1602,7 @@ fn decode_child_request(
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
             generation,
         } => RenderRequest::Render {
             page,
@@ -1610,6 +1611,7 @@ fn decode_child_request(
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
             generation,
         },
         IpcRequest::Probe { document_id, path } => RenderRequest::Probe { document_id, path },
@@ -1841,6 +1843,7 @@ mod tests {
             theme: woffices_core::ReaderTheme::Light,
             preserve_images: true,
             quality: RenderQuality::Fast,
+            rotation_quarter_turns: 0,
             generation: 1,
         };
         assert!(matches!(
@@ -1996,6 +1999,7 @@ mod tests {
                 theme: woffices_core::ReaderTheme::Light,
                 preserve_images: true,
                 quality: RenderQuality::Fast,
+                rotation_quarter_turns: 0,
                 generation: 1,
             },
             &tx,
@@ -2067,6 +2071,7 @@ mod tests {
                     theme: woffices_core::ReaderTheme::Light,
                     preserve_images: true,
                     quality: RenderQuality::Sharp,
+                    rotation_quarter_turns: 0,
                     generation: 1,
                 },
                 &tx,

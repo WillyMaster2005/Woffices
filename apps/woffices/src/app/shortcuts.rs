@@ -87,6 +87,7 @@ impl WofficesApp {
 
         let mut toggle_two_page = false;
         let mut toggle_split = false;
+        let mut rotate_view = false;
         let mut open_print = false;
         let mut history_back = false;
         let mut history_forward = false;
@@ -154,6 +155,14 @@ impl WofficesApp {
 
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Backslash) {
                 toggle_split = true;
+            }
+            if input.modifiers.ctrl
+                && input.modifiers.shift
+                && !input.modifiers.alt
+                && input.key_pressed(egui::Key::R)
+                && !editing_text
+            {
+                rotate_view = true;
             }
 
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Z) {
@@ -382,6 +391,9 @@ impl WofficesApp {
         if toggle_split {
             self.toggle_split_view();
         }
+        if rotate_view {
+            self.rotate_view_cw();
+        }
         if open_print {
             self.open_print_dialog();
         }
@@ -588,6 +600,7 @@ impl WofficesApp {
         let mut page_delta: isize = 0;
         let mut jump_page: Option<usize> = None;
         let mut toggle_fit = false;
+        let mut rotate_view = false;
         let mut scroll_delta_y = 0.0_f32;
         let mut wheel_step: isize = 0;
         let fit = self.presentation_fit;
@@ -621,6 +634,13 @@ impl WofficesApp {
             {
                 toggle_fit = true;
             }
+            if input.modifiers.ctrl
+                && input.modifiers.shift
+                && !input.modifiers.alt
+                && input.key_pressed(egui::Key::R)
+            {
+                rotate_view = true;
+            }
 
             for event in &input.events {
                 if let egui::Event::MouseWheel { unit, delta, .. } = event
@@ -642,6 +662,11 @@ impl WofficesApp {
                 }
             }
         });
+
+        if rotate_view {
+            self.rotate_view_cw();
+            ctx.request_repaint();
+        }
 
         if toggle_fit {
             self.presentation_fit = match self.presentation_fit {
@@ -813,10 +838,94 @@ impl WofficesApp {
                         self.split.close();
                         self.split.sync_scroll = false;
                     }
+                    if self.view_rotation_steps != 0 {
+                        self.reset_view_rotation();
+                        self.show_toast(woffices_ui::tr(
+                            "Vista restablecida a 0° para editar",
+                            "View reset to 0° for editing",
+                        ));
+                    }
                 } else {
                     self.edit_tool = EditorTool::Select;
                 }
             }
+            ToolbarAction::RotateViewCw => self.rotate_view_cw(),
+            ToolbarAction::ResetViewRotation => self.reset_view_rotation(),
         }
+    }
+
+    /// Rota temporalmente la visualización del lector +90° horarios (`0° → 90° → 180° → 270°`).
+    pub(super) fn rotate_view_cw(&mut self) {
+        if self.total_pages == 0 {
+            return;
+        }
+        if self.edit_mode {
+            self.show_toast(woffices_ui::tr(
+                "Sal de Editar para rotar la vista temporalmente",
+                "Exit Edit mode to rotate the view temporarily",
+            ));
+            return;
+        }
+        let next = (self.view_rotation_steps + 1) % 4;
+        self.apply_view_rotation(next);
+        let msg = if woffices_ui::is_english() {
+            format!("View rotated {}° (temporary)", u16::from(next) * 90)
+        } else {
+            format!("Vista rotada {}° (temporal)", u16::from(next) * 90)
+        };
+        self.show_toast(&msg);
+    }
+
+    /// Restablece la orientación temporal de vista a `0°`.
+    pub(super) fn reset_view_rotation(&mut self) {
+        if self.view_rotation_steps == 0 {
+            return;
+        }
+        self.apply_view_rotation(0);
+    }
+
+    fn apply_view_rotation(&mut self, steps: u8) {
+        let next = steps % 4;
+        self.view_rotation_steps = next;
+        self.page_sizes = self
+            .base_page_sizes
+            .iter()
+            .copied()
+            .map(|size| rotate_page_size(size, next))
+            .collect();
+        self.row_layout.invalidate();
+        self.page_views.clear();
+        self.pending.clear();
+        self.upload_queue.clear();
+        self.bump_generation();
+        if self.split.active && self.split.external.is_none() {
+            self.split.row_layout.invalidate();
+        }
+        if self.presentation_mode {
+            self.presentation_scroll_y = 0.0;
+        } else {
+            if let Some(size) = self.page_sizes.get(self.current_page) {
+                let avail = (self.viewport_width - 56.0).max(160.0);
+                if size.x * self.zoom > avail {
+                    let fit = (avail / size.x.max(1.0)).clamp(0.25, 4.0);
+                    self.zoom = fit;
+                }
+            }
+            self.row_layout
+                .ensure(&self.page_sizes, self.total_pages, self.zoom, self.two_page);
+            let y = self.page_top(self.current_page, self.zoom);
+            self.desired_scroll_offset = Some(egui::vec2(0.0, y));
+            self.scroll_spring.stop();
+        }
+        self.mark_interacted();
+    }
+}
+
+/// Intercambia ancho y alto cuando la rotación temporal es de 90° o 270°.
+pub(super) fn rotate_page_size(size: egui::Vec2, steps: u8) -> egui::Vec2 {
+    if steps % 2 == 1 {
+        egui::vec2(size.y, size.x)
+    } else {
+        size
     }
 }

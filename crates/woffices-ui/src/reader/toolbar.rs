@@ -63,6 +63,10 @@ pub enum ToolbarAction {
     Print,
     /// Activa o desactiva la barra flotante de edición sobre la hoja.
     ToggleEditMode,
+    /// Rota la vista temporalmente +90° en sentido horario sin tocar el PDF (`Ctrl+Shift+R`).
+    RotateViewCw,
+    /// Restablece la rotación temporal de vista a `0°`.
+    ResetViewRotation,
 }
 
 /// Metadatos editoriales del documento activo en la cabecera del lector.
@@ -92,6 +96,7 @@ pub struct ToolbarState<'a> {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub page_bookmarked: bool,
+    pub view_rotation_deg: u16,
 }
 
 /// Dibuja la barra superior minimalista del lector (botones *ghost* y selector de papel).
@@ -113,6 +118,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         can_go_back,
         can_go_forward,
         page_bookmarked,
+        view_rotation_deg,
     } = state;
     let mut action = None;
 
@@ -279,8 +285,45 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 );
             }
 
-            if let Some(more_action) = reader_more_menu(ui) {
+            if let Some(more_action) = reader_more_menu(ui, view_rotation_deg, edit_mode) {
                 action = Some(more_action);
+            }
+
+            let rotated = view_rotation_deg != 0 && !edit_mode;
+            let rot_label = if rotated {
+                format!("{} {view_rotation_deg}°", icons::ARROW_CLOCKWISE)
+            } else {
+                icons::ARROW_CLOCKWISE.to_owned()
+            };
+            let rot_tip = if edit_mode {
+                tr(
+                    "Sal de Editar para rotar la vista temporalmente",
+                    "Exit Edit mode to rotate the view temporarily",
+                )
+            } else if rotated {
+                tr(
+                    "Rotación temporal (no modifica el archivo). Clic: +90° · Clic derecho: 0°",
+                    "Temporary view rotation (does not modify the file). Click: +90° · Right-click: 0°",
+                )
+            } else {
+                tr(
+                    "Rotar vista 90° (Ctrl Shift R)",
+                    "Rotate view 90° (Ctrl Shift R)",
+                )
+            };
+            let rot_btn = ui
+                .add_enabled_ui(!edit_mode, |ui| ghost_button(ui, rot_label, rotated))
+                .inner;
+            rot_btn.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, !edit_mode, rotated, rot_tip)
+            });
+            let rot_btn = crate::theme::non_interactive_hover_text(rot_btn, rot_tip);
+            if !edit_mode {
+                if rot_btn.clicked() {
+                    action = Some(ToolbarAction::RotateViewCw);
+                } else if rot_btn.secondary_clicked() && rotated {
+                    action = Some(ToolbarAction::ResetViewRotation);
+                }
             }
 
             let edit_label = if narrow {
@@ -426,8 +469,12 @@ enum PaperMenuEvent {
     TogglePreserveImages,
 }
 
-/// Menú de acciones secundarias del lector (`Exportar PNG`, `Imprimir`).
-fn reader_more_menu(ui: &mut egui::Ui) -> Option<ToolbarAction> {
+/// Menú de acciones secundarias del lector (`Exportar PNG`, `Imprimir`, rotación temporal).
+fn reader_more_menu(
+    ui: &mut egui::Ui,
+    view_rotation_deg: u16,
+    edit_mode: bool,
+) -> Option<ToolbarAction> {
     let popup_id = ui.make_persistent_id("reader_more_menu_popup");
     let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
     let more_label = tr("Más acciones del documento", "More document actions");
@@ -445,9 +492,34 @@ fn reader_more_menu(ui: &mut egui::Ui) -> Option<ToolbarAction> {
         &resp,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(228.0);
-            ui.set_max_width(260.0);
+            ui.set_min_width(244.0);
+            ui.set_max_width(280.0);
             ui.spacing_mut().item_spacing.y = 2.0;
+            if crate::theme::context_menu_item_tipped(
+                ui,
+                icons::ARROW_CLOCKWISE,
+                tr("Rotar vista 90°", "Rotate view 90°"),
+                Some("Ctrl Shift R"),
+                !edit_mode,
+                Some(tr(
+                    "Gira solo la vista temporalmente sin modificar el archivo",
+                    "Rotates only the view temporarily without modifying the file",
+                )),
+            ) {
+                chosen = Some(ToolbarAction::RotateViewCw);
+                close_menu = true;
+            }
+            if crate::theme::context_menu_item(
+                ui,
+                icons::ARROW_COUNTER_CLOCKWISE,
+                tr("Restablecer rotación (0°)", "Reset rotation (0°)"),
+                None,
+                view_rotation_deg != 0 && !edit_mode,
+            ) {
+                chosen = Some(ToolbarAction::ResetViewRotation);
+                close_menu = true;
+            }
+            crate::theme::hairline_divider_spaced(ui, 4.0);
             if crate::theme::context_menu_item(
                 ui,
                 icons::IMAGE,
@@ -1065,6 +1137,7 @@ mod tests {
                         can_go_back: true,
                         can_go_forward: false,
                         page_bookmarked: false,
+                        view_rotation_deg: 0,
                     },
                 );
             });
@@ -1164,6 +1237,7 @@ mod tests {
                         can_go_back: false,
                         can_go_forward: false,
                         page_bookmarked: false,
+                        view_rotation_deg: 0,
                     },
                 );
             });
@@ -1218,7 +1292,7 @@ mod tests {
         let mut last_action = None;
         let mut draw = |ctx: &egui::Context| {
             egui::TopBottomPanel::top("top_toolbar_test").show(ctx, |ui| {
-                if let Some(action) = reader_more_menu(ui) {
+                if let Some(action) = reader_more_menu(ui, 0, false) {
                     last_action = Some(action);
                 }
             });

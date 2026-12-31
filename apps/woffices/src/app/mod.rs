@@ -374,6 +374,10 @@ pub struct WofficesApp {
     current_page: usize,
     total_pages: usize,
     page_sizes: Vec<Vec2>,
+    /// Tamaños originales sin rotación temporal de vista.
+    base_page_sizes: Vec<Vec2>,
+    /// Rotación temporal de lectura en pasos horarios de 90° (`0..=3`), nunca se guarda en el PDF.
+    view_rotation_steps: u8,
     outline: Vec<OutlineItem>,
     outline_state: OutlineState,
     /// Miniaturas de páginas del panel de índice, por página.
@@ -836,6 +840,8 @@ impl WofficesApp {
             current_page: 0,
             total_pages: 0,
             page_sizes: Vec::new(),
+            base_page_sizes: Vec::new(),
+            view_rotation_steps: 0,
             outline: Vec::new(),
             outline_state: OutlineState::default(),
             outline_thumbnails: FxHashMap::default(),

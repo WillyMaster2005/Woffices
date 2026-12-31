@@ -45,8 +45,18 @@ pub struct PaletteContext {
     pub split_open: bool,
     pub split_sync: bool,
     pub edit_mode: bool,
+    pub view_rotation_deg: u16,
     pub doc_read: bool,
     pub ingest_paused: bool,
+}
+
+/// Pestaña abierta expuesta a la paleta de comandos (`Ctrl + K`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaletteTabItem<'a> {
+    pub index: usize,
+    pub title: &'a str,
+    pub path: &'a str,
+    pub active: bool,
 }
 
 /// Acción elegida en la paleta.
@@ -88,8 +98,18 @@ pub enum PaletteAction {
     SwapSplitPanes,
     /// Abre un archivo PDF externo en el panel derecho de vista dividida.
     OpenSplitFile,
+    /// Rota la vista del lector +90° temporalmente sin modificar el archivo.
+    RotateViewCw,
+    /// Restablece la rotación temporal de vista a `0°`.
+    ResetViewRotation,
     /// Cierra la pestaña activa del lector.
     CloseTab,
+    /// Cambia a una pestaña abierta por su índice.
+    SwitchTab(usize),
+    /// Cierra una pestaña abierta por su índice.
+    CloseTabAt(usize),
+    /// Cierra todas las pestañas abiertas.
+    CloseAllTabs,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
     /// Exporta notas, marcados y marcadores personales a Markdown.
@@ -239,7 +259,7 @@ struct Item {
     keys: &'static str,
 }
 
-fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+pub(crate) fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
@@ -271,7 +291,17 @@ fn parse_page_jump(query: &str, total_pages: usize) -> Option<usize> {
     (1..=total_pages).contains(&page).then_some(page - 1)
 }
 
+#[cfg(test)]
 fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) -> Vec<Item> {
+    items_with_tabs(query, documents, context, &[])
+}
+
+fn items_with_tabs(
+    query: &str,
+    documents: &[LibraryDocument],
+    context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
+) -> Vec<Item> {
     let needle = query.trim().to_lowercase();
     let mut items = Vec::new();
 
@@ -366,6 +396,46 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             },
         );
         if context.total_pages > 0 {
+            if !context.edit_mode {
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::RotateViewCw,
+                        icon: icons::ARROW_CLOCKWISE,
+                        label: Cow::Borrowed(tr(
+                            "Rotar vista 90° (temporal)",
+                            "Rotate view 90° (temporary)",
+                        )),
+                        subtitle: Cow::Borrowed(tr(
+                            "Gira la visualización sin modificar el PDF",
+                            "Rotates only the view without modifying the PDF",
+                        )),
+                        keys: "Ctrl Shift R",
+                    },
+                );
+                if context.view_rotation_deg != 0 {
+                    push_if_matches(
+                        &mut items,
+                        &needle,
+                        Item {
+                            group: tr("LECTOR", "READER"),
+                            action: PaletteAction::ResetViewRotation,
+                            icon: icons::ARROW_COUNTER_CLOCKWISE,
+                            label: Cow::Borrowed(tr(
+                                "Restablecer rotación de vista (0°)",
+                                "Reset view rotation (0°)",
+                            )),
+                            subtitle: Cow::Borrowed(tr(
+                                "Vuelve a la orientación original del PDF",
+                                "Returns to the original PDF orientation",
+                            )),
+                            keys: "",
+                        },
+                    );
+                }
+            }
             push_if_matches(
                 &mut items,
                 &needle,
@@ -483,6 +553,46 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
             },
         );
         if context.total_pages > 0 {
+            if !context.edit_mode {
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::RotateViewCw,
+                        icon: icons::ARROW_CLOCKWISE,
+                        label: Cow::Borrowed(tr(
+                            "Rotar vista 90° (temporal)",
+                            "Rotate view 90° (temporary)",
+                        )),
+                        subtitle: Cow::Borrowed(tr(
+                            "Gira la visualización sin modificar el PDF",
+                            "Rotates only the view without modifying the PDF",
+                        )),
+                        keys: "Ctrl Shift R",
+                    },
+                );
+                if context.view_rotation_deg != 0 {
+                    push_if_matches(
+                        &mut items,
+                        &needle,
+                        Item {
+                            group: tr("LECTOR", "READER"),
+                            action: PaletteAction::ResetViewRotation,
+                            icon: icons::ARROW_COUNTER_CLOCKWISE,
+                            label: Cow::Borrowed(tr(
+                                "Restablecer rotación de vista (0°)",
+                                "Reset view rotation (0°)",
+                            )),
+                            subtitle: Cow::Borrowed(tr(
+                                "Vuelve a la orientación original del PDF",
+                                "Returns to the original PDF orientation",
+                            )),
+                            keys: "",
+                        },
+                    );
+                }
+            }
             push_if_matches(
                 &mut items,
                 &needle,
@@ -848,6 +958,86 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
         },
     );
 
+    if !open_tabs.is_empty() {
+        let close_all_subtitle = if crate::i18n::is_english() {
+            format!("Closes all {} open tabs", open_tabs.len())
+        } else {
+            format!("Cierra las {} pestañas abiertas", open_tabs.len())
+        };
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: tr("PESTAÑAS ABIERTAS", "OPEN TABS"),
+                action: PaletteAction::CloseAllTabs,
+                icon: icons::X_CIRCLE,
+                label: Cow::Borrowed(tr("Cerrar todas las pestañas", "Close all tabs")),
+                subtitle: Cow::Owned(close_all_subtitle),
+                keys: "",
+            },
+        );
+        let tab_keyword = needle.is_empty()
+            || contains_ci("pestañas", &needle)
+            || contains_ci("pestaña", &needle)
+            || contains_ci("tabs", &needle)
+            || contains_ci("tab", &needle)
+            || contains_ci("abiertas", &needle)
+            || contains_ci("open", &needle);
+        let close_keyword = contains_ci("cerrar", &needle) || contains_ci("close", &needle);
+        for tab in open_tabs {
+            let clean_title = crate::display::clean_display_title(tab.title);
+            let matches_tab =
+                tab_keyword || contains_ci(clean_title, &needle) || contains_ci(tab.path, &needle);
+            if matches_tab || close_keyword {
+                if matches_tab {
+                    let subtitle = if tab.active {
+                        if crate::i18n::is_english() {
+                            format!("Active · {}", tab.path)
+                        } else {
+                            format!("Activa · {}", tab.path)
+                        }
+                    } else {
+                        tab.path.to_owned()
+                    };
+                    items.push(Item {
+                        group: tr("PESTAÑAS ABIERTAS", "OPEN TABS"),
+                        action: PaletteAction::SwitchTab(tab.index),
+                        icon: if tab.active {
+                            icons::BOOK_OPEN
+                        } else {
+                            icons::FILE_PDF
+                        },
+                        label: Cow::Owned(if crate::i18n::is_english() {
+                            format!("Switch to tab: {clean_title}")
+                        } else {
+                            format!("Ir a pestaña: {clean_title}")
+                        }),
+                        subtitle: Cow::Owned(subtitle),
+                        keys: "",
+                    });
+                }
+                if !needle.is_empty()
+                    && (close_keyword
+                        || contains_ci(clean_title, &needle)
+                        || contains_ci(tab.path, &needle))
+                {
+                    items.push(Item {
+                        group: tr("PESTAÑAS ABIERTAS", "OPEN TABS"),
+                        action: PaletteAction::CloseTabAt(tab.index),
+                        icon: icons::X,
+                        label: Cow::Owned(if crate::i18n::is_english() {
+                            format!("Close tab: {clean_title}")
+                        } else {
+                            format!("Cerrar pestaña: {clean_title}")
+                        }),
+                        subtitle: Cow::Owned(tab.path.to_owned()),
+                        keys: "",
+                    });
+                }
+            }
+        }
+    }
+
     let mut shown = 0;
     for doc in documents {
         if shown >= MAX_DOCUMENT_SUGGESTIONS {
@@ -895,12 +1085,13 @@ pub fn render_palette(
     state: &mut PaletteState,
     documents: &[LibraryDocument],
     context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
 ) -> Option<PaletteAction> {
     if !state.open {
         return None;
     }
 
-    let entries = items(&state.query, documents, context);
+    let entries = items_with_tabs(&state.query, documents, context, open_tabs);
     if entries.is_empty() {
         state.active = 0;
     } else if state.active >= entries.len() {
@@ -1275,6 +1466,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Desplazar", "Espacio / Mayús Espacio"),
             ("Índice del documento", "I"),
             ("Vista dividida", "Ctrl \\"),
+            ("Rotar vista 90° (temporal)", "Ctrl Shift R"),
             ("Modo presentación", "F5"),
             ("Ajustar página / ancho (presentación)", "F"),
             ("Imprimir documento", "Ctrl P"),
@@ -1317,6 +1509,9 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Desplazar" => tr("Desplazar", "Scroll"),
         "Índice del documento" => tr("Índice del documento", "Document outline"),
         "Vista dividida" => tr("Vista dividida", "Split view"),
+        "Rotar vista 90° (temporal)" => {
+            tr("Rotar vista 90° (temporal)", "Rotate view 90° (temporary)")
+        }
         "Modo presentación" => tr("Modo presentación", "Presentation mode"),
         "Ajustar página / ancho (presentación)" => tr(
             "Ajustar página / ancho (presentación)",
@@ -1649,6 +1844,7 @@ mod tests {
             split_open: false,
             split_sync: false,
             edit_mode: false,
+            view_rotation_deg: 0,
             doc_read: false,
             ingest_paused: false,
         };
@@ -1683,6 +1879,7 @@ mod tests {
             split_open: false,
             split_sync: false,
             edit_mode: false,
+            view_rotation_deg: 0,
             doc_read: false,
             ingest_paused: false,
         };
@@ -1845,7 +2042,7 @@ mod tests {
                         ui.allocate_space(Vec2::new(ui.available_width(), 2000.0));
                     });
             });
-            render_palette(ctx, state, &[], pctx);
+            render_palette(ctx, state, &[], pctx, &[]);
         };
 
         let _ = ctx.run(make_input(vec![]), |ctx| {
@@ -1975,10 +2172,10 @@ mod tests {
             ..egui::RawInput::default()
         };
         let _ = ctx.run(input(), |ctx| {
-            render_palette(ctx, &mut state, &docs, PaletteContext::default());
+            render_palette(ctx, &mut state, &docs, PaletteContext::default(), &[]);
         });
         let out = ctx.run(input(), |ctx| {
-            render_palette(ctx, &mut state, &docs, PaletteContext::default());
+            render_palette(ctx, &mut state, &docs, PaletteContext::default(), &[]);
         });
         let texts: Vec<&str> = out
             .shapes
@@ -1994,6 +2191,72 @@ mod tests {
                 "missing English string «{expected}» in palette: {texts:?}"
             );
         }
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+    }
+
+    #[test]
+    fn palette_lists_open_tabs_switch_and_close_actions_in_es_and_en() {
+        let tabs = [
+            PaletteTabItem {
+                index: 0,
+                title: "Manual de auditoria.pdf",
+                path: r"C:\docs\manual.pdf",
+                active: true,
+            },
+            PaletteTabItem {
+                index: 1,
+                title: "Don Quijote",
+                path: r"C:\docs\quijote.pdf",
+                active: false,
+            },
+        ];
+
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let all_es = items_with_tabs("", &[], PaletteContext::default(), &tabs);
+        assert!(
+            all_es
+                .iter()
+                .any(|item| item.action == PaletteAction::CloseAllTabs
+                    && item.label == "Cerrar todas las pestañas")
+        );
+        assert!(
+            all_es
+                .iter()
+                .any(|item| item.action == PaletteAction::SwitchTab(0)
+                    && item.label == "Ir a pestaña: Manual de auditoria"
+                    && item.subtitle.starts_with("Activa · "))
+        );
+        assert!(
+            !all_es
+                .iter()
+                .any(|item| matches!(item.action, PaletteAction::CloseTabAt(_))),
+            "con query vacía no debe duplicar cada pestaña con Cerrar"
+        );
+
+        let close_es = items_with_tabs("cerrar quijote", &[], PaletteContext::default(), &tabs);
+        let close_only = items_with_tabs("quijote", &[], PaletteContext::default(), &tabs);
+        assert!(
+            close_only
+                .iter()
+                .any(|item| item.action == PaletteAction::SwitchTab(1))
+        );
+        assert!(
+            close_only
+                .iter()
+                .any(|item| item.action == PaletteAction::CloseTabAt(1))
+        );
+        let _ = close_es;
+
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        let en = items_with_tabs("close", &[], PaletteContext::default(), &tabs);
+        assert!(en.iter().any(
+            |item| item.action == PaletteAction::CloseAllTabs && item.label == "Close all tabs"
+        ));
+        assert!(
+            en.iter()
+                .any(|item| item.action == PaletteAction::CloseTabAt(1)
+                    && item.label == "Close tab: Don Quijote")
+        );
         crate::i18n::set_locale(crate::i18n::Locale::Es);
     }
 }

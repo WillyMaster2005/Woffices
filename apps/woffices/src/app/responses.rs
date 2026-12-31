@@ -290,10 +290,16 @@ impl WofficesApp {
 
     fn handle_opened_response(&mut self, info: DocumentInfo) {
         self.total_pages = info.total_pages;
-        self.page_sizes = info
+        self.base_page_sizes = info
             .page_sizes
             .into_iter()
             .map(|size: PageSize| Vec2::new(size.width, size.height))
+            .collect();
+        self.page_sizes = self
+            .base_page_sizes
+            .iter()
+            .copied()
+            .map(|s| super::shortcuts::rotate_page_size(s, self.view_rotation_steps))
             .collect();
         self.outline = info.outline;
         self.outline_state = OutlineState::default();

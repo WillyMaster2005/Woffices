@@ -86,7 +86,7 @@ impl WofficesApp {
             let mut hits = Vec::new();
             for (page_u32, words) in ocr_pages {
                 let page = usize::try_from(page_u32).unwrap_or(usize::MAX);
-                let Some(size) = self.page_sizes.get(page) else {
+                let Some(size) = self.base_page_sizes.get(page) else {
                     continue;
                 };
                 hits.extend(woffices_core::find_in_ocr_words(

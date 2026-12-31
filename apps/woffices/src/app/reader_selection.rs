@@ -372,7 +372,7 @@ impl WofficesApp {
         let Some((sample_theme, sample)) = self.page_color_samples.get(&page) else {
             return PdfColor::white();
         };
-        let Some(size) = self.page_sizes.get(page) else {
+        let Some(size) = self.base_page_sizes.get(page) else {
             return PdfColor::white();
         };
         let raw = sample.sample_border_color(rect, size.x, size.y);
