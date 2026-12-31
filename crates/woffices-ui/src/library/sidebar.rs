@@ -95,11 +95,13 @@ pub(super) fn render_sidebar(
                     56.0
                 };
                 let nav_height = (ui.available_height() - footer_reserve).max(60.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("library_sidebar_scroll")
-                    .auto_shrink([false, false])
-                    .max_height(nav_height)
-                    .show(ui, |ui| {
+                crate::scroll::smooth_scroll_show(
+                    ui,
+                    "library_sidebar_scroll",
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(nav_height),
+                    |ui| {
                         crate::theme::scroll_gutter(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
@@ -319,7 +321,8 @@ pub(super) fn render_sidebar(
                                 }
                             }
                         });
-                    });
+                    },
+                );
 
                 crate::theme::scroll_gutter(ui, |ui| {
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {

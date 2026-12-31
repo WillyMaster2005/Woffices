@@ -107,10 +107,13 @@ pub fn render_onboarding(
                     ui.set_max_height(max_height);
                     ui.set_min_height(if wide { 580.0_f32.min(max_height) } else { 0.0 });
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, true])
-                        .max_height(max_height)
-                        .show(ui, |ui| {
+                    crate::scroll::smooth_scroll_show(
+                        ui,
+                        "onboarding_body_scroll",
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, true])
+                            .max_height(max_height),
+                        |ui| {
                             if wide {
                                 ui.horizontal(|ui| {
                                     aside(ui, aside_width, true);
@@ -132,7 +135,8 @@ pub fn render_onboarding(
                                     main(ui, state, &mut action, main_width, false);
                                 });
                             }
-                        });
+                        },
+                    );
                 });
             crate::theme::paint_top_highlight(
                 ui.painter(),
@@ -403,10 +407,13 @@ fn folders_step(
     }
 
     ui.add_space(16.0);
-    egui::ScrollArea::vertical()
-        .max_height(282.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
+    crate::scroll::smooth_scroll_show(
+        ui,
+        "onboarding_folders_scroll",
+        egui::ScrollArea::vertical()
+            .max_height(282.0)
+            .auto_shrink([false, true]),
+        |ui| {
             if state.folders.is_empty() {
                 ui.add_space(18.0);
                 ui.label(
@@ -440,7 +447,8 @@ fn folders_step(
             if ui.add_sized([ui.available_width(), 36.0], add).clicked() {
                 *action = Some(OnboardingAction::AddFolder);
             }
-        });
+        },
+    );
 
     ui.add_space(12.0);
     let selected = state

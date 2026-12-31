@@ -180,6 +180,11 @@ impl WofficesApp {
                     if self.pending.get(&page) == Some(&quality) {
                         self.pending.remove(&page);
                     }
+                    // Si la página cancelada sigue o vuelve a ser visible (p. ej. avance
+                    // rápido en presentación), despertamos un fotograma para re-pedirla.
+                    if self.screen == Screen::Reader {
+                        ctx.request_repaint();
+                    }
                 }
                 RenderResponse::Error {
                     generation,
@@ -189,6 +194,9 @@ impl WofficesApp {
                 {
                     self.error_message = Some(message);
                     self.is_loading = false;
+                    if self.presentation_mode {
+                        ctx.request_repaint();
+                    }
                 }
                 RenderResponse::Probed {
                     document_id,
@@ -318,6 +326,15 @@ impl WofficesApp {
         quality: RenderQuality,
         data: woffices_core::RenderedPage,
     ) {
+        if self.presentation_mode
+            && (page < self.current_page.saturating_sub(1)
+                || page > self.current_page.saturating_add(1))
+        {
+            if self.pending.get(&page) == Some(&quality) {
+                self.pending.remove(&page);
+            }
+            return;
+        }
         // Una pasada rápida nunca debe pisar una nítida ya lista.
         if quality == RenderQuality::Fast
             && let Some(view) = self.page_views.get(&page)
@@ -725,7 +742,11 @@ impl WofficesApp {
             self.pending_disk_thumbnails.clear();
         }
         if received {
-            ctx.request_repaint();
+            if self.screen == Screen::Library {
+                woffices_ui::request_smooth_repaint(ctx, self.update_started_at);
+            } else {
+                ctx.request_repaint();
+            }
         } else if !self.pending_disk_thumbnails.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }

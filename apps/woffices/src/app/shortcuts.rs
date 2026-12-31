@@ -551,6 +551,7 @@ impl WofficesApp {
                     woffices_ui::tr("Ajuste: ancho de pantalla", "Fit: screen width")
                 }
             });
+            ctx.request_repaint();
         }
 
         if let Some(target) = jump_page {
@@ -558,9 +559,11 @@ impl WofficesApp {
                 self.current_page = target;
                 self.presentation_scroll_y = 0.0;
                 self.mark_interacted();
+                ctx.request_repaint();
             }
         } else if page_delta != 0 {
             self.step_presentation_page(page_delta);
+            ctx.request_repaint();
         }
 
         if wheel_step != 0 {
@@ -570,6 +573,7 @@ impl WofficesApp {
             if ready {
                 self.last_presentation_wheel = Some(Instant::now());
                 self.step_presentation_page(wheel_step);
+                ctx.request_repaint();
             }
         }
         if scroll_delta_y != 0.0 {

@@ -57,9 +57,11 @@ pub(super) fn render_details(
         ui.add_space(6.0);
 
         // La ventana puede ser baja: el contenido se desplaza dentro de la tarjeta.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        crate::scroll::smooth_scroll_show(
+            ui,
+            "library_details_scroll",
+            egui::ScrollArea::vertical().auto_shrink([false, false]),
+            |ui| {
                 crate::theme::scroll_gutter(ui, |ui| {
                     let content_width = ui.available_width().max(180.0);
                     ui.add_space(6.0);
@@ -793,7 +795,8 @@ pub(super) fn render_details(
                         );
                     }
                 });
-            });
+            },
+        );
     });
 
     if close {
@@ -1111,10 +1114,13 @@ pub(super) fn render_bulk_details(
             crate::theme::hairline_divider(ui);
         });
 
-        egui::ScrollArea::vertical()
-            .max_height(180.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        crate::scroll::smooth_scroll_show(
+            ui,
+            "library_bulk_details_scroll",
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .auto_shrink([false, true]),
+            |ui| {
                 crate::theme::scroll_gutter(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for doc in &selected {
@@ -1135,7 +1141,8 @@ pub(super) fn render_bulk_details(
                         });
                     }
                 });
-            });
+            },
+        );
 
         crate::theme::scroll_gutter(ui, |ui| {
             ui.add_space(16.0);

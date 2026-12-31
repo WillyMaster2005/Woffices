@@ -830,8 +830,14 @@ impl WofficesApp {
         self.canvas_rect = screen_rect;
         self.presentation_scroll_y = output.scroll_y;
         match output.action {
-            Some(woffices_ui::PresentationAction::NextPage) => self.step_presentation_page(1),
-            Some(woffices_ui::PresentationAction::PrevPage) => self.step_presentation_page(-1),
+            Some(woffices_ui::PresentationAction::NextPage) => {
+                self.step_presentation_page(1);
+                ctx.request_repaint();
+            }
+            Some(woffices_ui::PresentationAction::PrevPage) => {
+                self.step_presentation_page(-1);
+                ctx.request_repaint();
+            }
             None => {}
         }
     }
@@ -840,9 +846,11 @@ impl WofficesApp {
         self.handle_library_shortcuts(ctx);
         self.probe_unresolved();
 
+        let prev_mode = self.library_view.mode;
         if self.document_filter() != self.active_filter
             || self.library_view.reading_list != self.active_reading_list
         {
+            self.library_view.reset_scroll = true;
             self.refresh_visible();
         }
 
@@ -851,7 +859,7 @@ impl WofficesApp {
         let continue_title = self.tabs.active().map(|tab| tab.title());
         let continue_reading = continue_title.as_deref();
 
-        match render_library(
+        let library_action = render_library(
             ctx,
             &mut self.library_view,
             &self.visible,
@@ -859,7 +867,11 @@ impl WofficesApp {
             self.worker == Worker::Importing,
             &self.thumbnail_ids,
             continue_reading,
-        ) {
+        );
+        if self.library_view.mode != prev_mode {
+            self.library_view.reset_scroll = true;
+        }
+        match library_action {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),

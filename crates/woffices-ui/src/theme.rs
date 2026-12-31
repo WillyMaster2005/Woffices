@@ -1042,6 +1042,24 @@ pub fn hairline_divider_spaced(ui: &mut egui::Ui, space: f32) {
     }
 }
 
+const LAST_EXTERNAL_SCROLL_ID: &str = "__woffices_last_external_scroll";
+
+/// Registra un desplazamiento gestionado fuera de `egui::InputState` (p. ej.
+/// interceptado en `raw_input_hook` para `ScrollSpring`), de modo que los
+/// tooltips no aparezcan a mitad de un scroll ni lancen `ControlFlow::Poll`.
+pub fn note_external_scroll(ctx: &egui::Context) {
+    let now = ctx.input(|input| input.time);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(LAST_EXTERNAL_SCROLL_ID), now));
+}
+
+/// Segundos transcurridos desde el último desplazamiento externo registrado.
+#[must_use]
+pub fn time_since_external_scroll(ctx: &egui::Context) -> f32 {
+    let now = ctx.input(|input| input.time);
+    ctx.data(|data| data.get_temp::<f64>(egui::Id::new(LAST_EXTERNAL_SCROLL_ID)))
+        .map_or(f32::INFINITY, |prev| (now - prev).max(0.0) as f32)
+}
+
 /// Muestra un tooltip no interactivo junto al cursor sin capturar el puntero.
 ///
 /// En `egui 0.29`, `Response::on_hover_text` crea un `Area` en `Order::Tooltip`
@@ -1074,11 +1092,13 @@ pub fn non_interactive_hover_text(response: egui::Response, text: &str) -> egui:
     if time_since_click < time_since_move + 0.1 {
         return response;
     }
+    let time_since_scroll = time_since_scroll.min(time_since_external_scroll(ctx));
     let delay = ctx.style().interaction.tooltip_delay;
     let time_since_interaction = time_since_scroll.min(time_since_move).min(time_since_click);
     if time_since_interaction < delay {
-        let wait = (delay - time_since_interaction).max(0.016);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait));
+        let predicted = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.033);
+        let wait = (delay - time_since_interaction).max(0.020);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(predicted + wait));
         return response;
     }
     let max_width = (ctx.screen_rect().width() - 24.0).clamp(140.0, 340.0);
@@ -1120,7 +1140,9 @@ pub fn show_non_interactive_tooltip_ui(
         .order(egui::Order::Tooltip)
         .interactable(false)
         .movable(false)
-        .fade_in(!Theme::reduce_motion())
+        // Sin `fade_in`: en `egui 0.29`, `Area::fade_in` llama a `request_repaint()`
+        // (`ControlFlow::Poll`), lo que bloquea la inercia de `WM_MOUSEWHEEL` en Windows.
+        .fade_in(false)
         .constrain_to(screen_rect)
         .fixed_pos(egui::pos2(x, y))
         .show(ctx, |ui| {
@@ -1131,6 +1153,61 @@ pub fn show_non_interactive_tooltip_ui(
         });
 }
 
+#[derive(Clone, Copy)]
+struct SmoothBoolState {
+    target: bool,
+    value: f32,
+    last_time: f64,
+}
+
+/// Anima un booleano hacia `1.0` o `0.0` usando `request_repaint_after`
+/// (`ControlFlow::WaitUntil`) en lugar de `ctx.animate_bool_with_time` (que
+/// llama a `request_repaint()` / `ControlFlow::Poll` y hace que Windows/Alps
+/// retenga la inercia de `WM_MOUSEWHEEL` mientras se desplazan tarjetas bajo
+/// el cursor).
+#[must_use]
+pub fn animate_bool_smooth(ctx: &egui::Context, id: egui::Id, value: bool, duration: f32) -> f32 {
+    if duration <= 0.0 {
+        return f32::from(value);
+    }
+    let target_f = f32::from(value);
+    let now = ctx.input(|input| input.time);
+    let state_id = id.with("__smooth_bool");
+    let mut state = ctx
+        .data(|data| data.get_temp::<SmoothBoolState>(state_id))
+        .unwrap_or(SmoothBoolState {
+            target: value,
+            value: target_f,
+            last_time: now,
+        });
+    let dt = if state.target != value {
+        state.target = value;
+        0.0
+    } else {
+        ((now - state.last_time) as f32).clamp(0.0, 0.05)
+    };
+    state.last_time = now;
+    let step = dt / duration;
+    let diff = target_f - state.value;
+    let animating = if diff.abs() <= step || diff.abs() < 0.001 {
+        state.value = target_f;
+        false
+    } else {
+        state.value += diff.signum() * step;
+        true
+    };
+    ctx.data_mut(|data| data.insert_temp(state_id, state));
+    if animating {
+        let predicted = std::time::Duration::from_secs_f32(
+            ctx.input(|input| input.predicted_dt).clamp(0.0, 0.033),
+        );
+        // Margen positivo tras `update()` para permanecer en `ControlFlow::WaitUntil`
+        // y no activar `ControlFlow::Poll` en Windows.
+        ctx.request_repaint_after(predicted.saturating_add(std::time::Duration::from_millis(14)));
+    }
+    state.value
+}
+
 /// Botón circular discreto de cierre (`×`) para cabeceras de paneles flotantes.
 pub fn close_icon_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
@@ -1138,7 +1215,8 @@ pub fn close_icon_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
         tooltip,
     );
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         response.hovered(),
         Theme::anim_time(0.12),
@@ -1291,7 +1369,8 @@ fn paint_panel_action_row(
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         response.hovered(),
         Theme::anim_time(0.12),

@@ -274,6 +274,8 @@ pub struct LibraryView {
     pub visible_doc_range: std::ops::Range<usize>,
     /// Colores promedio `(superior, inferior)` de cada miniatura para teñir el paspartú apaisado.
     pub thumbnail_mats: FxHashMap<egui::TextureId, [Color32; 2]>,
+    /// Reinicia el resorte de desplazamiento en el siguiente fotograma (cambio de filtro o vista).
+    pub reset_scroll: bool,
 }
 
 impl Default for LibraryView {
@@ -318,6 +320,7 @@ impl Default for LibraryView {
             ocr_jobs: FxHashMap::default(),
             visible_doc_range: 0..0,
             thumbnail_mats: FxHashMap::default(),
+            reset_scroll: false,
         }
     }
 }

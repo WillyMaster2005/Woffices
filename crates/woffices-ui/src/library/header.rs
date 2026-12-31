@@ -457,7 +457,8 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
         tr("Orden de la lista", "Sort order"),
     );
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         response.hovered() || is_open,
         Theme::anim_time(0.12),

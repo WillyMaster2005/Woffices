@@ -1040,10 +1040,11 @@ impl WofficesApp {
                     .color(Theme::text_muted()),
                 );
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("edit_changes_popover_scroll")
-                    .max_height(260.0)
-                    .show(ui, |ui| {
+                woffices_ui::smooth_scroll_show(
+                    ui,
+                    "edit_changes_popover_scroll",
+                    egui::ScrollArea::vertical().max_height(260.0),
+                    |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         for (id, op) in self
                             .edit_draft
@@ -1119,7 +1120,8 @@ impl WofficesApp {
                                 }
                             });
                         }
-                    });
+                    },
+                );
             },
         );
         (jump_to, remove_id)

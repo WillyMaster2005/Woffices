@@ -180,18 +180,17 @@ impl WofficesApp {
                             ui.add_space(28.0);
                         });
                     } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("duplicates_groups_scroll")
-                            .max_height(340.0)
-                            .show(ui, |ui| {
+                        woffices_ui::smooth_scroll_show(
+                            ui,
+                            "duplicates_groups_scroll",
+                            egui::ScrollArea::vertical().max_height(340.0),
+                            |ui| {
                                 ui.spacing_mut().item_spacing.y = 10.0;
                                 for group in &self.duplicates_dialog.groups {
                                     let short_hash: String =
                                         group.content_hash.chars().take(12).collect();
-                                    let size_kb = group
-                                        .documents
-                                        .first()
-                                        .map_or(0, |d| d.size_bytes / 1024);
+                                    let size_kb =
+                                        group.documents.first().map_or(0, |d| d.size_bytes / 1024);
                                     egui::Frame::none()
                                         .fill(Theme::bg_subtle())
                                         .stroke(egui::Stroke::new(1.0_f32, Theme::border_subtle()))
@@ -330,7 +329,8 @@ impl WofficesApp {
                                             }
                                         });
                                 }
-                            });
+                            },
+                        );
                     }
                 });
                 woffices_ui::modal_footer(

@@ -351,6 +351,9 @@ impl OverlaysState {
 pub struct WofficesApp {
     requests: Sender<RenderRequest>,
     responses: Receiver<RenderResponse>,
+    /// Contexto de `egui` compartido con el hilo puente para despertar la UI al
+    /// instante cuando llega cualquier respuesta de `--pdf-worker` (sin polling).
+    repaint_ctx: Arc<std::sync::OnceLock<egui::Context>>,
     /// Espejos de los átomos compartidos con el hilo de render.
     current_generation: Arc<AtomicU64>,
     visible_range: Arc<AtomicI64>,
@@ -553,7 +556,7 @@ pub struct WofficesApp {
     pixels_per_point: f32,
     canvas_rect: egui::Rect,
     desired_scroll_offset: Option<egui::Vec2>,
-    /// Animador de desplazamiento con resorte críticamente amortiguado.
+    /// Animador de desplazamiento con resorte críticamente amortiguado (lienzo 2D).
     scroll_spring: ScrollSpring,
     /// Líneas por muesca de rueda leídas de Windows (`WheelScrollLines`).
     wheel_scroll_lines: f32,
@@ -565,6 +568,9 @@ pub struct WofficesApp {
     /// Instante en que el zoom se considera estabilizado para re-renderizar.
     zoom_settle_deadline: Option<Instant>,
     last_interaction: Instant,
+    /// Momento de inicio del fotograma actual (`update()`), para calibrar
+    /// `request_repaint_after` sin pasarse del siguiente vblank.
+    update_started_at: Instant,
     trace_prev_start: Option<Instant>,
     reading_session: ReadingSession,
     last_stats_flush: Instant,
@@ -718,6 +724,28 @@ impl WofficesApp {
     pub fn new(paths: &Paths, loaded: LoadedConfig) -> Self {
         let (requests, request_receiver) = channel();
         let (response_sender, responses) = channel();
+        let repaint_ctx: Arc<std::sync::OnceLock<egui::Context>> =
+            Arc::new(std::sync::OnceLock::new());
+        let worker_resp_tx = {
+            let (raw_resp_tx, raw_resp_rx) = channel();
+            let wakeup_ctx = Arc::clone(&repaint_ctx);
+            let relay_tx = response_sender.clone();
+            match std::thread::Builder::new()
+                .name("pdf-resp-wakeup".to_owned())
+                .spawn(move || {
+                    while let Ok(resp) = raw_resp_rx.recv() {
+                        if relay_tx.send(resp).is_err() {
+                            break;
+                        }
+                        if let Some(ctx) = wakeup_ctx.get() {
+                            ctx.request_repaint();
+                        }
+                    }
+                }) {
+                Ok(_) => raw_resp_tx,
+                Err(_) => response_sender,
+            }
+        };
 
         let current_generation = Arc::new(AtomicU64::new(0));
         let visible_range = Arc::new(AtomicI64::new(0));
@@ -730,7 +758,7 @@ impl WofficesApp {
                     worker_exe,
                     vec!["--pdf-worker".to_owned()],
                     request_receiver,
-                    response_sender,
+                    worker_resp_tx,
                     Arc::clone(&current_generation),
                     Arc::clone(&visible_range),
                     Arc::clone(&search_generation),
@@ -791,6 +819,7 @@ impl WofficesApp {
         let mut app = Self {
             requests,
             responses,
+            repaint_ctx,
             current_generation,
             visible_range,
             init_error,
@@ -926,6 +955,7 @@ impl WofficesApp {
             row_layout: RowLayout::default(),
             zoom_settle_deadline: None,
             last_interaction: Instant::now(),
+            update_started_at: Instant::now(),
             trace_prev_start: None,
             reading_session: ReadingSession::default(),
             last_stats_flush: Instant::now(),
@@ -1156,60 +1186,66 @@ impl WofficesApp {
 
 impl eframe::App for WofficesApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.screen != Screen::Reader
-            || self.total_pages == 0
-            || self.presentation_mode
-            || self.reader_modal_open()
+        if self.screen == Screen::Reader
+            && self.total_pages > 0
+            && !self.presentation_mode
+            && !self.reader_modal_open()
         {
-            self.pending_wheel_events.clear();
-            return;
-        }
-        let pointer_pos = raw_input
-            .events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                egui::Event::PointerMoved(pos) => Some(*pos),
-                _ => None,
-            })
-            .or_else(|| ctx.input(|input| input.pointer.hover_pos()));
-        let Some(pos) = pointer_pos else {
-            return;
-        };
-        let over_overlay = ctx
-            .layer_id_at(pos)
-            .is_some_and(|layer| layer.order != egui::Order::Background);
-        if !self.canvas_rect.contains(pos) || over_overlay {
-            return;
-        }
-        let ctrl_held = raw_input.modifiers.ctrl || raw_input.modifiers.command;
-        if ctrl_held {
-            return;
-        }
-        raw_input.events.retain(|event| {
-            if let egui::Event::MouseWheel {
-                unit,
-                delta,
-                modifiers,
-            } = event
+            let pointer_pos = raw_input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerMoved(pos) => Some(*pos),
+                    _ => None,
+                })
+                .or_else(|| ctx.input(|input| input.pointer.hover_pos()));
+            let ctrl_held = raw_input.modifiers.ctrl || raw_input.modifiers.command;
+            if let Some(pos) = pointer_pos
+                && !ctrl_held
+                && self.canvas_rect.contains(pos)
+                && !ctx
+                    .layer_id_at(pos)
+                    .is_some_and(|layer| layer.order != egui::Order::Background)
             {
-                if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
-                    return true;
-                }
-                let mapped = if modifiers.shift {
-                    egui::vec2(delta.x + delta.y, 0.0)
-                } else {
-                    *delta
-                };
-                self.pending_wheel_events.push((*unit, mapped));
-                return false;
+                raw_input.events.retain(|event| {
+                    if let egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                    } = event
+                    {
+                        if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                            return true;
+                        }
+                        let mapped = if modifiers.shift {
+                            egui::vec2(delta.x + delta.y, 0.0)
+                        } else {
+                            *delta
+                        };
+                        self.pending_wheel_events.push((*unit, mapped));
+                        return false;
+                    }
+                    true
+                });
+                return;
             }
-            true
-        });
+        } else {
+            self.pending_wheel_events.clear();
+        }
+        // En el resto de la interfaz (Biblioteca, Búsqueda, Ajustes, Onboarding,
+        // índice, paleta, diálogos y popups del editor), la rueda vertical pasa
+        // al motor unificado `ScrollSpring`.
+        if !self.presentation_mode || self.overlays.any_open() {
+            woffices_ui::route_smooth_wheel(ctx, raw_input);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _ = self.repaint_ctx.get_or_init(|| ctx.clone());
         let frame_start = Instant::now();
+        self.update_started_at = frame_start;
+        woffices_ui::begin_scroll_frame(ctx, frame_start, self.wheel_scroll_lines);
         let trace = trace_enabled();
         if trace {
             let prev = self.trace_prev_start.replace(frame_start);

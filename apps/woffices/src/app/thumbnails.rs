@@ -156,9 +156,9 @@ impl WofficesApp {
     pub(super) fn request_missing_thumbnails(&mut self, from_library: bool) {
         const MAX_IN_FLIGHT: usize = 8;
         const MAX_PER_FRAME: usize = 4;
-        const MAX_DISK_PER_FRAME: usize = 24;
-        const PREFETCH_MARGIN: usize = 12;
-        const INITIAL_WINDOW: usize = 40;
+        const MAX_DISK_PER_FRAME: usize = 48;
+        const PREFETCH_MARGIN: usize = 32;
+        const INITIAL_WINDOW: usize = 48;
 
         let total = if from_library {
             self.visible.len()

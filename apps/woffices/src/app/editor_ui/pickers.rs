@@ -139,9 +139,11 @@ impl WofficesApp {
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(196.0);
-                egui::ScrollArea::vertical()
-                    .max_height(340.0)
-                    .show(ui, |ui| {
+                woffices_ui::smooth_scroll_show(
+                    ui,
+                    (id_salt, "font_family_scroll"),
+                    egui::ScrollArea::vertical().max_height(340.0),
+                    |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         for (heading, families) in [
                             (
@@ -211,7 +213,8 @@ impl WofficesApp {
                             }
                             ui.add_space(3.0);
                         }
-                    });
+                    },
+                );
             },
         );
     }
@@ -249,10 +252,11 @@ impl WofficesApp {
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(72.0);
-                egui::ScrollArea::vertical()
-                    .id_salt((id_salt, "scroll"))
-                    .max_height(260.0)
-                    .show(ui, |ui| {
+                woffices_ui::smooth_scroll_show(
+                    ui,
+                    (id_salt, "scroll"),
+                    egui::ScrollArea::vertical().max_height(260.0),
+                    |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         for sz in SIZES {
                             let active = (sz - current).abs() < 0.05;
@@ -290,7 +294,8 @@ impl WofficesApp {
                                 ui.memory_mut(|m| m.close_popup());
                             }
                         }
-                    });
+                    },
+                );
             },
         );
     }

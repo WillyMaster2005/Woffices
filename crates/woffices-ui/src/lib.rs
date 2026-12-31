@@ -12,6 +12,7 @@ pub mod messages;
 pub mod onboarding;
 pub mod overlays;
 pub mod reader;
+pub mod scroll;
 pub mod search;
 pub mod settings;
 pub mod theme;
@@ -31,13 +32,18 @@ pub use overlays::{
 };
 pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasDocument, CanvasEditState, CanvasInteraction,
-    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL,
-    ObjectDrag, OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand,
-    PageView, PresentationAction, PresentationFit, PresentationOutput, PresentationState,
-    ReaderDocMeta, ReaderHudState, RecentTabItem, RowLayout, SPREAD_GAP, ScrollSpring, TabAction,
-    TabView, TextDrag, ToolbarAction, ToolbarState, WheelInput, presentation_click_action,
-    presentation_fit_zoom, presentation_page_rect, render_canvas, render_find_bar, render_outline,
-    render_outline_panel, render_presentation, render_reader_hud, render_tabs, render_toolbar,
+    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, ObjectDrag, OutlineAction, OutlineState,
+    OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, PresentationAction, PresentationFit,
+    PresentationOutput, PresentationState, ReaderDocMeta, ReaderHudState, RecentTabItem, RowLayout,
+    SPREAD_GAP, TabAction, TabView, TextDrag, ToolbarAction, ToolbarState,
+    presentation_click_action, presentation_fit_zoom, presentation_page_rect, render_canvas,
+    render_find_bar, render_outline, render_outline_panel, render_presentation, render_reader_hud,
+    render_tabs, render_toolbar,
+};
+pub use scroll::{
+    FRAME_TARGET, OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_TOUCHPAD_FLICK, OMEGA_WHEEL, ScrollSpring,
+    WheelInput, begin_scroll_frame, request_smooth_repaint, reset_smooth_scroll,
+    route_smooth_wheel, smooth_scroll_show, smooth_scroll_show_rows,
 };
 pub use search::{
     MAX_SEARCH_HISTORY, SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView,

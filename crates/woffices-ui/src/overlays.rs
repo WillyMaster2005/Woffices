@@ -909,14 +909,16 @@ pub fn render_palette(
                                 scroll.active_handle_opacity = 0.62;
                                 scroll.interact_handle_opacity = 0.85;
 
-                                egui::ScrollArea::vertical()
-                                    .id_salt("palette_scroll")
-                                    .max_height(max_list_height)
-                                    .auto_shrink([false, true])
-                                    .scroll_bar_visibility(
-                                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                                    )
-                                    .show(ui, |ui| {
+                                crate::scroll::smooth_scroll_show(
+                                    ui,
+                                    "palette_scroll",
+                                    egui::ScrollArea::vertical()
+                                        .max_height(max_list_height)
+                                        .auto_shrink([false, true])
+                                        .scroll_bar_visibility(
+                                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                        ),
+                                    |ui| {
                                         let mut last_group = "";
                                         for (index, item) in entries.iter().enumerate() {
                                             if item.group != last_group {
@@ -984,11 +986,13 @@ pub fn render_palette(
                                             });
                                             ui.add_space(18.0);
                                         }
-                                    })
+                                    },
+                                )
                             })
                             .inner;
 
                         if reset_scroll || close {
+                            crate::scroll::reset_smooth_scroll(ctx, scroll_out.id);
                             scroll_state_to_reset = Some((scroll_out.id, scroll_out.state));
                         }
 
@@ -1294,10 +1298,13 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                     });
 
                     ui.add_space(12.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(420.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                    crate::scroll::smooth_scroll_show(
+                        ui,
+                        "shortcuts_scroll",
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .auto_shrink([false, true]),
+                        |ui| {
                             for group in SHORTCUT_GROUPS {
                                 ui.add_space(6.0);
                                 ui.label(
@@ -1312,7 +1319,8 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool) {
                                     shortcut_row(ui, shortcut_row_label(label), keys);
                                 }
                             }
-                        });
+                        },
+                    );
 
                     crate::theme::hairline_divider_spaced(ui, 4.0);
                     ui.add_space(6.0);
@@ -1416,11 +1424,13 @@ pub fn render_licenses_dialog(
                     });
 
                     ui.add_space(12.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("licenses_scroll")
-                        .max_height(420.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
+                    crate::scroll::smooth_scroll_show(
+                        ui,
+                        "licenses_scroll",
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .auto_shrink([false, true]),
+                        |ui| {
                             ui.label(
                                 Theme::semibold(
                                     tr("WOFFICES DOCS (MIT)", "WOFFICES DOCS (MIT)"),
@@ -1472,7 +1482,8 @@ pub fn render_licenses_dialog(
                                         .selectable(true),
                                     );
                                 });
-                        });
+                        },
+                    );
 
                     crate::theme::hairline_divider_spaced(ui, 4.0);
                     ui.add_space(6.0);

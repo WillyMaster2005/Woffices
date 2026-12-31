@@ -353,6 +353,53 @@ fn save_rgba_png_writes_valid_png_via_tmp_file() {
 }
 
 #[test]
+fn prune_and_prioritize_uploads_drops_skipped_slides_and_moves_current_first() {
+    let make_upload = |page: usize, generation: u64, next: usize| PendingUpload {
+        page,
+        quality: RenderQuality::Sharp,
+        generation,
+        data: woffices_core::RasterImage {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+        },
+        display_width: 1.0,
+        display_height: 1.0,
+        bands: 2,
+        next,
+        uploaded: Vec::new(),
+    };
+
+    let mut queue = VecDeque::from([
+        make_upload(2, 10, 0),
+        make_upload(11, 10, 0),
+        make_upload(10, 10, 0),
+        make_upload(9, 9, 0),
+    ]);
+    let mut pending = FxHashMap::from_iter([
+        (2, RenderQuality::Sharp),
+        (9, RenderQuality::Sharp),
+        (10, RenderQuality::Sharp),
+        (11, RenderQuality::Sharp),
+    ]);
+
+    reader_render::prune_and_prioritize_uploads(&mut queue, &mut pending, 10, Some(10));
+
+    let pages: Vec<usize> = queue.iter().map(|job| job.page).collect();
+    assert_eq!(pages, vec![10, 11]);
+    assert!(!pending.contains_key(&2));
+    assert!(!pending.contains_key(&9));
+    assert!(pending.contains_key(&10));
+    assert!(pending.contains_key(&11));
+
+    // Si el frente ya empezó a subir franjas, no se interrumpe.
+    let mut in_progress = VecDeque::from([make_upload(11, 10, 1), make_upload(10, 10, 0)]);
+    reader_render::prune_and_prioritize_uploads(&mut in_progress, &mut pending, 10, Some(10));
+    let pages: Vec<usize> = in_progress.iter().map(|job| job.page).collect();
+    assert_eq!(pages, vec![11, 10]);
+}
+
+#[test]
 fn page_export_filename_uses_stem_and_one_based_page() {
     assert_eq!(
         page_export_filename(Some(Path::new(r"C:\docs\informe.pdf")), 0),

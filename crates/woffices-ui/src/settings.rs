@@ -388,9 +388,11 @@ pub fn render_settings(
                 .inner_margin(egui::Margin::symmetric(28.0, 22.0)),
         )
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            crate::scroll::smooth_scroll_show(
+                ui,
+                "settings_body_scroll",
+                egui::ScrollArea::vertical().auto_shrink([false, false]),
+                |ui| {
                     ui.set_max_width(ui.available_width().min(780.0));
                     if let Some(notice) = state.notice.as_deref() {
                         ui.label(RichText::new(notice).size(11.0).color(Theme::danger()));
@@ -413,7 +415,8 @@ pub fn render_settings(
                         SettingsSection::Files => file_association(ui, state, &mut action),
                         SettingsSection::About => about(ui, &mut action),
                     }
-                });
+                },
+            );
         });
 
     action
@@ -463,7 +466,8 @@ fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) 
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         response.hovered(),
         Theme::anim_time(0.12),
@@ -694,9 +698,7 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let on = *value;
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id, on, Theme::anim_time(0.14));
+    let t = crate::theme::animate_bool_smooth(ui.ctx(), response.id, on, Theme::anim_time(0.14));
     let rounding = Rounding::same(crate::theme::RADIUS_PILL);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -897,7 +899,8 @@ fn theme_palette_picker(ui: &mut egui::Ui, current: &mut UiThemePreference) {
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, label)
                 });
-                let hover_t = ui.ctx().animate_bool_with_time(
+                let hover_t = crate::theme::animate_bool_smooth(
+                    ui.ctx(),
                     response.id.with("hover"),
                     response.hovered(),
                     Theme::anim_time(0.12),

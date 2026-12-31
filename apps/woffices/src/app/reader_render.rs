@@ -69,21 +69,13 @@ impl WofficesApp {
     /// milisegundos y se sentía como un tirón al deslizar. Al trocearla, el
     /// peor fotograma cuesta una fracción y la hoja aparece mientras llega.
     pub(super) fn upload_pending_bands(&mut self, ctx: &egui::Context) {
-        // Descartar lo que llegó de una generación anterior (zoom o tema nuevos).
-        loop {
-            let stale = self
-                .upload_queue
-                .front()
-                .is_some_and(|job| job.generation != self.generation);
-            if !stale {
-                break;
-            }
-            if let Some(job) = self.upload_queue.pop_front()
-                && self.pending.get(&job.page) == Some(&job.quality)
-            {
-                self.pending.remove(&job.page);
-            }
-        }
+        let presentation_current = self.presentation_mode.then_some(self.current_page);
+        prune_and_prioritize_uploads(
+            &mut self.upload_queue,
+            &mut self.pending,
+            self.generation,
+            presentation_current,
+        );
 
         let mut finished = false;
         let mut more = false;
@@ -163,7 +155,10 @@ impl WofficesApp {
         {
             self.pending.remove(&job.page);
         }
-        if more {
+        // Si terminó la última franja del frente pero quedan más páginas en cola
+        // (p. ej. tras avanzar rápido con flechas en presentación), seguimos
+        // repintando hasta vaciar la cola en vez de quedar en blanco esperando input.
+        if more || !self.upload_queue.is_empty() {
             self.request_scroll_aware_repaint(ctx);
         }
     }
@@ -344,5 +339,35 @@ impl WofficesApp {
             });
             self.pending.insert(page, RenderQuality::Sharp);
         }
+    }
+}
+
+/// Descarta subidas obsoletas (otra generación o fuera de la ventana de
+/// presentación) y prioriza la página actual si el frente aún no ha subido franjas.
+pub(super) fn prune_and_prioritize_uploads(
+    queue: &mut std::collections::VecDeque<super::PendingUpload>,
+    pending: &mut rustc_hash::FxHashMap<usize, RenderQuality>,
+    generation: u64,
+    presentation_current: Option<usize>,
+) {
+    queue.retain(|job| {
+        let out_of_presentation_window = presentation_current.is_some_and(|current| {
+            job.page < current.saturating_sub(1) || job.page > current.saturating_add(1)
+        });
+        let stale = job.generation != generation || out_of_presentation_window;
+        if stale && pending.get(&job.page) == Some(&job.quality) {
+            pending.remove(&job.page);
+        }
+        !stale
+    });
+
+    if let Some(current) = presentation_current
+        && queue
+            .front()
+            .is_some_and(|job| job.next == 0 && job.page != current)
+        && let Some(pos) = queue.iter().position(|job| job.page == current)
+        && let Some(job) = queue.remove(pos)
+    {
+        queue.push_front(job);
     }
 }

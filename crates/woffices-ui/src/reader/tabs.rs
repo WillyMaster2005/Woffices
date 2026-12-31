@@ -219,7 +219,8 @@ fn tab_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
 
     let hovered = response.hovered() || close.hovered();
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         ui.id().with(("reader_tab_hover", index)),
         hovered,
         Theme::anim_time(0.14),

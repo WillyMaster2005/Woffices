@@ -58,17 +58,19 @@ impl WofficesApp {
                         .size(11.5)
                         .color(Theme::text_muted()),
                     );
-                    egui::ScrollArea::vertical()
-                        .id_salt("saved_pdf_note_scroll")
-                        .max_height(240.0)
-                        .show(ui, |ui| {
+                    woffices_ui::smooth_scroll_show(
+                        ui,
+                        "saved_pdf_note_scroll",
+                        egui::ScrollArea::vertical().max_height(240.0),
+                        |ui| {
                             ui.add_sized(
                                 [ui.available_width(), 108.0],
                                 egui::TextEdit::multiline(&mut self.open_note_draft)
                                     .font(egui::TextStyle::Body)
                                     .margin(egui::Margin::same(10.0)),
                             );
-                        });
+                        },
+                    );
                 });
                 woffices_ui::modal_footer(
                     ui,

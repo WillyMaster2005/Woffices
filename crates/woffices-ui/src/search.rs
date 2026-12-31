@@ -469,9 +469,11 @@ fn render_preview(
                 };
                 let doc = &item.doc;
 
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                crate::scroll::smooth_scroll_show(
+                    ui,
+                    "search_preview_scroll",
+                    egui::ScrollArea::vertical().auto_shrink([false, false]),
+                    |ui| {
                         scroll_gutter(ui, |ui| {
                             let content_width = ui.available_width().max(180.0);
                             ui.add_space(4.0);
@@ -717,7 +719,8 @@ fn render_preview(
                                     ));
                                 });
                         });
-                    });
+                    },
+                );
             });
             crate::theme::paint_top_highlight(
                 ui.painter(),
@@ -875,10 +878,13 @@ fn render_results(
                                 });
                                 ui.add_space(6.0);
                                 let row_w = ui.available_width();
-                                egui::ScrollArea::vertical()
-                                    .max_height(260.0)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
+                                crate::scroll::smooth_scroll_show(
+                                    ui,
+                                    "search_history_scroll",
+                                    egui::ScrollArea::vertical()
+                                        .max_height(260.0)
+                                        .auto_shrink([false, true]),
+                                    |ui| {
                                         for entry in &view.history {
                                             if panel_action_row_icon(
                                                 ui,
@@ -890,7 +896,8 @@ fn render_results(
                                                 picked = Some(entry.clone());
                                             }
                                         }
-                                    });
+                                    },
+                                );
                             });
                         if let Some(query) = picked {
                             view.query = query;
@@ -1001,9 +1008,13 @@ fn render_results(
 
             ui.spacing_mut().item_spacing.y = 6.0;
             view.visible_doc_range = 0..0;
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show_rows(ui, RESULT_ROW_HEIGHT, results.len(), |ui, range| {
+            crate::scroll::smooth_scroll_show_rows(
+                ui,
+                "search_results_scroll",
+                egui::ScrollArea::vertical().auto_shrink([false, false]),
+                RESULT_ROW_HEIGHT,
+                results.len(),
+                |ui, range| {
                     view.visible_doc_range = range.clone();
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for index in range {
@@ -1058,7 +1069,8 @@ fn render_results(
                             }
                         });
                     }
-                });
+                },
+            );
         });
 }
 
@@ -1071,7 +1083,8 @@ fn suggestion_card(
     let height = 78.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         response.hovered(),
         Theme::anim_time(0.12),
@@ -1167,9 +1180,12 @@ fn result_row(
         ui.allocate_exact_size(Vec2::new(width, RESULT_ROW_HEIGHT), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("hover"), hovered, Theme::anim_time(0.12));
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered,
+        Theme::anim_time(0.12),
+    );
     if !ui.is_rect_visible(rect) {
         return response;
     }

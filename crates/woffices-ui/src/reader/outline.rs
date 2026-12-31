@@ -371,10 +371,13 @@ fn render_chapters_list(
         .map(|(idx, _)| idx);
 
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-    egui::ScrollArea::vertical()
-        .id_salt("outline_chapters_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, CHAPTER_ROW_HEIGHT, outline.len(), |ui, row_range| {
+    crate::scroll::smooth_scroll_show_rows(
+        ui,
+        "outline_chapters_scroll",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        CHAPTER_ROW_HEIGHT,
+        outline.len(),
+        |ui, row_range| {
             crate::theme::scroll_gutter(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
                 for idx in row_range {
@@ -461,7 +464,8 @@ fn render_chapters_list(
                     }
                 }
             });
-        });
+        },
+    );
 
     action
 }
@@ -499,10 +503,13 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
     let mut drag_started_on: Option<usize> = None;
 
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
-    egui::ScrollArea::vertical()
-        .id_salt("outline_pages_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, THUMB_ROW_HEIGHT, total_pages, |ui, row_range| {
+    crate::scroll::smooth_scroll_show_rows(
+        ui,
+        "outline_pages_scroll",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        THUMB_ROW_HEIGHT,
+        total_pages,
+        |ui, row_range| {
             state.visible_pages = (row_range.start, row_range.end);
             crate::theme::scroll_gutter(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
@@ -849,7 +856,8 @@ fn render_pages_list(ui: &mut egui::Ui, ctx: PagesListCtx<'_>) -> Option<Outline
                     }
                 }
             });
-        });
+        },
+    );
 
     if let Some(started) = drag_started_on {
         dragging_page = Some(started);
@@ -1029,10 +1037,11 @@ fn render_annotations_list(
         });
         return action;
     }
-    egui::ScrollArea::vertical()
-        .id_salt("outline_annotations_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    crate::scroll::smooth_scroll_show(
+        ui,
+        "outline_annotations_scroll",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        |ui| {
             crate::theme::scroll_gutter(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
                 for annot in filtered {
@@ -1174,7 +1183,8 @@ fn render_annotations_list(
                     }
                 }
             });
-        });
+        },
+    );
 
     action
 }
@@ -1214,10 +1224,11 @@ fn render_bookmarks_list(
     }
 
     let mut clear_edit = false;
-    egui::ScrollArea::vertical()
-        .id_salt("outline_bookmarks_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    crate::scroll::smooth_scroll_show(
+        ui,
+        "outline_bookmarks_scroll",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        |ui| {
             crate::theme::scroll_gutter(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
                 for bm in bookmarks {
@@ -1383,7 +1394,8 @@ fn render_bookmarks_list(
                     }
                 }
             });
-        });
+        },
+    );
 
     if clear_edit {
         state.editing_bookmark_id = None;

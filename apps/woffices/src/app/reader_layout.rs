@@ -187,21 +187,16 @@ impl WofficesApp {
                     |pos| egui::vec2(pos.x.clamp(0.0, max_x), pos.y.clamp(0.0, max_y)),
                 );
             }
+            woffices_ui::theme::note_external_scroll(ctx);
             self.mark_interacted();
         }
     }
 
     /// Solicita el siguiente fotograma sin forzar `ControlFlow::Poll` (`Duration::ZERO`)
-    /// mientras el resorte de scroll sigue activo.
-    ///
-    /// En `egui 0.29`, `request_repaint_after(delay)` resta `predicted_dt` antes de
-    /// avisar a `eframe`; por eso sumamos `predicted_dt` al margen de `18 ms` para que
-    /// `eframe` entre realmente en `ControlFlow::WaitUntil` tras `swap_buffers` y
-    /// Windows entregue la inercia del *touchpad* sin retenerla detrás de `WM_PAINT`.
+    /// mientras el resorte del lienzo 2D sigue activo.
     pub(super) fn request_scroll_aware_repaint(&self, ctx: &egui::Context) {
-        if self.scroll_spring.target().is_some() || self.scroll_spring.velocity_y().abs() >= 5.0 {
-            let predicted = ctx.input(|input| input.predicted_dt).clamp(0.0, 0.033);
-            ctx.request_repaint_after(Duration::from_secs_f32(predicted + 0.018));
+        if self.scroll_spring.is_active() {
+            woffices_ui::request_smooth_repaint(ctx, self.update_started_at);
         } else {
             ctx.request_repaint();
         }
@@ -221,7 +216,8 @@ impl WofficesApp {
             Theme::reduce_motion(),
             |pos| egui::vec2(pos.x.clamp(0.0, max_x), pos.y.clamp(0.0, max_y)),
         );
-        if self.scroll_spring.target().is_some() || self.scroll_spring.velocity_y().abs() >= 5.0 {
+        if self.scroll_spring.is_active() {
+            woffices_ui::theme::note_external_scroll(ctx);
             self.request_scroll_aware_repaint(ctx);
         }
         next

@@ -32,9 +32,17 @@ pub(super) fn render_list(
     let (row_height, row_gap, thumb_w, thumb_h) = list_metrics(compact);
     ui.spacing_mut().item_spacing.y = row_gap;
     view.visible_doc_range = 0..0;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, documents.len(), |ui, range| {
+    let scroll_id = ui.make_persistent_id("library_list_scroll");
+    if std::mem::take(&mut view.reset_scroll) {
+        crate::scroll::reset_smooth_scroll(ui.ctx(), scroll_id);
+    }
+    crate::scroll::smooth_scroll_show_rows(
+        ui,
+        "library_list_scroll",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        row_height,
+        documents.len(),
+        |ui, range| {
             view.visible_doc_range = range.clone();
             let range_start = range.start;
             let selected_flags: Vec<bool> = if view.selection.len() > 8 {
@@ -106,7 +114,8 @@ pub(super) fn render_list(
                 });
                 crate::theme::non_interactive_hover_text(response, doc.path.as_str());
             }
-        });
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,12 +580,14 @@ fn list_row(
         ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
-    let hover_t = ui.ctx().animate_bool_with_time(
+    let hover_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         response.id.with("hover"),
         hovered,
         crate::theme::Theme::anim_time(0.14),
     );
-    let select_t = ui.ctx().animate_bool_with_time(
+    let select_t = crate::theme::animate_bool_smooth(
+        ui.ctx(),
         response.id.with("selected"),
         selected,
         crate::theme::Theme::anim_time(0.16),
