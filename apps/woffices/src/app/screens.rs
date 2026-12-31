@@ -83,6 +83,7 @@ impl WofficesApp {
                             find_open: self.find.open,
                             fullscreen: self.fullscreen,
                             presentation_mode: self.presentation_mode,
+                            split_open: self.split.active,
                             edit_mode: self.edit_mode,
                             can_go_back: self.jump_history.can_go_back(),
                             can_go_forward: self.jump_history.can_go_forward(),
@@ -162,6 +163,12 @@ impl WofficesApp {
                 Some(TabAction::Close(index)) => self.close_tab_at(index),
                 Some(TabAction::CloseOthers(index)) => self.close_other_tabs(index),
                 Some(TabAction::Reveal(index)) => self.reveal_tab_at(index),
+                Some(TabAction::OpenInSplit(index)) => {
+                    if let Some(tab) = self.tabs.items().get(index) {
+                        let path = tab.path.clone();
+                        self.open_path_in_split(path, None);
+                    }
+                }
                 Some(TabAction::OpenFile) => self.open_in_new_tab_dialog(),
                 Some(TabAction::OpenRecent(index)) => {
                     let mut recent_docs: Vec<&LibraryDocument> = self
@@ -407,306 +414,89 @@ impl WofficesApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Theme::bg_reader()))
             .show(ctx, |ui| {
-                // Se vuelve a mirar: una acción de esta misma frame (cambiar o
-                // cerrar una pestaña) puede haber dejado el documento a cero.
-                if self.total_pages > 0 {
-                    let object_selections = self
-                        .object_selection
+                let full_rect = ui.max_rect();
+                if self.split.active && self.total_pages > 0 {
+                    let (left_rect, divider_rect, right_rect) =
+                        Self::split_pane_rects(full_rect, self.split.split_ratio);
+                    if ui.input(|i| i.pointer.any_pressed())
+                        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                        && left_rect.contains(pos)
+                        && !ctx
+                            .layer_id_at(pos)
+                            .is_some_and(|layer| layer.order != egui::Order::Background)
+                    {
+                        self.split.focus = split::SplitFocus::Left;
+                    }
+                    let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
+                    let left_title = self
+                        .current_path
                         .as_ref()
-                        .map(|sel| {
-                            let mut map = rustc_hash::FxHashMap::default();
-                            map.insert(sel.page, sel.rects());
-                            map
+                        .and_then(|path| {
+                            let path_str = path.display().to_string();
+                            self.all_documents
+                                .iter()
+                                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                                .map(|doc| doc.title.clone())
                         })
-                        .unwrap_or_default();
-                    self.sync_edit_image_textures(ctx);
-                    self.refresh_edit_img_ids_cache();
-                    self.refresh_live_font_keys_cache();
-                    let preview_tex_ids: rustc_hash::FxHashMap<usize, egui::TextureId> = self
-                        .preview_page_ready
-                        .iter()
-                        .filter_map(|&page| {
-                            self.preview_page_textures
-                                .get(&page)
-                                .map(|handle| (page, handle.id()))
-                        })
-                        .collect();
-                    let edit_marquee_pdf = self.edit_marquee.and_then(|(mp, p0, p1)| {
-                        let (_, page_rect) = self.edit_page_rects.iter().find(|(p, _)| *p == mp)?;
-                        if (p1 - p0).length() <= 4.0 || self.zoom <= 0.0 {
-                            return None;
-                        }
-                        let sr = egui::Rect::from_two_pos(p0, p1);
-                        Some((
-                            mp,
-                            PdfRect::new(
-                                (sr.min.x - page_rect.min.x) / self.zoom,
-                                (sr.min.y - page_rect.min.y) / self.zoom,
-                                sr.width() / self.zoom,
-                                sr.height() / self.zoom,
-                            ),
-                        ))
-                    });
-                    let output: CanvasOutput = render_canvas(
-                        ui,
-                        woffices_ui::CanvasDocument {
-                            layout: &self.row_layout,
-                            page_sizes: &self.page_sizes,
-                            zoom: self.zoom,
-                            views: &self.page_views,
-                            texts: &self.page_texts,
+                        .or_else(|| doc_name.clone())
+                        .unwrap_or_else(|| "PDF".to_owned());
+                    let left_action = woffices_ui::render_split_left_header(
+                        &mut left_ui,
+                        woffices_ui::SplitLeftHeaderState {
+                            title: &left_title,
+                            current_page: self.current_page,
                             total_pages: self.total_pages,
-                            page_theme: self.page_theme,
-                        },
-                        woffices_ui::CanvasInteraction {
-                            selection: self.selection,
-                            object_selections: &object_selections,
-                            object_marquee: self.object_marquee,
-                            find_hits: &self.find_hits,
-                            find_active: (self.find.open && !self.find_hits.is_empty())
-                                .then_some(self.find.active),
-                            scroll_to_offset: target_scroll,
-                            scroll_top: target_scroll.unwrap_or(self.scroll_offset),
-                            viewport: egui::vec2(self.viewport_width, self.viewport_height),
-                            scroll_velocity: self.scroll_spring.velocity_y(),
-                        },
-                        woffices_ui::CanvasEditState {
-                            overlays: self.edit_draft.operations(),
-                            ids: self.edit_draft.ids(),
-                            selected_id: self.selected_edit_id,
-                            selected_ids: &self.selected_edit_ids,
-                            active_text_box_id: self.active_text_box.as_ref().map(|a| a.id),
-                            show_content_borders: self.edit_mode && self.show_content_borders,
-                            detected_blocks: &self.cached_text_blocks,
-                            hovered_block: self.hovered_block,
-                            image_textures: &self.edit_img_ids_cache,
-                            preview_textures: &preview_tex_ids,
-                            live_font_keys: &self.live_font_keys_cache,
-                            snap_guides: &self.snap_guides,
-                            edit_marquee: edit_marquee_pdf,
+                            zoom: self.zoom,
+                            focused: self.split.focus == split::SplitFocus::Left,
                         },
                     );
-                    self.scroll_offset = output.scroll_offset;
-                    self.viewport_height = output.viewport_height;
-                    self.viewport_width = output.viewport_width;
-                    self.edit_page_rects = output.page_rects;
-                    self.canvas_rect = ui.max_rect();
-                    if let Some(drag) = output.object_drag {
-                        self.handle_object_drag(drag);
-                    } else if self.object_marquee.is_some() {
-                        // El arrastre terminó fuera del flujo normal.
-                        self.object_marquee = None;
-                    }
-                    if let Some(drag) = output.text_drag {
-                        self.handle_text_drag(drag);
-                    }
-                    if let Some(click) = output.text_click {
-                        self.handle_text_click(click);
-                    }
-                    // No procesar hover ni clic directo sobre el lienzo cuando
-                    // hay menús, diálogos o áreas flotantes encima.
-                    let overlays_open = self.context_menu.is_some()
-                        || self.edit_text.is_some()
-                        || self.sticky_note_draft.is_some()
-                        || self.pending_overwrite_confirm
-                        || self.pending_page_op_dialog.is_some()
-                        || self.extract_pages_dialog.is_some()
-                        || self.signature_dialog.open
-                        || self.pdf_utility_dialog.is_some()
-                        || self.pending_close_tab.is_some()
-                        || self.pending_close_app
-                        || self.pending_redaction_fallback.is_some()
-                        || self.overlays.any_open();
-                    let pointer_over_overlay = |pos: egui::Pos2| {
-                        ctx.layer_id_at(pos)
-                            .is_some_and(|layer| layer.order != egui::Order::Background)
-                    };
-                    if self.edit_mode
-                        && matches!(
-                            self.edit_tool,
-                            EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
-                        )
-                        && !overlays_open
-                        && self.selection.is_some()
-                        && (output.text_click.is_some()
-                            || ctx.input(|i| i.pointer.primary_released()))
-                    {
-                        let kind = match self.edit_tool {
-                            EditorTool::Underline => woffices_core::MarkupKind::Underline,
-                            EditorTool::StrikeOut => woffices_core::MarkupKind::StrikeOut,
-                            _ => woffices_core::MarkupKind::Highlight,
-                        };
-                        self.apply_markup_to_selection(kind);
-                    }
-
-                    // Hover sobre notas adhesivas guardadas (`/Annot /Text`) para leer su texto.
-                    let mut hovered_note = false;
-                    if !overlays_open
-                        && let Some(pos) = ctx.pointer_hover_pos()
-                        && !pointer_over_overlay(pos)
-                        && let Some((note_page, annot, screen_rect)) =
-                            self.annotation_at_screen(pos)
-                    {
-                        hovered_note = true;
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
-                            screen_rect.expand(2.0),
-                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
-                            egui::Stroke::new(1.5_f32, Theme::accent()),
-                        );
-                        woffices_ui::theme::show_non_interactive_tooltip_ui(
+                    if let Some(la) = left_action {
+                        self.handle_toolbar_action(
                             ctx,
-                            egui::Id::new(("saved_pdf_note_tip", note_page)),
-                            280.0,
-                            |ui| {
-                                ui.label(
-                                    Theme::semibold(
-                                        format!(
-                                            "{} {}",
-                                            woffices_ui::icons::NOTE,
-                                            if woffices_ui::is_english() {
-                                                format!("Note · p. {}", note_page + 1)
-                                            } else {
-                                                format!("Nota · p. {}", note_page + 1)
-                                            }
-                                        ),
-                                        11.0,
-                                    )
-                                    .color(Theme::accent_text()),
-                                );
-                                ui.add_space(2.0);
-                                ui.add(egui::Label::new(&annot.contents).wrap());
-                                ui.add_space(2.0);
-                                ui.label(
-                                    egui::RichText::new(woffices_ui::tr(
-                                        "Clic para abrir",
-                                        "Click to open",
-                                    ))
-                                    .size(10.0)
-                                    .color(Theme::text_muted()),
-                                );
+                            match la {
+                                woffices_ui::SplitLeftAction::PrevPage => {
+                                    woffices_ui::ToolbarAction::PrevPage
+                                }
+                                woffices_ui::SplitLeftAction::NextPage => {
+                                    woffices_ui::ToolbarAction::NextPage
+                                }
+                                woffices_ui::SplitLeftAction::ZoomIn => {
+                                    woffices_ui::ToolbarAction::ZoomIn
+                                }
+                                woffices_ui::SplitLeftAction::ZoomOut => {
+                                    woffices_ui::ToolbarAction::ZoomOut
+                                }
+                                woffices_ui::SplitLeftAction::ResetZoom => {
+                                    woffices_ui::ToolbarAction::ResetZoom
+                                }
+                                woffices_ui::SplitLeftAction::FitWidth => {
+                                    woffices_ui::ToolbarAction::FitWidth
+                                }
                             },
                         );
                     }
-
-                    // Hover visual sutil sobre imágenes, recortado al lienzo y
-                    // por debajo de la UI flotante (menú contextual, HUD, etc.).
-                    if !overlays_open
-                        && !hovered_note
-                        && let Some(pos) = ctx.pointer_hover_pos()
-                        && !pointer_over_overlay(pos)
-                        && let Some((_, _, screen_rect)) = self.image_at_screen(pos)
-                    {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        let accent = Theme::accent();
-                        ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
-                            screen_rect,
-                            egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
-                            egui::Stroke::new(
-                                1.5_f32,
-                                egui::Color32::from_rgba_unmultiplied(
-                                    accent.r(),
-                                    accent.g(),
-                                    accent.b(),
-                                    180,
-                                ),
-                            ),
-                        );
-                    }
-
-                    let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
-                    if primary_clicked
-                        && !overlays_open
-                        && output.object_drag.is_none()
-                        && output.text_drag.is_none()
-                        && output.text_click.is_none()
-                        && output.context_menu.is_none()
-                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
-                        && self.canvas_rect.contains(pos)
-                        && !pointer_over_overlay(pos)
-                    {
-                        if let Some((page, annot, _)) = self.annotation_at_screen(pos) {
-                            self.open_note_draft = annot.contents.clone();
-                            self.open_note_popup = Some((page, annot));
-                        } else if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
-                            self.selection = None;
-                            self.object_selection = Some(ObjectSelectionState {
-                                page,
-                                objects: vec![img_obj],
-                            });
-                            self.show_toast(
-                                "Imagen seleccionada · clic derecho para extraer o cubrir",
-                            );
-                        } else if self.object_selection.is_some()
-                            && self
-                                .edit_page_rects
-                                .iter()
-                                .any(|(_, rect)| rect.contains(pos))
-                        {
-                            self.object_selection = None;
-                        }
-                    }
-                    if let Some(pos) = output.context_menu {
-                        if self.edit_mode
-                            && let Some((id, op)) = self.hit_test_edit_overlay(pos)
-                        {
-                            match op {
-                                EditOperation::TextBox(_) => {
-                                    self.selected_edit_id = Some(id);
-                                    self.text_box_context_menu = Some((id, pos));
-                                    self.image_context_menu = None;
-                                    self.context_menu = None;
-                                }
-                                EditOperation::InsertImage { .. }
-                                | EditOperation::TransformImage { .. } => {
-                                    self.selected_edit_id = Some(id);
-                                    self.image_context_menu = Some((id, pos));
-                                    self.text_box_context_menu = None;
-                                    self.context_menu = None;
-                                }
-                                _ => {
-                                    self.text_box_context_menu = None;
-                                    self.image_context_menu = None;
-                                    self.context_menu = Some(pos);
-                                }
-                            }
-                        } else {
-                            self.text_box_context_menu = None;
-                            self.image_context_menu = None;
-                            self.context_menu = Some(pos);
-                        }
-                    }
-                    // Con el puntero en el borde, el documento se desplaza solo
-                    // mientras se arrastra: así se selecciona más texto sin
-                    // soltar el botón.
-                    if let Some(speed) = output.auto_scroll {
-                        let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
-                        let total = self.total_content_height(self.zoom);
-                        let max_offset = (total - self.viewport_height).max(0.0);
-                        let next = (self.scroll_offset.y + speed * dt).clamp(0.0, max_offset);
-                        if (next - self.scroll_offset.y).abs() > 0.01 {
-                            self.desired_scroll_offset =
-                                Some(egui::vec2(self.scroll_offset.x, next));
-                            ctx.request_repaint();
-                        }
-                    }
-                } else if self.is_loading {
-                    // Evita mostrar la pantalla vacía mientras PDFium abre el archivo.
-                    let filename = self
-                        .current_path
-                        .as_deref()
-                        .and_then(|path| path.file_name())
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("");
-                    render_reader_loading(ui, filename);
-                } else if let Some(error) = self.error_message.as_deref() {
-                    if render_reader_error(ui, error) {
-                        self.leave_screen();
-                    }
+                    let left_body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            left_rect.left(),
+                            left_rect.top() + woffices_ui::SPLIT_HEADER_HEIGHT,
+                        ),
+                        left_rect.max,
+                    );
+                    let mut left_canvas_ui =
+                        left_ui.new_child(egui::UiBuilder::new().max_rect(left_body));
+                    self.render_left_reader_canvas(ctx, &mut left_canvas_ui, target_scroll);
+                    let mut div_ui = ui.new_child(egui::UiBuilder::new().max_rect(divider_rect));
+                    self.draw_split_divider(&mut div_ui, divider_rect, full_rect);
+                    let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
+                    self.render_split_right_pane(&mut right_ui);
                 } else {
-                    self.leave_screen();
+                    self.render_left_reader_canvas(ctx, ui, target_scroll);
                 }
             });
+
+        if self.split.active {
+            self.apply_split_sync_scroll();
+        }
 
         if self.find.open {
             match render_find_bar(ctx, self.canvas_rect, &mut self.find) {
@@ -717,23 +507,25 @@ impl WofficesApp {
             }
         }
 
-        let hud_opacity = self.reader_hud_opacity(ctx, has_document);
-        if let Some(hud_action) = render_reader_hud(
-            ctx,
-            woffices_ui::ReaderHudState {
-                canvas_rect: self.canvas_rect,
-                has_document,
-                is_loading: self.is_loading,
-                error_message: self.init_error.as_deref().or(self.error_message.as_deref()),
-                current_page: self.current_page,
-                total_pages: self.total_pages,
-                zoom: self.zoom,
-                two_page: self.two_page,
-                hud_opacity,
-            },
-            &mut self.page_input,
-        ) {
-            self.handle_toolbar_action(ctx, hud_action);
+        if !self.split.active {
+            let hud_opacity = self.reader_hud_opacity(ctx, has_document);
+            if let Some(hud_action) = render_reader_hud(
+                ctx,
+                woffices_ui::ReaderHudState {
+                    canvas_rect: self.canvas_rect,
+                    has_document,
+                    is_loading: self.is_loading,
+                    error_message: self.init_error.as_deref().or(self.error_message.as_deref()),
+                    current_page: self.current_page,
+                    total_pages: self.total_pages,
+                    zoom: self.zoom,
+                    two_page: self.two_page,
+                    hud_opacity,
+                },
+                &mut self.page_input,
+            ) {
+                self.handle_toolbar_action(ctx, hud_action);
+            }
         }
 
         self.handle_edit_overlay_interactions(ctx);
@@ -765,6 +557,308 @@ impl WofficesApp {
 
         if self.default_zoom_pending && has_document {
             self.apply_default_zoom();
+        }
+    }
+
+    fn render_left_reader_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        target_scroll: Option<egui::Vec2>,
+    ) {
+        // Se vuelve a mirar: una acción de esta misma frame (cambiar o
+        // cerrar una pestaña) puede haber dejado el documento a cero.
+        if self.total_pages > 0 {
+            let object_selections = self
+                .object_selection
+                .as_ref()
+                .map(|sel| {
+                    let mut map = rustc_hash::FxHashMap::default();
+                    map.insert(sel.page, sel.rects());
+                    map
+                })
+                .unwrap_or_default();
+            self.sync_edit_image_textures(ctx);
+            self.refresh_edit_img_ids_cache();
+            self.refresh_live_font_keys_cache();
+            let preview_tex_ids: rustc_hash::FxHashMap<usize, egui::TextureId> = self
+                .preview_page_ready
+                .iter()
+                .filter_map(|&page| {
+                    self.preview_page_textures
+                        .get(&page)
+                        .map(|handle| (page, handle.id()))
+                })
+                .collect();
+            let edit_marquee_pdf = self.edit_marquee.and_then(|(mp, p0, p1)| {
+                let (_, page_rect) = self.edit_page_rects.iter().find(|(p, _)| *p == mp)?;
+                if (p1 - p0).length() <= 4.0 || self.zoom <= 0.0 {
+                    return None;
+                }
+                let sr = egui::Rect::from_two_pos(p0, p1);
+                Some((
+                    mp,
+                    PdfRect::new(
+                        (sr.min.x - page_rect.min.x) / self.zoom,
+                        (sr.min.y - page_rect.min.y) / self.zoom,
+                        sr.width() / self.zoom,
+                        sr.height() / self.zoom,
+                    ),
+                ))
+            });
+            let output: CanvasOutput = render_canvas(
+                ui,
+                woffices_ui::CanvasDocument {
+                    layout: &self.row_layout,
+                    page_sizes: &self.page_sizes,
+                    zoom: self.zoom,
+                    views: &self.page_views,
+                    texts: &self.page_texts,
+                    total_pages: self.total_pages,
+                    page_theme: self.page_theme,
+                },
+                woffices_ui::CanvasInteraction {
+                    selection: self.selection,
+                    object_selections: &object_selections,
+                    object_marquee: self.object_marquee,
+                    find_hits: &self.find_hits,
+                    find_active: (self.find.open && !self.find_hits.is_empty())
+                        .then_some(self.find.active),
+                    scroll_to_offset: target_scroll,
+                    scroll_top: target_scroll.unwrap_or(self.scroll_offset),
+                    viewport: egui::vec2(self.viewport_width, self.viewport_height),
+                    scroll_velocity: self.scroll_spring.velocity_y(),
+                },
+                woffices_ui::CanvasEditState {
+                    overlays: self.edit_draft.operations(),
+                    ids: self.edit_draft.ids(),
+                    selected_id: self.selected_edit_id,
+                    selected_ids: &self.selected_edit_ids,
+                    active_text_box_id: self.active_text_box.as_ref().map(|a| a.id),
+                    show_content_borders: self.edit_mode && self.show_content_borders,
+                    detected_blocks: &self.cached_text_blocks,
+                    hovered_block: self.hovered_block,
+                    image_textures: &self.edit_img_ids_cache,
+                    preview_textures: &preview_tex_ids,
+                    live_font_keys: &self.live_font_keys_cache,
+                    snap_guides: &self.snap_guides,
+                    edit_marquee: edit_marquee_pdf,
+                },
+            );
+            self.scroll_offset = output.scroll_offset;
+            self.viewport_height = output.viewport_height;
+            self.viewport_width = output.viewport_width;
+            self.edit_page_rects = output.page_rects;
+            self.canvas_rect = ui.max_rect();
+            if let Some(drag) = output.object_drag {
+                self.handle_object_drag(drag);
+            } else if self.object_marquee.is_some() {
+                // El arrastre terminó fuera del flujo normal.
+                self.object_marquee = None;
+            }
+            if let Some(drag) = output.text_drag {
+                self.handle_text_drag(drag);
+            }
+            if let Some(click) = output.text_click {
+                self.handle_text_click(click);
+            }
+            // No procesar hover ni clic directo sobre el lienzo cuando
+            // hay menús, diálogos o áreas flotantes encima.
+            let overlays_open = self.context_menu.is_some()
+                || self.edit_text.is_some()
+                || self.sticky_note_draft.is_some()
+                || self.pending_overwrite_confirm
+                || self.pending_page_op_dialog.is_some()
+                || self.extract_pages_dialog.is_some()
+                || self.signature_dialog.open
+                || self.pdf_utility_dialog.is_some()
+                || self.pending_close_tab.is_some()
+                || self.pending_close_app
+                || self.pending_redaction_fallback.is_some()
+                || self.overlays.any_open();
+            let pointer_over_overlay = |pos: egui::Pos2| {
+                ctx.layer_id_at(pos)
+                    .is_some_and(|layer| layer.order != egui::Order::Background)
+            };
+            if self.edit_mode
+                && matches!(
+                    self.edit_tool,
+                    EditorTool::Highlight | EditorTool::Underline | EditorTool::StrikeOut
+                )
+                && !overlays_open
+                && self.selection.is_some()
+                && (output.text_click.is_some() || ctx.input(|i| i.pointer.primary_released()))
+            {
+                let kind = match self.edit_tool {
+                    EditorTool::Underline => woffices_core::MarkupKind::Underline,
+                    EditorTool::StrikeOut => woffices_core::MarkupKind::StrikeOut,
+                    _ => woffices_core::MarkupKind::Highlight,
+                };
+                self.apply_markup_to_selection(kind);
+            }
+
+            // Hover sobre notas adhesivas guardadas (`/Annot /Text`) para leer su texto.
+            let mut hovered_note = false;
+            if !overlays_open
+                && let Some(pos) = ctx.pointer_hover_pos()
+                && !pointer_over_overlay(pos)
+                && let Some((note_page, annot, screen_rect)) = self.annotation_at_screen(pos)
+            {
+                hovered_note = true;
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                    screen_rect.expand(2.0),
+                    egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                    egui::Stroke::new(1.5_f32, Theme::accent()),
+                );
+                woffices_ui::theme::show_non_interactive_tooltip_ui(
+                    ctx,
+                    egui::Id::new(("saved_pdf_note_tip", note_page)),
+                    280.0,
+                    |ui| {
+                        ui.label(
+                            Theme::semibold(
+                                format!(
+                                    "{} {}",
+                                    woffices_ui::icons::NOTE,
+                                    if woffices_ui::is_english() {
+                                        format!("Note · p. {}", note_page + 1)
+                                    } else {
+                                        format!("Nota · p. {}", note_page + 1)
+                                    }
+                                ),
+                                11.0,
+                            )
+                            .color(Theme::accent_text()),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(&annot.contents).wrap());
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(woffices_ui::tr(
+                                "Clic para abrir",
+                                "Click to open",
+                            ))
+                            .size(10.0)
+                            .color(Theme::text_muted()),
+                        );
+                    },
+                );
+            }
+
+            // Hover visual sutil sobre imágenes, recortado al lienzo y
+            // por debajo de la UI flotante (menú contextual, HUD, etc.).
+            if !overlays_open
+                && !hovered_note
+                && let Some(pos) = ctx.pointer_hover_pos()
+                && !pointer_over_overlay(pos)
+                && let Some((_, _, screen_rect)) = self.image_at_screen(pos)
+            {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                let accent = Theme::accent();
+                ui.painter().with_clip_rect(self.canvas_rect).rect_stroke(
+                    screen_rect,
+                    egui::Rounding::same(woffices_ui::theme::RADIUS_XS),
+                    egui::Stroke::new(
+                        1.5_f32,
+                        egui::Color32::from_rgba_unmultiplied(
+                            accent.r(),
+                            accent.g(),
+                            accent.b(),
+                            180,
+                        ),
+                    ),
+                );
+            }
+
+            let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+            if primary_clicked
+                && !overlays_open
+                && output.object_drag.is_none()
+                && output.text_drag.is_none()
+                && output.text_click.is_none()
+                && output.context_menu.is_none()
+                && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                && self.canvas_rect.contains(pos)
+                && !pointer_over_overlay(pos)
+            {
+                if let Some((page, annot, _)) = self.annotation_at_screen(pos) {
+                    self.open_note_draft = annot.contents.clone();
+                    self.open_note_popup = Some((page, annot));
+                } else if let Some((page, img_obj, _)) = self.image_at_screen(pos) {
+                    self.selection = None;
+                    self.object_selection = Some(ObjectSelectionState {
+                        page,
+                        objects: vec![img_obj],
+                    });
+                    self.show_toast("Imagen seleccionada · clic derecho para extraer o cubrir");
+                } else if self.object_selection.is_some()
+                    && self
+                        .edit_page_rects
+                        .iter()
+                        .any(|(_, rect)| rect.contains(pos))
+                {
+                    self.object_selection = None;
+                }
+            }
+            if let Some(pos) = output.context_menu {
+                if self.edit_mode
+                    && let Some((id, op)) = self.hit_test_edit_overlay(pos)
+                {
+                    match op {
+                        EditOperation::TextBox(_) => {
+                            self.selected_edit_id = Some(id);
+                            self.text_box_context_menu = Some((id, pos));
+                            self.image_context_menu = None;
+                            self.context_menu = None;
+                        }
+                        EditOperation::InsertImage { .. }
+                        | EditOperation::TransformImage { .. } => {
+                            self.selected_edit_id = Some(id);
+                            self.image_context_menu = Some((id, pos));
+                            self.text_box_context_menu = None;
+                            self.context_menu = None;
+                        }
+                        _ => {
+                            self.text_box_context_menu = None;
+                            self.image_context_menu = None;
+                            self.context_menu = Some(pos);
+                        }
+                    }
+                } else {
+                    self.text_box_context_menu = None;
+                    self.image_context_menu = None;
+                    self.context_menu = Some(pos);
+                }
+            }
+            // Con el puntero en el borde, el documento se desplaza solo
+            // mientras se arrastra: así se selecciona más texto sin
+            // soltar el botón.
+            if let Some(speed) = output.auto_scroll {
+                let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
+                let total = self.total_content_height(self.zoom);
+                let max_offset = (total - self.viewport_height).max(0.0);
+                let next = (self.scroll_offset.y + speed * dt).clamp(0.0, max_offset);
+                if (next - self.scroll_offset.y).abs() > 0.01 {
+                    self.desired_scroll_offset = Some(egui::vec2(self.scroll_offset.x, next));
+                    ctx.request_repaint();
+                }
+            }
+        } else if self.is_loading {
+            // Evita mostrar la pantalla vacía mientras PDFium abre el archivo.
+            let filename = self
+                .current_path
+                .as_deref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            render_reader_loading(ui, filename);
+        } else if let Some(error) = self.error_message.as_deref() {
+            if render_reader_error(ui, error) {
+                self.leave_screen();
+            }
+        } else {
+            self.leave_screen();
         }
     }
 
@@ -1584,6 +1678,8 @@ impl WofficesApp {
             total_pages: self.total_pages,
             fullscreen: self.fullscreen,
             presentation_mode: self.presentation_mode,
+            split_open: self.split.active,
+            split_sync: self.split.sync_scroll,
             doc_read,
             ingest_paused: self.config.ingest.paused,
         };

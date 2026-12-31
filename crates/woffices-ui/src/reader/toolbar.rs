@@ -53,6 +53,8 @@ pub enum ToolbarAction {
     ToggleFullscreen,
     /// Alterna el modo presentación a pantalla completa sin HUD (`F5`).
     TogglePresentation,
+    /// Alterna la vista dividida del lector (`Ctrl + \`).
+    ToggleSplit,
     /// Alterna entre vista de 1 página y vista de 2 páginas lado a lado (`D`).
     ToggleTwoPage,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
@@ -84,6 +86,7 @@ pub struct ToolbarState<'a> {
     pub find_open: bool,
     pub fullscreen: bool,
     pub presentation_mode: bool,
+    pub split_open: bool,
     pub edit_mode: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -103,6 +106,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         find_open,
         fullscreen,
         presentation_mode,
+        split_open,
         edit_mode,
         can_go_back,
         can_go_forward,
@@ -210,6 +214,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
             });
             if crate::theme::non_interactive_hover_text(pres_btn, pres_label).clicked() {
                 action = Some(ToolbarAction::TogglePresentation);
+            }
+
+            let split_btn = ghost_button(ui, icons::COLUMNS, split_open);
+            let split_label = tr("Vista dividida (Ctrl \\)", "Split view (Ctrl \\)");
+            split_btn.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, split_open, split_label)
+            });
+            if crate::theme::non_interactive_hover_text(split_btn, split_label).clicked() {
+                action = Some(ToolbarAction::ToggleSplit);
             }
 
             let idx_label = if narrow {
@@ -985,6 +998,7 @@ mod tests {
                         find_open: false,
                         fullscreen: false,
                         presentation_mode: false,
+                        split_open: false,
                         edit_mode: false,
                         can_go_back: true,
                         can_go_forward: false,

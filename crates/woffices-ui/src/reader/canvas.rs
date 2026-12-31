@@ -180,6 +180,7 @@ pub struct CanvasEditState<'a> {
 
 struct SheetFrame<'a> {
     drag_origin_id: egui::Id,
+    object_drag_id: egui::Id,
     pointer_pressed: bool,
     page_rects: &'a mut Vec<(usize, egui::Rect)>,
     result: &'a mut CanvasOutput,
@@ -226,7 +227,9 @@ pub fn render_canvas(
     canvas_frame.show(ui, |ui| {
         // El arrastre con ratón es para seleccionar texto, no para desplazar:
         // `drag_to_scroll(true)` añadía inercia cinética al soltar el botón.
+        let scope_id = ui.id();
         let mut scroll = egui::ScrollArea::both()
+            .id_salt(scope_id.with("canvas_scroll"))
             .auto_shrink([false, false])
             .drag_to_scroll(false);
 
@@ -266,7 +269,8 @@ pub fn render_canvas(
                 // El arrastre de texto puede cruzar de una hoja a la siguiente:
                 // se recuerda dónde empezó el gesto y se busca la hoja bajo el
                 // puntero, aunque egui asigne el arrastre a la hoja de origen.
-                let drag_origin_id = egui::Id::new("reader_text_drag_origin");
+                let drag_origin_id = scope_id.with("reader_text_drag_origin");
+                let object_drag_id = scope_id.with("reader_object_drag");
                 let pointer_down = ui.input(|input| input.pointer.primary_down());
                 let pointer_pressed = ui.input(|input| input.pointer.primary_pressed());
                 let pointer_pos = ui.ctx().pointer_latest_pos();
@@ -275,6 +279,7 @@ pub fn render_canvas(
 
                 let mut frame = SheetFrame {
                     drag_origin_id,
+                    object_drag_id,
                     pointer_pressed,
                     page_rects: &mut page_rects,
                     result: &mut result,
@@ -317,7 +322,6 @@ pub fn render_canvas(
                 ui.add_space((total_height - drawn_bottom).max(0.0));
 
                 let origin = ui.data(|data| data.get_temp::<usize>(drag_origin_id));
-                let object_drag_id = egui::Id::new("reader_object_drag");
                 let object_origin =
                     ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(object_drag_id));
                 if !pointer_down {
@@ -432,6 +436,7 @@ fn render_page_sheet(
     let edit_overlays = edits.overlays;
     let preview_textures = edits.preview_textures;
     let drag_origin_id = frame.drag_origin_id;
+    let object_drag_id = frame.object_drag_id;
     let pointer_pressed = frame.pointer_pressed;
     let page_rects = &mut *frame.page_rects;
     let result = &mut *frame.result;
@@ -472,7 +477,6 @@ fn render_page_sheet(
                 if alt {
                     let start = response.interact_pointer_pos().unwrap_or(rect.min);
                     let local = start - rect.min;
-                    let object_drag_id = egui::Id::new("reader_object_drag");
                     ui.data_mut(|data| {
                         data.insert_temp(
                             object_drag_id,
@@ -481,7 +485,6 @@ fn render_page_sheet(
                         data.remove_temp::<usize>(drag_origin_id);
                     });
                 } else {
-                    let object_drag_id = egui::Id::new("reader_object_drag");
                     ui.data_mut(|data| {
                         data.insert_temp(drag_origin_id, page);
                         data.remove_temp::<(usize, egui::Pos2)>(object_drag_id);

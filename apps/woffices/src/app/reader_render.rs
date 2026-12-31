@@ -24,6 +24,7 @@ impl WofficesApp {
         for view in self.page_views.values_mut() {
             view.generation = 0;
         }
+        self.invalidate_split_theme_cache();
     }
 
     /// Descarta las miniaturas de páginas del panel de índice.
@@ -48,6 +49,7 @@ impl WofficesApp {
         self.preview_page_textures.clear();
         self.preview_page_ready.clear();
         self.preview_debounce_at = None;
+        self.split.close();
         if !self.edit_draft.is_dirty()
             && let Some(worker) = self.preview_worker.as_ref()
         {
@@ -192,24 +194,37 @@ impl WofficesApp {
         let keep_max = (last + 3).min(self.total_pages - 1);
         let from = first.saturating_sub(lead_back);
         let to = (last + lead_fwd).min(self.total_pages - 1);
+        let split_ranges = self.same_doc_split_ranges();
+        let (vis_min, vis_max) = match split_ranges {
+            Some((_, _, sf, st)) => (from.min(sf), to.max(st)),
+            None => (from, to),
+        };
+        let in_keep = |page: usize| {
+            (keep_min..=keep_max).contains(&page)
+                || split_ranges
+                    .is_some_and(|(sk_min, sk_max, _, _)| (sk_min..=sk_max).contains(&page))
+        };
 
         // Publicar el rango ANTES de encolar: el worker lo usa para descartar.
         self.visible_range
-            .store(pack_range(from, to), Ordering::Relaxed);
+            .store(pack_range(vis_min, vis_max), Ordering::Relaxed);
 
-        self.page_views
-            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
-        self.pending
-            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+        self.page_views.retain(|&page, _| in_keep(page));
+        self.pending.retain(|&page, _| in_keep(page));
 
         // El texto y los objetos de las hojas visibles se piden tambien.
         for page in from..=to {
             self.queue_text(page);
             self.request_page_objects(page);
         }
+        if let Some((_, _, sf, st)) = split_ranges {
+            for page in sf..=st {
+                self.queue_text(page);
+            }
+        }
 
         // Se descartan las páginas más lejanas hasta caber en el presupuesto.
-        // Las visibles y las vecinas pedidas (`from..=to`) se quedan: expulsar
+        // Las visibles y las vecinas pedidas (`vis_min..=vis_max`) se quedan: expulsar
         // una vecina hacía que se volviera a pedir y a subir en bucle.
         let views: Vec<(usize, usize)> = self
             .page_views
@@ -221,13 +236,32 @@ impl WofficesApp {
             self.viewport_width,
             self.viewport_height,
         );
-        for page in plan_evictions(
-            &views,
-            from..=to,
-            first..=last,
-            pixel_budget,
-            MIN_CACHED_PAGES,
-        ) {
+        let protected = if let Some((_, _, sf, st)) = split_ranges {
+            // En vista dividida del mismo PDF protegemos también las páginas visibles
+            // del panel derecho para que no se expulsen mutuamente.
+            let mut protected_views = Vec::new();
+            for page in plan_evictions(
+                &views,
+                from..=to,
+                first..=last,
+                pixel_budget,
+                MIN_CACHED_PAGES,
+            ) {
+                if !(sf..=st).contains(&page) {
+                    protected_views.push(page);
+                }
+            }
+            protected_views
+        } else {
+            plan_evictions(
+                &views,
+                from..=to,
+                first..=last,
+                pixel_budget,
+                MIN_CACHED_PAGES,
+            )
+        };
+        for page in protected {
             self.page_views.remove(&page);
             self.page_color_samples.remove(&page);
         }
@@ -247,29 +281,41 @@ impl WofficesApp {
         let mut wanted: Vec<(usize, usize, RenderQuality)> = Vec::new(); // (prioridad, página, calidad)
         let queued: HashSet<usize> = self.upload_queue.iter().map(|job| job.page).collect();
 
-        for page in from..=to {
-            let is_visible = (first..=last).contains(&page);
+        let mut push_wanted = |page: usize, is_visible: bool, anchor: usize| {
             if !is_visible && !prefetch_allowed {
-                continue;
+                return;
             }
             let view_state = self.page_views.get(&page);
-
             let needs_fast = match view_state {
                 None => true,
                 Some(view) => view.generation != generation || !view.complete,
             };
-
             if needs_fast {
-                if self.pending.get(&page) != Some(&RenderQuality::Fast) && !queued.contains(&page)
+                if self.pending.get(&page) != Some(&RenderQuality::Fast)
+                    && !queued.contains(&page)
+                    && !wanted.iter().any(|(_, p, _)| *p == page)
                 {
-                    wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Fast));
+                    wanted.push((page.abs_diff(anchor), page, RenderQuality::Fast));
                 }
-                continue;
+                return;
             }
-
             let is_fast = view_state.is_some_and(|view| view.quality == RenderQuality::Fast);
-            if is_fast && idle && !self.pending.contains_key(&page) && !queued.contains(&page) {
-                wanted.push((page.abs_diff(self.current_page), page, RenderQuality::Sharp));
+            if is_fast
+                && idle
+                && !self.pending.contains_key(&page)
+                && !queued.contains(&page)
+                && !wanted.iter().any(|(_, p, _)| *p == page)
+            {
+                wanted.push((page.abs_diff(anchor), page, RenderQuality::Sharp));
+            }
+        };
+
+        for page in from..=to {
+            push_wanted(page, (first..=last).contains(&page), self.current_page);
+        }
+        if let Some((_, _, sf, st)) = split_ranges {
+            for page in sf..=st {
+                push_wanted(page, true, self.split.current_page);
             }
         }
 

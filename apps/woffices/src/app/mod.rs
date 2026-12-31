@@ -19,6 +19,7 @@ mod responses;
 mod screens;
 mod settings_nav;
 mod shortcuts;
+mod split;
 mod tabs_io;
 mod thumbnails;
 mod watcher;
@@ -558,6 +559,8 @@ pub struct WofficesApp {
     desired_scroll_offset: Option<egui::Vec2>,
     /// Animador de desplazamiento con resorte críticamente amortiguado (lienzo 2D).
     scroll_spring: ScrollSpring,
+    /// Estado de la vista dividida (panel derecho y worker PDFium secundario perezoso).
+    split: split::SplitPaneState,
     /// Líneas por muesca de rueda leídas de Windows (`WheelScrollLines`).
     wheel_scroll_lines: f32,
     /// Eventos de rueda/touchpad interceptados antes de `egui::InputState::begin_pass`
@@ -950,6 +953,7 @@ impl WofficesApp {
             canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)),
             desired_scroll_offset: None,
             scroll_spring: ScrollSpring::new(),
+            split: split::SplitPaneState::default(),
             wheel_scroll_lines: crate::platform::wheel_scroll_lines(),
             pending_wheel_events: Vec::new(),
             row_layout: RowLayout::default(),
@@ -1201,34 +1205,42 @@ impl eframe::App for WofficesApp {
                 })
                 .or_else(|| ctx.input(|input| input.pointer.hover_pos()));
             let ctrl_held = raw_input.modifiers.ctrl || raw_input.modifiers.command;
-            if let Some(pos) = pointer_pos
-                && !ctrl_held
-                && self.canvas_rect.contains(pos)
-                && !ctx
-                    .layer_id_at(pos)
-                    .is_some_and(|layer| layer.order != egui::Order::Background)
-            {
-                raw_input.events.retain(|event| {
-                    if let egui::Event::MouseWheel {
-                        unit,
-                        delta,
-                        modifiers,
-                    } = event
-                    {
-                        if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
-                            return true;
+            if let Some(pos) = pointer_pos {
+                let on_right = self.split.active && self.split.canvas_rect.contains(pos);
+                let on_left = self.canvas_rect.contains(pos);
+                if !ctrl_held
+                    && (on_right || on_left)
+                    && !ctx
+                        .layer_id_at(pos)
+                        .is_some_and(|layer| layer.order != egui::Order::Background)
+                {
+                    let target_queue = if on_right {
+                        &mut self.split.pending_wheel_events
+                    } else {
+                        &mut self.pending_wheel_events
+                    };
+                    raw_input.events.retain(|event| {
+                        if let egui::Event::MouseWheel {
+                            unit,
+                            delta,
+                            modifiers,
+                        } = event
+                        {
+                            if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                                return true;
+                            }
+                            let mapped = if modifiers.shift {
+                                egui::vec2(delta.x + delta.y, 0.0)
+                            } else {
+                                *delta
+                            };
+                            target_queue.push((*unit, mapped));
+                            return false;
                         }
-                        let mapped = if modifiers.shift {
-                            egui::vec2(delta.x + delta.y, 0.0)
-                        } else {
-                            *delta
-                        };
-                        self.pending_wheel_events.push((*unit, mapped));
-                        return false;
-                    }
-                    true
-                });
-                return;
+                        true
+                    });
+                    return;
+                }
             }
         } else {
             self.pending_wheel_events.clear();
@@ -1301,8 +1313,10 @@ impl eframe::App for WofficesApp {
         self.drain_instance_commands(ctx);
         self.drain_thumb_cache(ctx);
         self.drain_responses(ctx);
+        self.drain_split_responses(ctx);
         self.tick_ocr(ctx);
         self.upload_pending_bands(ctx);
+        self.upload_split_pending_bands(ctx);
         self.drain_import_events();
         self.drain_edit_save_events();
         self.sync_watcher(ctx);

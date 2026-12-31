@@ -338,6 +338,10 @@ impl WofficesApp {
             }
             PaletteAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             PaletteAction::TogglePresentation => self.toggle_presentation(ctx),
+            PaletteAction::ToggleSplit => self.toggle_split_view(),
+            PaletteAction::ToggleSplitSync => self.toggle_split_sync(),
+            PaletteAction::SwapSplitPanes => self.swap_split_panes(),
+            PaletteAction::OpenSplitFile => self.open_split_file_dialog(),
             PaletteAction::CloseTab => self.close_active_tab(),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
             PaletteAction::ExportTextMarkdown => {

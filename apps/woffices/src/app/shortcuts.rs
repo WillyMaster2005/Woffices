@@ -86,40 +86,74 @@ impl WofficesApp {
         let mut redo_edit = false;
 
         let mut toggle_two_page = false;
+        let mut toggle_split = false;
         let mut open_print = false;
         let mut history_back = false;
         let mut history_forward = false;
         let mut toggle_bookmark = false;
+        let right_focused =
+            self.split.active && self.split.focus == super::split::SplitFocus::Right;
+        let mut split_zoom_wheel: Option<(f32, Option<egui::Pos2>)> = None;
+        let mut split_zoom_step: Option<f32> = None;
+        let mut split_zoom_reset = false;
+        let mut split_scroll_delta: Option<f32> = None;
+        let mut split_page_step: Option<isize> = None;
+        let mut split_jump_page: Option<usize> = None;
 
         ctx.input(|input| {
             if self.total_pages == 0 {
                 return;
             }
 
+            let over_right = self.split.active
+                && input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|p| self.split.canvas_rect.contains(p));
             if input.modifiers.ctrl && input.raw_scroll_delta.y != 0.0 {
                 let delta = input.raw_scroll_delta.y.clamp(-300.0, 300.0);
-                let next = self.zoom * (delta * 0.0015).exp();
                 let anchor = input.pointer.hover_pos();
-                self.set_zoom(next, anchor);
+                if over_right {
+                    split_zoom_wheel = Some((self.split.zoom * (delta * 0.0015).exp(), anchor));
+                } else {
+                    let next = self.zoom * (delta * 0.0015).exp();
+                    self.set_zoom(next, anchor);
+                }
                 consume_wheel = true;
             }
 
             if input.modifiers.ctrl
                 && (input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals))
             {
-                let zoom = self.zoom + 0.15;
-                self.set_zoom(zoom, None);
+                if right_focused {
+                    split_zoom_step = Some(0.15);
+                } else {
+                    let zoom = self.zoom + 0.15;
+                    self.set_zoom(zoom, None);
+                }
             }
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Minus) {
-                let zoom = self.zoom - 0.15;
-                self.set_zoom(zoom, None);
+                if right_focused {
+                    split_zoom_step = Some(-0.15);
+                } else {
+                    let zoom = self.zoom - 0.15;
+                    self.set_zoom(zoom, None);
+                }
             }
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Num0) {
-                self.set_zoom(1.0, None);
+                if right_focused {
+                    split_zoom_reset = true;
+                } else {
+                    self.set_zoom(1.0, None);
+                }
             }
 
             if editing_page || editing_text {
                 return;
+            }
+
+            if input.modifiers.ctrl && input.key_pressed(egui::Key::Backslash) {
+                toggle_split = true;
             }
 
             if input.modifiers.ctrl && input.key_pressed(egui::Key::Z) {
@@ -189,76 +223,146 @@ impl WofficesApp {
             }
 
             if input.key_pressed(egui::Key::Space) {
-                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
                 let direction = if input.modifiers.shift { -1.0 } else { 1.0 };
-                let target = self.clamp_scroll_offset(egui::vec2(
-                    self.scroll_offset.x,
-                    base_y + direction * self.viewport_height * 0.85,
-                ));
-                if Theme::reduce_motion() {
-                    self.desired_scroll_offset = Some(target);
+                if right_focused {
+                    split_scroll_delta = Some(direction * self.split.viewport_height * 0.85);
                 } else {
-                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
+                    let target = self.clamp_scroll_offset(egui::vec2(
+                        self.scroll_offset.x,
+                        base_y + direction * self.viewport_height * 0.85,
+                    ));
+                    if Theme::reduce_motion() {
+                        self.desired_scroll_offset = Some(target);
+                    } else {
+                        self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    }
+                    self.mark_interacted();
                 }
-                self.mark_interacted();
             }
 
             if input.key_pressed(egui::Key::ArrowDown) && !input.modifiers.ctrl {
-                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
-                let target = self.clamp_scroll_offset(egui::vec2(
-                    self.scroll_offset.x,
-                    base_y + ARROW_SCROLL_STEP,
-                ));
-                if Theme::reduce_motion() {
-                    self.desired_scroll_offset = Some(target);
+                if right_focused {
+                    split_scroll_delta = Some(ARROW_SCROLL_STEP);
                 } else {
-                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
+                    let target = self.clamp_scroll_offset(egui::vec2(
+                        self.scroll_offset.x,
+                        base_y + ARROW_SCROLL_STEP,
+                    ));
+                    if Theme::reduce_motion() {
+                        self.desired_scroll_offset = Some(target);
+                    } else {
+                        self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    }
+                    self.mark_interacted();
                 }
-                self.mark_interacted();
             }
             if input.key_pressed(egui::Key::ArrowUp) && !input.modifiers.ctrl {
-                let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
-                let target = self.clamp_scroll_offset(egui::vec2(
-                    self.scroll_offset.x,
-                    base_y - ARROW_SCROLL_STEP,
-                ));
-                if Theme::reduce_motion() {
-                    self.desired_scroll_offset = Some(target);
+                if right_focused {
+                    split_scroll_delta = Some(-ARROW_SCROLL_STEP);
                 } else {
-                    self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    let base_y = self.scroll_spring.target().unwrap_or(self.scroll_offset).y;
+                    let target = self.clamp_scroll_offset(egui::vec2(
+                        self.scroll_offset.x,
+                        base_y - ARROW_SCROLL_STEP,
+                    ));
+                    if Theme::reduce_motion() {
+                        self.desired_scroll_offset = Some(target);
+                    } else {
+                        self.scroll_spring.glide_to(target, OMEGA_NAV);
+                    }
+                    self.mark_interacted();
                 }
-                self.mark_interacted();
             }
 
             if !input.modifiers.alt
                 && (input.key_pressed(egui::Key::ArrowRight)
                     || input.key_pressed(egui::Key::PageDown))
-                && self.current_page + 1 < self.total_pages
             {
-                let page = self.current_page + 1;
-                self.goto_page(page);
+                if right_focused {
+                    split_page_step = Some(1);
+                } else if self.current_page + 1 < self.total_pages {
+                    let page = self.current_page + 1;
+                    self.goto_page(page);
+                }
             }
             if !input.modifiers.alt
                 && (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::PageUp))
-                && self.current_page > 0
             {
-                let page = self.current_page - 1;
-                self.goto_page(page);
+                if right_focused {
+                    split_page_step = Some(-1);
+                } else if self.current_page > 0 {
+                    let page = self.current_page - 1;
+                    self.goto_page(page);
+                }
             }
-            if input.key_pressed(egui::Key::Home) && self.current_page > 0 {
-                self.goto_page_recorded(0);
+            if input.key_pressed(egui::Key::Home) {
+                if right_focused {
+                    split_jump_page = Some(0);
+                } else if self.current_page > 0 {
+                    self.goto_page_recorded(0);
+                }
             }
-            if input.key_pressed(egui::Key::End) && self.current_page + 1 < self.total_pages {
-                let page = self.total_pages - 1;
-                self.goto_page_recorded(page);
+            if input.key_pressed(egui::Key::End) {
+                if right_focused {
+                    let last = self.split_total_pages().saturating_sub(1);
+                    split_jump_page = Some(last);
+                } else if self.current_page + 1 < self.total_pages {
+                    let page = self.total_pages - 1;
+                    self.goto_page_recorded(page);
+                }
             }
         });
 
-        if select_all {
+        if let Some((zoom, anchor)) = split_zoom_wheel {
+            self.set_split_zoom(zoom, anchor);
+        }
+        if let Some(step) = split_zoom_step {
+            self.set_split_zoom(self.split.zoom + step, None);
+        }
+        if split_zoom_reset {
+            self.set_split_zoom(1.0, None);
+        }
+        if let Some(dy) = split_scroll_delta {
+            let max_y =
+                (self.split.row_layout.total_height() - self.split.viewport_height).max(0.0);
+            let base_y = self
+                .split
+                .scroll_spring
+                .target()
+                .unwrap_or(self.split.scroll_offset)
+                .y;
+            let target = egui::vec2(self.split.scroll_offset.x, (base_y + dy).clamp(0.0, max_y));
+            if Theme::reduce_motion() {
+                self.split.desired_scroll_offset = Some(target);
+            } else {
+                self.split.scroll_spring.glide_to(target, OMEGA_NAV);
+            }
+        }
+        if let Some(target_page) = split_jump_page {
+            self.goto_split_page(target_page);
+        } else if let Some(step) = split_page_step {
+            let next = if step >= 0 {
+                self.split
+                    .current_page
+                    .saturating_add(step.unsigned_abs())
+                    .min(self.split_total_pages().saturating_sub(1))
+            } else {
+                self.split.current_page.saturating_sub(step.unsigned_abs())
+            };
+            self.goto_split_page(next);
+        }
+
+        if select_all && !right_focused {
             self.select_all_text();
         }
         if copy_selection {
-            self.copy_selection(ctx);
+            if right_focused {
+                self.copy_split_selection(ctx);
+            } else {
+                self.copy_selection(ctx);
+            }
         }
         if undo_edit {
             self.undo_edit();
@@ -274,6 +378,9 @@ impl WofficesApp {
 
         if toggle_two_page {
             self.toggle_two_page();
+        }
+        if toggle_split {
+            self.toggle_split_view();
         }
         if open_print {
             self.open_print_dialog();
@@ -695,6 +802,7 @@ impl WofficesApp {
             }
             ToolbarAction::ToggleFullscreen => self.toggle_fullscreen(ctx),
             ToolbarAction::TogglePresentation => self.toggle_presentation(ctx),
+            ToolbarAction::ToggleSplit => self.toggle_split_view(),
             ToolbarAction::ToggleTwoPage => self.toggle_two_page(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
             ToolbarAction::Print => self.open_print_dialog(),

@@ -42,6 +42,8 @@ pub struct PaletteContext {
     pub total_pages: usize,
     pub fullscreen: bool,
     pub presentation_mode: bool,
+    pub split_open: bool,
+    pub split_sync: bool,
     pub doc_read: bool,
     pub ingest_paused: bool,
 }
@@ -77,6 +79,14 @@ pub enum PaletteAction {
     ToggleFullscreen,
     /// Alterna el modo presentación sin HUD (`F5`).
     TogglePresentation,
+    /// Alterna la vista dividida del lector (`Ctrl + \`).
+    ToggleSplit,
+    /// Activa o desactiva el scroll sincronizado en vista dividida.
+    ToggleSplitSync,
+    /// Intercambia los paneles izquierdo y derecho en vista dividida.
+    SwapSplitPanes,
+    /// Abre un archivo PDF externo en el panel derecho de vista dividida.
+    OpenSplitFile,
     /// Cierra la pestaña activa del lector.
     CloseTab,
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
@@ -374,6 +384,85 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
                     keys: "F5",
                 },
             );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::ToggleSplit,
+                    icon: icons::COLUMNS,
+                    label: Cow::Borrowed(if context.split_open {
+                        tr("Cerrar vista dividida", "Close split view")
+                    } else {
+                        tr("Vista dividida (lado a lado)", "Split view (side by side)")
+                    }),
+                    subtitle: Cow::Borrowed(tr(
+                        "Compara dos páginas o dos PDFs en paralelo",
+                        "Compare two pages or two PDFs side by side",
+                    )),
+                    keys: "Ctrl \\",
+                },
+            );
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::OpenSplitFile,
+                    icon: icons::FOLDER_OPEN,
+                    label: Cow::Borrowed(tr(
+                        "Abrir otro PDF en panel derecho…",
+                        "Open another PDF in right pane…",
+                    )),
+                    subtitle: Cow::Borrowed(tr(
+                        "Muestra un segundo archivo junto al documento actual",
+                        "Shows a second file beside the current document",
+                    )),
+                    keys: "",
+                },
+            );
+            if context.split_open {
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::ToggleSplitSync,
+                        icon: icons::LINK_SIMPLE,
+                        label: Cow::Borrowed(if context.split_sync {
+                            tr(
+                                "Desactivar scroll sincronizado",
+                                "Disable synchronized scroll",
+                            )
+                        } else {
+                            tr("Sincronizar scroll", "Synchronize scroll")
+                        }),
+                        subtitle: Cow::Borrowed(tr(
+                            "Conserva el desfase actual entre ambos paneles",
+                            "Preserves the current offset between both panes",
+                        )),
+                        keys: "",
+                    },
+                );
+                push_if_matches(
+                    &mut items,
+                    &needle,
+                    Item {
+                        group: tr("LECTOR", "READER"),
+                        action: PaletteAction::SwapSplitPanes,
+                        icon: icons::ARROWS_LEFT_RIGHT,
+                        label: Cow::Borrowed(tr(
+                            "Intercambiar paneles (izquierda ↔ derecha)",
+                            "Swap panes (left ↔ right)",
+                        )),
+                        subtitle: Cow::Borrowed(tr(
+                            "Invierte la posición y desplazamiento de ambos documentos",
+                            "Swaps the position and scroll of both documents",
+                        )),
+                        keys: "",
+                    },
+                );
+            }
         }
         push_if_matches(
             &mut items,
@@ -1182,6 +1271,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ("Añadir / quitar marcador", "Ctrl B"),
             ("Desplazar", "Espacio / Mayús Espacio"),
             ("Índice del documento", "I"),
+            ("Vista dividida", "Ctrl \\"),
             ("Modo presentación", "F5"),
             ("Ajustar página / ancho (presentación)", "F"),
             ("Imprimir documento", "Ctrl P"),
@@ -1223,6 +1313,7 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Añadir / quitar marcador" => tr("Añadir / quitar marcador", "Toggle bookmark"),
         "Desplazar" => tr("Desplazar", "Scroll"),
         "Índice del documento" => tr("Índice del documento", "Document outline"),
+        "Vista dividida" => tr("Vista dividida", "Split view"),
         "Modo presentación" => tr("Modo presentación", "Presentation mode"),
         "Ajustar página / ancho (presentación)" => tr(
             "Ajustar página / ancho (presentación)",
@@ -1552,6 +1643,8 @@ mod tests {
             total_pages: 5,
             fullscreen: false,
             presentation_mode: false,
+            split_open: false,
+            split_sync: false,
             doc_read: false,
             ingest_paused: false,
         };
@@ -1583,6 +1676,8 @@ mod tests {
             total_pages: 0,
             fullscreen: false,
             presentation_mode: false,
+            split_open: false,
+            split_sync: false,
             doc_read: false,
             ingest_paused: false,
         };

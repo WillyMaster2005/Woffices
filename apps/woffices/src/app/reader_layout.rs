@@ -151,7 +151,8 @@ impl WofficesApp {
         let pointer_on_canvas = ctx
             .input(|input| input.pointer.hover_pos())
             .is_some_and(|pos| {
-                self.canvas_rect.contains(pos)
+                (self.canvas_rect.contains(pos)
+                    || (self.split.active && self.split.canvas_rect.contains(pos)))
                     && !ctx
                         .layer_id_at(pos)
                         .is_some_and(|layer| layer.order != egui::Order::Background)

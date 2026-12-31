@@ -30,6 +30,8 @@ pub enum TabAction {
     CloseOthers(usize),
     /// Muestra en el Explorador el archivo de esa pestaña.
     Reveal(usize),
+    /// Abre la pestaña en el panel derecho de la vista dividida.
+    OpenInSplit(usize),
     /// Abre el diálogo para elegir un archivo.
     OpenFile,
     /// Abre un reciente por su índice en la lista entregada.
@@ -329,6 +331,16 @@ fn tab_button(
             ui.close_menu();
         }
         crate::theme::hairline_divider_spaced(ui, 4.0);
+        if crate::theme::context_menu_item(
+            ui,
+            icons::COLUMNS,
+            tr("Abrir en panel derecho", "Open in right pane"),
+            None,
+            true,
+        ) {
+            action = Some(TabAction::OpenInSplit(index));
+            ui.close_menu();
+        }
         if crate::theme::context_menu_item(
             ui,
             icons::FOLDER_OPEN,

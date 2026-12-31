@@ -3,6 +3,7 @@ pub mod find;
 pub mod outline;
 pub mod presentation;
 pub mod scroll;
+pub mod split;
 pub mod tabs;
 pub mod toolbar;
 
@@ -22,6 +23,11 @@ pub use presentation::{
     presentation_click_action, presentation_fit_zoom, presentation_page_rect, render_presentation,
 };
 pub use scroll::{OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_WHEEL, RowLayout, ScrollSpring, WheelInput};
+pub use split::{
+    MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SPLIT_DIVIDER_HIT_WIDTH, SPLIT_HEADER_HEIGHT, SplitAction,
+    SplitHeaderState, SplitLeftAction, SplitLeftHeaderState, SplitSourceItem, clamp_split_ratio,
+    render_split_divider, render_split_header, render_split_left_header, render_split_status,
+};
 pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
 pub use toolbar::{
     PAGE_INPUT_ID, ReaderDocMeta, ReaderHudState, ToolbarAction, ToolbarState, render_reader_hud,
