@@ -100,278 +100,178 @@ impl WofficesApp {
             }
         }
 
-        // Barra de pestañas retraída ligeramente bajo la cabecera del lector.
-        if !self.fullscreen && has_document && !self.tabs.is_empty() {
-            let tab_action = egui::TopBottomPanel::top("reader_tabs")
-                .frame(
-                    egui::Frame::none()
-                        .fill(Theme::bg_canvas())
-                        .inner_margin(egui::Margin::symmetric(14.0, 5.0)),
-                )
-                .show(ctx, |ui| {
-                    woffices_ui::bottom_rule(ui, egui::vec2(14.0, 5.0));
-                    let entries = self.open_tab_entries();
-                    let views: Vec<TabView<'_>> = entries
-                        .iter()
-                        .map(|(title, path)| TabView {
-                            title: title.as_str(),
-                            path: path.as_str(),
-                        })
-                        .collect();
-
-                    let mut recent_docs: Vec<&LibraryDocument> = self
-                        .all_documents
-                        .iter()
-                        .filter(|doc| {
-                            !self.tabs.items().iter().any(|tab| {
-                                tab.path
-                                    .display()
-                                    .to_string()
-                                    .eq_ignore_ascii_case(&doc.path)
-                            })
-                        })
-                        .collect();
-                    recent_docs.sort_by(|a, b| {
-                        b.last_opened_at
-                            .is_some()
-                            .cmp(&a.last_opened_at.is_some())
-                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
-                            .then_with(|| b.added_at.cmp(&a.added_at))
-                    });
-                    let recent_entries: Vec<(String, String)> = recent_docs
-                        .iter()
-                        .take(5)
-                        .map(|doc| (doc.title.clone(), doc.path.clone()))
-                        .collect();
-                    let recents: Vec<RecentTabItem<'_>> = recent_entries
-                        .iter()
-                        .map(|(title, path)| RecentTabItem {
-                            title: title.as_str(),
-                            path: path.as_str(),
-                        })
-                        .collect();
-
-                    render_tabs(
-                        ui,
-                        &views,
-                        self.tabs.active_index(),
-                        &recents,
-                        !self.edit_mode,
-                    )
-                })
-                .inner;
-
-            match tab_action {
-                Some(TabAction::Select(index)) => self.switch_to_tab(index),
-                Some(TabAction::Close(index)) => self.close_tab_at(index),
-                Some(TabAction::CloseOthers(index)) => self.close_other_tabs(index),
-                Some(TabAction::CloseAll) => self.close_all_tabs(),
-                Some(TabAction::Reveal(index)) => self.reveal_tab_at(index),
-                Some(TabAction::OpenInSplit(index)) => {
-                    if let Some(tab) = self.tabs.items().get(index) {
-                        let path = tab.path.clone();
-                        self.open_path_in_split(path, None);
-                    }
-                }
-                Some(TabAction::OpenFile) => self.open_in_new_tab_dialog(),
-                Some(TabAction::OpenRecent(index)) => {
-                    let mut recent_docs: Vec<&LibraryDocument> = self
-                        .all_documents
-                        .iter()
-                        .filter(|doc| {
-                            !self.tabs.items().iter().any(|tab| {
-                                tab.path
-                                    .display()
-                                    .to_string()
-                                    .eq_ignore_ascii_case(&doc.path)
-                            })
-                        })
-                        .collect();
-                    recent_docs.sort_by(|a, b| {
-                        b.last_opened_at
-                            .is_some()
-                            .cmp(&a.last_opened_at.is_some())
-                            .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
-                            .then_with(|| b.added_at.cmp(&a.added_at))
-                    });
-                    if let Some(doc) = recent_docs.get(index) {
-                        let path = doc.path.clone();
-                        self.open_in_new_tab(path);
-                    }
-                }
-                Some(TabAction::GoLibrary) => {
-                    self.leave_screen();
-                }
-                None => {}
-            }
-        }
-
         if has_document && self.sidebar_open {
-            // Borde derecho estrecho + `scroll_gutter` en el contenido: la barra de
-            // scroll se apoya en la pared de la tarjeta y nunca pisa los números de página.
-            let card_frame = woffices_ui::theme::floating_panel_frame(egui::Margin {
-                left: 12.0,
-                right: 4.0,
-                top: 12.0,
-                bottom: 12.0,
-            });
+            // Panel lateral plano continuo (Opción B): borde izquierdo de 1 px
+            // pegado al lector y margen derecho estrecho para que el scroll abrace
+            // el borde de la ventana sin pisar los números de página.
             egui::SidePanel::right("reader_outline")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_width(288.0)
-                .frame(
-                    egui::Frame::none()
-                        .fill(Theme::bg_reader())
-                        .inner_margin(egui::Margin {
-                            left: 8.0,
-                            right: 12.0,
-                            top: 12.0,
-                            bottom: 12.0,
-                        }),
-                )
+                .exact_width(272.0)
+                .frame(egui::Frame::none().fill(Theme::bg_canvas()))
                 .show(ctx, |ui| {
-                    let panel = card_frame.show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        self.outline_state.enable_page_actions = self.total_pages > 0;
-                        self.outline_state.edited_pages.clear();
-                        for op in self.edit_draft.operations() {
-                            if let Some(page) = edit_op_page(op) {
-                                self.outline_state.edited_pages.insert(page);
-                            }
-                        }
-                        self.outline_state.annotations_loading = self.document_annotations_loading;
-                        match render_outline_panel(
-                            ui,
-                            &mut self.outline_state,
-                            &self.outline,
-                            &self.document_annotations,
-                            &self.bookmarks,
-                            self.total_pages,
-                            self.current_page,
-                            &self.page_views,
-                            &self.outline_thumbnails,
-                        ) {
-                            Some(OutlineAction::SelectPage(selected)) => {
-                                self.goto_page_recorded(selected);
-                            }
-                            Some(OutlineAction::Close) => self.sidebar_open = false,
-                            Some(OutlineAction::OpenAnnotation { page, annot_index }) => {
-                                self.goto_page_recorded(page);
-                                if let Some(annot) = self
-                                    .document_annotations
-                                    .iter()
-                                    .find(|a| a.page == page && a.annot_index == annot_index)
-                                    .cloned()
-                                    && annot.kind == AnnotationKind::Note
-                                {
-                                    self.open_note_draft = annot.contents.clone();
-                                    self.open_note_popup = Some((page, annot));
+                    let full = ui.max_rect();
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin {
+                            left: 12.0,
+                            right: 4.0,
+                            top: 10.0,
+                            bottom: 10.0,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            self.outline_state.enable_page_actions = self.total_pages > 0;
+                            self.outline_state.edited_pages.clear();
+                            for op in self.edit_draft.operations() {
+                                if let Some(page) = edit_op_page(op) {
+                                    self.outline_state.edited_pages.insert(page);
                                 }
                             }
-                            Some(OutlineAction::JumpBookmark { page, scroll_y }) => {
-                                if page < self.total_pages {
-                                    self.record_jump_origin();
-                                    self.jump_to_point(crate::tabs::JumpPoint { page, scroll_y });
+                            self.outline_state.annotations_loading =
+                                self.document_annotations_loading;
+                            match render_outline_panel(
+                                ui,
+                                &mut self.outline_state,
+                                &self.outline,
+                                &self.document_annotations,
+                                &self.bookmarks,
+                                self.total_pages,
+                                self.current_page,
+                                &self.page_views,
+                                &self.outline_thumbnails,
+                            ) {
+                                Some(OutlineAction::SelectPage(selected)) => {
+                                    self.goto_page_recorded(selected);
                                 }
-                            }
-                            Some(OutlineAction::AddBookmark) => {
-                                self.add_bookmark_on_current_page();
-                            }
-                            Some(OutlineAction::RenameBookmark { id, label }) => {
-                                self.rename_bookmark(&id, &label);
-                            }
-                            Some(OutlineAction::DeleteBookmark { id }) => {
-                                self.delete_bookmark_by_id(&id);
-                            }
-                            Some(OutlineAction::ExportAnnotationsMarkdown) => {
-                                self.export_annotations_dialog(false);
-                            }
-                            Some(OutlineAction::ExportAnnotationsJson) => {
-                                self.export_annotations_dialog(true);
-                            }
-                            Some(OutlineAction::DeleteAnnotation { page, annot_index }) => {
-                                let label = if woffices_ui::is_english() {
-                                    format!("Delete annotation on page {}", page + 1)
-                                } else {
-                                    format!("Eliminar anotación de la página {}", page + 1)
-                                };
-                                self.prompt_annotation_operation(
-                                    woffices_pdf_edit::AnnotationOperation::Delete {
-                                        page,
-                                        annot_index,
-                                    },
-                                    label,
-                                );
-                            }
-                            Some(OutlineAction::RotatePage {
-                                page,
-                                delta_degrees,
-                            }) => self.prompt_page_operation(
-                                woffices_pdf_edit::PageOperation::Rotate {
+                                Some(OutlineAction::Close) => self.sidebar_open = false,
+                                Some(OutlineAction::OpenAnnotation { page, annot_index }) => {
+                                    self.goto_page_recorded(page);
+                                    if let Some(annot) = self
+                                        .document_annotations
+                                        .iter()
+                                        .find(|a| a.page == page && a.annot_index == annot_index)
+                                        .cloned()
+                                        && annot.kind == AnnotationKind::Note
+                                    {
+                                        self.open_note_draft = annot.contents.clone();
+                                        self.open_note_popup = Some((page, annot));
+                                    }
+                                }
+                                Some(OutlineAction::JumpBookmark { page, scroll_y }) => {
+                                    if page < self.total_pages {
+                                        self.record_jump_origin();
+                                        self.jump_to_point(crate::tabs::JumpPoint {
+                                            page,
+                                            scroll_y,
+                                        });
+                                    }
+                                }
+                                Some(OutlineAction::AddBookmark) => {
+                                    self.add_bookmark_on_current_page();
+                                }
+                                Some(OutlineAction::RenameBookmark { id, label }) => {
+                                    self.rename_bookmark(&id, &label);
+                                }
+                                Some(OutlineAction::DeleteBookmark { id }) => {
+                                    self.delete_bookmark_by_id(&id);
+                                }
+                                Some(OutlineAction::ExportAnnotationsMarkdown) => {
+                                    self.export_annotations_dialog(false);
+                                }
+                                Some(OutlineAction::ExportAnnotationsJson) => {
+                                    self.export_annotations_dialog(true);
+                                }
+                                Some(OutlineAction::DeleteAnnotation { page, annot_index }) => {
+                                    let label = if woffices_ui::is_english() {
+                                        format!("Delete annotation on page {}", page + 1)
+                                    } else {
+                                        format!("Eliminar anotación de la página {}", page + 1)
+                                    };
+                                    self.prompt_annotation_operation(
+                                        woffices_pdf_edit::AnnotationOperation::Delete {
+                                            page,
+                                            annot_index,
+                                        },
+                                        label,
+                                    );
+                                }
+                                Some(OutlineAction::RotatePage {
                                     page,
                                     delta_degrees,
-                                },
-                                if woffices_ui::is_english() {
-                                    format!("Rotate page {} by {delta_degrees}°", page + 1)
-                                } else {
-                                    format!("Rotar página {} {delta_degrees}°", page + 1)
-                                },
-                            ),
-                            Some(OutlineAction::MovePage { from, to }) => {
-                                if from != to && from < self.total_pages && to < self.total_pages {
-                                    let mut order: Vec<usize> = (0..self.total_pages).collect();
-                                    order.swap(from, to);
+                                }) => self.prompt_page_operation(
+                                    woffices_pdf_edit::PageOperation::Rotate {
+                                        page,
+                                        delta_degrees,
+                                    },
+                                    if woffices_ui::is_english() {
+                                        format!("Rotate page {} by {delta_degrees}°", page + 1)
+                                    } else {
+                                        format!("Rotar página {} {delta_degrees}°", page + 1)
+                                    },
+                                ),
+                                Some(OutlineAction::MovePage { from, to }) => {
+                                    if from != to
+                                        && from < self.total_pages
+                                        && to < self.total_pages
+                                    {
+                                        let mut order: Vec<usize> = (0..self.total_pages).collect();
+                                        order.swap(from, to);
+                                        self.prompt_page_operation(
+                                            woffices_pdf_edit::PageOperation::Reorder { order },
+                                            if woffices_ui::is_english() {
+                                                format!(
+                                                    "Move page {} to position {}",
+                                                    from + 1,
+                                                    to + 1
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Mover página {} a la posición {}",
+                                                    from + 1,
+                                                    to + 1
+                                                )
+                                            },
+                                        );
+                                    }
+                                }
+                                Some(OutlineAction::InsertBlankAfter(page)) => {
+                                    let size = self
+                                        .page_sizes
+                                        .get(page)
+                                        .copied()
+                                        .unwrap_or(egui::vec2(612.0, 792.0));
                                     self.prompt_page_operation(
-                                        woffices_pdf_edit::PageOperation::Reorder { order },
+                                        woffices_pdf_edit::PageOperation::InsertBlank {
+                                            after_page: Some(page),
+                                            width: size.x.max(72.0),
+                                            height: size.y.max(72.0),
+                                        },
                                         if woffices_ui::is_english() {
-                                            format!("Move page {} to position {}", from + 1, to + 1)
+                                            format!("Insert blank page after page {}", page + 1)
                                         } else {
                                             format!(
-                                                "Mover página {} a la posición {}",
-                                                from + 1,
-                                                to + 1
+                                                "Insertar página en blanco tras la página {}",
+                                                page + 1
                                             )
                                         },
                                     );
                                 }
+                                Some(OutlineAction::DeletePage(page)) => self
+                                    .prompt_page_operation(
+                                        woffices_pdf_edit::PageOperation::Delete { page },
+                                        if woffices_ui::is_english() {
+                                            format!("Delete page {}", page + 1)
+                                        } else {
+                                            format!("Eliminar página {}", page + 1)
+                                        },
+                                    ),
+                                None => {}
                             }
-                            Some(OutlineAction::InsertBlankAfter(page)) => {
-                                let size = self
-                                    .page_sizes
-                                    .get(page)
-                                    .copied()
-                                    .unwrap_or(egui::vec2(612.0, 792.0));
-                                self.prompt_page_operation(
-                                    woffices_pdf_edit::PageOperation::InsertBlank {
-                                        after_page: Some(page),
-                                        width: size.x.max(72.0),
-                                        height: size.y.max(72.0),
-                                    },
-                                    if woffices_ui::is_english() {
-                                        format!("Insert blank page after page {}", page + 1)
-                                    } else {
-                                        format!(
-                                            "Insertar página en blanco tras la página {}",
-                                            page + 1
-                                        )
-                                    },
-                                );
-                            }
-                            Some(OutlineAction::DeletePage(page)) => self.prompt_page_operation(
-                                woffices_pdf_edit::PageOperation::Delete { page },
-                                if woffices_ui::is_english() {
-                                    format!("Delete page {}", page + 1)
-                                } else {
-                                    format!("Eliminar página {}", page + 1)
-                                },
-                            ),
-                            None => {}
-                        }
-                    });
-                    woffices_ui::theme::paint_top_highlight(
-                        ui.painter(),
-                        panel.response.rect,
-                        woffices_ui::theme::RADIUS_PANEL,
+                        });
+                    ui.painter().vline(
+                        full.left() + 0.5,
+                        full.y_range(),
+                        egui::Stroke::new(1.0_f32, Theme::border_subtle()),
                     );
                 });
         }
@@ -975,7 +875,13 @@ impl WofficesApp {
                 .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
                 .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned())
         });
-        let continue_reading = continue_title.as_deref();
+        let has_tabs = !self.tabs.is_empty();
+        self.library_view.show_brand = !has_tabs;
+        let continue_reading = if has_tabs {
+            None
+        } else {
+            continue_title.as_deref()
+        };
 
         let library_action = render_library(
             ctx,
@@ -1691,7 +1597,7 @@ impl WofficesApp {
         }
     }
 
-    fn open_tab_entries(&self) -> Vec<(String, String)> {
+    pub(super) fn open_tab_entries(&self) -> Vec<(String, String)> {
         self.tabs
             .items()
             .iter()

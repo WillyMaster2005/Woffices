@@ -17,6 +17,7 @@ pub mod scroll;
 pub mod search;
 pub mod settings;
 pub mod theme;
+pub mod titlebar;
 
 pub use display::{clean_display_author, clean_display_title};
 pub use i18n::{Locale, current_locale, is_english, set_locale, tr};
@@ -34,16 +35,16 @@ pub use overlays::{
 };
 pub use reader::{
     CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN, CanvasDocument, CanvasEditState, CanvasInteraction,
-    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, ObjectDrag, OutlineAction, OutlineState,
-    OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView, PresentationAction, PresentationFit,
-    PresentationOutput, PresentationState, ReaderDocMeta, ReaderHudState, RecentTabItem, RowLayout,
-    SPLIT_DIVIDER_HIT_WIDTH, SPLIT_HEADER_HEIGHT, SPREAD_GAP, SplitAction, SplitHeaderState,
-    SplitLeftAction, SplitLeftHeaderState, SplitSourceItem, TabAction, TabView, TextDrag,
-    ToolbarAction, ToolbarState, clamp_split_ratio, presentation_click_action,
-    presentation_fit_zoom, presentation_page_rect, render_canvas, render_find_bar, render_outline,
-    render_outline_panel, render_presentation, render_reader_hud, render_split_divider,
-    render_split_header, render_split_left_header, render_split_status, render_tabs,
-    render_toolbar,
+    CanvasOutput, FIND_INPUT_ID, FindAction, FindState, OPEN_TAB_POPUP_ID, ObjectDrag,
+    OutlineAction, OutlineState, OutlineTab, PAGE_GAP, PAGE_INPUT_ID, PageBand, PageView,
+    PresentationAction, PresentationFit, PresentationOutput, PresentationState, ReaderDocMeta,
+    ReaderHudState, RecentTabItem, RowLayout, SPLIT_DIVIDER_HIT_WIDTH, SPLIT_HEADER_HEIGHT,
+    SPREAD_GAP, SplitAction, SplitHeaderState, SplitLeftAction, SplitLeftHeaderState,
+    SplitSourceItem, TabAction, TabView, TextDrag, ToolbarAction, ToolbarState, clamp_split_ratio,
+    presentation_click_action, presentation_fit_zoom, presentation_page_rect, render_canvas,
+    render_find_bar, render_outline, render_outline_panel, render_presentation, render_reader_hud,
+    render_split_divider, render_split_header, render_split_left_header, render_split_status,
+    render_tabs, render_toolbar,
 };
 pub use scroll::{
     FRAME_TARGET, OMEGA_NAV, OMEGA_TOUCHPAD, OMEGA_TOUCHPAD_FLICK, OMEGA_WHEEL, ScrollSpring,
@@ -67,4 +68,8 @@ pub use theme::{
     modal_primary_button_enabled, modal_secondary_button, paint_focus_ring, panel_action_row,
     panel_primary_button, panel_secondary_button, paper_swatch, reader_theme_label, right_rule,
     scroll_gutter, semantic_pill, styled_popup_below_widget, top_rule,
+};
+pub use titlebar::{
+    TITLEBAR_HEIGHT, TITLEBAR_TABS_HEIGHT, TitlebarTabOptions, render_resize_edges,
+    render_titlebar, render_titlebar_with_tabs, resize_direction_at,
 };

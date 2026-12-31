@@ -324,15 +324,15 @@ pub fn render_settings(
     let mut action = None;
 
     egui::TopBottomPanel::top("settings_top")
-        .show_separator_line(false)
+        .show_separator_line(true)
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_canvas())
                 .inner_margin(egui::Margin {
-                    left: 24.0,
+                    left: 20.0,
                     right: 24.0,
                     top: 12.0,
-                    bottom: 4.0,
+                    bottom: 10.0,
                 }),
         )
         .show(ctx, |ui| {
@@ -422,40 +422,29 @@ pub fn render_settings(
 }
 
 fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
-    let card_frame = crate::theme::floating_panel_frame(egui::Margin::symmetric(12.0, 16.0));
     egui::SidePanel::left("settings_nav")
         .resizable(false)
         .show_separator_line(false)
-        .exact_width(228.0)
-        .frame(
-            egui::Frame::none()
-                .fill(Theme::bg_canvas())
-                .inner_margin(egui::Margin {
-                    left: 12.0,
-                    right: 8.0,
-                    top: 12.0,
-                    bottom: 12.0,
-                }),
-        )
+        .exact_width(224.0)
+        .frame(egui::Frame::none().fill(Theme::bg_canvas()))
         .show(ctx, |ui| {
-            let panel = card_frame.show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.label(
-                    Theme::semibold(tr("SECCIONES", "SECTIONS"), 9.5).color(Theme::text_muted()),
-                );
-                ui.add_space(8.0);
-                for section in SettingsSection::ALL {
-                    let selected = state.section == section;
-                    if settings_nav_row(ui, section_icon(section), section.label(), selected) {
-                        state.section = section;
+            let full = ui.max_rect();
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(10.0, 14.0))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for section in SettingsSection::ALL {
+                        let selected = state.section == section;
+                        if settings_nav_row(ui, section_icon(section), section.label(), selected) {
+                            state.section = section;
+                        }
                     }
-                    ui.add_space(2.0);
-                }
-            });
-            crate::theme::paint_top_highlight(
-                ui.painter(),
-                panel.response.rect,
-                crate::theme::RADIUS_PANEL,
+                });
+            ui.painter().vline(
+                full.right() - 0.5,
+                full.y_range(),
+                Stroke::new(1.0_f32, Theme::border_subtle()),
             );
         });
 }
@@ -463,7 +452,7 @@ fn render_nav(ctx: &egui::Context, state: &mut SettingsState) {
 /// Fila de navegación alineada a la izquierda con transición suave en hover y foco.
 fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> bool {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover_t = crate::theme::animate_bool_smooth(
         ui.ctx(),
@@ -483,8 +472,15 @@ fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) 
             painter.rect_filled(rect, rounding, fill);
         }
         if selected {
-            let border = crate::theme::lerp_color(Theme::bg_surface(), Theme::accent(), 0.45);
-            painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border));
+            let pad_y = 7.5;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    egui::pos2(rect.left() + 2.0, rect.top() + pad_y),
+                    Vec2::new(2.5, (rect.height() - pad_y * 2.0).max(6.0)),
+                ),
+                Rounding::same(crate::theme::RADIUS_PILL),
+                Theme::accent(),
+            );
         }
         if response.has_focus() {
             crate::theme::paint_focus_ring(painter, rect, rounding);
@@ -506,11 +502,16 @@ fn settings_nav_row(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) 
             egui::FontId::proportional(13.5),
             icon_color,
         );
+        let font = if selected {
+            Theme::semibold_font(12.5)
+        } else {
+            egui::FontId::proportional(12.5)
+        };
         painter.text(
-            egui::pos2(rect.left() + 32.0, rect.center().y),
+            egui::pos2(rect.left() + 30.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(12.5),
+            font,
             text_color,
         );
     }

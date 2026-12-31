@@ -1,6 +1,6 @@
 use super::*;
 
-/// Panel de detalles del documento seleccionado (368 px, tarjeta flotante a la derecha).
+/// Panel lateral derecho de detalles del documento seleccionado (368 px).
 ///
 /// Muestra lo que ya está en el catálogo y las acciones básicas. Copiar la ruta
 /// lo hace la propia vista; abrir y cambiar el favorito se delegan al anfitrión.
@@ -41,7 +41,7 @@ pub(super) fn render_details(
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    Theme::semibold(tr("DETALLES", "DETAILS"), 10.0).color(Theme::text_muted()),
+                    Theme::semibold(tr("Detalles", "Details"), 12.0).color(Theme::text_primary()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if crate::theme::close_icon_button(
@@ -811,7 +811,7 @@ pub(super) fn render_details(
 
 /// Resumen cuando hay más de un documento seleccionado.
 ///
-/// Reutiliza el mismo marco flotante y ancho que los detalles individuales para
+/// Reutiliza el mismo panel lateral plano y ancho que los detalles individuales para
 /// que la retícula no salte al cambiar el tamaño de la selección.
 pub(super) fn render_bulk_details(
     ctx: &egui::Context,
@@ -860,13 +860,13 @@ pub(super) fn render_bulk_details(
                 ui.label(
                     Theme::semibold(
                         if crate::i18n::is_english() {
-                            format!("{} DOCUMENTS", selected.len())
+                            format!("{} documents", selected.len())
                         } else {
-                            format!("{} DOCUMENTOS", selected.len())
+                            format!("{} documentos", selected.len())
                         },
-                        10.0,
+                        12.0,
                     )
-                    .color(Theme::text_muted()),
+                    .color(Theme::text_primary()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if crate::theme::close_icon_button(

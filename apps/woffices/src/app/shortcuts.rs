@@ -496,7 +496,6 @@ impl WofficesApp {
                 if maximized {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(origin));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                     monitor.x,
@@ -508,7 +507,6 @@ impl WofficesApp {
         } else {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             if let Some(saved) = self.saved_window.take() {
                 if let Some(size) = saved.inner_size {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));

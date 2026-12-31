@@ -28,7 +28,7 @@ pub use split::{
     SplitHeaderState, SplitLeftAction, SplitLeftHeaderState, SplitSourceItem, clamp_split_ratio,
     render_split_divider, render_split_header, render_split_left_header, render_split_status,
 };
-pub use tabs::{RecentTabItem, TabAction, TabView, render_tabs};
+pub use tabs::{OPEN_TAB_POPUP_ID, RecentTabItem, TabAction, TabView, render_tabs};
 pub use toolbar::{
     PAGE_INPUT_ID, ReaderDocMeta, ReaderHudState, ToolbarAction, ToolbarState, render_reader_hud,
     render_toolbar,

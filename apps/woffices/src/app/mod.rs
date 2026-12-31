@@ -76,9 +76,9 @@ use crate::tabs::{JumpHistory, Tabs};
 use woffices_ui::messages;
 use woffices_ui::reader::{
     CanvasOutput, FIND_INPUT_ID, FindAction, FindState, OutlineAction, OutlineState, PAGE_INPUT_ID,
-    PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, ScrollSpring, TabAction, TabView,
+    PageBand, PageView, ReaderDocMeta, RecentTabItem, RowLayout, ScrollSpring, TabView,
     edit_operation_screen_rect, render_canvas, render_find_bar, render_outline_panel,
-    render_reader_hud, render_tabs, render_toolbar,
+    render_reader_hud, render_toolbar,
 };
 use woffices_ui::{
     DensityPreference, LanguagePreference, LibraryAction, LibraryCounts, LibraryDocument,
@@ -1334,6 +1334,52 @@ impl eframe::App for WofficesApp {
         }
         self.handle_dropped_files(ctx);
 
+        let show_chrome = !self.fullscreen && !self.presentation_mode;
+        if show_chrome {
+            let show_tabs = !self.tabs.is_empty() && self.screen != Screen::Onboarding;
+            if show_tabs {
+                let entries = self.open_tab_entries();
+                let views: Vec<TabView<'_>> = entries
+                    .iter()
+                    .map(|(title, path)| TabView {
+                        title: title.as_str(),
+                        path: path.as_str(),
+                    })
+                    .collect();
+                let recents_open =
+                    ctx.memory(|m| m.is_popup_open(egui::Id::new(woffices_ui::OPEN_TAB_POPUP_ID)));
+                let recent_entries = if recents_open {
+                    self.recent_tab_entries()
+                } else {
+                    Vec::new()
+                };
+                let recents: Vec<RecentTabItem<'_>> = recent_entries
+                    .iter()
+                    .map(|(title, path)| RecentTabItem {
+                        title: title.as_str(),
+                        path: path.as_str(),
+                    })
+                    .collect();
+                let action = woffices_ui::render_titlebar_with_tabs(
+                    ctx,
+                    "Woffices Docs",
+                    &views,
+                    self.tabs.active_index(),
+                    &recents,
+                    woffices_ui::TitlebarTabOptions {
+                        active_emphasized: self.screen == Screen::Reader,
+                        can_split: self.screen == Screen::Reader && !self.edit_mode,
+                        ingest_paused: self.config.ingest.paused,
+                    },
+                );
+                if let Some(action) = action {
+                    self.handle_tab_action(ctx, action);
+                }
+            } else {
+                woffices_ui::render_titlebar(ctx, "Woffices Docs");
+            }
+        }
+
         match self.screen {
             Screen::Reader => self.update_reader(ctx),
             Screen::Search => self.update_search(ctx),
@@ -1344,6 +1390,9 @@ impl eframe::App for WofficesApp {
 
         self.render_toast(ctx);
         self.render_layers(ctx);
+        if show_chrome {
+            woffices_ui::render_resize_edges(ctx);
+        }
         // `egui 0.29` mantiene `repaint_on_widget_change` en `false` por defecto
         // para evitar bucles infinitos de repintado (`rerun#5018`). No lo activamos.
     }

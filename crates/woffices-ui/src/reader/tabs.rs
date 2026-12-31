@@ -16,6 +16,9 @@ const TITLE_MAX_CHARS: usize = 26;
 const TAB_PADDING: f32 = 10.0;
 /// Área interactiva del botón de cerrar.
 const CLOSE_SIZE: f32 = 18.0;
+/// ID persistente del menú `+` de la barra de pestañas (permite preparar recientes bajo demanda).
+pub const OPEN_TAB_POPUP_ID: &str = "reader_open_tab_popup";
+
 /// Máximo de recientes que se muestran en el menú del `+`.
 const MAX_RECENT_MENU_ITEMS: usize = 5;
 
@@ -40,6 +43,20 @@ pub enum TabAction {
     OpenRecent(usize),
     /// Vuelve a la biblioteca.
     GoLibrary,
+    /// Abre la vista de búsqueda en contenido.
+    OpenSearch,
+    /// Abre la paleta de comandos (`Ctrl K`).
+    OpenPalette,
+    /// Abre el selector para importar una carpeta a la biblioteca.
+    ImportFolder,
+    /// Lanza una reconciliación manual de carpetas importadas.
+    ReconcileLibrary,
+    /// Pausa o reanuda la ingesta en segundo plano.
+    ToggleIngestPaused,
+    /// Abre la pantalla de ajustes.
+    OpenSettings,
+    /// Abre el diálogo de atajos de teclado (`F1`).
+    ShowShortcuts,
 }
 
 /// Lo que la barra necesita saber de cada pestaña.
@@ -117,9 +134,15 @@ pub fn render_tabs(
                             Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
                         );
                     }
-                    if let Some(next) =
-                        tab_button(ui, index, tab, index == active, tabs.len() > 1, can_split)
-                    {
+                    if let Some(next) = tab_button(
+                        ui,
+                        index,
+                        tab,
+                        index == active,
+                        tabs.len() > 1,
+                        can_split,
+                        None,
+                    ) {
                         action = Some(next);
                     }
                 }
@@ -134,6 +157,9 @@ pub fn render_tabs(
             }
         }
         let next_max = (output.content_size.x - output.inner_rect.width()).max(0.0);
+        if has_overflow {
+            paint_overflow_fades(ui, output.inner_rect, output.state.offset.x, next_max);
+        }
         if scroll_delta_x.abs() > 0.1 {
             let target = (output.state.offset.x + scroll_delta_x).clamp(0.0, next_max);
             ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
@@ -206,6 +232,7 @@ fn tab_button(
     active: bool,
     can_close_others: bool,
     can_split: bool,
+    max_width: Option<f32>,
 ) -> Option<TabAction> {
     let mut action = None;
     let font = FontId::proportional(12.0);
@@ -218,7 +245,13 @@ fn tab_button(
         .layout_no_wrap(title.clone(), font.clone(), Theme::text_primary())
         .size()
         .x;
-    let width = (text_width + TAB_PADDING * 2.0 + CLOSE_SIZE + 8.0).max(102.0);
+    let close_reserve = if active { CLOSE_SIZE + 4.0 } else { 0.0 };
+    let natural_width =
+        (text_width + TAB_PADDING * 2.0 + close_reserve).max(if active { 92.0 } else { 76.0 });
+    let width = match max_width {
+        Some(cap) => natural_width.min(cap).max(68.0),
+        None => natural_width.max(102.0),
+    };
 
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -280,12 +313,18 @@ fn tab_button(
         };
         let clip = egui::Rect::from_min_max(
             egui::pos2(rect.left() + TAB_PADDING, rect.top()),
-            egui::pos2(text_right, rect.bottom()),
+            egui::pos2(text_right.max(rect.left() + TAB_PADDING), rect.bottom()),
         );
+        let avail_text_w = clip.width();
+        let display_title = if text_width > avail_text_w && avail_text_w > 12.0 {
+            fit_text_with_ellipsis(ui, &title, &font, avail_text_w)
+        } else {
+            title
+        };
         painter.with_clip_rect(clip).text(
             egui::pos2(rect.left() + TAB_PADDING, rect.center().y),
             Align2::LEFT_CENTER,
-            title,
+            display_title,
             font,
             text_color,
         );
@@ -387,8 +426,158 @@ fn tab_button(
     action
 }
 
+/// Dibuja la barra compacta de pestañas inline (estilo navegador): las pestañas
+/// se encogen suavemente antes de activar flechas, y cuando realmente desbordan
+/// (`‹ ›`) se agrupan junto a `+` sin abrir huecos junto a la pestaña fija.
+pub(crate) fn render_tabstrip_inline(
+    ui: &mut egui::Ui,
+    tabs: &[TabView<'_>],
+    active: usize,
+    active_emphasized: bool,
+    recents: &[RecentTabItem<'_>],
+    can_split: bool,
+) -> (Option<TabAction>, f32) {
+    const MIN_TAB_WIDTH: f32 = 88.0;
+    const MAX_TAB_WIDTH: f32 = 196.0;
+    const SEP_SPACING: f32 = 6.0;
+
+    let mut action = None;
+    let state_id = ui.make_persistent_id("reader_tabs_inline_overflow");
+    let (prev_offset, prev_content_w, prev_view_w) = ui
+        .data(|d| d.get_temp::<(f32, f32, f32)>(state_id))
+        .unwrap_or((0.0, 0.0, 0.0));
+    let open_btn_w = 32.0;
+    let sep_total_w = tabs.len().saturating_sub(1) as f32 * SEP_SPACING;
+    let available_no_chevrons = (ui.available_width() - open_btn_w - 6.0).max(80.0);
+    let min_needed_w = tabs.len() as f32 * MIN_TAB_WIDTH + sep_total_w;
+    let has_overflow = min_needed_w > available_no_chevrons + 1.0;
+    let chevrons_w = if has_overflow { 52.0 } else { 0.0 };
+    let max_scroll_w = (ui.available_width() - open_btn_w - chevrons_w - 6.0).max(80.0);
+    let per_tab_cap = if has_overflow {
+        164.0
+    } else {
+        ((available_no_chevrons - sep_total_w) / tabs.len().max(1) as f32)
+            .clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH)
+    };
+    let mut scroll_delta_x = 0.0_f32;
+    let mut end_x = ui.cursor().left();
+
+    ui.horizontal(|ui| {
+        ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
+
+        let mut scroll_area = egui::ScrollArea::horizontal()
+            .id_salt("reader_tabs_inline_scroll")
+            .max_width(max_scroll_w)
+            .auto_shrink([true, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let pending_offset_id = state_id.with("pending_offset");
+        let pending_offset = ui.data_mut(|d| d.get_temp::<f32>(pending_offset_id));
+        if !has_overflow && prev_offset > 0.5 {
+            ui.data_mut(|d| d.remove::<f32>(pending_offset_id));
+            scroll_area = scroll_area.horizontal_scroll_offset(0.0);
+        } else if let Some(offset) = pending_offset {
+            ui.data_mut(|d| d.remove::<f32>(pending_offset_id));
+            scroll_area = scroll_area.horizontal_scroll_offset(offset);
+        }
+
+        let output = scroll_area.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
+                for (index, tab) in tabs.iter().enumerate() {
+                    let is_active = active_emphasized && index == active;
+                    let prev_active = active_emphasized && index == active + 1;
+                    if index > 0 && !is_active && !prev_active {
+                        let (_, sep) = ui.allocate_space(egui::vec2(3.0, 14.0));
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.y_range(),
+                            Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
+                        );
+                    }
+                    if let Some(next) = tab_button(
+                        ui,
+                        index,
+                        tab,
+                        is_active,
+                        tabs.len() > 1,
+                        can_split,
+                        Some(per_tab_cap),
+                    ) {
+                        action = Some(next);
+                    }
+                }
+            });
+        });
+
+        let hovered_strip = ui.rect_contains_pointer(output.inner_rect);
+        if hovered_strip && has_overflow {
+            let wheel_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel_y.abs() > 0.1 {
+                scroll_delta_x -= wheel_y;
+            }
+        }
+        let next_max = (output.content_size.x - output.inner_rect.width()).max(0.0);
+        if has_overflow {
+            paint_overflow_fades(ui, output.inner_rect, output.state.offset.x, next_max);
+        }
+        if scroll_delta_x.abs() > 0.1 {
+            let target = (output.state.offset.x + scroll_delta_x).clamp(0.0, next_max);
+            ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
+            ui.ctx().request_repaint();
+        }
+        let _ = (prev_content_w, prev_view_w);
+        ui.data_mut(|d| {
+            d.insert_temp(
+                state_id,
+                (
+                    output.state.offset.x,
+                    output.content_size.x,
+                    output.inner_rect.width(),
+                ),
+            );
+        });
+
+        if has_overflow {
+            let can_left = output.state.offset.x > 1.0;
+            if tab_chevron_button(ui, icons::CARET_LEFT, can_left)
+                .on_hover_text(tr("Pestañas anteriores", "Previous tabs"))
+                .clicked()
+            {
+                let target = (output.state.offset.x
+                    - (output.inner_rect.width() * 0.65).max(140.0))
+                .clamp(0.0, next_max);
+                ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
+                ui.ctx().request_repaint();
+            }
+            let can_right = output.state.offset.x + 1.0 < next_max;
+            if tab_chevron_button(ui, icons::CARET_RIGHT, can_right)
+                .on_hover_text(tr("Siguientes pestañas", "Next tabs"))
+                .clicked()
+            {
+                let target = (output.state.offset.x
+                    + (output.inner_rect.width() * 0.65).max(140.0))
+                .clamp(0.0, next_max);
+                ui.data_mut(|d| d.insert_temp(pending_offset_id, target));
+                ui.ctx().request_repaint();
+            }
+        }
+
+        ui.add_space(2.0);
+        if let Some(next) = open_button(ui, recents) {
+            action = Some(next);
+        }
+        end_x = ui.min_rect().right();
+    });
+
+    (action, end_x)
+}
+
 /// Botón con contador que abre un popover vertical con todas las pestañas abiertas.
-fn tabs_list_button(ui: &mut egui::Ui, tabs: &[TabView<'_>], active: usize) -> Option<TabAction> {
+pub(crate) fn tabs_list_button(
+    ui: &mut egui::Ui,
+    tabs: &[TabView<'_>],
+    active: usize,
+) -> Option<TabAction> {
     let mut action = None;
     let popup_id = ui.make_persistent_id("reader_tabs_list_popup");
     let filter_id = popup_id.with("filter");
@@ -420,7 +609,8 @@ fn tabs_list_button(ui: &mut egui::Ui, tabs: &[TabView<'_>], active: usize) -> O
         },
     ))
     .rounding(Rounding::same(RADIUS_CONTROL))
-    .min_size(egui::vec2(44.0, 28.0));
+    .wrap_mode(egui::TextWrapMode::Extend)
+    .min_size(egui::vec2(52.0, 28.0));
 
     let tooltip = if crate::i18n::is_english() {
         format!("Open tabs ({})", tabs.len())
@@ -446,7 +636,7 @@ fn tabs_list_button(ui: &mut egui::Ui, tabs: &[TabView<'_>], active: usize) -> O
 
     if is_open {
         const MENU_WIDTH: f32 = 316.0;
-        const LIST_MAX_HEIGHT: f32 = 320.0;
+        let max_list_h = (ui.ctx().screen_rect().height() - 140.0).clamp(120.0, 360.0);
         let anchor = egui::pos2(response.rect.right(), response.rect.bottom() + 6.0);
         let mut close_menu = false;
         let mut filter = ui
@@ -565,9 +755,11 @@ fn tabs_list_button(ui: &mut egui::Ui, tabs: &[TabView<'_>], active: usize) -> O
                         });
                         ui.add_space(10.0);
                     } else {
+                        let desired_h = ((matches.len() as f32) * 32.0).clamp(32.0, max_list_h);
                         egui::ScrollArea::vertical()
                             .id_salt("reader_tabs_list_scroll")
-                            .max_height(LIST_MAX_HEIGHT)
+                            .max_height(max_list_h)
+                            .min_scrolled_height(desired_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -719,7 +911,7 @@ fn tabs_list_row(
 /// Botón `+` con menú flotante alineado al borde derecho y recientes reales.
 fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAction> {
     let mut action = None;
-    let popup_id = ui.make_persistent_id("reader_open_tab_popup");
+    let popup_id = egui::Id::new(OPEN_TAB_POPUP_ID);
     let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
 
     let button = egui::Button::new(
@@ -839,6 +1031,94 @@ fn shorten(text: &str, max_chars: usize) -> String {
     let keep = max_chars.saturating_sub(1);
     let prefix: String = text.chars().take(keep).collect();
     format!("{prefix}…")
+}
+
+/// Pinta máscaras lineales horizontales usando alfa premultiplicado real (`Color32::TRANSPARENT`)
+/// a lo largo de todo el alto visible de la tira de pestañas.
+fn paint_overflow_fades(ui: &egui::Ui, inner_rect: egui::Rect, offset_x: f32, max_offset_x: f32) {
+    const CAP_OUT: f32 = 4.0;
+    const CAP_IN: f32 = 2.0;
+    let fade_w = 26.0_f32.min(inner_rect.width() * 0.25);
+    if fade_w <= 1.0 {
+        return;
+    }
+    let bg = Theme::bg_canvas();
+    let clip = ui.clip_rect();
+    let top = inner_rect.top().min(ui.max_rect().top()).max(clip.top());
+    let bottom = inner_rect
+        .bottom()
+        .max(ui.max_rect().bottom())
+        .min(clip.bottom());
+    let left = (inner_rect.left() - CAP_OUT).max(clip.left());
+    let right = (inner_rect.right() + CAP_OUT).min(clip.right());
+    let band = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+    let painter = ui.painter().with_clip_rect(band);
+    if offset_x > 1.0 {
+        let cap_end = (inner_rect.left() + CAP_IN).min(band.right());
+        let fade_end = (cap_end + fade_w).min(band.right());
+        paint_horizontal_fade_mesh(
+            &painter,
+            band.top(),
+            band.bottom(),
+            &[
+                (band.left(), bg),
+                (cap_end, bg),
+                (fade_end, Color32::TRANSPARENT),
+            ],
+        );
+    }
+    if offset_x + 1.0 < max_offset_x {
+        let cap_start = (inner_rect.right() - CAP_IN).max(band.left());
+        let fade_start = (cap_start - fade_w).max(band.left());
+        paint_horizontal_fade_mesh(
+            &painter,
+            band.top(),
+            band.bottom(),
+            &[
+                (fade_start, Color32::TRANSPARENT),
+                (cap_start, bg),
+                (band.right(), bg),
+            ],
+        );
+    }
+}
+
+/// Pinta una franja de desvanecimiento con vértices compartidos para evitar costuras por AA.
+fn paint_horizontal_fade_mesh(
+    painter: &egui::Painter,
+    top: f32,
+    bottom: f32,
+    stops: &[(f32, Color32); 3],
+) {
+    let mut mesh = egui::Mesh::default();
+    for &(x, color) in stops {
+        mesh.colored_vertex(egui::pos2(x, top), color);
+        mesh.colored_vertex(egui::pos2(x, bottom), color);
+    }
+    for i in 0..2_u32 {
+        let a = i * 2;
+        mesh.add_triangle(a, a + 2, a + 3);
+        mesh.add_triangle(a, a + 3, a + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn fit_text_with_ellipsis(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut len = chars.len();
+    while len > 1 {
+        len -= 1;
+        let candidate: String = chars[..len].iter().collect::<String>() + "…";
+        let w = ui
+            .painter()
+            .layout_no_wrap(candidate.clone(), font.clone(), Theme::text_primary())
+            .size()
+            .x;
+        if w <= max_width {
+            return candidate;
+        }
+    }
+    "…".to_owned()
 }
 
 #[cfg(test)]
@@ -966,5 +1246,59 @@ mod tests {
         assert!(find_text_center(&open_out, "OPEN TABS").is_some());
         assert!(find_text_center(&open_out, "Close all").is_some());
         crate::i18n::set_locale(crate::i18n::Locale::Es);
+    }
+
+    #[test]
+    fn tabs_list_popover_shows_six_rows_without_collapsing_to_two() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let tabs = [
+            TabView {
+                title: "Doc Uno",
+                path: r"C:\d\1.pdf",
+            },
+            TabView {
+                title: "Doc Dos",
+                path: r"C:\d\2.pdf",
+            },
+            TabView {
+                title: "Doc Tres",
+                path: r"C:\d\3.pdf",
+            },
+            TabView {
+                title: "Doc Cuatro",
+                path: r"C:\d\4.pdf",
+            },
+            TabView {
+                title: "Doc Cinco",
+                path: r"C:\d\5.pdf",
+            },
+            TabView {
+                title: "Doc Seis",
+                path: r"C:\d\6.pdf",
+            },
+        ];
+        let (_, out0) = run_frame(&ctx, vec![], &tabs, 0);
+        let btn_pos = find_text_center(&out0, "6 ").expect("contador 6 visible");
+        let _ = run_frame(&ctx, click_at(btn_pos), &tabs, 0);
+        let (_, open_out) = run_frame(&ctx, vec![], &tabs, 0);
+        let max_y = open_out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t)
+                    if t.pos.y > 40.0 && t.galley.text().contains("Doc Seis") =>
+                {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("la sexta pestaña debe ser visible sin hacer scroll");
+        assert!(
+            max_y > 180.0,
+            "el popover se encogió demasiado (max_y={max_y})"
+        );
     }
 }

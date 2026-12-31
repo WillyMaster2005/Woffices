@@ -365,37 +365,30 @@ pub(super) fn document_context_menu(
     }
 }
 
-/// Marco flotante redondeado compartido por los paneles de detalles simple y múltiple.
+/// Panel lateral derecho plano (Opción B) compartido por detalles simple y múltiple.
 pub(super) fn show_details_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let card_frame = crate::theme::floating_panel_frame(egui::Margin {
-        left: 18.0,
-        right: 6.0,
-        top: 16.0,
-        bottom: 16.0,
-    });
     egui::SidePanel::right("library_details")
         .resizable(false)
         .show_separator_line(false)
         .exact_width(DETAILS_WIDTH)
-        .frame(
-            egui::Frame::none()
-                .fill(Theme::bg_canvas())
-                .inner_margin(egui::Margin {
-                    left: 8.0,
-                    right: 12.0,
-                    top: 12.0,
-                    bottom: 12.0,
-                }),
-        )
+        .frame(egui::Frame::none().fill(Theme::bg_canvas()))
         .show(ctx, |ui| {
-            let panel = card_frame.show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                add_contents(ui);
-            });
-            crate::theme::paint_top_highlight(
-                ui.painter(),
-                panel.response.rect,
-                crate::theme::RADIUS_PANEL,
+            let full = ui.max_rect();
+            egui::Frame::none()
+                .inner_margin(egui::Margin {
+                    left: 16.0,
+                    right: 4.0,
+                    top: 14.0,
+                    bottom: 14.0,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    add_contents(ui);
+                });
+            ui.painter().vline(
+                full.left() + 0.5,
+                full.y_range(),
+                Stroke::new(1.0_f32, Theme::border_subtle()),
             );
         });
 }

@@ -160,7 +160,9 @@ pub fn render_outline_panel(
 
         crate::theme::scroll_gutter(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(Theme::semibold(tr("ÍNDICE", "OUTLINE"), 10.0).color(Theme::text_muted()));
+                ui.label(
+                    Theme::semibold(tr("Índice", "Outline"), 12.0).color(Theme::text_primary()),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let close_label = tr("Cerrar índice (I)", "Close outline (I)");
                     let close_resp = ghost_button(ui, icons::X, false).on_hover_text(close_label);
@@ -350,8 +352,12 @@ fn render_no_chapters(ui: &mut egui::Ui, state: &mut OutlineState) {
             .size(12.0)
             .color(Theme::text_secondary()),
         );
-        ui.add_space(6.0);
-        if ghost_button(ui, crate::i18n::tr("Ver páginas", "View pages"), false).clicked() {
+        ui.add_space(10.0);
+        if crate::theme::panel_secondary_button(
+            ui,
+            132.0,
+            crate::i18n::tr("Ver páginas", "View pages"),
+        ) {
             state.tab = OutlineTab::Pages;
         }
     });

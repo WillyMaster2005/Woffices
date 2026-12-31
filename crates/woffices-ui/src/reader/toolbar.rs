@@ -126,23 +126,27 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
 
         let narrow = ui.available_width() < 560.0;
-        let back_label = if narrow {
-            icons::ARROW_LEFT.to_owned()
-        } else {
-            format!("{}  {}", icons::ARROW_LEFT, tr("Biblioteca", "Library"))
-        };
-        if ghost_button(ui, back_label, false)
-            .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
-            .clicked()
-        {
-            action = Some(ToolbarAction::Back);
+        let show_back = !has_tabs || fullscreen;
+        if show_back {
+            let back_label = if narrow {
+                icons::ARROW_LEFT.to_owned()
+            } else {
+                format!("{}  {}", icons::ARROW_LEFT, tr("Biblioteca", "Library"))
+            };
+            if ghost_button(ui, back_label, false)
+                .on_hover_text(tr("Volver a la biblioteca (Esc)", "Back to library (Esc)"))
+                .clicked()
+            {
+                action = Some(ToolbarAction::Back);
+            }
         }
 
         if !has_document {
             return;
         }
 
-        if !narrow {
+        let show_jumps = !narrow && (can_go_back || can_go_forward);
+        if show_jumps {
             let back_jump_label = tr("Saltar atrás (Alt ←)", "Jump back (Alt ←)");
             let back_jump_resp = ui
                 .add_enabled(
@@ -192,13 +196,15 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
             }
         }
 
-        // Separador sutil y título del documento activo.
-        let (_, sep_rect) = ui.allocate_space(Vec2::new(10.0, 18.0));
-        ui.painter().vline(
-            sep_rect.center().x,
-            sep_rect.y_range(),
-            Stroke::new(1.0_f32, Theme::border_subtle()),
-        );
+        // Separador sutil solo cuando hay botones de navegación a la izquierda.
+        if show_back || show_jumps {
+            let (_, sep_rect) = ui.allocate_space(Vec2::new(10.0, 18.0));
+            ui.painter().vline(
+                sep_rect.center().x,
+                sep_rect.y_range(),
+                Stroke::new(1.0_f32, Theme::border_subtle()),
+            );
+        }
 
         // Controles derechos primero en un layout right_to_left para que nunca se salgan
         // de la ventana; el título toma de forma elástica el espacio central restante.
@@ -412,7 +418,19 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                             }
                         }
                         let clean_title = crate::display::clean_display_title(meta.title);
-                        if let Some(author) = crate::display::clean_display_author(meta.author) {
+                        let author = crate::display::clean_display_author(meta.author);
+                        if has_tabs && !fullscreen {
+                            if let Some(author) = author {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(author)
+                                            .size(11.5)
+                                            .color(Theme::text_muted()),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        } else if let Some(author) = author {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add(

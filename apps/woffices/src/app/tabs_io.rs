@@ -220,7 +220,7 @@ impl WofficesApp {
                 if self.screen == Screen::Settings {
                     self.flush_settings();
                 }
-                self.screen = Screen::Reader;
+                self.continue_reading();
             }
             return;
         }
@@ -457,6 +457,80 @@ impl WofficesApp {
             let active = self.tabs.active_index();
             let victim = if active == 0 { 1 } else { 0 };
             self.force_close_tab(victim);
+        }
+    }
+
+    /// Lista de documentos recientes aún no abiertos en pestañas (para el menú `+`).
+    pub(super) fn recent_tab_entries(&self) -> Vec<(String, String)> {
+        let mut recent_docs: Vec<&woffices_ui::LibraryDocument> = self
+            .all_documents
+            .iter()
+            .filter(|doc| {
+                !self.tabs.items().iter().any(|tab| {
+                    tab.path
+                        .display()
+                        .to_string()
+                        .eq_ignore_ascii_case(&doc.path)
+                })
+            })
+            .collect();
+        recent_docs.sort_by(|a, b| {
+            b.last_opened_at
+                .is_some()
+                .cmp(&a.last_opened_at.is_some())
+                .then_with(|| b.last_opened_at.cmp(&a.last_opened_at))
+                .then_with(|| b.added_at.cmp(&a.added_at))
+        });
+        recent_docs
+            .iter()
+            .take(5)
+            .map(|doc| (doc.title.clone(), doc.path.clone()))
+            .collect()
+    }
+
+    /// Ejecuta una acción proveniente de la barra superior de pestañas.
+    pub(super) fn handle_tab_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: woffices_ui::TabAction,
+    ) {
+        use woffices_ui::TabAction;
+        match action {
+            TabAction::Select(index) => self.switch_to_tab(index),
+            TabAction::Close(index) => self.close_tab_at(index),
+            TabAction::CloseOthers(index) => self.close_other_tabs(index),
+            TabAction::CloseAll => self.close_all_tabs(),
+            TabAction::Reveal(index) => self.reveal_tab_at(index),
+            TabAction::OpenInSplit(index) => {
+                if let Some(tab) = self.tabs.items().get(index) {
+                    let path = tab.path.clone();
+                    self.open_path_in_split(path, None);
+                }
+            }
+            TabAction::OpenFile => self.open_in_new_tab_dialog(),
+            TabAction::OpenRecent(index) => {
+                if let Some((_, path)) = self.recent_tab_entries().get(index) {
+                    self.open_in_new_tab(path.clone());
+                }
+            }
+            TabAction::GoLibrary => self.leave_screen(),
+            TabAction::OpenSearch => {
+                self.go_to(Screen::Search);
+                self.focus_search = true;
+            }
+            TabAction::OpenPalette => {
+                self.overlays.open_palette();
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(egui::Id::new(woffices_ui::PALETTE_INPUT_ID));
+                });
+            }
+            TabAction::ImportFolder => self.import_folder(),
+            TabAction::ReconcileLibrary => self.start_reconcile(),
+            TabAction::ToggleIngestPaused => {
+                self.set_ingest_paused(!self.config.ingest.paused);
+            }
+            TabAction::OpenSettings => self.open_settings(),
+            TabAction::ShowShortcuts => self.overlays.show_shortcuts = true,
         }
     }
 

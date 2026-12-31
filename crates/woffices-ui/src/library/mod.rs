@@ -38,8 +38,8 @@ use crate::icons;
 use crate::settings::UiThemePreference;
 use crate::theme::Theme;
 
-const SIDEBAR_WIDTH: f32 = 248.0;
-const SIDEBAR_RAIL_WIDTH: f32 = 76.0;
+const SIDEBAR_WIDTH: f32 = 224.0;
+const SIDEBAR_RAIL_WIDTH: f32 = 56.0;
 /// Ancho que necesita el buscador para no quedar inservible; si no cabe, los
 /// botones de la barra superior pasan a mostrar solo su icono.
 const MIN_SEARCH_WIDTH: f32 = 240.0;
@@ -276,6 +276,8 @@ pub struct LibraryView {
     pub thumbnail_mats: FxHashMap<egui::TextureId, [Color32; 2]>,
     /// Reinicia el resorte de desplazamiento en el siguiente fotograma (cambio de filtro o vista).
     pub reset_scroll: bool,
+    /// `true` para mostrar el logo `Woffices` en la barra lateral (se oculta cuando la pestaña fija ya lo muestra arriba).
+    pub show_brand: bool,
 }
 
 impl Default for LibraryView {
@@ -321,6 +323,7 @@ impl Default for LibraryView {
             visible_doc_range: 0..0,
             thumbnail_mats: FxHashMap::default(),
             reset_scroll: false,
+            show_brand: true,
         }
     }
 }

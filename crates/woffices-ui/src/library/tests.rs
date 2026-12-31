@@ -231,7 +231,7 @@ fn the_details_panel_shows_the_selected_document() {
 
     // Los botones llevan el icono del juego Phosphor en columna delante del texto.
     for expected in [
-        "DETALLES",
+        "Detalles",
         "Presupuesto",
         "Sin autor",
         r"C:\docs\presupuesto.pdf",
@@ -669,7 +669,7 @@ fn sidebar_shows_saved_searches_when_present() {
             _ => None,
         })
         .collect();
-    assert!(texts.contains(&"GUARDADAS"), "faltó GUARDADAS: {texts:?}");
+    assert!(texts.contains(&"Guardadas"), "faltó Guardadas: {texts:?}");
     assert!(
         texts.iter().any(|t| t.contains("arquitectura")),
         "faltó la búsqueda guardada: {texts:?}"
@@ -820,20 +820,25 @@ fn status_bar_and_sidebar_render_in_english() {
         })
         .collect();
     for expected in [
-        "LIBRARY",
-        "STATUS",
-        "FOLDERS",
+        "Folders",
+        "Lists",
+        "Tags",
         "All",
         "Unread",
         "Commands",
         "Shortcuts",
-        "Local-first · no telemetry",
     ] {
         assert!(
             texts.contains(&expected),
             "faltó «{expected}» en inglés: {texts:?}"
         );
     }
+    assert!(
+        !texts.contains(&"LIBRARY")
+            && !texts.contains(&"STATUS")
+            && !texts.contains(&"Local-first · no telemetry"),
+        "quedaron cabeceras o pie redundantes en el sidebar: {texts:?}"
+    );
     assert!(
         texts.iter().any(|t| t.contains("Ingestion paused")),
         "faltó Ingestion paused en inglés: {texts:?}"
@@ -901,7 +906,7 @@ fn sidebar_renders_folder_tree_and_breadcrumbs() {
             _ => None,
         })
         .collect();
-    for expected in ["CARPETAS", "Documents", "Universidad / Redes", "Biblioteca"] {
+    for expected in ["Carpetas", "Documents", "Universidad / Redes", "Biblioteca"] {
         assert!(
             texts.contains(&expected),
             "faltó «{expected}» en árbol/migas: {texts:?}"
@@ -1210,7 +1215,7 @@ fn reading_list_view_shows_progress_actions_and_manual_order_badges() {
         })
         .collect();
     for expected in [
-        "LISTAS DE LECTURA",
+        "Listas",
         "LISTA DE LECTURA",
         "Plan de estudio",
         "Orden manual",
