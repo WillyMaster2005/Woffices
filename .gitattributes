@@ -10,3 +10,7 @@
 *.ico binary
 *.pdf binary
 *.dll binary
+
+docs/** linguist-documentation
+include/** linguist-vendored
+.opencode/** linguist-vendored
