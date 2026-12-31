@@ -421,8 +421,8 @@ fn split_source_popover(
     if is_open {
         let mut close_menu = false;
         let max_list_h =
-            (ui.ctx().screen_rect().height() - resp.rect.bottom() - 108.0).clamp(120.0, 320.0);
-        egui::popup_below_widget(
+            (ui.ctx().screen_rect().height() - resp.rect.bottom() - 108.0).clamp(120.0, 240.0);
+        crate::theme::styled_popup_below_widget(
             ui,
             popup_id,
             &resp,
@@ -464,16 +464,22 @@ fn split_source_popover(
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if !tabs.is_empty() {
-                                ui.label(
-                                    Theme::semibold(tr("PESTAÑAS ABIERTAS", "OPEN TABS"), 9.5)
-                                        .color(Theme::text_muted()),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        Theme::semibold(tr("PESTAÑAS ABIERTAS", "OPEN TABS"), 9.5)
+                                            .color(Theme::text_muted()),
+                                    );
+                                });
                                 for item in tabs {
                                     let mark = item.active.then_some("●");
                                     if crate::theme::context_menu_item_tipped(
                                         ui,
                                         icons::FILE_PDF,
-                                        &shorten_label(item.title, 28),
+                                        &shorten_label(
+                                            crate::display::clean_display_title(item.title),
+                                            28,
+                                        ),
                                         mark,
                                         true,
                                         Some(item.path),
@@ -489,16 +495,22 @@ fn split_source_popover(
                                 if !tabs.is_empty() {
                                     crate::theme::hairline_divider_spaced(ui, 4.0);
                                 }
-                                ui.label(
-                                    Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
-                                        .color(Theme::text_muted()),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
+                                            .color(Theme::text_muted()),
+                                    );
+                                });
                                 for item in recents.iter().take(6) {
                                     let mark = item.active.then_some("●");
                                     if crate::theme::context_menu_item_tipped(
                                         ui,
                                         icons::CLOCK,
-                                        &shorten_label(item.title, 28),
+                                        &shorten_label(
+                                            crate::display::clean_display_title(item.title),
+                                            28,
+                                        ),
                                         mark,
                                         true,
                                         Some(item.path),

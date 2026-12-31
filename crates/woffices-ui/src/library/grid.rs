@@ -373,14 +373,12 @@ fn document_card(
         text_ui.spacing_mut().item_spacing.y = 2.0;
 
         // Título de hasta 2 líneas limpias antes de truncar.
-        let title_text = ellipsize_two_lines(&doc.title, 44);
+        let title_text = ellipsize_two_lines(crate::display::clean_display_title(&doc.title), 44);
         text_ui.add(
             egui::Label::new(Theme::semibold(title_text, 12.5).color(Theme::text_primary())).wrap(),
         );
 
-        let author = doc
-            .author
-            .as_deref()
+        let author = crate::display::clean_display_author(doc.author.as_deref())
             .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
         text_ui.add(
             egui::Label::new(
@@ -714,11 +712,12 @@ fn paint_cover_or_thumbnail_with_mat(
                 );
             }
         }
-        painter.rect_stroke(
-            cover,
-            rounding,
-            Stroke::new(1.0_f32, Theme::border_subtle()),
-        );
+        let cover_edge = if Theme::is_light_mode() {
+            Color32::from_black_alpha(24)
+        } else {
+            Color32::from_white_alpha(20)
+        };
+        painter.rect_stroke(cover, rounding, Stroke::new(1.0_f32, cover_edge));
         crate::theme::paint_top_highlight(painter, cover, rounding.nw);
     } else {
         let tint = tint_for(doc_id);

@@ -74,6 +74,7 @@ impl WofficesApp {
                         ui,
                         woffices_ui::ToolbarState {
                             has_document,
+                            has_tabs: !self.tabs.is_empty(),
                             doc_meta,
                             current_page: self.current_page,
                             total_pages: self.total_pages,
@@ -112,7 +113,18 @@ impl WofficesApp {
                         .tabs
                         .items()
                         .iter()
-                        .map(|tab| (tab.title(), tab.path.display().to_string()))
+                        .map(|tab| {
+                            let path_str = tab.path.display().to_string();
+                            let title = self
+                                .all_documents
+                                .iter()
+                                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                                .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                                .unwrap_or_else(|| {
+                                    woffices_ui::clean_display_title(&tab.title()).to_owned()
+                                });
+                            (title, path_str)
+                        })
                         .collect();
                     let views: Vec<TabView<'_>> = entries
                         .iter()
@@ -436,9 +448,13 @@ impl WofficesApp {
                             self.all_documents
                                 .iter()
                                 .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
-                                .map(|doc| doc.title.clone())
+                                .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
                         })
-                        .or_else(|| doc_name.clone())
+                        .or_else(|| {
+                            doc_name
+                                .as_deref()
+                                .map(|name| woffices_ui::clean_display_title(name).to_owned())
+                        })
                         .unwrap_or_else(|| "PDF".to_owned());
                     let left_action = woffices_ui::render_split_left_header(
                         &mut left_ui,
@@ -1842,7 +1858,12 @@ impl WofficesApp {
         };
 
         let mut dismiss = false;
-        let fade = ctx.animate_bool_with_time(egui::Id::new("library_notice_visible"), true, 0.18);
+        let fade = woffices_ui::theme::animate_bool_smooth(
+            ctx,
+            egui::Id::new("library_notice_visible"),
+            true,
+            Theme::anim_time(0.18),
+        );
         egui::Area::new(egui::Id::new("library_notice"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
             .show(ctx, |ui| {

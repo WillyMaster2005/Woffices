@@ -285,6 +285,20 @@ fn pane_page_top(layout: &RowLayout, page: usize) -> f32 {
 }
 
 impl WofficesApp {
+    /// Calcula el zoom ajustado al semi-ancho cuando una página recortaría al abrir Vista dividida.
+    fn split_half_fit_zoom(&self, page_index: usize, current_zoom: f32) -> f32 {
+        let Some(size) = self.page_sizes.get(page_index) else {
+            return current_zoom;
+        };
+        let half_w = (self.viewport_width * self.split.split_ratio).max(200.0);
+        let avail = (half_w - 56.0).max(160.0);
+        if size.x * current_zoom > avail {
+            (avail / size.x.max(1.0)).clamp(0.25, 4.0)
+        } else {
+            current_zoom
+        }
+    }
+
     /// Alterna la vista dividida del lector (`Ctrl + \`).
     pub(super) fn toggle_split_view(&mut self) {
         if self.total_pages == 0 {
@@ -295,11 +309,15 @@ impl WofficesApp {
             self.split.sync_scroll = false;
             return;
         }
+        let fit_zoom = self.split_half_fit_zoom(self.current_page, self.zoom);
+        if (fit_zoom - self.zoom).abs() > 0.01 {
+            self.set_zoom(fit_zoom, None);
+        }
         self.split.active = true;
         self.split.external = None;
         self.split.focus = SplitFocus::Right;
         self.split
-            .reset_view(self.current_page, self.zoom, self.scroll_offset);
+            .reset_view(self.current_page, fit_zoom, self.scroll_offset);
         self.split.last_left_y = self.scroll_offset.y;
         self.split.last_right_y = self.scroll_offset.y;
         self.mark_interacted();
@@ -317,6 +335,7 @@ impl WofficesApp {
                 .eq_ignore_ascii_case(&path.display().to_string())
         });
         if same_as_left {
+            let was_active = self.split.active;
             self.split.active = true;
             self.split.external = None;
             self.split.focus = SplitFocus::Right;
@@ -324,11 +343,26 @@ impl WofficesApp {
                 self.split
                     .reset_view(p.min(self.total_pages - 1), z, egui::vec2(0.0, y));
             } else {
+                let target_zoom = if was_active {
+                    self.zoom
+                } else {
+                    let fit = self.split_half_fit_zoom(self.current_page, self.zoom);
+                    if (fit - self.zoom).abs() > 0.01 {
+                        self.set_zoom(fit, None);
+                    }
+                    fit
+                };
                 self.split
-                    .reset_view(self.current_page, self.zoom, self.scroll_offset);
+                    .reset_view(self.current_page, target_zoom, self.scroll_offset);
             }
             self.refresh_split_sync_baseline();
             return;
+        }
+        if !self.split.active {
+            let fit = self.split_half_fit_zoom(self.current_page, self.zoom);
+            if (fit - self.zoom).abs() > 0.01 {
+                self.set_zoom(fit, None);
+            }
         }
         self.open_external_in_split(path, restore);
     }
@@ -1041,7 +1075,13 @@ impl WofficesApp {
                 let active = active_right_str
                     .as_deref()
                     .is_some_and(|cur| cur.eq_ignore_ascii_case(&p));
-                Some((tab.title(), p, active))
+                let title = self
+                    .all_documents
+                    .iter()
+                    .find(|doc| doc.path.eq_ignore_ascii_case(&p))
+                    .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                    .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
+                Some((title, p, active))
             })
             .collect();
         let recent_entries: Vec<(String, String, bool)> = self

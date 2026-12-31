@@ -116,8 +116,11 @@ pub(super) fn render_details(
                                 ui.set_max_width(text_width);
                                 ui.add(
                                     egui::Label::new(
-                                        Theme::display_bold(&selected.title, 17.5)
-                                            .color(Theme::text_primary()),
+                                        Theme::display_bold(
+                                            crate::display::clean_display_title(&selected.title),
+                                            17.5,
+                                        )
+                                        .color(Theme::text_primary()),
                                     )
                                     .wrap(),
                                 );
@@ -125,9 +128,10 @@ pub(super) fn render_details(
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(
-                                            selected.author.as_deref().unwrap_or_else(|| {
-                                                tr("Sin autor", "Unknown author")
-                                            }),
+                                            crate::display::clean_display_author(
+                                                selected.author.as_deref(),
+                                            )
+                                            .unwrap_or_else(|| tr("Sin autor", "Unknown author")),
                                         )
                                         .size(12.0)
                                         .color(Theme::text_secondary()),
@@ -1132,7 +1136,7 @@ pub(super) fn render_bulk_details(
                             );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&doc.title)
+                                    RichText::new(crate::display::clean_display_title(&doc.title))
                                         .size(11.5)
                                         .color(Theme::text_primary()),
                                 )

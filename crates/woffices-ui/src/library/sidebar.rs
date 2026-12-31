@@ -124,7 +124,7 @@ pub(super) fn render_sidebar(
                                     counts.for_scope(scope),
                                     selected,
                                     Theme::text_secondary(),
-                                    false,
+                                    true,
                                 )
                                 .clicked()
                                 {
@@ -1507,7 +1507,7 @@ fn sidebar_row_badge(
         let count_color = if selected {
             Theme::accent_text()
         } else if quiet_zero {
-            Theme::text_muted().gamma_multiply(0.55)
+            Theme::text_muted().gamma_multiply(0.32)
         } else {
             Theme::text_muted()
         };

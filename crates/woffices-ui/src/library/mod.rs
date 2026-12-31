@@ -549,16 +549,17 @@ pub fn render_library(
                     )
                 };
                 let continue_label = continue_reading.map(|title| {
-                    let short = if title.chars().count() > 28 {
-                        let mut t: String = title.chars().take(27).collect();
+                    let clean = crate::display::clean_display_title(title);
+                    let short = if clean.chars().count() > 28 {
+                        let mut t: String = clean.chars().take(27).collect();
                         t.push('…');
                         t
                     } else {
-                        title.to_owned()
+                        clean.to_owned()
                     };
                     format!(
                         "{}  {}: {short}",
-                        icons::ARROW_LEFT,
+                        icons::BOOK_OPEN,
                         tr("Seguir leyendo", "Continue reading")
                     )
                 });

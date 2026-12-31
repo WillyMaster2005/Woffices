@@ -169,14 +169,15 @@ pub fn render_tabs(
 }
 
 fn tab_chevron_button(ui: &mut egui::Ui, icon: &str, enabled: bool) -> egui::Response {
-    let button = egui::Button::new(egui::RichText::new(icon).size(11.0).color(if enabled {
+    let button = egui::Button::new(egui::RichText::new(icon).size(10.5).color(if enabled {
         Theme::text_secondary()
     } else {
-        Theme::text_muted().gamma_multiply(0.45)
+        Theme::text_muted().gamma_multiply(0.35)
     }))
     .fill(Color32::TRANSPARENT)
     .stroke(Stroke::NONE)
-    .rounding(Rounding::same(RADIUS_SM));
+    .rounding(Rounding::same(RADIUS_SM))
+    .min_size(egui::vec2(24.0, 26.0));
     let response = ui.add_enabled(enabled, button);
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -195,7 +196,10 @@ fn tab_button(
 ) -> Option<TabAction> {
     let mut action = None;
     let font = FontId::proportional(12.0);
-    let title = shorten(tab.title, TITLE_MAX_CHARS);
+    let title = shorten(
+        crate::display::clean_display_title(tab.title),
+        TITLE_MAX_CHARS,
+    );
     let text_width = ui
         .painter()
         .layout_no_wrap(title.clone(), font.clone(), Theme::text_primary())

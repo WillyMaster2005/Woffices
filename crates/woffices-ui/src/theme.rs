@@ -313,23 +313,24 @@ impl Theme {
     // deslumbramiento de #000000 puro manteniendo separación nítida por capas.
     pub const BG_READER: Color32 = Color32::from_rgb(6, 7, 10);
     pub const BG_CANVAS: Color32 = Color32::from_rgb(8, 9, 12);
-    pub const BG_SURFACE: Color32 = Color32::from_rgb(13, 15, 19);
-    pub const BG_CARD: Color32 = Color32::from_rgb(19, 22, 28);
-    pub const BG_SUBTLE: Color32 = Color32::from_rgb(26, 30, 38);
-    pub const BG_HOVER: Color32 = Color32::from_rgb(34, 39, 50);
-    pub const BG_ACTIVE: Color32 = Color32::from_rgb(40, 46, 59);
+    pub const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 24);
+    pub const BG_CARD: Color32 = Color32::from_rgb(23, 27, 34);
+    pub const BG_SUBTLE: Color32 = Color32::from_rgb(31, 36, 46);
+    pub const BG_HOVER: Color32 = Color32::from_rgb(38, 44, 56);
+    pub const BG_ACTIVE: Color32 = Color32::from_rgb(46, 53, 67);
     pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(34, 38, 48);
     pub const BORDER_CARD: Color32 = Color32::from_rgb(46, 52, 66);
     pub const BORDER_STRONG: Color32 = Color32::from_rgb(64, 74, 94);
     pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 244, 247);
     pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(182, 188, 198);
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(138, 146, 160);
-    /// Foco, selección y enlaces. Nunca lleva texto blanco encima.
+    /// Constante base de la paleta `Cobalto` (foco, selección y enlaces).
+    /// Nunca lleva texto blanco encima; el preset activo por defecto es `Tinta`.
     pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
-    /// Relleno de la acción primaria; blanco encima cumple AA (5,17:1).
+    /// Relleno de acción primaria de la paleta `Cobalto`; blanco encima cumple AA (5,17:1).
     pub const ACCENT_FILL: Color32 = Color32::from_rgb(37, 99, 235);
     pub const ACCENT_FILL_HOVER: Color32 = Color32::from_rgb(29, 78, 216);
-    /// Texto de acento sobre fondo oscuro.
+    /// Texto de acento sobre fondo oscuro (`Cobalto`).
     pub const ACCENT_TEXT: Color32 = Color32::from_rgb(110, 170, 252);
     pub const FOCUS: Color32 = Color32::from_rgb(147, 197, 253);
     // `from_rgba_unmultiplied` no es const en egui 0.29; el alfa 44/255
@@ -2062,6 +2063,33 @@ pub fn context_menu_frame() -> egui::Frame {
             color: shadow_color,
         })
         .inner_margin(egui::Margin::same(6.0))
+}
+
+/// Popover anclado bajo un widget con la misma superficie, borde, radio,
+/// sombra y padding que [`context_menu_frame`], preservando el cierre limpio
+/// de `egui::popup::popup_below_widget`.
+pub fn styled_popup_below_widget<R>(
+    ui: &mut egui::Ui,
+    popup_id: egui::Id,
+    widget_response: &egui::Response,
+    close_behavior: egui::PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    ui.scope(|ui| {
+        let style = ui.style_mut();
+        style.spacing.window_margin = egui::Margin::same(6.0);
+        style.visuals.window_fill = Theme::bg_surface();
+        style.visuals.window_stroke = egui::Stroke::new(1.0_f32, Theme::border_card());
+        style.visuals.menu_rounding = egui::Rounding::same(RADIUS_CARD);
+        style.visuals.popup_shadow = egui::Shadow {
+            offset: egui::vec2(0.0, 8.0),
+            blur: 22.0,
+            spread: 0.0,
+            color: Theme::shadow_color(32, 140),
+        };
+        egui::popup::popup_below_widget(ui, popup_id, widget_response, close_behavior, add_contents)
+    })
+    .inner
 }
 
 /// Fila de menú contextual con icono Phosphor, etiqueta y atajo opcional.

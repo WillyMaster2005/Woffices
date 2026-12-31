@@ -168,7 +168,11 @@ pub(super) fn document_context_menu(
     ui.set_max_width(260.0);
     ui.add_space(2.0);
     ui.add(
-        egui::Label::new(Theme::semibold(&doc.title, 11.0).color(Theme::text_muted())).truncate(),
+        egui::Label::new(
+            Theme::semibold(crate::display::clean_display_title(&doc.title), 11.0)
+                .color(Theme::text_muted()),
+        )
+        .truncate(),
     );
     ui.add_space(2.0);
     crate::theme::hairline_divider_spaced(ui, 4.0);
@@ -675,8 +679,11 @@ fn list_row(
             );
         }
         ui.add(
-            egui::Label::new(Theme::semibold(&doc.title, 12.5).color(Theme::text_primary()))
-                .truncate(),
+            egui::Label::new(
+                Theme::semibold(crate::display::clean_display_title(&doc.title), 12.5)
+                    .color(Theme::text_primary()),
+            )
+            .truncate(),
         );
     });
     text_ui.add(

@@ -77,6 +77,7 @@ pub struct ReaderDocMeta<'a> {
 #[derive(Clone, Copy)]
 pub struct ToolbarState<'a> {
     pub has_document: bool,
+    pub has_tabs: bool,
     pub doc_meta: Option<ReaderDocMeta<'a>>,
     pub current_page: usize,
     pub total_pages: usize,
@@ -97,6 +98,7 @@ pub struct ToolbarState<'a> {
 pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<ToolbarAction> {
     let ToolbarState {
         has_document,
+        has_tabs,
         doc_meta,
         current_page,
         total_pages,
@@ -259,25 +261,8 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                 );
             }
 
-            let print_label = tr("Imprimir documento (Ctrl P)", "Print document (Ctrl P)");
-            let print_resp = ghost_button(ui, icons::PRINTER, false).on_hover_text(print_label);
-            print_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, print_label)
-            });
-            if print_resp.clicked() {
-                action = Some(ToolbarAction::Print);
-            }
-
-            let export_label = tr(
-                "Exportar página actual como PNG",
-                "Export current page as PNG",
-            );
-            let export_resp = ghost_button(ui, icons::IMAGE, false).on_hover_text(export_label);
-            export_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, export_label)
-            });
-            if export_resp.clicked() {
-                action = Some(ToolbarAction::ExportPage);
+            if let Some(more_action) = reader_more_menu(ui) {
+                action = Some(more_action);
             }
 
             let edit_label = if narrow {
@@ -333,37 +318,45 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_max_width(remaining);
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(tex_id) = meta.thumbnail {
-                            let (thumb_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(21.0, 28.0), egui::Sense::hover());
-                            let rounding = Rounding::same(RADIUS_XS);
-                            ui.painter().add(egui::epaint::RectShape {
-                                rect: thumb_rect,
-                                rounding,
-                                fill: Color32::WHITE,
-                                stroke: Stroke::NONE,
-                                blur_width: 0.0,
-                                fill_texture_id: tex_id,
-                                uv: Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            });
-                            ui.painter().rect_stroke(
-                                thumb_rect,
-                                rounding,
-                                Stroke::new(1.0_f32, Theme::border_subtle()),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(icons::FILE_PDF)
-                                    .size(14.5)
-                                    .color(Theme::accent_text()),
-                            );
+                        if !has_tabs {
+                            if let Some(tex_id) = meta.thumbnail {
+                                let (thumb_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(21.0, 28.0),
+                                    egui::Sense::hover(),
+                                );
+                                let rounding = Rounding::same(RADIUS_XS);
+                                ui.painter().add(egui::epaint::RectShape {
+                                    rect: thumb_rect,
+                                    rounding,
+                                    fill: Color32::WHITE,
+                                    stroke: Stroke::NONE,
+                                    blur_width: 0.0,
+                                    fill_texture_id: tex_id,
+                                    uv: Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                });
+                                ui.painter().rect_stroke(
+                                    thumb_rect,
+                                    rounding,
+                                    Stroke::new(1.0_f32, Theme::border_subtle()),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(icons::FILE_PDF)
+                                        .size(14.5)
+                                        .color(Theme::accent_text()),
+                                );
+                            }
                         }
-                        if let Some(author) = meta.author.filter(|a| !a.trim().is_empty()) {
+                        let clean_title = crate::display::clean_display_title(meta.title);
+                        if let Some(author) = crate::display::clean_display_author(meta.author) {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add(
                                     egui::Label::new(
-                                        Theme::semibold(meta.title, 12.5)
+                                        Theme::semibold(clean_title, 12.5)
                                             .color(Theme::text_primary()),
                                     )
                                     .truncate(),
@@ -378,7 +371,7 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
                         } else {
                             ui.add(
                                 egui::Label::new(
-                                    Theme::semibold(meta.title, 12.5).color(Theme::text_primary()),
+                                    Theme::semibold(clean_title, 12.5).color(Theme::text_primary()),
                                 )
                                 .truncate(),
                             );
@@ -413,6 +406,56 @@ pub fn render_toolbar(ui: &mut egui::Ui, state: ToolbarState<'_>) -> Option<Tool
 enum PaperMenuEvent {
     Theme(ReaderTheme),
     TogglePreserveImages,
+}
+
+/// Menú de acciones secundarias del lector (`Exportar PNG`, `Imprimir`).
+fn reader_more_menu(ui: &mut egui::Ui) -> Option<ToolbarAction> {
+    let popup_id = ui.make_persistent_id("reader_more_menu_popup");
+    let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
+    let more_label = tr("Más acciones del documento", "More document actions");
+    let resp = ghost_button(ui, icons::DOTS_THREE, is_open).on_hover_text(more_label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, more_label));
+    if resp.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+    }
+
+    let mut chosen = None;
+    let mut close_menu = false;
+    crate::theme::styled_popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(228.0);
+            ui.set_max_width(260.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if crate::theme::context_menu_item(
+                ui,
+                icons::IMAGE,
+                tr("Exportar página como PNG", "Export page as PNG"),
+                None,
+                true,
+            ) {
+                chosen = Some(ToolbarAction::ExportPage);
+                close_menu = true;
+            }
+            if crate::theme::context_menu_item(
+                ui,
+                icons::PRINTER,
+                tr("Imprimir documento", "Print document"),
+                Some("Ctrl P"),
+                true,
+            ) {
+                chosen = Some(ToolbarAction::Print);
+                close_menu = true;
+            }
+        },
+    );
+    if close_menu {
+        ui.memory_mut(|mem| mem.close_popup());
+    }
+    chosen
 }
 
 /// Botón compacto con muestra circular del color del papel y menú desplegable.
@@ -985,6 +1028,7 @@ mod tests {
                     ui,
                     ToolbarState {
                         has_document: true,
+                        has_tabs: true,
                         doc_meta: Some(ReaderDocMeta {
                             title: "CLASE 5.pdf",
                             author: Some("Autor de prueba"),
@@ -1063,5 +1107,112 @@ mod tests {
                 "falta el total de páginas en el HUD a {size:?}: {texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn overflow_menu_exposes_export_and_print_actions() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::apply(&ctx);
+        let input = |events| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut last_action = None;
+        let mut draw = |ctx: &egui::Context| {
+            egui::TopBottomPanel::top("top_toolbar_test").show(ctx, |ui| {
+                if let Some(action) = reader_more_menu(ui) {
+                    last_action = Some(action);
+                }
+            });
+        };
+
+        let first = ctx.run(input(vec![]), &mut draw);
+        let btn_center = first
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == icons::DOTS_THREE => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("no se encontró el botón ⋯");
+        let _ = ctx.run(
+            input(vec![
+                egui::Event::PointerMoved(btn_center),
+                egui::Event::PointerButton {
+                    pos: btn_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]),
+            &mut draw,
+        );
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerButton {
+                pos: btn_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            &mut draw,
+        );
+        let out = ctx.run(input(vec![]), &mut draw);
+        let labels: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|l| l.contains("Exportar")),
+            "falta Exportar en menú ⋯: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l.contains("Imprimir")),
+            "falta Imprimir en menú ⋯: {labels:?}"
+        );
+        let export_center = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains("Exportar") => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("no se encontró Exportar");
+        let _ = ctx.run(
+            input(vec![
+                egui::Event::PointerMoved(export_center),
+                egui::Event::PointerButton {
+                    pos: export_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]),
+            &mut draw,
+        );
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerButton {
+                pos: export_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            &mut draw,
+        );
+        assert!(
+            matches!(last_action, Some(ToolbarAction::ExportPage)),
+            "clic en Exportar no devolvió ToolbarAction::ExportPage"
+        );
     }
 }

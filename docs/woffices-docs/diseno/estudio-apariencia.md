@@ -52,20 +52,20 @@ Paleta obsidiana cercana al negro, sincronizada con `crates/woffices-ui/src/them
 | :--- | :--- | :--- |
 | `--bg-reader` | `#06070a` | Mesa de lectura profunda |
 | `--bg-canvas` | `#08090c` | Fondo de la aplicación |
-| `--bg-surface` | `#0d0f13` | Barras y paneles flotantes |
-| `--bg-card` | `#13161c` | Tarjetas y superficies elevadas |
-| `--bg-subtle` | `#1a1e26` | Inputs, chips, esqueletos |
-| `--bg-hover` | `#222732` | Hover de controles |
-| `--bg-active` | `#282e3b` | Estado pulsado |
+| `--bg-surface` | `#101318` | Barras y paneles flotantes |
+| `--bg-card` | `#171b22` | Tarjetas y superficies elevadas |
+| `--bg-subtle` | `#1f242e` | Inputs, chips, esqueletos |
+| `--bg-hover` | `#262c38` | Hover de controles |
+| `--bg-active` | `#2e3543` | Estado pulsado |
 | `--border-subtle` | `#222630` | Separadores |
 | `--border-card` | `#2e3442` | Bordes de tarjeta y hover neutro |
 | `--border-strong` | `#404a5e` | Bordes enfocados o énfasis |
 | `--text-primary` | `#f2f4f7` | Títulos y texto principal |
 | `--text-secondary` | `#b6bcc6` | Autor, metadatos |
 | `--text-muted` | `#8a92a0` | Ayudas y etiquetas |
-| `--accent` | `#3b82f6` | Foco, selección, enlaces |
-| `--accent-fill` | `#2563eb` | Relleno de acción primaria |
-| `--accent-fill-hover` | `#1d4ed8` | Hover de acción primaria |
+| `--accent` | `#3b82f6` | Constante base `Cobalto` (foco, selección, enlaces; el preset predeterminado es `Tinta`) |
+| `--accent-fill` | `#2563eb` | Constante base `Cobalto`: relleno de acción primaria |
+| `--accent-fill-hover` | `#1d4ed8` | Constante base `Cobalto`: hover de acción primaria |
 | `--accent-text` | `#6eaafc` | Texto de acento sobre fondo oscuro |
 | `--focus` | `#93c5fd` | Anillo de foco |
 | `--badge-bg` | `#161a22` | Fondo de insignias |

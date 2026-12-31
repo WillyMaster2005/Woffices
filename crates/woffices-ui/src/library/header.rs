@@ -467,10 +467,10 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
         let painter = ui.painter();
         let rounding = Rounding::same(crate::theme::RADIUS_CONTROL);
         let fill = crate::theme::lerp_color(Theme::bg_subtle(), Theme::bg_hover(), hover_t);
-        let border = if is_open {
+        let border = if is_open || response.hovered() {
             Theme::border_card()
         } else {
-            Theme::border_subtle()
+            Theme::border_subtle().gamma_multiply(0.55)
         };
         painter.rect(rect, rounding, fill, Stroke::new(1.0_f32, border));
         if response.has_focus() {
@@ -495,7 +495,7 @@ fn sort_dropdown(ui: &mut egui::Ui, sort: &mut SortKey) {
         ui.memory_mut(|mem| mem.toggle_popup(popup_id));
     }
 
-    egui::popup::popup_below_widget(
+    crate::theme::styled_popup_below_widget(
         ui,
         popup_id,
         &response,
@@ -597,7 +597,7 @@ fn segmented_view_toggle(ui: &mut egui::Ui, mode: &mut LibraryMode) {
             rect,
             Rounding::same(crate::theme::RADIUS_CONTROL),
             Theme::bg_subtle(),
-            Stroke::new(1.0_f32, Theme::border_subtle()),
+            Stroke::new(1.0_f32, Theme::border_subtle().gamma_multiply(0.55)),
         );
     }
 

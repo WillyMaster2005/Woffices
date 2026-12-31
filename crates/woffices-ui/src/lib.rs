@@ -4,6 +4,7 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod display;
 pub mod i18n;
 pub mod icons;
 pub mod library;
@@ -17,6 +18,7 @@ pub mod search;
 pub mod settings;
 pub mod theme;
 
+pub use display::{clean_display_author, clean_display_title};
 pub use i18n::{Locale, current_locale, is_english, set_locale, tr};
 pub use library::{
     FolderNode, LIBRARY_SEARCH_INPUT_ID, LibraryAction, LibraryCounts, LibraryDocument,
@@ -64,5 +66,5 @@ pub use theme::{
     modal_callout, modal_danger_button, modal_dialog, modal_footer, modal_primary_button,
     modal_primary_button_enabled, modal_secondary_button, paint_focus_ring, panel_action_row,
     panel_primary_button, panel_secondary_button, paper_swatch, reader_theme_label, right_rule,
-    scroll_gutter, semantic_pill, top_rule,
+    scroll_gutter, semantic_pill, styled_popup_below_widget, top_rule,
 };

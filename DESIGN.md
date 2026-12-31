@@ -10,20 +10,20 @@ Se evitan el negro absoluto (`#000000`) y los grises lavados para ofrecer profun
 | :--- | :--- | :--- | :--- |
 | `BG_READER` | `#06070a` | 6, 7, 10 | Mesa de lectura profunda |
 | `BG_CANVAS` | `#08090c` | 8, 9, 12 | Lienzo de la biblioteca |
-| `BG_SURFACE` | `#0d0f13` | 13, 15, 19 | Barras y paneles flotantes |
-| `BG_CARD` | `#13161c` | 19, 22, 28 | Tarjetas y contenedores |
-| `BG_SUBTLE` | `#1a1e26` | 26, 30, 38 | Inputs, badges, pills de tecla |
-| `BG_HOVER` | `#222732` | 34, 39, 50 | Hover de controles |
-| `BG_ACTIVE` | `#282e3b` | 40, 46, 59 | Estado activo/presionado |
+| `BG_SURFACE` | `#101318` | 16, 19, 24 | Barras y paneles flotantes |
+| `BG_CARD` | `#171b22` | 23, 27, 34 | Tarjetas y contenedores |
+| `BG_SUBTLE` | `#1f242e` | 31, 36, 46 | Inputs, badges, pills de tecla |
+| `BG_HOVER` | `#262c38` | 38, 44, 56 | Hover de controles |
+| `BG_ACTIVE` | `#2e3543` | 46, 53, 67 | Estado activo/presionado |
 | `BORDER_SUBTLE` | `#222630` | 34, 38, 48 | Delimitadores suaves |
 | `BORDER_CARD` | `#2e3442` | 46, 52, 66 | Borde de paneles y tarjetas |
 | `BORDER_STRONG` | `#404a5e` | 64, 74, 94 | Bordes de énfasis |
 | `TEXT_PRIMARY` | `#f2f4f7` | 242, 244, 247 | Títulos y valores |
 | `TEXT_SECONDARY` | `#b6bcc6` | 182, 188, 198 | Texto secundario |
 | `TEXT_MUTED` | `#8a92a0` | 138, 146, 160 | Etiquetas y atajos |
-| `ACCENT` | `#3b82f6` | 59, 130, 246 | Foco, selección y enlaces (sin texto blanco) |
-| `ACCENT_FILL` | `#2563eb` | 37, 99, 235 | Relleno de acción primaria |
-| `ACCENT_FILL_HOVER` | `#1d4ed8` | 29, 78, 216 | Hover de acción primaria |
+| `ACCENT` | `#3b82f6` | 59, 130, 246 | Constante `Cobalto`: foco, selección y enlaces (sin texto blanco; el preset por defecto es `Tinta`) |
+| `ACCENT_FILL` | `#2563eb` | 37, 99, 235 | Constante `Cobalto`: relleno de acción primaria |
+| `ACCENT_FILL_HOVER` | `#1d4ed8` | 29, 78, 216 | Constante `Cobalto`: hover de acción primaria |
 | `ACCENT_TEXT` | `#6eaafc` | 110, 170, 252 | Texto de acento sobre fondo oscuro (`Cobalto`) |
 
 ### Superficies de interfaz (`UiTheme`)
@@ -63,6 +63,7 @@ Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent
 - Barras de desplazamiento flotantes, finas y silenciosas (`3.5 px` en reposo, `6 px` al pasar el cursor, mínimo `44 px`, margen de `2 px`, sin pista opaca) con `scroll_gutter` en paneles laterales y contraste verificado en las tres superficies.
 - Barras del sistema con una regla de 1 px en el borde que toca el contenido, no un marco completo.
 - Relieve físico discreto: línea de luz superior de 1 px (`paint_top_highlight`) en modales flotantes (`Paleta`, `Atajos`, `Licencias`) y doble sombra ambiental con pliegue de lomo de 1 px en las portadas reales de la biblioteca.
+- Menús flotantes y popovers unificados con `context_menu_frame` / `styled_popup_below_widget` (superficie `BG_SURFACE`, borde `BORDER_CARD`, radio `RADIUS_CARD`, padding `6 px`).
 - Tarjetas de al menos 208 px: menos columnas y más grandes en ventanas anchas.
 - Las filas incompletas de la cuadrícula se centran.
 - Separación entre páginas en el flujo continuo: 32 px (8 px de aire + pastilla de página).
