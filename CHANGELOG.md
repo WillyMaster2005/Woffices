@@ -5,6 +5,30 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.17.0] - 2026-12-31
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **barra de título sin marco y tira de pestañas estilo navegador**: ventana personalizada con `with_decorations(false)` en `woffices-ui/src/titlebar.rs` (arrastre, doble clic maximizar, bordes de redimensionado seguros sin invadir `×`), pestaña fija **`[W] Woffices`** con menú contextual rápido (Biblioteca, Buscar, Paleta, Importar, Reconciliar, Pausar/Reanudar ingesta, Ajustes, Atajos, Reabrir pestaña cerrada, Cerrar todas), redimensionado flexible de pestañas, desvanecimiento suave en desborde (`egui::Mesh` premultiplicado) y selector contador `n ⌄` con filtro autoenfocado y **Cerrar todas** (`76fea84`, `742591d`, `81e5167`)
+- **reabrir pestaña cerrada (`Ctrl+Shift+T`) y reordenar por arrastre**: pila LIFO acotada en sesión (`MAX_CLOSED_TABS = 12`, restaurando página/zoom/scroll y persistiendo el orden en `config.toml`), atajo global en `F1` y arrastre horizontal con guía de inserción `2 px` y píldora flotante (`81e5167`)
+- **vista dividida / comparación de PDFs (`ADR-0023`)**: dos paneles lado a lado para comparar dos PDFs o dos páginas del mismo documento, con scroll independiente o sincronizado, intercambio de paneles y exclusión limpia mientras el modo edición está activo (`a94d10f`, `755204c`)
+- **rotación temporal de vista (`Ctrl+Shift+R`)**: giro en pasos de `90°` con botón visible en la barra del lector sin modificar el archivo en disco; restablece a `0°` al volver a **Biblioteca** o al entrar en edición y desactiva hit-test de texto/notas/imágenes mientras está rotada (`76fea84`, `81e5167`)
+
+### Cambiado y mejorado
+- **unificación visual Opción B en toda la app**: paneles laterales planos continuos sobre `Theme::bg_canvas()` con una única divisoria de `1 px` en **Biblioteca** (expandido y raíl colapsado), **Ajustes**, **Índice**, **Detalles** y **Búsqueda** (eliminando el último `SidePanel` flotante), divisor inferior en `library_status`, ocultado de contadores `0`, cabeceras en minúsculas y rondas 1–3 de pulido visual `impeccable` en popovers, selector de color propio y modales **Atajos (`F1`)** / **Licencias** (único botón `×` y `scroll_gutter`) (`d41148c`, `755204c`, `384f831`, `742591d`, `247110b`, `81e5167`)
+- **motor de scroll unificado (`ScrollSpring`) y paridad `es`/`en`**: todos los `ScrollArea` comparten la misma física de inercia, `search.rs` aplica `clean_display_title`/`clean_display_author` y traduce cadenas pendientes en resultados/vista vacía, y `.gitattributes` clasifica docs, headers y skills para Linguist (`a8fae63`, `184dfc1`, `247110b`, `81e5167`)
+
+### Corregido
+- **cierre inesperado `0xC0000005` en PDFs con anotaciones `/AP`**: mitigado el UB de `pdfium-render 0.8.37` evitando consultar color sobre anotaciones con stream de apariencia (`76fea84`)
+- **modo presentación y límite de pestañas**: corregidas las páginas en blanco al avanzar rápido con teclado y los avisos silenciosos al alcanzar `MAX_TABS = 20` (`184dfc1`, `76fea84`)
+- **rotación y diálogo de atajos**: corregido el sombreado horizontal de portadas con imagen al rotar `90°`, oculto el HUD flotante bajo modales abiertos y separada la barra de scroll de las teclas en `F1` (`81e5167`)
+
+### Pruebas
+- suite del workspace verificada: **445 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK; SHA-256 de `pdfium.dll` verificado)
+
 ## [0.16.0] - 2026-12-30
 
 > Incluye también los cambios de `0.15.1` (no publicada como tag independiente).
