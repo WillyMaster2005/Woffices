@@ -152,7 +152,7 @@ pub(super) fn render_topbar_theme_menu(
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(
-                        Theme::semibold(tr("APARIENCIA", "APPEARANCE"), 9.5)
+                        Theme::semibold(tr("Apariencia", "Appearance"), 10.5)
                             .color(Theme::text_muted()),
                     );
                 });
@@ -332,7 +332,7 @@ pub(super) fn render_status_bar(
     action: &mut Option<LibraryAction>,
 ) {
     egui::TopBottomPanel::bottom("library_status")
-        .show_separator_line(false)
+        .show_separator_line(true)
         .frame(
             egui::Frame::none()
                 .fill(Theme::bg_canvas())

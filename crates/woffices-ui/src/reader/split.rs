@@ -467,7 +467,7 @@ fn split_source_popover(
                                 ui.horizontal(|ui| {
                                     ui.add_space(8.0);
                                     ui.label(
-                                        Theme::semibold(tr("PESTAÑAS ABIERTAS", "OPEN TABS"), 9.5)
+                                        Theme::semibold(tr("Pestañas abiertas", "Open tabs"), 10.5)
                                             .color(Theme::text_muted()),
                                     );
                                 });
@@ -498,7 +498,7 @@ fn split_source_popover(
                                 ui.horizontal(|ui| {
                                     ui.add_space(8.0);
                                     ui.label(
-                                        Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
+                                        Theme::semibold(tr("Recientes", "Recent"), 10.5)
                                             .color(Theme::text_muted()),
                                     );
                                 });

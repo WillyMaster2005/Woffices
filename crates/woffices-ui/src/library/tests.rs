@@ -237,7 +237,7 @@ fn the_details_panel_shows_the_selected_document() {
         r"C:\docs\presupuesto.pdf",
         "PÁGINAS",
         "TAMAÑO",
-        "ETIQUETAS",
+        "Etiquetas",
         "Impuestos  ×",
         "Añadir etiqueta…",
     ] {
@@ -981,8 +981,8 @@ fn bulk_details_renders_batch_actions_and_tag_controls() {
         })
         .collect();
     for expected in [
-        "ACCIONES EN LOTE",
-        "ETIQUETAS",
+        "Acciones en lote",
+        "Etiquetas",
         "Impuestos  ×",
         "Archivo  ×",
         "+ Urgente",
@@ -1100,7 +1100,7 @@ fn the_topbar_theme_menu_lists_all_ui_themes_and_emits_selection() {
     };
 
     for label in [
-        "APARIENCIA",
+        "Apariencia",
         "Sistema",
         "Obsidiana",
         "Noche cálida",
@@ -1216,7 +1216,7 @@ fn reading_list_view_shows_progress_actions_and_manual_order_badges() {
         .collect();
     for expected in [
         "Listas",
-        "LISTA DE LECTURA",
+        "Lista de lectura",
         "Plan de estudio",
         "Orden manual",
         "Continuar lista",

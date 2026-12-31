@@ -643,7 +643,7 @@ pub(super) fn render_details(
                     crate::theme::hairline_divider(ui);
 
                     ui.label(
-                        Theme::semibold(tr("INFORMACIÓN", "DETAILS"), 9.5)
+                        Theme::semibold(tr("Información", "Details"), 11.0)
                             .color(Theme::text_muted()),
                     );
                     ui.add_space(8.0);
@@ -921,7 +921,7 @@ pub(super) fn render_bulk_details(
             crate::theme::hairline_divider(ui);
 
             ui.label(
-                Theme::semibold(tr("ACCIONES EN LOTE", "BULK ACTIONS"), 9.5)
+                Theme::semibold(tr("Acciones en lote", "Bulk actions"), 11.0)
                     .color(Theme::text_muted()),
             );
             ui.add_space(6.0);
@@ -1001,7 +1001,7 @@ pub(super) fn render_bulk_details(
 
             crate::theme::hairline_divider(ui);
 
-            ui.label(Theme::semibold(tr("ETIQUETAS", "TAGS"), 9.5).color(Theme::text_muted()));
+            ui.label(Theme::semibold(tr("Etiquetas", "Tags"), 11.0).color(Theme::text_muted()));
             ui.add_space(6.0);
             let mut remove_tag = None;
             ui.horizontal_wrapped(|ui| {

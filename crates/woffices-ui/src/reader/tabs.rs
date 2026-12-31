@@ -657,7 +657,7 @@ pub(crate) fn tabs_list_button(
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         ui.label(
-                            Theme::semibold(tr("PESTAÑAS ABIERTAS", "OPEN TABS"), 9.5)
+                            Theme::semibold(tr("Pestañas abiertas", "Open tabs"), 10.5)
                                 .color(Theme::text_muted()),
                         );
                         ui.label(
@@ -983,7 +983,7 @@ fn open_button(ui: &mut egui::Ui, recents: &[RecentTabItem<'_>]) -> Option<TabAc
                         ui.horizontal(|ui| {
                             ui.add_space(10.0);
                             ui.label(
-                                Theme::semibold(tr("RECIENTES", "RECENT"), 9.5)
+                                Theme::semibold(tr("Recientes", "Recent"), 10.5)
                                     .color(Theme::text_muted()),
                             );
                         });
@@ -1204,7 +1204,7 @@ mod tests {
 
         let _ = run_frame(&ctx, click_at(btn_pos), &tabs, 0);
         let (_, open_out) = run_frame(&ctx, vec![], &tabs, 0);
-        assert!(find_text_center(&open_out, "PESTAÑAS ABIERTAS").is_some());
+        assert!(find_text_center(&open_out, "Pestañas abiertas").is_some());
         assert!(find_text_center(&open_out, "Quijote").is_some());
 
         // Escribir filtro oculta la pestaña que no coincide dentro del popover.
@@ -1243,7 +1243,7 @@ mod tests {
         let btn_pos = find_text_center(&out0, "2 ").expect("count 2 visible");
         let _ = run_frame(&ctx, click_at(btn_pos), &tabs, 1);
         let (_, open_out) = run_frame(&ctx, vec![], &tabs, 1);
-        assert!(find_text_center(&open_out, "OPEN TABS").is_some());
+        assert!(find_text_center(&open_out, "Open tabs").is_some());
         assert!(find_text_center(&open_out, "Close all").is_some());
         crate::i18n::set_locale(crate::i18n::Locale::Es);
     }

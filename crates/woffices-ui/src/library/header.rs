@@ -33,22 +33,22 @@ pub(super) fn render_header(
         (None, Cow::Borrowed(tr("Resultados", "Results")))
     } else if let Some(list) = active_list {
         (
-            Some(tr("LISTA DE LECTURA", "READING LIST")),
+            Some(tr("Lista de lectura", "Reading list")),
             Cow::Borrowed(list.name.as_str()),
         )
     } else if let Some(trail) = &folder_trail {
         let leaf_title = trail.last().map(|(_, label)| label.as_str()).unwrap_or("");
-        (Some(tr("CARPETA", "FOLDER")), Cow::Borrowed(leaf_title))
+        (Some(tr("Carpeta", "Folder")), Cow::Borrowed(leaf_title))
     } else if let Some(tag) = view.tag.as_deref() {
-        (Some(tr("ETIQUETA", "TAG")), Cow::Borrowed(tag))
+        (Some(tr("Etiqueta", "Tag")), Cow::Borrowed(tag))
     } else if view.only_scanned {
         (
-            Some(tr("ESTADO", "STATUS")),
+            Some(tr("Estado", "Status")),
             Cow::Borrowed(tr("Sin texto", "No text")),
         )
     } else if let Some(status) = view.status {
         (
-            Some(tr("ESTADO", "STATUS")),
+            Some(tr("Estado", "Status")),
             Cow::Borrowed(match status {
                 DocumentStatus::Missing => tr("Archivos faltantes", "Missing files"),
                 other => status_label(other),
@@ -433,7 +433,7 @@ fn header_title_block(
                 }
             });
         } else if let Some(eyebrow) = eyebrow {
-            ui.label(Theme::semibold(eyebrow, 9.5).color(Theme::text_muted()));
+            ui.label(Theme::semibold(eyebrow, 10.5).color(Theme::text_muted()));
         }
         ui.label(Theme::display_bold(title, 26.0).color(Theme::text_primary()));
         ui.label(

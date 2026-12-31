@@ -403,7 +403,7 @@ pub(super) fn tags_field(
     action: &mut Option<LibraryAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(Theme::semibold(tr("ETIQUETAS", "TAGS"), 9.5).color(Theme::text_muted()));
+        ui.label(Theme::semibold(tr("Etiquetas", "Tags"), 11.0).color(Theme::text_muted()));
         if !document.tags.is_empty() {
             ui.label(
                 RichText::new(document.tags.len().to_string())

@@ -667,7 +667,7 @@ fn paper_theme_popover(
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
                         ui.label(
-                            Theme::semibold(tr("APARIENCIA DE HOJA", "PAPER APPEARANCE"), 9.5)
+                            Theme::semibold(tr("Apariencia de hoja", "Paper appearance"), 10.5)
                                 .color(Theme::text_muted()),
                         );
                     });

@@ -359,10 +359,6 @@ pub fn render_settings(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
-                        Theme::semibold(tr("CONFIGURACIÓN", "CONFIGURATION"), 9.5)
-                            .color(Theme::text_muted()),
-                    );
-                    ui.label(
                         Theme::display_bold(tr("Ajustes", "Settings"), 22.0)
                             .color(Theme::text_primary()),
                     );
