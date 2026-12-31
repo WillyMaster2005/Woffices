@@ -55,9 +55,9 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 | :---: | :---: |
 | ![Biblioteca de Woffices Docs](assets/screenshots/library.png) | ![Lista de lectura en Woffices Docs](assets/screenshots/reading-list.png) |
 
-| Lector a doble página (*Oscuro suave*) |
-| :---: |
-| ![Lector de Woffices Docs en doble página oscura](assets/screenshots/reader-dark.png) |
+| Lector a doble página (*Oscuro suave*) | Vista dividida (dos PDFs lado a lado) |
+| :---: | :---: |
+| ![Lector de Woffices Docs en doble página oscura](assets/screenshots/reader-dark.png) | ![Vista dividida en Woffices Docs con dos PDFs lado a lado](assets/screenshots/split-view.png) |
 
 ## ¿Por qué Woffices Docs?
 

@@ -54,9 +54,9 @@ Native desktop UI built with **Rust + egui**, with live **English / Spanish** lo
 | :---: | :---: |
 | ![Woffices Docs Library](assets/screenshots/library.png) | ![Woffices Docs Reading List](assets/screenshots/reading-list.png) |
 
-| Two-page Reader (*Soft dark* sheet theme) |
-| :---: |
-| ![Woffices Docs two-page dark reader](assets/screenshots/reader-dark.png) |
+| Two-page Reader (*Soft dark* sheet theme) | Split view (two PDFs side by side) |
+| :---: | :---: |
+| ![Woffices Docs two-page dark reader](assets/screenshots/reader-dark.png) | ![Woffices Docs split view with two PDFs side by side](assets/screenshots/split-view.png) |
 
 ## Why Woffices Docs?
 
