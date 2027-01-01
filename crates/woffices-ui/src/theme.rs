@@ -767,6 +767,8 @@ impl Theme {
     }
 
     pub fn apply(ctx: &egui::Context) {
+        // Evita que `Ctrl + +/-/0` escale toda la interfaz además de hacer zoom en el PDF.
+        ctx.options_mut(|opts| opts.zoom_with_keyboard = false);
         if Self::is_light_mode() {
             Self::apply_light(ctx);
             return;
@@ -2738,5 +2740,13 @@ mod tests {
                 assert_contrast(color, bg, 4.5, &format!("{name} callout {tone_name}"));
             }
         }
+    }
+
+    #[test]
+    fn apply_disables_global_zoom_with_keyboard() {
+        let ctx = egui::Context::default();
+        assert!(ctx.options(|opts| opts.zoom_with_keyboard));
+        Theme::apply(&ctx);
+        assert!(!ctx.options(|opts| opts.zoom_with_keyboard));
     }
 }

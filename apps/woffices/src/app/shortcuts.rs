@@ -880,6 +880,7 @@ impl WofficesApp {
         self.presentation_mode = true;
         self.presentation_fit = woffices_ui::PresentationFit::Page;
         self.presentation_scroll_y = 0.0;
+        self.presentation_last_page = None;
         self.last_presentation_wheel = None;
         if !self.fullscreen {
             self.set_fullscreen(ctx, true);
@@ -897,6 +898,7 @@ impl WofficesApp {
         }
         self.presentation_mode = false;
         self.presentation_scroll_y = 0.0;
+        self.presentation_last_page = None;
         self.last_presentation_wheel = None;
         if self.presentation_started_fullscreen && self.fullscreen {
             self.set_fullscreen(ctx, false);

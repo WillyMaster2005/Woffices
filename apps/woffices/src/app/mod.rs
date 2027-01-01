@@ -597,6 +597,8 @@ pub struct WofficesApp {
     presentation_started_fullscreen: bool,
     presentation_fit: woffices_ui::PresentationFit,
     presentation_scroll_y: f32,
+    /// Última diapositiva completa mostrada en `F5`, para evitar parpadeos al saltar rápido.
+    presentation_last_page: Option<usize>,
     last_presentation_wheel: Option<Instant>,
     book_mode: bool,
     book_standalone_cover: bool,
@@ -1012,6 +1014,7 @@ impl WofficesApp {
             presentation_started_fullscreen: false,
             presentation_fit: woffices_ui::PresentationFit::Page,
             presentation_scroll_y: 0.0,
+            presentation_last_page: None,
             last_presentation_wheel: None,
             book_mode: false,
             book_standalone_cover: true,

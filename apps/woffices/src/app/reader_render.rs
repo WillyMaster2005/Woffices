@@ -40,6 +40,7 @@ impl WofficesApp {
         self.bump_generation();
         self.page_views.clear();
         self.page_color_samples.clear();
+        self.presentation_last_page = None;
         self.clear_outline_thumbnails();
         self.pending.clear();
         self.upload_queue.clear();
@@ -362,8 +363,10 @@ impl WofficesApp {
 
         self.visible_range
             .store(pack_range(current, next), Ordering::Relaxed);
-        self.page_views
-            .retain(|&page, _| (keep_min..=keep_max).contains(&page));
+        let fallback_page = self.presentation_last_page;
+        self.page_views.retain(|&page, _| {
+            (keep_min..=keep_max).contains(&page) || fallback_page == Some(page)
+        });
         self.pending
             .retain(|&page, _| (keep_min..=keep_max).contains(&page));
 
@@ -581,9 +584,28 @@ pub(super) fn prune_and_prioritize_uploads(
     );
 }
 
+/// Elige la diapositiva a pintar en presentación (`F5`), conservando la última
+/// completa mientras la actual aún se está renderizando para evitar parpadeos.
+pub(super) fn resolve_presentation_slide_index(
+    current_page: usize,
+    current_complete: bool,
+    last_complete_page: Option<usize>,
+    fallback_complete: bool,
+) -> (usize, Option<usize>) {
+    if current_complete {
+        return (current_page, Some(current_page));
+    }
+    if let Some(prev) = last_complete_page
+        && fallback_complete
+    {
+        return (prev, Some(prev));
+    }
+    (current_page, last_complete_page)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::next_render_quality;
+    use super::{next_render_quality, resolve_presentation_slide_index};
     use woffices_core::RenderQuality;
 
     #[test]
@@ -613,5 +635,28 @@ mod tests {
             Some(RenderQuality::Sharp)
         );
         assert_eq!(next_render_quality(false, false, true, None, true), None);
+    }
+
+    #[test]
+    fn resolve_presentation_slide_keeps_previous_complete_frame_until_ready() {
+        // La actual ya está completa: muestra la actual y actualiza el respaldo.
+        assert_eq!(
+            resolve_presentation_slide_index(5, true, Some(2), true),
+            (5, Some(5))
+        );
+        // Salto rápido 2 -> 50: mientras 50 no está completa, retiene la 2.
+        assert_eq!(
+            resolve_presentation_slide_index(50, false, Some(2), true),
+            (2, Some(2))
+        );
+        // Sin respaldo válido (primera apertura o caché vacía): cae a la actual.
+        assert_eq!(
+            resolve_presentation_slide_index(50, false, None, false),
+            (50, None)
+        );
+        assert_eq!(
+            resolve_presentation_slide_index(50, false, Some(2), false),
+            (50, Some(2))
+        );
     }
 }

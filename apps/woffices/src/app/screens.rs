@@ -921,6 +921,32 @@ impl WofficesApp {
         );
         self.request_presentation_page(fit_zoom);
 
+        let current_complete = self
+            .page_views
+            .get(&self.current_page)
+            .is_some_and(|v| v.complete);
+        let fallback_complete = self
+            .presentation_last_page
+            .and_then(|p| self.page_views.get(&p))
+            .is_some_and(|v| v.complete);
+        let (display_page, next_last) = super::reader_render::resolve_presentation_slide_index(
+            self.current_page,
+            current_complete,
+            self.presentation_last_page,
+            fallback_complete,
+        );
+        self.presentation_last_page = next_last;
+        let display_size = self
+            .page_sizes
+            .get(display_page)
+            .copied()
+            .unwrap_or(page_size);
+        let display_scroll_y = if display_page == self.current_page {
+            self.presentation_scroll_y
+        } else {
+            0.0
+        };
+
         let interactive = !self.overlays.any_open();
         let output = egui::CentralPanel::default()
             .frame(egui::Frame::none())
@@ -928,10 +954,10 @@ impl WofficesApp {
                 woffices_ui::render_presentation(
                     ui,
                     woffices_ui::PresentationState {
-                        page_size,
-                        view: self.page_views.get(&self.current_page),
+                        page_size: display_size,
+                        view: self.page_views.get(&display_page),
                         fit: self.presentation_fit,
-                        scroll_y: self.presentation_scroll_y,
+                        scroll_y: display_scroll_y,
                         page_theme: self.page_theme,
                         interactive,
                     },
@@ -939,7 +965,9 @@ impl WofficesApp {
             })
             .inner;
         self.canvas_rect = screen_rect;
-        self.presentation_scroll_y = output.scroll_y;
+        if display_page == self.current_page {
+            self.presentation_scroll_y = output.scroll_y;
+        }
         match output.action {
             Some(woffices_ui::PresentationAction::NextPage) => {
                 self.step_presentation_page(1);
