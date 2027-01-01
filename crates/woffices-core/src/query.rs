@@ -105,16 +105,66 @@ pub fn normalize_folder_key(raw: &str) -> String {
 #[must_use]
 pub fn folder_contains_document(folder: &str, document_path: &str) -> bool {
     let dir = normalize_folder_key(folder);
-    let doc = normalize_folder_key(document_path);
-    if dir.is_empty() || doc.is_empty() {
+    folder_contains_normalized(&dir, document_path)
+}
+
+/// Variante sin asignaciones por documento cuando `normalized_folder` ya pasó
+/// por [`normalize_folder_key`] una sola vez para toda la consulta.
+#[must_use]
+fn folder_contains_normalized(normalized_folder: &str, document_path: &str) -> bool {
+    let doc = crate::strip_verbatim_prefix(document_path.trim());
+    if normalized_folder.is_empty() || doc.is_empty() {
         return false;
     }
-    if dir.ends_with('\\') {
-        doc.starts_with(&dir)
-    } else {
-        doc.strip_prefix(&dir)
-            .is_some_and(|rest| rest.starts_with('\\'))
+
+    // Ruta rápida ASCII: solo exige ASCII en los bytes del prefijo comparado,
+    // así que nombres con acentos más adelante (p. ej. `\Auditoría\doc.pdf`)
+    // se aceptan o rechazan sin decodificar UTF-8 ni asignar memoria.
+    if normalized_folder.is_ascii() {
+        let dir_bytes = normalized_folder.as_bytes();
+        let doc_bytes = doc.as_bytes();
+        let mut fallback_unicode = false;
+        if doc_bytes.len() < dir_bytes.len() {
+            return false;
+        }
+        for (&db, &pb) in dir_bytes.iter().zip(doc_bytes.iter()) {
+            if pb >= 0x80 {
+                fallback_unicode = true;
+                break;
+            }
+            let norm_p = if pb == b'/' {
+                b'\\'
+            } else {
+                pb.to_ascii_lowercase()
+            };
+            if db != norm_p {
+                return false;
+            }
+        }
+        if !fallback_unicode {
+            if dir_bytes.ends_with(b"\\") {
+                return true;
+            }
+            let rest = &doc_bytes[dir_bytes.len()..];
+            return rest.first().is_some_and(|&b| b == b'\\' || b == b'/')
+                && rest.iter().skip(1).any(|&b| b != b'\\' && b != b'/');
+        }
     }
+
+    // Ruta Unicode sin asignar: normaliza separadores y minúsculas al vuelo.
+    let mut doc_chars = doc
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .flat_map(char::to_lowercase);
+    for dir_ch in normalized_folder.chars() {
+        if doc_chars.next() != Some(dir_ch) {
+            return false;
+        }
+    }
+    if normalized_folder.ends_with('\\') {
+        return true;
+    }
+    matches!(doc_chars.next(), Some('\\')) && doc_chars.any(|c| c != '\\')
 }
 
 /// Campo del documento sobre el que actúa el texto de búsqueda en el catálogo.
@@ -222,6 +272,15 @@ impl DocumentFilter {
     /// búsqueda.
     #[must_use]
     pub fn in_scope<D: QueryDocument + ?Sized>(&self, document: &D) -> bool {
+        let normalized_folder = self.folder.as_deref().map(normalize_folder_key);
+        self.in_scope_with_folder(document, normalized_folder.as_deref())
+    }
+
+    fn in_scope_with_folder<D: QueryDocument + ?Sized>(
+        &self,
+        document: &D,
+        normalized_folder: Option<&str>,
+    ) -> bool {
         if self
             .status
             .is_some_and(|status| document.status() != status)
@@ -242,10 +301,8 @@ impl DocumentFilter {
         }) {
             return false;
         }
-        if self
-            .folder
-            .as_deref()
-            .is_some_and(|folder| !folder_contains_document(folder, document.path()))
+        if normalized_folder
+            .is_some_and(|folder| !folder_contains_normalized(folder, document.path()))
         {
             return false;
         }
@@ -264,8 +321,10 @@ impl DocumentFilter {
     #[must_use]
     pub fn apply<D: QueryDocument>(&self, mut documents: Vec<D>) -> Vec<D> {
         let needle = self.search.trim().to_lowercase();
+        let normalized_folder = self.folder.as_deref().map(normalize_folder_key);
         documents.retain(|document| {
-            self.in_scope(document) && matches_search(document, &needle, self.search_field)
+            self.in_scope_with_folder(document, normalized_folder.as_deref())
+                && matches_search(document, &needle, self.search_field)
         });
         documents.sort_by(|left, right| compare(self.sort, left, right));
         documents
@@ -276,10 +335,12 @@ impl DocumentFilter {
     #[must_use]
     pub fn apply_refs<'a, D: QueryDocument>(&self, documents: &'a [D]) -> Vec<&'a D> {
         let needle = self.search.trim().to_lowercase();
+        let normalized_folder = self.folder.as_deref().map(normalize_folder_key);
         let mut keyed: Vec<(&'a D, OnceCell<String>)> = documents
             .iter()
             .filter(|document| {
-                self.in_scope(*document) && matches_search(*document, &needle, self.search_field)
+                self.in_scope_with_folder(*document, normalized_folder.as_deref())
+                    && matches_search(*document, &needle, self.search_field)
             })
             .map(|document| (document, OnceCell::new()))
             .collect();
@@ -749,6 +810,88 @@ mod tests {
         assert!(
             fast_us * 3 < legacy_us,
             "se esperaba >=3x mejora: legacy={legacy_us} µs, cached={fast_us} µs"
+        );
+    }
+
+    #[test]
+    fn folder_contains_normalized_matches_unicode_edges_and_outperforms_legacy() {
+        let legacy = |folder: &str, doc_path: &str| {
+            let dir = normalize_folder_key(folder);
+            let doc = normalize_folder_key(doc_path);
+            if dir.is_empty() || doc.is_empty() {
+                return false;
+            }
+            if dir.ends_with('\\') {
+                doc.starts_with(&dir)
+            } else {
+                doc.strip_prefix(&dir)
+                    .is_some_and(|rest| rest.starts_with('\\'))
+            }
+        };
+
+        let cases = [
+            (r"C:\Docs\Auditoría", r"\\?\C:\docs\auditoría\sub\a.pdf"),
+            (r"C:\Docs\Auditoría\", r"C:/Docs/Auditoría/a.pdf"),
+            (r"C:\Docs\Auditoría", r"C:\Docs\Auditoría\"),
+            (r"C:\Docs", r"C:\Docs2\manual.pdf"),
+            (r"C:\", r"C:\root.pdf"),
+            (r"C:\", r"C:\"),
+            (r"C:\Docs", r""),
+            (r"", r"C:\Docs\a.pdf"),
+            (r"C:\Docs", r"D:\Docs\a.pdf"),
+        ];
+        for (folder, doc_path) in cases {
+            let norm = normalize_folder_key(folder);
+            assert_eq!(
+                folder_contains_normalized(&norm, doc_path),
+                legacy(folder, doc_path),
+                "folder={folder:?}, doc={doc_path:?}"
+            );
+        }
+
+        let paths: Vec<String> = (0..10_000_usize)
+            .map(|i| match i % 4 {
+                0 => format!(r"\\?\C:\Users\Usuario\Documents\Proyecto\doc_{i}.pdf"),
+                1 => format!(r"C:/Users/Usuario/Documents/Otro/doc_{i}.pdf"),
+                2 => format!(r"C:\Users\Usuario\Documents\Proyecto2\doc_{i}.pdf"),
+                _ => format!(r"C:\Users\Usuario\Documents\Auditoría\doc_{i}.pdf"),
+            })
+            .collect();
+        let target = r"C:\Users\Usuario\Documents\Proyecto";
+        let norm_target = normalize_folder_key(target);
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_hits = 0_usize;
+        for _ in 0..5 {
+            for p in &paths {
+                if legacy(target, p) {
+                    legacy_hits += 1;
+                }
+            }
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let t_fast = std::time::Instant::now();
+        let mut fast_hits = 0_usize;
+        for _ in 0..5 {
+            for p in &paths {
+                if folder_contains_normalized(&norm_target, p) {
+                    fast_hits += 1;
+                }
+            }
+        }
+        let fast_us = t_fast.elapsed().as_micros();
+
+        assert_eq!(fast_hits, legacy_hits);
+        println!(
+            "[perf] folder_contains_normalized (10k paths × 5 passes): legacy={} µs, zero_alloc={} µs (speedup {:.2}x)",
+            legacy_us,
+            fast_us,
+            legacy_us as f64 / fast_us.max(1) as f64
+        );
+        assert!(
+            fast_us < legacy_us,
+            "se esperaba mejora sobre legacy: legacy={legacy_us} µs, zero_alloc={fast_us} µs"
         );
     }
 }

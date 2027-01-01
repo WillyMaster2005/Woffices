@@ -8,11 +8,15 @@ use pdfium_render::prelude::*;
 use woffices_core::{
     AnnotationKind, DocumentInfo, DocumentMetadata, ExtractedDocument, ExtractedPage, OutlineItem,
     PageAnnotation, PageObject, PageObjectKind, PageObjects, PageSize, PageText, PdfRect,
-    RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextChar, TextHit, TextStyle,
+    RasterImage, ReaderTheme, RenderQuality, RenderedPage, RenderedTile, TextChar, TextHit,
+    TextStyle, TileRect,
 };
 
 use crate::error::PdfError;
-use crate::filters::{ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme_with_images};
+use crate::filters::{
+    ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme_with_images,
+    clip_image_regions_to_tile,
+};
 
 /// Factor de calidad de la pasada rápida (vista previa inmediata).
 ///
@@ -33,6 +37,12 @@ const MAX_TEXTURE_DIM: f32 = 8192.0;
 /// sin cambiar el tamaño lógico con el que se dibuja la hoja.
 const MAX_PIXELS_FAST: f32 = 6_500_000.0;
 const MAX_PIXELS_SHARP: f32 = 16_000_000.0;
+/// Tamaño del *tile* en píxeles físicos para renderizado selectivo en zoom alto.
+pub const TILE_SIZE_PX: u32 = 512;
+/// Umbral de píxeles físicos de la hoja completa a partir del cual se activan *tiles*.
+pub const TILE_ACTIVATE_PIXELS: f32 = 4_000_000.0;
+/// Presupuesto máximo de la capa base cuando la hoja se sirve con *tiles*.
+pub const TILE_BASE_MAX_PIXELS: f32 = 4_000_000.0;
 /// Tope de coincidencias por búsqueda: evita listas enormes con una palabra
 /// común en un PDF largo. La barra muestra el recorte como tope.
 const MAX_TEXT_HITS: usize = 500;
@@ -60,6 +70,17 @@ pub enum RenderRequest {
         preserve_images: bool,
         quality: RenderQuality,
         /// Rotación temporal de vista en pasos de 90° horarios (`0..=3`), sin mutar el PDF.
+        rotation_quarter_turns: u8,
+        generation: u64,
+    },
+    /// Renderiza un recorte (*tile*) a escala física 1:1 para zoom alto sin asignar la hoja entera.
+    RenderTile {
+        page: usize,
+        rect: TileRect,
+        zoom: f32,
+        pixels_per_point: f32,
+        theme: ReaderTheme,
+        preserve_images: bool,
         rotation_quarter_turns: u8,
         generation: u64,
     },
@@ -180,6 +201,21 @@ pub enum RenderResponse {
         generation: u64,
         page: usize,
         quality: RenderQuality,
+    },
+    /// *Tile* de alta resolución listo para superponer sobre la capa base.
+    TileRendered {
+        generation: u64,
+        page: usize,
+        zoom: f32,
+        tile: RenderedTile,
+    },
+    /// El worker descartó u omitió un *tile* (obsoleto, rotado o página con formulario).
+    TileCancelled {
+        generation: u64,
+        page: usize,
+        rect: TileRect,
+        /// `true` cuando la página no soporta *tiles* (rotada o con campos `AcroForm`).
+        skip_page: bool,
     },
     Probed {
         document_id: String,
@@ -693,6 +729,133 @@ impl PdfEngine {
             c.insert(page_index, entry);
         }
         Ok(rendered)
+    }
+
+    /// Renderiza un *tile* rectangular a escala física 1:1 (`zoom * ppp`) sin
+    /// asignar el bitmap completo de la página.
+    ///
+    /// Devuelve `Ok(None)` cuando la rotación es distinta de 0° o la página
+    /// contiene campos de formulario interactivos (`AcroForm`), ya que
+    /// `FPDF_RenderPageBitmapWithMatrix` desactiva el render de formularios.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recibe página, rectángulo del tile, escala física, tema, preservación de imágenes y rotación"
+    )]
+    pub fn render_page_tile(
+        &self,
+        page_index: usize,
+        rect: TileRect,
+        zoom: f32,
+        pixels_per_point: f32,
+        theme: ReaderTheme,
+        preserve_images: bool,
+        rotation_quarter_turns: u8,
+    ) -> Result<Option<RenderedTile>, PdfError> {
+        if !rotation_quarter_turns.is_multiple_of(4) {
+            return Ok(None);
+        }
+        let doc = self.current_doc.as_ref().ok_or(PdfError::NoDocument)?;
+        let pages = doc.pages();
+        let total_pages = pages.len() as usize;
+        if page_index >= total_pages || page_index > u16::MAX as usize {
+            return Err(PdfError::PageOutOfRange {
+                page: page_index + 1,
+                total: total_pages,
+            });
+        }
+        let mut page = pages
+            .get(page_index as u16)
+            .map_err(|error| PdfError::Page {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
+        // Los widgets de formulario no se dibujan con matriz personalizada.
+        if page
+            .annotations()
+            .iter()
+            .any(|annot| annot.annotation_type() == PdfPageAnnotationType::Widget)
+        {
+            return Ok(None);
+        }
+
+        let base_width = page.width().value.max(1.0);
+        let base_height = page.height().value.max(1.0);
+        let scale = zoom.clamp(0.25, 4.0) * pixels_per_point.clamp(0.5, 4.0);
+        let full_w = (base_width * scale).round().max(1.0) as u32;
+        let full_h = (base_height * scale).round().max(1.0) as u32;
+        let Some(clamped) = clamp_tile_rect(rect, full_w, full_h) else {
+            return Ok(None);
+        };
+        let tile_w = clamped.width as i32;
+        let tile_h = clamped.height as i32;
+
+        let render_config = PdfRenderConfig::new()
+            .set_fixed_size(tile_w, tile_h)
+            .transform(
+                scale,
+                0.0,
+                0.0,
+                scale,
+                -(clamped.x as f32),
+                -(clamped.y as f32),
+            )
+            .map_err(|error| PdfError::Render {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?
+            .clip(0, 0, tile_w, tile_h)
+            .use_lcd_text_rendering(should_use_lcd_text(theme, 0));
+
+        let bitmap = page
+            .render_with_config(&render_config)
+            .map_err(|error| PdfError::Render {
+                page: page_index + 1,
+                detail: error.to_string(),
+            })?;
+
+        let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
+        drop(bitmap);
+
+        let local_regions = if preserve_images && !matches!(theme, ReaderTheme::Light) {
+            let cached = self
+                .image_region_cache
+                .lock()
+                .ok()
+                .and_then(|mut c| c.get(page_index));
+            let (full_regions, next_cache) =
+                collect_image_regions(doc, &mut page, full_w as usize, full_h as usize, cached);
+            if let Ok(mut c) = self.image_region_cache.lock() {
+                c.insert(page_index, next_cache);
+            }
+            clip_image_regions_to_tile(
+                &full_regions,
+                clamped.x as usize,
+                clamped.y as usize,
+                width,
+                height,
+            )
+        } else {
+            Vec::new()
+        };
+        apply_page_theme_with_images(
+            &mut rgba,
+            width,
+            height,
+            theme,
+            preserve_images,
+            &local_regions,
+        );
+
+        Ok(Some(RenderedTile {
+            rect: clamped,
+            full_width: full_w,
+            full_height: full_h,
+            image: RasterImage {
+                width,
+                height,
+                rgba,
+            },
+        }))
     }
 
     /// Renderiza una página de un PDF en memoria sin reemplazar el documento abierto.
@@ -1609,6 +1772,20 @@ const fn should_rotate_in_pdfium(steps: u8, theme: ReaderTheme, preserve_images:
     steps != 0 && !(preserve_images && !matches!(theme, ReaderTheme::Light))
 }
 
+fn clamp_tile_rect(rect: TileRect, full_width: u32, full_height: u32) -> Option<TileRect> {
+    if rect.x >= full_width || rect.y >= full_height || rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let width = rect.width.min(full_width - rect.x);
+    let height = rect.height.min(full_height - rect.y);
+    (width > 0 && height > 0).then_some(TileRect {
+        x: rect.x,
+        y: rect.y,
+        width,
+        height,
+    })
+}
+
 fn target_pixel_width(
     base_width: f32,
     base_height: f32,
@@ -2369,6 +2546,63 @@ pub(crate) fn handle_render_request(
                 Err(error) => RenderResponse::Error {
                     generation: request_generation,
                     message: error.to_string(),
+                },
+            };
+            let _ = responses.send(response);
+        }
+        RenderRequest::RenderTile {
+            page,
+            rect,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            rotation_quarter_turns,
+            generation: request_generation,
+        } => {
+            let is_stale = request_generation != current_generation.load(Ordering::Relaxed) || {
+                let packed = visible_range.load(Ordering::Relaxed);
+                let first = packed >> 32;
+                let last = packed & 0xffff_ffff;
+                (page as i64) < first || (page as i64) > last
+            };
+            if is_stale {
+                let _ = responses.send(RenderResponse::TileCancelled {
+                    generation: request_generation,
+                    page,
+                    rect,
+                    skip_page: false,
+                });
+                return;
+            }
+            let response = match &engine {
+                Some(engine) => match engine.render_page_tile(
+                    page,
+                    rect,
+                    zoom,
+                    pixels_per_point,
+                    theme,
+                    preserve_images,
+                    rotation_quarter_turns,
+                ) {
+                    Ok(Some(tile)) => RenderResponse::TileRendered {
+                        generation: request_generation,
+                        page,
+                        zoom,
+                        tile,
+                    },
+                    Ok(None) | Err(_) => RenderResponse::TileCancelled {
+                        generation: request_generation,
+                        page,
+                        rect,
+                        skip_page: true,
+                    },
+                },
+                None => RenderResponse::TileCancelled {
+                    generation: request_generation,
+                    page,
+                    rect,
+                    skip_page: true,
                 },
             };
             let _ = responses.send(response);
@@ -3250,6 +3484,86 @@ mod tests {
             (r90.image.width, r90.image.height)
         );
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn render_page_tile_matches_full_page_quadrants() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("woffices_tile_quad_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_asymmetric_corner_pdf()).expect("write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine.open_file(&path).expect("open temp PDF");
+
+        let full = engine
+            .render_page(
+                0,
+                2.0,
+                1.0,
+                ReaderTheme::Light,
+                false,
+                RenderQuality::Sharp,
+                0,
+            )
+            .expect("full render");
+        let fw = full.image.width as u32;
+        let fh = full.image.height as u32;
+        let mid_x = fw / 2;
+        let mid_y = fh / 2;
+        let quads = [
+            TileRect {
+                x: 0,
+                y: 0,
+                width: mid_x,
+                height: mid_y,
+            },
+            TileRect {
+                x: mid_x,
+                y: 0,
+                width: fw - mid_x,
+                height: mid_y,
+            },
+            TileRect {
+                x: 0,
+                y: mid_y,
+                width: mid_x,
+                height: fh - mid_y,
+            },
+            TileRect {
+                x: mid_x,
+                y: mid_y,
+                width: fw - mid_x,
+                height: fh - mid_y,
+            },
+        ];
+
+        for q in quads {
+            let tile = engine
+                .render_page_tile(0, q, 2.0, 1.0, ReaderTheme::Light, false, 0)
+                .expect("tile render")
+                .expect("tile present");
+            assert_eq!(tile.full_width, fw);
+            assert_eq!(tile.full_height, fh);
+            assert_eq!(tile.image.width as u32, q.width);
+            assert_eq!(tile.image.height as u32, q.height);
+            for y in 0..q.height as usize {
+                for x in 0..q.width as usize {
+                    let ti = (y * tile.image.width + x) * 4;
+                    let fi = ((q.y as usize + y) * full.image.width + (q.x as usize + x)) * 4;
+                    assert_eq!(
+                        &tile.image.rgba[ti..ti + 4],
+                        &full.image.rgba[fi..fi + 4],
+                        "mismatch en tile ({}, {}) local ({x}, {y})",
+                        q.x,
+                        q.y
+                    );
+                }
+            }
+        }
         let _ = std::fs::remove_file(&path);
     }
 }

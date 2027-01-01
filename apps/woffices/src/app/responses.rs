@@ -186,6 +186,52 @@ impl WofficesApp {
                         ctx.request_repaint();
                     }
                 }
+                RenderResponse::TileRendered {
+                    generation,
+                    page,
+                    zoom,
+                    tile,
+                } if !self.presentation_mode
+                    && !self.book_mode
+                    && self.tile_cache.matches_context(
+                        generation,
+                        zoom,
+                        self.pixels_per_point.clamp(0.5, 4.0),
+                    ) =>
+                {
+                    if tile.image.width > 0 && tile.image.height > 0 {
+                        let image = egui::ColorImage::from_rgba_premultiplied(
+                            [tile.image.width, tile.image.height],
+                            &tile.image.rgba,
+                        );
+                        let texture = ctx.load_texture(
+                            format!("pdf_tile_p{page}_{}_{}", tile.rect.x, tile.rect.y),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.tile_cache.insert(
+                            page,
+                            tile.rect,
+                            tile.full_width,
+                            tile.full_height,
+                            texture,
+                        );
+                        self.request_scroll_aware_repaint(ctx);
+                    } else {
+                        self.tile_cache.pending.remove(&(page, tile.rect));
+                    }
+                }
+                RenderResponse::TileCancelled {
+                    generation,
+                    page,
+                    rect,
+                    skip_page,
+                } if generation == self.generation => {
+                    self.tile_cache.pending.remove(&(page, rect));
+                    if skip_page {
+                        self.tile_cache.mark_skipped(page);
+                    }
+                }
                 RenderResponse::Error {
                     generation,
                     message,

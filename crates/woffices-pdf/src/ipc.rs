@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use woffices_core::{
     DocumentInfo, DocumentMetadata, ExtractedDocument, PageAnnotation, PageObjects, PageText,
-    PdfRect, PrintJob, RasterImage, ReaderTheme, RenderQuality, RenderedPage, TextHit,
+    PdfRect, PrintJob, RasterImage, ReaderTheme, RenderQuality, RenderedPage, RenderedTile,
+    TextHit, TileRect,
 };
 
 use crate::engine::{RenderRequest, RenderResponse};
@@ -279,6 +280,16 @@ pub(crate) enum IpcRequest {
         rotation_quarter_turns: u8,
         generation: u64,
     },
+    RenderTile {
+        page: usize,
+        rect: TileRect,
+        zoom: f32,
+        pixels_per_point: f32,
+        theme: ReaderTheme,
+        preserve_images: bool,
+        rotation_quarter_turns: u8,
+        generation: u64,
+    },
     Probe {
         document_id: String,
         path: PathBuf,
@@ -395,6 +406,23 @@ pub(crate) enum IpcResponse {
         generation: u64,
         page: usize,
         quality: RenderQuality,
+    },
+    TileRendered {
+        generation: u64,
+        page: usize,
+        zoom: f32,
+        rect: TileRect,
+        full_width: u32,
+        full_height: u32,
+        width: usize,
+        height: usize,
+    },
+    TileCancelled {
+        generation: u64,
+        page: usize,
+        rect: TileRect,
+        #[serde(default)]
+        skip_page: bool,
     },
     Probed {
         document_id: String,
@@ -790,6 +818,28 @@ pub(crate) fn encode_render_request(req: RenderRequest) -> (IpcRequest, Vec<u8>)
             },
             vec![],
         ),
+        RenderRequest::RenderTile {
+            page,
+            rect,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            rotation_quarter_turns,
+            generation,
+        } => (
+            IpcRequest::RenderTile {
+                page,
+                rect,
+                zoom,
+                pixels_per_point,
+                theme,
+                preserve_images,
+                rotation_quarter_turns,
+                generation,
+            },
+            vec![],
+        ),
         RenderRequest::Probe { document_id, path } => {
             (IpcRequest::Probe { document_id, path }, vec![])
         }
@@ -975,6 +1025,38 @@ pub(crate) fn encode_render_response(resp: RenderResponse) -> (IpcResponse, Vec<
                 generation,
                 page,
                 quality,
+            },
+            vec![],
+        ),
+        RenderResponse::TileRendered {
+            generation,
+            page,
+            zoom,
+            tile,
+        } => (
+            IpcResponse::TileRendered {
+                generation,
+                page,
+                zoom,
+                rect: tile.rect,
+                full_width: tile.full_width,
+                full_height: tile.full_height,
+                width: tile.image.width,
+                height: tile.image.height,
+            },
+            tile.image.rgba,
+        ),
+        RenderResponse::TileCancelled {
+            generation,
+            page,
+            rect,
+            skip_page,
+        } => (
+            IpcResponse::TileCancelled {
+                generation,
+                page,
+                rect,
+                skip_page,
             },
             vec![],
         ),
@@ -1307,6 +1389,37 @@ pub(crate) fn decode_render_response(
             generation,
             page,
             quality,
+        },
+        IpcResponse::TileRendered {
+            generation,
+            page,
+            zoom,
+            rect,
+            full_width,
+            full_height,
+            width,
+            height,
+        } => RenderResponse::TileRendered {
+            generation,
+            page,
+            zoom,
+            tile: RenderedTile {
+                rect,
+                full_width,
+                full_height,
+                image: validate_rgba(width, height, payload)?,
+            },
+        },
+        IpcResponse::TileCancelled {
+            generation,
+            page,
+            rect,
+            skip_page,
+        } => RenderResponse::TileCancelled {
+            generation,
+            page,
+            rect,
+            skip_page,
         },
         IpcResponse::Probed {
             document_id,

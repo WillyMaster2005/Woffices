@@ -72,6 +72,11 @@ enum InFlightMeta {
     Render {
         generation: u64,
     },
+    RenderTile {
+        generation: u64,
+        page: usize,
+        rect: woffices_core::TileRect,
+    },
     Probe {
         document_id: String,
     },
@@ -292,6 +297,16 @@ impl InFlightMeta {
             RenderRequest::Render { generation, .. } => Self::Render {
                 generation: *generation,
             },
+            RenderRequest::RenderTile {
+                generation,
+                page,
+                rect,
+                ..
+            } => Self::RenderTile {
+                generation: *generation,
+                page: *page,
+                rect: *rect,
+            },
             RenderRequest::Probe { document_id, .. } => Self::Probe {
                 document_id: document_id.clone(),
             },
@@ -370,6 +385,7 @@ impl InFlightMeta {
     const fn timeout(&self) -> Duration {
         match self {
             Self::Render { .. }
+            | Self::RenderTile { .. }
             | Self::PageThumbnail { .. }
             | Self::Text { .. }
             | Self::PageObjects { .. }
@@ -392,6 +408,16 @@ impl InFlightMeta {
             Self::Open { generation } | Self::Render { generation } => RenderResponse::Error {
                 generation,
                 message: message.to_owned(),
+            },
+            Self::RenderTile {
+                generation,
+                page,
+                rect,
+            } => RenderResponse::TileCancelled {
+                generation,
+                page,
+                rect,
+                skip_page: false,
             },
             Self::Probe { document_id } => RenderResponse::ProbeFailed {
                 document_id,
@@ -997,6 +1023,7 @@ fn request_priority(req: &RenderRequest) -> u8 {
             ..
         } => 1,
         RenderRequest::RenderPreviewPage { .. }
+        | RenderRequest::RenderTile { .. }
         | RenderRequest::Render {
             quality: woffices_core::RenderQuality::Sharp,
             ..
@@ -1066,6 +1093,37 @@ fn enqueue_coalesced(
                         generation: *generation,
                         page: *page,
                         quality: *quality,
+                    });
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        RenderRequest::RenderTile {
+            generation,
+            page,
+            rect,
+            ..
+        } => {
+            let mut idx = 0;
+            while idx < pending.len() {
+                let matches_dup = matches!(
+                    &pending[idx],
+                    RenderRequest::RenderTile {
+                        generation: g,
+                        page: p,
+                        rect: r,
+                        ..
+                    } if g == generation && p == page && r == rect
+                );
+                if matches_dup {
+                    let _ = pending.remove(idx);
+                    STAT_COALESCED.fetch_add(1, Ordering::Relaxed);
+                    let _ = responses.send(RenderResponse::TileCancelled {
+                        generation: *generation,
+                        page: *page,
+                        rect: *rect,
+                        skip_page: false,
                     });
                 } else {
                     idx += 1;
@@ -1390,6 +1448,24 @@ fn check_stale_before_dispatch(
                 quality: *quality,
             }))
         }
+        RenderRequest::RenderTile {
+            generation,
+            page,
+            rect,
+            ..
+        } => {
+            let first = packed_visible >> 32;
+            let last = packed_visible & 0xffff_ffff;
+            let stale = *generation != current_generation
+                || (*page as i64) < first
+                || (*page as i64) > last;
+            stale.then_some(Some(RenderResponse::TileCancelled {
+                generation: *generation,
+                page: *page,
+                rect: *rect,
+                skip_page: false,
+            }))
+        }
         RenderRequest::PageThumbnail {
             generation, page, ..
         } => (*generation != current_generation).then_some(Some(
@@ -1611,6 +1687,25 @@ fn decode_child_request(
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
+            generation,
+        },
+        IpcRequest::RenderTile {
+            page,
+            rect,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
+            rotation_quarter_turns,
+            generation,
+        } => RenderRequest::RenderTile {
+            page,
+            rect,
+            zoom,
+            pixels_per_point,
+            theme,
+            preserve_images,
             rotation_quarter_turns,
             generation,
         },

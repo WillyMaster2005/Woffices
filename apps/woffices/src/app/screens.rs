@@ -627,6 +627,8 @@ impl WofficesApp {
                     page_sizes: &self.page_sizes,
                     zoom: self.zoom,
                     views: &self.page_views,
+                    tiles: self.tile_cache.by_page(),
+                    zooming: self.zoom_settle_deadline.is_some(),
                     texts: canvas_texts,
                     total_pages: self.total_pages,
                     page_theme: self.page_theme,

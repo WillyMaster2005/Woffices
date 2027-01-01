@@ -53,6 +53,59 @@ impl ImageRegion {
     }
 }
 
+/// Recorta las regiones de imagen (en coordenadas de página completa) al *tile*
+/// `[tile_x..tile_x+tile_w, tile_y..tile_y+tile_h]`, trasladándolas al origen local del *tile*.
+pub(crate) fn clip_image_regions_to_tile(
+    regions: &[ImageRegion],
+    tile_x: usize,
+    tile_y: usize,
+    tile_w: usize,
+    tile_h: usize,
+) -> Vec<ImageRegion> {
+    let tx1 = tile_x.saturating_add(tile_w);
+    let ty1 = tile_y.saturating_add(tile_h);
+    let mut out = Vec::new();
+    for region in regions {
+        let rx0 = region.rect.x0.max(tile_x);
+        let ry0 = region.rect.y0.max(tile_y);
+        let rx1 = region.rect.x1.min(tx1);
+        let ry1 = region.rect.y1.min(ty1);
+        if rx1 <= rx0 || ry1 <= ry0 {
+            continue;
+        }
+        let local_rect =
+            ImagePixelRect::new(rx0 - tile_x, ry0 - tile_y, rx1 - tile_x, ry1 - tile_y);
+        let overlay = region.overlay.as_ref().and_then(|ov| {
+            let rw = rx1 - rx0;
+            let rh = ry1 - ry0;
+            if ov.width != region.rect.x1.saturating_sub(region.rect.x0)
+                || ov.height != region.rect.y1.saturating_sub(region.rect.y0)
+            {
+                return None;
+            }
+            let sx0 = rx0 - region.rect.x0;
+            let sy0 = ry0 - region.rect.y0;
+            let mut rgba = Vec::with_capacity(rw.saturating_mul(rh).saturating_mul(4));
+            for row in 0..rh {
+                let src_start = ((sy0 + row) * ov.width + sx0) * 4;
+                let src_end = src_start + rw * 4;
+                let slice = ov.rgba.get(src_start..src_end)?;
+                rgba.extend_from_slice(slice);
+            }
+            Some(ImageOverlay {
+                width: rw,
+                height: rh,
+                rgba,
+            })
+        });
+        out.push(ImageRegion {
+            rect: local_rect,
+            overlay,
+        });
+    }
+    out
+}
+
 #[inline]
 fn pixel_luma_and_chroma(pixel: &[u8; 4]) -> (u32, u8) {
     let r = u32::from(pixel[0]);

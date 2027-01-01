@@ -568,11 +568,27 @@ impl WofficesApp {
                 self.split.viewport_height * 0.5,
             )
         };
-        let doc_x = (self.split.scroll_offset.x + local_x) / old_zoom.max(0.001);
-        let doc_y = (self.split.scroll_offset.y + local_y) / old_zoom.max(0.001);
+        if let Some(ext) = &self.split.external {
+            self.split
+                .row_layout
+                .ensure(&ext.page_sizes, ext.total_pages, old_zoom, false);
+        } else {
+            self.split
+                .row_layout
+                .ensure(&self.page_sizes, self.total_pages, old_zoom, false);
+        }
+        let base_scroll = self
+            .split
+            .desired_scroll_offset
+            .unwrap_or(self.split.scroll_offset);
+        let doc_x = (base_scroll.x + local_x) / old_zoom.max(0.001);
+        let next_scroll_y =
+            self.split
+                .row_layout
+                .anchor_scroll_y(base_scroll.y, local_y, old_zoom, next_zoom);
         self.split.desired_scroll_offset = Some(egui::vec2(
             (doc_x * next_zoom - local_x).max(0.0),
-            (doc_y * next_zoom - local_y).max(0.0),
+            next_scroll_y,
         ));
         self.split.zoom = next_zoom;
         if let Some(ext) = self.split.external.as_mut() {
@@ -1244,6 +1260,12 @@ impl WofficesApp {
             let empty_blocks = FxHashMap::default();
             let output = ui
                 .push_id("split_right_canvas", |ui| {
+                    let empty_tiles = FxHashMap::default();
+                    let split_zooming = self
+                        .split
+                        .external
+                        .as_ref()
+                        .is_some_and(|ext| ext.zoom_settle_deadline.is_some());
                     render_canvas(
                         ui,
                         woffices_ui::CanvasDocument {
@@ -1251,6 +1273,8 @@ impl WofficesApp {
                             page_sizes: sizes,
                             zoom: self.split.zoom,
                             views,
+                            tiles: &empty_tiles,
+                            zooming: split_zooming,
                             texts,
                             total_pages,
                             page_theme: self.page_theme,

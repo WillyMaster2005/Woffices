@@ -34,8 +34,8 @@ pub use fonts::{
 pub use metadata::DocumentMetadata;
 pub use page::{
     AnnotationKind, DocumentInfo, OutlineItem, PageAnnotation, PageObject, PageObjectKind,
-    PageObjects, PageSize, PageText, RasterImage, RenderedPage, SystemFontHint, TextBlock,
-    TextChar, TextHit, TextPoint, TextSelection, TextStyle,
+    PageObjects, PageSize, PageText, RasterImage, RenderedPage, RenderedTile, SystemFontHint,
+    TextBlock, TextChar, TextHit, TextPoint, TextSelection, TextStyle, TileRect,
 };
 pub use paths::strip_verbatim_prefix;
 pub use print::{

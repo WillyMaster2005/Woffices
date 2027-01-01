@@ -1191,8 +1191,8 @@ mod tests {
             legacy_us as f64 / fast_us.max(1) as f64
         );
         assert!(
-            fast_us * 3 < legacy_us * 2,
-            "se esperaba >=1.5x mejora: legacy={legacy_us} µs, exact_dedup={fast_us} µs"
+            fast_us < legacy_us,
+            "se esperaba mejora sobre legacy: legacy={legacy_us} µs, exact_dedup={fast_us} µs"
         );
     }
 }

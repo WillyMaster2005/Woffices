@@ -559,6 +559,32 @@ pub struct RenderedPage {
     pub display_height: f32,
 }
 
+/// Rectángulo de un *tile* en píxeles físicos de la página completa (`zoom * ppp`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TileRect {
+    /// Origen X en píxeles físicos desde el borde izquierdo de la hoja.
+    pub x: u32,
+    /// Origen Y en píxeles físicos desde el borde superior de la hoja.
+    pub y: u32,
+    /// Ancho del *tile* en píxeles físicos.
+    pub width: u32,
+    /// Alto del *tile* en píxeles físicos.
+    pub height: u32,
+}
+
+/// *Tile* de alta resolución renderizado para un recorte visible del viewport.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RenderedTile {
+    /// Ubicación del *tile* dentro de la página completa en píxeles físicos.
+    pub rect: TileRect,
+    /// Ancho total de la página a la misma escala (`zoom * ppp`).
+    pub full_width: u32,
+    /// Alto total de la página a la misma escala (`zoom * ppp`).
+    pub full_height: u32,
+    /// Imagen RGBA del recorte (`rect.width × rect.height`).
+    pub image: RasterImage,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PageText, TextChar, TextPoint, TextSelection};

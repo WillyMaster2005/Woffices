@@ -23,7 +23,10 @@ mod win_sandbox;
 pub use child_worker::{
     PdfWorkerStats, pdf_worker_stats, run_pdf_worker_stdio, spawn_render_worker_process,
 };
-pub use engine::{PdfEngine, RenderRequest, RenderResponse, spawn_render_worker};
+pub use engine::{
+    PdfEngine, RenderRequest, RenderResponse, TILE_ACTIVATE_PIXELS, TILE_BASE_MAX_PIXELS,
+    TILE_SIZE_PX, spawn_render_worker,
+};
 pub use error::PdfError;
 pub use filters::{
     ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme, apply_page_theme_with_images,

@@ -357,7 +357,7 @@ fn paint_page_bands(
     let Some(view) = view else {
         return;
     };
-    super::canvas::paint_page_bands(painter, rect, view, tint);
+    super::canvas::paint_page_bands(painter, rect, view, tint, true);
 }
 
 /// Pinta la sombra sutil del pliegue central usando un único `Mesh` liviano.

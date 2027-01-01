@@ -17,8 +17,8 @@ pub use book::{
 pub use canvas::{
     AUTO_SCROLL_BAND, AUTO_SCROLL_MAX_SPEED, BoxHandle, CANVAS_BOTTOM_MARGIN, CANVAS_TOP_MARGIN,
     CanvasDocument, CanvasEditState, CanvasInteraction, CanvasOutput, ObjectDrag, PAGE_GAP,
-    PageBand, PageView, ROTATE_HANDLE_RADIUS, ROTATE_STEM_LENGTH, SPREAD_GAP, TextClick,
-    TextClickKind, TextDrag, align_galley_rows, auto_scroll_speed, box_handle_at,
+    PageBand, PageTileView, PageView, ROTATE_HANDLE_RADIUS, ROTATE_STEM_LENGTH, SPREAD_GAP,
+    TextClick, TextClickKind, TextDrag, align_galley_rows, auto_scroll_speed, box_handle_at,
     box_handle_at_rotated, box_handle_cursor, draw_dashed_rect, edit_operation_screen_rect,
     edit_resize_handle_rect, edit_resize_handle_rect_rotated, edit_textbox_handles,
     edit_textbox_rotate_handle, render_canvas, rotate_point_around, textbox_contains_rotated,

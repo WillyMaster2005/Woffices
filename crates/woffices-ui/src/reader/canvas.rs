@@ -28,6 +28,17 @@ pub struct PageBand {
     pub height: f32,
 }
 
+/// Recorte (*tile*) de alta resolución ya subido a la GPU para superponer en zoom alto.
+#[derive(Clone)]
+pub struct PageTileView {
+    /// `[x, y, width, height]` en píxeles físicos dentro de la página completa.
+    pub rect_px: [u32; 4],
+    /// `[full_width, full_height]` de la página completa a la escala del *tile*.
+    pub full_size_px: [u32; 2],
+    /// Textura GPU del *tile*.
+    pub texture: TextureHandle,
+}
+
 pub struct PageView {
     /// Franjas de arriba abajo; puede haber menos que la hoja completa
     /// mientras se está subiendo.
@@ -140,6 +151,11 @@ pub struct CanvasDocument<'a> {
     pub page_sizes: &'a [Vec2],
     pub zoom: f32,
     pub views: &'a FxHashMap<usize, PageView>,
+    /// *Tiles* de alta resolución superpuestos a la capa base en zoom alto.
+    pub tiles: &'a FxHashMap<usize, Vec<PageTileView>>,
+    /// `true` mientras hay un zoom progresivo en curso: omite el *pixel snapping*
+    /// para evitar temblores y saltos de ±1 px entre fotogramas.
+    pub zooming: bool,
     pub texts: &'a FxHashMap<usize, PageText>,
     pub total_pages: usize,
     pub page_theme: ReaderTheme,
@@ -241,6 +257,9 @@ pub fn render_canvas(
 
         let output = scroll.show(ui, |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                // `RowLayout` ya contabiliza exactamente `CANVAS_TOP_MARGIN` y `PAGE_GAP`:
+                // desactivamos `item_spacing.y` para no añadir `8 px` extra por fila visible.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(CANVAS_TOP_MARGIN);
 
                 let page_size =
@@ -422,6 +441,8 @@ fn render_page_sheet(
     let CanvasDocument {
         zoom,
         views,
+        tiles,
+        zooming,
         texts,
         page_theme,
         ..
@@ -546,7 +567,12 @@ fn render_page_sheet(
                 );
                 paint_edit_overlays(ui, rect, page, zoom, edits, true, page_theme);
             } else if let Some(view) = views.get(&page) {
-                paint_page_bands(ui.painter(), rect, view, Color32::WHITE);
+                paint_page_bands(ui.painter(), rect, view, Color32::WHITE, !zooming);
+                if let Some(page_tiles) = tiles.get(&page)
+                    && !page_tiles.is_empty()
+                {
+                    paint_page_tiles(ui.painter(), rect, page_tiles, !zooming);
+                }
                 if let Some(selected) = selection
                     && let Some(text) = texts.get(&page)
                     && let Some((from, to)) = selected.range_in(page, text.chars.len())
@@ -2187,22 +2213,27 @@ fn theme_pdf_color(color: PdfColor, theme: ReaderTheme) -> Color32 {
 /// Pinta las franjas de una [`PageView`] respetando su altura proporcional real
 /// aunque la subida esté incompleta (`complete == false`).
 ///
-/// Compartido por el lector continuo, el modo libro y presentación (`F5`) para
-/// evitar que una primera franja parcial se estire al 100 % de la página.
+/// Cuando `snap_pixels` es `true` (zoom estabilizado), alinea a la rejilla física
+/// 1:1 para nitidez máxima; durante zoom progresivo se desactiva para evitar temblores.
 pub(super) fn paint_page_bands(
     painter: &egui::Painter,
     rect: egui::Rect,
     view: &PageView,
     tint: Color32,
+    snap_pixels: bool,
 ) {
     let ppp = painter.ctx().pixels_per_point().max(1.0);
-    let total_tex_w = view.bands.first().map_or(0, |b| b.texture.size()[0]);
-    let total_tex_h = if view.complete {
-        view.bands.iter().map(|b| b.texture.size()[1]).sum()
+    let page_rect = if snap_pixels {
+        let total_tex_w = view.bands.first().map_or(0, |b| b.texture.size()[0]);
+        let total_tex_h = if view.complete {
+            view.bands.iter().map(|b| b.texture.size()[1]).sum()
+        } else {
+            0
+        };
+        align_page_rect_to_pixels(rect, total_tex_w, total_tex_h, ppp)
     } else {
-        0
+        rect
     };
-    let page_rect = align_page_rect_to_pixels(rect, total_tex_w, total_tex_h, ppp);
     let scale_y = if view.display_size.y > 1.0 {
         page_rect.height() / view.display_size.y
     } else {
@@ -2213,18 +2244,26 @@ pub(super) fn paint_page_bands(
     for (band_idx, band) in view.bands.iter().enumerate() {
         let y0 = if band_idx == 0 {
             page_rect.min.y
-        } else {
+        } else if snap_pixels {
             snap_to_pixel(page_rect.min.y + cum_height * scale_y, ppp)
+        } else {
+            page_rect.min.y + cum_height * scale_y
         };
         cum_height += band.height;
-        let y1 = band_bottom_y(
-            page_rect.min.y,
-            page_rect.max.y,
-            cum_height,
-            scale_y,
-            ppp,
-            view.complete && band_idx + 1 == band_count,
-        );
+        let y1 = if view.complete && band_idx + 1 == band_count {
+            page_rect.max.y
+        } else if snap_pixels {
+            band_bottom_y(
+                page_rect.min.y,
+                page_rect.max.y,
+                cum_height,
+                scale_y,
+                ppp,
+                false,
+            )
+        } else {
+            (page_rect.min.y + cum_height * scale_y).min(page_rect.max.y)
+        };
         let band_rect = egui::Rect::from_min_max(
             egui::pos2(page_rect.min.x, y0),
             egui::pos2(page_rect.max.x, y1.max(y0)),
@@ -2236,6 +2275,67 @@ pub(super) fn paint_page_bands(
             band_rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             tint,
+        );
+    }
+}
+
+/// Pinta los *tiles* nítidos 1:1 sobre la capa base, recortados al área de la hoja.
+fn paint_page_tiles(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    tiles: &[PageTileView],
+    snap_pixels: bool,
+) {
+    let ppp = painter.ctx().pixels_per_point().max(1.0);
+    let clip_painter = painter.with_clip_rect(rect);
+    for tile in tiles {
+        let [fw, fh] = tile.full_size_px;
+        if fw == 0 || fh == 0 {
+            continue;
+        }
+        let [tx, ty, tw, th] = tile.rect_px;
+        let page_rect = if snap_pixels {
+            align_page_rect_to_pixels(rect, fw as usize, fh as usize, ppp)
+        } else {
+            rect
+        };
+        let sx = page_rect.width() / fw as f32;
+        let sy = page_rect.height() / fh as f32;
+        let raw_x0 = page_rect.min.x + tx as f32 * sx;
+        let raw_y0 = page_rect.min.y + ty as f32 * sy;
+        let raw_x1 = page_rect.min.x + (tx + tw) as f32 * sx;
+        let raw_y1 = page_rect.min.y + (ty + th) as f32 * sy;
+        let x0 = if snap_pixels {
+            snap_to_pixel(raw_x0, ppp)
+        } else {
+            raw_x0
+        };
+        let y0 = if snap_pixels {
+            snap_to_pixel(raw_y0, ppp)
+        } else {
+            raw_y0
+        };
+        let x1 = if tx.saturating_add(tw) >= fw {
+            page_rect.max.x
+        } else if snap_pixels {
+            snap_to_pixel(raw_x1, ppp).min(page_rect.max.x)
+        } else {
+            raw_x1.min(page_rect.max.x)
+        };
+        let y1 = if ty.saturating_add(th) >= fh {
+            page_rect.max.y
+        } else if snap_pixels {
+            snap_to_pixel(raw_y1, ppp).min(page_rect.max.y)
+        } else {
+            raw_y1.min(page_rect.max.y)
+        };
+        let tile_rect =
+            egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1.max(x0), y1.max(y0)));
+        clip_painter.image(
+            tile.texture.id(),
+            tile_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
         );
     }
 }

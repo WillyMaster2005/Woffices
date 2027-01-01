@@ -24,6 +24,7 @@ mod shortcuts;
 mod split;
 mod tabs_io;
 mod thumbnails;
+mod tiles;
 mod watcher;
 
 use library_helpers::{
@@ -403,6 +404,8 @@ pub struct WofficesApp {
     show_minimap: bool,
     two_page: bool,
     page_views: FxHashMap<usize, PageView>,
+    /// Caché LRU de *tiles* 1:1 para zoom alto (`200%–400%`) y pósters grandes.
+    tile_cache: tiles::TileCache,
     /// Muestras reducidas RGB por página junto con el tema con el que se renderizaron.
     page_color_samples: FxHashMap<usize, (ReaderTheme, PageColorSample)>,
     /// Capa de texto por página, para seleccionar y copiar.
@@ -893,6 +896,7 @@ impl WofficesApp {
             show_minimap: false,
             two_page: false,
             page_views: FxHashMap::default(),
+            tile_cache: tiles::TileCache::default(),
             page_color_samples: FxHashMap::default(),
             page_texts: FxHashMap::default(),
             page_objects: FxHashMap::default(),

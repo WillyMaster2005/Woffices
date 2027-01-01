@@ -146,7 +146,7 @@ pub fn render_presentation(ui: &mut egui::Ui, state: PresentationState<'_>) -> P
         painter.rect_filled(page_rect, Rounding::ZERO, placeholder);
 
         if let Some(view) = state.view {
-            super::canvas::paint_page_bands(&painter, page_rect, view, Color32::WHITE);
+            super::canvas::paint_page_bands(&painter, page_rect, view, Color32::WHITE, true);
         }
     }
 

@@ -29,11 +29,15 @@ impl WofficesApp {
         } else {
             (self.viewport_width * 0.5, self.viewport_height * 0.5)
         };
-        let doc_x = (self.scroll_offset.x + local_x) / old_zoom.max(0.001);
-        let doc_y = (self.scroll_offset.y + local_y) / old_zoom.max(0.001);
+        self.ensure_row_layout();
+        let base_scroll = self.desired_scroll_offset.unwrap_or(self.scroll_offset);
+        let doc_x = (base_scroll.x + local_x) / old_zoom.max(0.001);
+        let next_scroll_y =
+            self.row_layout
+                .anchor_scroll_y(base_scroll.y, local_y, old_zoom, next_zoom);
         self.desired_scroll_offset = Some(egui::vec2(
             (doc_x * next_zoom - local_x).max(0.0),
-            (doc_y * next_zoom - local_y).max(0.0),
+            next_scroll_y,
         ));
 
         self.zoom = next_zoom;

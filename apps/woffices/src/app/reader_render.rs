@@ -21,6 +21,7 @@ impl WofficesApp {
         self.pending.clear();
         self.upload_queue.clear();
         self.outline_thumbnails_pending.clear();
+        self.tile_cache.clear();
         for view in self.page_views.values_mut() {
             view.generation = 0;
         }
@@ -40,6 +41,7 @@ impl WofficesApp {
         self.bump_generation();
         self.page_views.clear();
         self.page_color_samples.clear();
+        self.tile_cache.clear();
         self.presentation_last_page = None;
         self.clear_outline_thumbnails();
         self.pending.clear();
@@ -336,9 +338,22 @@ impl WofficesApp {
         wanted.sort_by_key(|(priority, _, _)| *priority);
 
         for (_, page, quality) in wanted {
+            let page_zoom = if !self.presentation_mode
+                && !self.book_mode
+                && let Some(&size) = self.page_sizes.get(page)
+                && super::tiles::should_use_tiles(
+                    size,
+                    self.zoom,
+                    self.pixels_per_point,
+                    self.view_rotation_steps,
+                ) {
+                super::tiles::base_layer_zoom(size, self.zoom, self.pixels_per_point)
+            } else {
+                self.zoom
+            };
             let _ = self.requests.send(RenderRequest::Render {
                 page,
-                zoom: self.zoom,
+                zoom: page_zoom,
                 pixels_per_point: self.pixels_per_point,
                 theme: self.page_theme,
                 preserve_images: self.preserve_images_for_theme(self.page_theme),
@@ -347,6 +362,100 @@ impl WofficesApp {
                 generation,
             });
             self.pending.insert(page, quality);
+        }
+
+        self.request_visible_tiles(first, last, generation);
+    }
+
+    /// Solicita *tiles* `512×512` a escala física 1:1 para las hojas visibles
+    /// que superen [`woffices_pdf::TILE_ACTIVATE_PIXELS`].
+    fn request_visible_tiles(&mut self, first: usize, last: usize, generation: u64) {
+        if self.presentation_mode || self.book_mode {
+            self.tile_cache.clear();
+            return;
+        }
+        // Durante un zoom progresivo mantenemos escalando suavemente los tiles y
+        // la capa base actuales sin descartarlos ni re-pedirlos hasta que se asiente.
+        if self.zoom_settle_deadline.is_some() {
+            return;
+        }
+        let any_tiled = (first..=last).any(|page| {
+            self.page_sizes.get(page).is_some_and(|&size| {
+                super::tiles::should_use_tiles(
+                    size,
+                    self.zoom,
+                    self.pixels_per_point,
+                    self.view_rotation_steps,
+                )
+            })
+        });
+        if !any_tiled {
+            self.tile_cache.clear();
+            return;
+        }
+
+        let ppp = self.pixels_per_point.clamp(0.5, 4.0);
+        let zoom = self.zoom.clamp(0.25, 4.0);
+        self.tile_cache.sync_context(generation, self.zoom, ppp);
+        let tick = self.tile_cache.next_tick();
+        let preserve_images = self.preserve_images_for_theme(self.page_theme);
+        let mut in_flight = self.tile_cache.pending.len();
+
+        for page in first..=last {
+            if self.tile_cache.is_skipped(page) {
+                continue;
+            }
+            let Some(&size) = self.page_sizes.get(page) else {
+                continue;
+            };
+            if !super::tiles::should_use_tiles(size, zoom, ppp, self.view_rotation_steps) {
+                continue;
+            }
+            let Some(&(_, page_rect)) = self.edit_page_rects.iter().find(|(p, _)| *p == page)
+            else {
+                continue;
+            };
+            let inter = page_rect.intersect(self.canvas_rect);
+            if !inter.is_positive() {
+                continue;
+            }
+            let scale = zoom * ppp;
+            let full_w = (size.x.max(1.0) * scale).round().max(1.0) as u32;
+            let full_h = (size.y.max(1.0) * scale).round().max(1.0) as u32;
+            let sx = full_w as f32 / page_rect.width().max(1.0);
+            let sy = full_h as f32 / page_rect.height().max(1.0);
+            let vis = super::tiles::plan_visible_tiles(
+                full_w,
+                full_h,
+                (inter.min.x - page_rect.min.x) * sx,
+                (inter.min.y - page_rect.min.y) * sy,
+                (inter.max.x - page_rect.min.x) * sx,
+                (inter.max.y - page_rect.min.y) * sy,
+                woffices_pdf::TILE_SIZE_PX,
+                1,
+            );
+            for rect in vis {
+                if self.tile_cache.touch_if_present(page, rect, tick)
+                    || self.tile_cache.pending.contains(&(page, rect))
+                {
+                    continue;
+                }
+                if in_flight >= super::tiles::MAX_TILES_IN_FLIGHT {
+                    return;
+                }
+                let _ = self.requests.send(RenderRequest::RenderTile {
+                    page,
+                    rect,
+                    zoom: self.zoom,
+                    pixels_per_point: ppp,
+                    theme: self.page_theme,
+                    preserve_images,
+                    rotation_quarter_turns: self.view_rotation_steps,
+                    generation,
+                });
+                self.tile_cache.pending.insert((page, rect));
+                in_flight += 1;
+            }
         }
     }
 

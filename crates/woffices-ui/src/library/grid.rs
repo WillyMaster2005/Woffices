@@ -32,23 +32,34 @@ pub fn compute_duplicate_title_ids_indexed(
 }
 
 fn compute_duplicate_title_ids_slice(documents: super::DocSlice<'_>) -> FxHashSet<String> {
-    let mut seen: FxHashMap<String, Option<usize>> =
+    // Primero resuelve duplicados exactos por `&str` prestado (0 asignaciones y
+    // sin `to_ascii_lowercase()`); solo las grafías nuevas pasan al mapa en minúsculas.
+    let mut exact_seen: FxHashMap<&str, Option<usize>> =
         FxHashMap::with_capacity_and_hasher(documents.len(), Default::default());
+    let mut lower_seen: FxHashMap<String, Option<usize>> = FxHashMap::default();
     let mut duplicates = FxHashSet::default();
     for (idx, doc) in documents.iter().enumerate() {
-        let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
-        match seen.get_mut(&key) {
-            None => {
-                seen.insert(key, Some(idx));
+        let clean = crate::display::clean_display_title(&doc.title);
+        if let Some(slot) = exact_seen.get_mut(clean) {
+            if let Some(first_idx) = slot.take()
+                && let Some(first) = documents.get(first_idx)
+            {
+                duplicates.insert(first.id.clone());
             }
-            Some(slot) => {
-                if let Some(first_idx) = slot.take()
-                    && let Some(first) = documents.get(first_idx)
-                {
-                    duplicates.insert(first.id.clone());
-                }
-                duplicates.insert(doc.id.clone());
+            duplicates.insert(doc.id.clone());
+            continue;
+        }
+        exact_seen.insert(clean, Some(idx));
+        let key = clean.to_ascii_lowercase();
+        if let Some(slot) = lower_seen.get_mut(&key) {
+            if let Some(first_idx) = slot.take()
+                && let Some(first) = documents.get(first_idx)
+            {
+                duplicates.insert(first.id.clone());
             }
+            duplicates.insert(doc.id.clone());
+        } else {
+            lower_seen.insert(key, Some(idx));
         }
     }
     duplicates
@@ -1060,6 +1071,71 @@ mod tests {
         assert!(
             cached_us * 5 < legacy_us,
             "se esperaba >=5x mejora: legacy={legacy_us} µs, cached={cached_us} µs"
+        );
+    }
+
+    #[test]
+    fn duplicate_title_ids_scratch_matches_to_ascii_lowercase_on_5k_docs() {
+        let docs: Vec<super::LibraryDocument> = (0..5_000_usize)
+            .map(|i| {
+                let title = if i % 2 == 0 {
+                    format!("manual técnico {}.pdf", i % 500)
+                } else {
+                    format!("Manual Técnico {}.pdf", i % 500)
+                };
+                synth_doc(i, &title)
+            })
+            .collect();
+
+        let legacy = |items: &[super::LibraryDocument]| {
+            let mut seen: super::FxHashMap<String, Option<usize>> =
+                super::FxHashMap::with_capacity_and_hasher(items.len(), Default::default());
+            let mut duplicates = super::FxHashSet::default();
+            for (idx, doc) in items.iter().enumerate() {
+                let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+                match seen.get_mut(&key) {
+                    None => {
+                        seen.insert(key, Some(idx));
+                    }
+                    Some(slot) => {
+                        if let Some(first_idx) = slot.take() {
+                            duplicates.insert(items[first_idx].id.clone());
+                        }
+                        duplicates.insert(doc.id.clone());
+                    }
+                }
+            }
+            duplicates
+        };
+
+        let expected = legacy(&docs);
+        let actual = super::compute_duplicate_title_ids(&docs);
+        assert_eq!(actual, expected);
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_sum = 0_usize;
+        for _ in 0..10 {
+            legacy_sum += std::hint::black_box(legacy(&docs)).len();
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let t_fast = std::time::Instant::now();
+        let mut fast_sum = 0_usize;
+        for _ in 0..10 {
+            fast_sum += std::hint::black_box(super::compute_duplicate_title_ids(&docs)).len();
+        }
+        let fast_us = t_fast.elapsed().as_micros();
+
+        assert_eq!(fast_sum, legacy_sum);
+        println!(
+            "[perf] duplicate_title_ids_exact_dedup (5k docs × 10 passes): legacy={} µs, exact_dedup={} µs (speedup {:.2}x)",
+            legacy_us,
+            fast_us,
+            legacy_us as f64 / fast_us.max(1) as f64
+        );
+        assert!(
+            fast_us < legacy_us,
+            "se esperaba mejora sobre legacy: legacy={legacy_us} µs, exact_dedup={fast_us} µs"
         );
     }
 }
