@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui;
+use rustc_hash::FxHashMap;
 use woffices_core::{DocumentFilter, DocumentStatus};
 use woffices_search::parse_query;
 use woffices_store::DocumentRecord;
-use woffices_ui::{SearchResultItem, SearchScope, Theme, messages};
+use woffices_ui::{LibraryDocument, SearchResultItem, SearchScope, Theme, messages};
 
 use super::folder_tree::build_folder_tree;
 use super::library_helpers::{
@@ -20,6 +21,15 @@ use super::library_helpers::{
 use super::reading_lists;
 use super::{Toast, WofficesApp};
 use crate::stats::summarize_stats;
+
+/// Construye un índice `ruta_en_minúsculas -> posición` para resolver pestañas en `O(1)`.
+pub(super) fn build_doc_index_by_path(docs: &[LibraryDocument]) -> FxHashMap<String, usize> {
+    let mut index = FxHashMap::with_capacity_and_hasher(docs.len(), Default::default());
+    for (idx, doc) in docs.iter().enumerate() {
+        index.entry(doc.path.to_ascii_lowercase()).or_insert(idx);
+    }
+    index
+}
 
 impl WofficesApp {
     pub(super) fn refresh_library(&mut self) {
@@ -61,6 +71,8 @@ impl WofficesApp {
                     .iter()
                     .map(|record| to_library_document(record, self.page_for(&record.id)))
                     .collect();
+                self.doc_index_by_path = build_doc_index_by_path(&self.all_documents);
+                self.catalog_version = self.catalog_version.wrapping_add(1);
                 self.search_suggestions = top_search_suggestion_indices(&self.all_documents, 4);
                 self.records = records;
                 self.catalog_error = None;
@@ -93,6 +105,8 @@ impl WofficesApp {
             .into_iter()
             .map(|record| to_library_document(record, self.page_for(&record.id)))
             .collect();
+        self.library_view.duplicate_title_ids =
+            woffices_ui::compute_duplicate_title_ids(&self.visible);
         self.active_filter = query;
         self.active_reading_list = self.library_view.reading_list.clone();
     }

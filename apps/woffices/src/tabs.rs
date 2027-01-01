@@ -106,6 +106,8 @@ pub struct Tab {
     pub path: PathBuf,
     /// Última posición conocida; `None` si aún no se abrió.
     pub position: Option<TabPosition>,
+    /// Si está fijada al inicio de la barra en formato compacto.
+    pub pinned: bool,
 }
 
 impl Tab {
@@ -115,6 +117,17 @@ impl Tab {
         Self {
             path,
             position: None,
+            pinned: false,
+        }
+    }
+
+    /// Pestaña fijada sin posición guardada.
+    #[must_use]
+    pub fn new_pinned(path: PathBuf) -> Self {
+        Self {
+            path,
+            position: None,
+            pinned: true,
         }
     }
 
@@ -136,11 +149,14 @@ pub struct Tabs {
     active: usize,
     /// Pila LIFO acotada de pestañas cerradas en esta sesión (`Ctrl+Shift+T`).
     closed: Vec<Tab>,
+    /// Contador monótono incrementado cada vez que muta el contenido/orden de `items`.
+    version: u64,
 }
 
 impl Tabs {
     /// Lista a partir de rutas, sin repetir y sin pasar del tope. Las rutas
     /// ausentes las descarta quien llama.
+    #[cfg(test)]
     #[must_use]
     pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Self {
         let mut list = Self::default();
@@ -149,6 +165,112 @@ impl Tabs {
         }
         list.active = 0;
         list
+    }
+
+    /// Reconstruye las pestañas agrupando primero las fijadas y preservando
+    /// su orden relativo.
+    #[must_use]
+    pub fn from_paths_with_pins(
+        paths: impl IntoIterator<Item = PathBuf>,
+        pinned_paths: &[PathBuf],
+    ) -> Self {
+        let mut list = Self::default();
+        let mut unpinned = Vec::new();
+        for path in paths {
+            let is_pinned = pinned_paths.iter().any(|p| p == &path);
+            if is_pinned {
+                list.push(Tab::new_pinned(path));
+            } else {
+                unpinned.push(path);
+            }
+        }
+        for path in unpinned {
+            list.push(Tab::new(path));
+        }
+        list.active = 0;
+        list
+    }
+
+    /// Versión monótona de la lista de pestañas (cambia solo si muta `items`).
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Cantidad de pestañas fijadas al inicio de la barra.
+    #[must_use]
+    pub fn pinned_count(&self) -> usize {
+        self.items.iter().take_while(|tab| tab.pinned).count()
+    }
+
+    /// Rutas fijadas en orden, para guardarlas en `config.toml`.
+    #[must_use]
+    pub fn pinned_paths(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .filter(|tab| tab.pinned)
+            .map(|tab| tab.path.clone())
+            .collect()
+    }
+
+    /// Reemplaza la lista completa de pestañas asegurando el prefijo fijado.
+    pub fn replace_all(&mut self, tabs: Vec<Tab>, active: usize) {
+        let active_path = tabs.get(active).map(|t| t.path.clone());
+        let mut pinned = Vec::new();
+        let mut regular = Vec::new();
+        for tab in tabs {
+            if pinned.len() + regular.len() >= MAX_TABS {
+                break;
+            }
+            if pinned
+                .iter()
+                .chain(regular.iter())
+                .any(|existing: &Tab| existing.path == tab.path)
+            {
+                continue;
+            }
+            if tab.pinned {
+                pinned.push(tab);
+            } else {
+                regular.push(tab);
+            }
+        }
+        pinned.extend(regular);
+        self.items = pinned;
+        self.active = active_path
+            .and_then(|path| self.items.iter().position(|t| t.path == path))
+            .unwrap_or(0);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// Alterna el estado fijado de una pestaña, moviéndola al bloque correcto
+    /// y manteniendo activa la misma hoja.
+    pub fn toggle_pin(&mut self, index: usize) -> Option<bool> {
+        let currently_pinned = self.items.get(index)?.pinned;
+        self.set_pinned(index, !currently_pinned);
+        Some(!currently_pinned)
+    }
+
+    /// Fija o desfija la pestaña indicada manteniendo el invariante de prefijo.
+    pub fn set_pinned(&mut self, index: usize, pinned: bool) -> bool {
+        let Some(current) = self.items.get(index) else {
+            return false;
+        };
+        if current.pinned == pinned {
+            return false;
+        }
+        let active_path = self.active().map(|tab| tab.path.clone());
+        let mut tab = self.items.remove(index);
+        tab.pinned = pinned;
+        let insert_at = self.pinned_count();
+        self.items.insert(insert_at, tab);
+        if let Some(path) = active_path
+            && let Some(new_active) = self.items.iter().position(|t| t.path == path)
+        {
+            self.active = new_active;
+        }
+        self.version = self.version.wrapping_add(1);
+        true
     }
 
     #[must_use]
@@ -181,14 +303,20 @@ impl Tabs {
         self.items.get_mut(self.active)
     }
 
-    /// Añade una pestaña al final y la activa. Devuelve `None` si ya está en la
-    /// lista o se alcanzó el tope.
+    /// Añade una pestaña al final de su bloque (fijadas o normales) y la activa.
+    /// Devuelve `None` si ya está en la lista o se alcanzó el tope.
     pub fn push(&mut self, tab: Tab) -> Option<usize> {
         if self.items.len() >= MAX_TABS || self.items.iter().any(|open| open.path == tab.path) {
             return None;
         }
-        self.items.push(tab);
-        self.active = self.items.len() - 1;
+        let insert_at = if tab.pinned {
+            self.pinned_count()
+        } else {
+            self.items.len()
+        };
+        self.items.insert(insert_at, tab);
+        self.active = insert_at;
+        self.version = self.version.wrapping_add(1);
         Some(self.active)
     }
 
@@ -212,6 +340,7 @@ impl Tabs {
         }
         let removed = self.items.remove(index);
         self.record_closed(removed);
+        self.version = self.version.wrapping_add(1);
         if self.items.is_empty() {
             self.active = 0;
             return None;
@@ -244,9 +373,13 @@ impl Tabs {
         !self.closed.is_empty()
     }
 
-    /// Mueve una pestaña de `from` a `to`, manteniendo activa la misma hoja.
+    /// Mueve una pestaña de `from` a `to` dentro de su mismo grupo (fijadas o
+    /// normales), manteniendo activa la misma hoja.
     pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
         if from >= self.items.len() || to >= self.items.len() || from == to {
+            return false;
+        }
+        if self.items[from].pinned != self.items[to].pinned {
             return false;
         }
         let tab = self.items.remove(from);
@@ -258,11 +391,13 @@ impl Tabs {
         } else if to <= self.active && self.active < from {
             self.active += 1;
         }
+        self.version = self.version.wrapping_add(1);
         true
     }
 
     /// Reemplaza la pestaña activa por otra; si no hay ninguna, la añade.
     pub fn replace_active(&mut self, tab: Tab) {
+        self.version = self.version.wrapping_add(1);
         if self.items.is_empty() {
             self.items.push(tab);
             self.active = 0;
@@ -492,5 +627,88 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, MAX_JUMP_HISTORY);
+    }
+
+    #[test]
+    fn pinning_groups_tabs_first_and_keeps_reorder_inside_group() {
+        let mut list = tabs(&["a", "b", "c", "d"]);
+        list.set_active(2); // "c"
+        assert_eq!(list.toggle_pin(2), Some(true));
+        assert_eq!(
+            list.paths(),
+            vec![path("c"), path("a"), path("b"), path("d")]
+        );
+        assert_eq!(list.active_index(), 0);
+        assert_eq!(list.pinned_count(), 1);
+
+        assert_eq!(list.toggle_pin(3), Some(true)); // "d"
+        assert_eq!(
+            list.paths(),
+            vec![path("c"), path("d"), path("a"), path("b")]
+        );
+        assert_eq!(list.pinned_count(), 2);
+        // No se cruza entre grupo fijado y normal.
+        assert!(!list.move_tab(0, 2));
+        assert!(!list.move_tab(2, 0));
+        // Sí se reordena dentro del mismo grupo.
+        assert!(list.move_tab(0, 1));
+        assert_eq!(
+            list.paths(),
+            vec![path("d"), path("c"), path("a"), path("b")]
+        );
+        assert_eq!(list.active_index(), 1);
+
+        assert_eq!(list.toggle_pin(0), Some(false)); // desfija "d"
+        assert_eq!(
+            list.paths(),
+            vec![path("c"), path("d"), path("a"), path("b")]
+        );
+        assert_eq!(list.pinned_count(), 1);
+    }
+
+    #[test]
+    fn from_paths_with_pins_restores_prefix_order() {
+        let list = Tabs::from_paths_with_pins(
+            [path("a"), path("b"), path("c"), path("d")],
+            &[path("d"), path("b")],
+        );
+        assert_eq!(list.pinned_count(), 2);
+        assert_eq!(
+            list.paths(),
+            vec![path("b"), path("d"), path("a"), path("c")]
+        );
+        assert_eq!(list.pinned_paths(), vec![path("b"), path("d")]);
+    }
+
+    #[test]
+    fn tabs_version_bumps_only_on_actual_mutations() {
+        let mut list = Tabs::default();
+        let v0 = list.version();
+        assert_eq!(list.push(Tab::new(path("a"))), Some(0));
+        let v1 = list.version();
+        assert!(v1 > v0);
+        assert_eq!(list.push(Tab::new(path("a"))), None);
+        assert_eq!(list.version(), v1);
+        assert_eq!(list.push(Tab::new(path("b"))), Some(1));
+        let v2 = list.version();
+        assert!(v2 > v1);
+        assert!(!list.move_tab(1, 1));
+        assert_eq!(list.version(), v2);
+        assert!(list.move_tab(0, 1));
+        let v3 = list.version();
+        assert!(v3 > v2);
+        assert!(!list.set_pinned(0, false));
+        assert_eq!(list.version(), v3);
+        assert_eq!(list.toggle_pin(0), Some(true));
+        let v4 = list.version();
+        assert!(v4 > v3);
+        assert!(list.close(1).is_some());
+        let v5 = list.version();
+        assert!(v5 > v4);
+        list.replace_active(Tab::new(path("c")));
+        let v6 = list.version();
+        assert!(v6 > v5);
+        list.replace_all(vec![Tab::new(path("d"))], 0);
+        assert!(list.version() > v6);
     }
 }

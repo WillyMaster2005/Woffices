@@ -65,6 +65,8 @@ pub enum ToolbarAction {
     ToggleBookFit,
     /// Exporta la página actual como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Copia un enlace profundo `woffices-docs://` a la página actual.
+    CopyPageLink,
     /// Abre el diálogo nativo de impresión (`Ctrl + P`, ADR-0020).
     Print,
     /// Activa o desactiva la barra flotante de edición sobre la hoja.
@@ -555,6 +557,20 @@ fn reader_more_menu(
                 close_menu = true;
             }
             crate::theme::hairline_divider_spaced(ui, 4.0);
+            if crate::theme::context_menu_item_tipped(
+                ui,
+                icons::LINK_SIMPLE,
+                tr("Copiar enlace a esta página", "Copy link to this page"),
+                None,
+                true,
+                Some(tr(
+                    "Copia un enlace woffices-docs:// para Obsidian, Notion o apuntes",
+                    "Copies a woffices-docs:// link for Obsidian, Notion, or notes",
+                )),
+            ) {
+                chosen = Some(ToolbarAction::CopyPageLink);
+                close_menu = true;
+            }
             if crate::theme::context_menu_item(
                 ui,
                 icons::IMAGE,

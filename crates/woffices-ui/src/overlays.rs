@@ -111,10 +111,20 @@ pub enum PaletteAction {
     SwitchTab(usize),
     /// Cierra una pestaña abierta por su índice.
     CloseTabAt(usize),
-    /// Cierra todas las pestañas abiertas.
+    /// Cierra todas las pestañas abiertas (conservando las fijadas).
     CloseAllTabs,
+    /// Fija o desfija la pestaña activa en formato compacto.
+    TogglePinActiveTab,
+    /// Abre el diálogo de sesiones listo para guardar las pestañas actuales.
+    SaveStudySession,
+    /// Abre el gestor de sesiones de estudio guardadas.
+    OpenStudySessions,
+    /// Restaura una sesión de estudio por su ID (conservando las fijadas actuales).
+    RestoreStudySession(String),
     /// Exporta la página actual del lector como imagen PNG (`RF-LEC-07`).
     ExportPage,
+    /// Copia un enlace profundo `woffices-docs://` a la página actual.
+    CopyPageLink,
     /// Exporta notas, marcados y marcadores personales a Markdown.
     ExportAnnotationsMarkdown,
     /// Exporta notas, marcados y marcadores personales a JSON.
@@ -299,11 +309,22 @@ fn items(query: &str, documents: &[LibraryDocument], context: PaletteContext) ->
     items_with_tabs(query, documents, context, &[])
 }
 
+#[cfg(test)]
 fn items_with_tabs(
     query: &str,
     documents: &[LibraryDocument],
     context: PaletteContext,
     open_tabs: &[PaletteTabItem<'_>],
+) -> Vec<Item> {
+    items_with_tabs_and_sessions(query, documents, context, open_tabs, &[])
+}
+
+fn items_with_tabs_and_sessions(
+    query: &str,
+    documents: &[LibraryDocument],
+    context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
+    sessions: &[crate::StudySessionItem<'_>],
 ) -> Vec<Item> {
     let needle = query.trim().to_lowercase();
     let mut items = Vec::new();
@@ -439,6 +460,24 @@ fn items_with_tabs(
                     );
                 }
             }
+            push_if_matches(
+                &mut items,
+                &needle,
+                Item {
+                    group: tr("LECTOR", "READER"),
+                    action: PaletteAction::CopyPageLink,
+                    icon: icons::LINK_SIMPLE,
+                    label: Cow::Borrowed(tr(
+                        "Copiar enlace a esta página",
+                        "Copy link to this page",
+                    )),
+                    subtitle: Cow::Borrowed(tr(
+                        "Enlace woffices-docs:// para Obsidian, Notion o apuntes",
+                        "woffices-docs:// link for Obsidian, Notion, or notes",
+                    )),
+                    keys: "",
+                },
+            );
             push_if_matches(
                 &mut items,
                 &needle,
@@ -981,10 +1020,94 @@ fn items_with_tabs(
     );
 
     if !open_tabs.is_empty() {
-        let close_all_subtitle = if crate::i18n::is_english() {
-            format!("Closes all {} open tabs", open_tabs.len())
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: tr("PESTAÑAS ABIERTAS", "OPEN TABS"),
+                action: PaletteAction::TogglePinActiveTab,
+                icon: icons::PUSH_PIN,
+                label: Cow::Borrowed(tr(
+                    "Fijar o desfijar pestaña actual",
+                    "Pin or unpin active tab",
+                )),
+                subtitle: Cow::Borrowed(tr(
+                    "Mantiene el documento compacto al inicio de la barra",
+                    "Keeps the document compact at the start of the tab bar",
+                )),
+                keys: "",
+            },
+        );
+        push_if_matches(
+            &mut items,
+            &needle,
+            Item {
+                group: tr("SESIONES DE ESTUDIO", "STUDY SESSIONS"),
+                action: PaletteAction::SaveStudySession,
+                icon: icons::STACK_PLUS,
+                label: Cow::Borrowed(tr("Guardar sesión de estudio…", "Save study session…")),
+                subtitle: Cow::Borrowed(tr(
+                    "Guarda las pestañas abiertas con su página exacta",
+                    "Saves open tabs with their exact reading page",
+                )),
+                keys: "",
+            },
+        );
+    }
+
+    push_if_matches(
+        &mut items,
+        &needle,
+        Item {
+            group: tr("SESIONES DE ESTUDIO", "STUDY SESSIONS"),
+            action: PaletteAction::OpenStudySessions,
+            icon: icons::STACK,
+            label: Cow::Borrowed(tr(
+                "Gestionar sesiones de estudio…",
+                "Manage study sessions…",
+            )),
+            subtitle: Cow::Owned(if crate::i18n::is_english() {
+                format!("{} saved sessions", sessions.len())
+            } else {
+                format!("{} sesiones guardadas", sessions.len())
+            }),
+            keys: "",
+        },
+    );
+    for session in sessions {
+        let label = if crate::i18n::is_english() {
+            format!("Restore session: {}", session.name)
         } else {
-            format!("Cierra las {} pestañas abiertas", open_tabs.len())
+            format!("Restaurar sesión: {}", session.name)
+        };
+        let subtitle = if crate::i18n::is_english() {
+            format!("{} tabs", session.tab_count)
+        } else {
+            format!("{} pestañas", session.tab_count)
+        };
+        if needle.is_empty()
+            || contains_ci(&label, &needle)
+            || contains_ci(session.name, &needle)
+            || contains_ci("sesión", &needle)
+            || contains_ci("sesion", &needle)
+            || contains_ci("session", &needle)
+        {
+            items.push(Item {
+                group: tr("SESIONES DE ESTUDIO", "STUDY SESSIONS"),
+                action: PaletteAction::RestoreStudySession(session.id.to_owned()),
+                icon: icons::STACK,
+                label: Cow::Owned(label),
+                subtitle: Cow::Owned(subtitle),
+                keys: "",
+            });
+        }
+    }
+
+    if !open_tabs.is_empty() {
+        let close_all_subtitle = if crate::i18n::is_english() {
+            format!("Closes unpinned tabs ({} open)", open_tabs.len())
+        } else {
+            format!("Cierra pestañas no fijadas ({} abiertas)", open_tabs.len())
         };
         push_if_matches(
             &mut items,
@@ -1109,11 +1232,24 @@ pub fn render_palette(
     context: PaletteContext,
     open_tabs: &[PaletteTabItem<'_>],
 ) -> Option<PaletteAction> {
+    render_palette_with_sessions(ctx, state, documents, context, open_tabs, &[])
+}
+
+/// Dibuja la paleta incluyendo sesiones de estudio guardadas.
+pub fn render_palette_with_sessions(
+    ctx: &egui::Context,
+    state: &mut PaletteState,
+    documents: &[LibraryDocument],
+    context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
+    sessions: &[crate::StudySessionItem<'_>],
+) -> Option<PaletteAction> {
     if !state.open {
         return None;
     }
 
-    let entries = items_with_tabs(&state.query, documents, context, open_tabs);
+    let entries =
+        items_with_tabs_and_sessions(&state.query, documents, context, open_tabs, sessions);
     if entries.is_empty() {
         state.active = 0;
     } else if state.active >= entries.len() {
@@ -1475,7 +1611,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title: "Biblioteca",
         rows: &[
             ("Abrir documento", "Enter"),
-            ("Ver detalles", "Espacio"),
+            ("Vista rápida (Quick Look)", "Espacio"),
             ("Cuadrícula / lista", "Ctrl 1 / Ctrl 2"),
             ("Selección múltiple", "Ctrl clic"),
         ],
@@ -1527,6 +1663,7 @@ pub fn shortcut_row_label(label: &'static str) -> &'static str {
         "Atajos de teclado" => tr("Atajos de teclado", "Keyboard shortcuts"),
         "Cerrar capa o volver" => tr("Cerrar capa o volver", "Close overlay or go back"),
         "Abrir documento" => tr("Abrir documento", "Open document"),
+        "Vista rápida (Quick Look)" => tr("Vista rápida (Quick Look)", "Quick Look preview"),
         "Ver detalles" => tr("Ver detalles", "View details"),
         "Cuadrícula / lista" => tr("Cuadrícula / lista", "Grid / list"),
         "Selección múltiple" => tr("Selección múltiple", "Multiple selection"),
@@ -2267,6 +2404,33 @@ mod tests {
         assert!(en_enter.iter().any(|item| {
             item.action == PaletteAction::ToggleBookMode && item.label == "Book mode (flip)"
         }));
+        let en_link = items("link", &[], base);
+        assert!(en_link.iter().any(|item| {
+            item.action == PaletteAction::CopyPageLink && item.label == "Copy link to this page"
+        }));
         crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let es_link = items("enlace", &[], base);
+        assert!(es_link.iter().any(|item| {
+            item.action == PaletteAction::CopyPageLink
+                && item.label == "Copiar enlace a esta página"
+        }));
+        let es_sessions = items_with_tabs_and_sessions(
+            "sesión",
+            &[],
+            base,
+            &[],
+            &[crate::StudySessionItem {
+                id: "s1",
+                name: "Auditoría",
+                updated_at: "2026-12-31T00:00:00Z",
+                tab_count: 3,
+                pinned_count: 1,
+            }],
+        );
+        assert!(
+            es_sessions
+                .iter()
+                .any(|item| item.action == PaletteAction::RestoreStudySession("s1".to_owned()))
+        );
     }
 }

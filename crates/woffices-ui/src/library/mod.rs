@@ -7,12 +7,18 @@ mod details;
 mod grid;
 mod header;
 mod list;
+mod quick_look;
 mod sidebar;
 mod topbar;
+
+pub use quick_look::{
+    QuickLookAction, QuickLookView, quick_look_modal_size, quick_look_page_rect, render_quick_look,
+};
 
 #[cfg(test)]
 use details::render_bulk_details;
 use details::render_details;
+pub use grid::compute_duplicate_title_ids;
 #[cfg(test)]
 use grid::grid_metrics;
 pub(crate) use grid::{
@@ -66,7 +72,7 @@ const MIN_CELL: f32 = 186.0;
 /// Relación alto/ancho de la portada (papel algo más alto que ancho).
 const COVER_RATIO: f32 = 1.38;
 /// Alto reservado bajo la portada para título (hasta 2 líneas), metadatos y avisos.
-const CARD_TEXT_HEIGHT: f32 = 62.0;
+const CARD_TEXT_HEIGHT: f32 = 70.0;
 
 /// Documento tal como lo presenta la biblioteca.
 #[derive(Clone, Debug)]
@@ -278,6 +284,8 @@ pub struct LibraryView {
     pub reset_scroll: bool,
     /// `true` para mostrar el logo `Woffices` en la barra lateral (se oculta cuando la pestaña fija ya lo muestra arriba).
     pub show_brand: bool,
+    /// IDs de documentos en `visible` que comparten título limpio (caché `O(1)` para cuadrícula).
+    pub duplicate_title_ids: rustc_hash::FxHashSet<String>,
 }
 
 impl Default for LibraryView {
@@ -324,6 +332,7 @@ impl Default for LibraryView {
             thumbnail_mats: FxHashMap::default(),
             reset_scroll: false,
             show_brand: true,
+            duplicate_title_ids: rustc_hash::FxHashSet::default(),
         }
     }
 }
@@ -332,6 +341,8 @@ impl Default for LibraryView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryAction {
     Open(String),
+    /// Abre la vista rápida flotante (*Quick Look*) sobre la biblioteca (`Espacio`).
+    QuickLook(String),
     Import,
     /// Marca o desmarca el documento como favorito.
     ToggleFavorite(String),
@@ -949,53 +960,156 @@ fn render_empty_library(
             }
             return;
         }
-        ui.label(
-            Theme::display_bold(
-                if library_is_empty {
-                    tr("Tu biblioteca está en calma", "Your library is quiet")
-                } else {
-                    tr(
-                        "No hay documentos en este filtro",
-                        "No documents match this filter",
-                    )
-                },
-                20.0,
-            )
-            .color(Theme::text_primary()),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(if library_is_empty {
-                tr(
+        if library_is_empty {
+            ui.label(
+                Theme::display_bold(
+                    tr("Tu biblioteca está en calma", "Your library is quiet"),
+                    20.0,
+                )
+                .color(Theme::text_primary()),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr(
                     "Añade una carpeta con PDFs. Woffices los referencia en su sitio, sin copiarlos.",
                     "Add a folder with PDFs. Woffices references them in place without copying.",
-                )
+                ))
+                .size(12.0)
+                .color(Theme::text_secondary()),
+            );
+            ui.add_space(18.0);
+            let label = if importing {
+                tr("Importando…", "Importing…").to_owned()
             } else {
-                tr(
-                    "Prueba con otro filtro o limpia la búsqueda.",
-                    "Try a different filter or clear the search.",
+                format!(
+                    "{}  {}",
+                    icons::FOLDER_PLUS,
+                    tr("Importar carpeta", "Import folder")
                 )
-            })
-            .size(12.0)
-            .color(Theme::text_secondary()),
+            };
+            let import = egui::Button::new(Theme::semibold(label, 13.0).color(Color32::WHITE))
+                .fill(Theme::accent_fill())
+                .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
+            if ui.add_enabled(!importing, import).clicked() {
+                *action = Some(LibraryAction::Import);
+            }
+            return;
+        }
+
+        let (icon, title, subtitle) = empty_filter_copy(view);
+        ui.label(RichText::new(icon).size(26.0).color(Theme::text_muted()));
+        ui.add_space(8.0);
+        ui.label(Theme::display_bold(title, 20.0).color(Theme::text_primary()));
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(subtitle)
+                .size(12.0)
+                .color(Theme::text_secondary()),
         );
-        ui.add_space(18.0);
-        let label = if importing {
-            tr("Importando…", "Importing…").to_owned()
-        } else {
-            format!(
-                "{}  {}",
-                icons::FOLDER_PLUS,
-                tr("Importar carpeta", "Import folder")
-            )
-        };
-        let import = egui::Button::new(Theme::semibold(label, 13.0).color(Color32::WHITE))
-        .fill(Theme::accent_fill())
-        .rounding(Rounding::same(crate::theme::RADIUS_CONTROL));
-        if ui.add_enabled(!importing, import).clicked() {
-            *action = Some(LibraryAction::Import);
+        ui.add_space(16.0);
+        if crate::theme::ghost_button(
+            ui,
+            tr("Ver todos los documentos", "View all documents"),
+            false,
+        )
+        .clicked()
+        {
+            sidebar::apply_scope_filter(view, DocumentScope::All);
         }
     });
+}
+
+fn empty_filter_copy(view: &LibraryView) -> (&'static str, &'static str, &'static str) {
+    if view.status == Some(DocumentStatus::Failed) {
+        return (
+            icons::CHECK,
+            tr("Sin documentos fallidos", "No failed documents"),
+            tr(
+                "Todos los archivos importados se leyeron correctamente.",
+                "All imported files loaded cleanly.",
+            ),
+        );
+    }
+    if view.status == Some(DocumentStatus::Missing) {
+        return (
+            icons::CHECK,
+            tr("Sin archivos faltantes", "No missing files"),
+            tr(
+                "Todas las rutas del catálogo existen en disco.",
+                "All catalog paths exist on disk.",
+            ),
+        );
+    }
+    if view.only_scanned {
+        return (
+            icons::FILE_TEXT,
+            tr("Sin PDFs sin texto", "No textless PDFs"),
+            tr(
+                "Todos los documentos ya tienen capa de texto o OCR.",
+                "All documents already have a text layer or OCR.",
+            ),
+        );
+    }
+    if view.reading_list.is_some() {
+        return (
+            icons::LIST_BULLETS,
+            tr("Esta lista está vacía", "This list is empty"),
+            tr(
+                "Añade documentos desde clic derecho o el panel de Detalles.",
+                "Add documents from the context menu or Details panel.",
+            ),
+        );
+    }
+    if view.tag.is_some() {
+        return (
+            icons::TAG,
+            tr(
+                "Sin documentos con esta etiqueta",
+                "No documents with this tag",
+            ),
+            tr(
+                "Etiqueta cualquier PDF desde el panel de Detalles.",
+                "Tag any PDF from the Details panel.",
+            ),
+        );
+    }
+    match view.filter {
+        DocumentScope::Favorites => (
+            icons::STAR,
+            tr("Aún no tienes favoritos", "No favorites yet"),
+            tr(
+                "Marca un documento con la estrella desde Detalles o clic derecho para tenerlo a mano.",
+                "Star a document from Details or the context menu to keep it handy.",
+            ),
+        ),
+        DocumentScope::Unread => (
+            icons::CHECK,
+            tr("Todo al día", "All caught up"),
+            tr(
+                "Ya leíste todos los documentos de tu biblioteca.",
+                "You have read every document in your library.",
+            ),
+        ),
+        DocumentScope::Recent => (
+            icons::CLOCK,
+            tr("Sin lecturas recientes", "No recent reads"),
+            tr(
+                "Abre cualquier documento para retomarlo aquí.",
+                "Open any document to pick it up here.",
+            ),
+        ),
+        DocumentScope::All => (
+            icons::MAGNIFYING_GLASS,
+            tr(
+                "No hay documentos en este filtro",
+                "No documents match this filter",
+            ),
+            tr(
+                "Prueba con otro filtro o limpia la selección.",
+                "Try a different filter or clear the selection.",
+            ),
+        ),
+    }
 }
 
 /// Etiqueta visible del criterio de orden.

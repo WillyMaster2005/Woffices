@@ -13,6 +13,7 @@ const GENERIC_AUTHORS: &[&str] = &[
     "unknown author",
     "sin autor",
     "windows user",
+    "usuario",
     "microsoft",
     "microsoft word",
     "libreoffice",
@@ -80,6 +81,7 @@ mod tests {
         assert_eq!(clean_display_author(Some("ADMIN")), None);
         assert_eq!(clean_display_author(Some("Author")), None);
         assert_eq!(clean_display_author(Some("Windows User")), None);
+        assert_eq!(clean_display_author(Some("USUARIO")), None);
         assert_eq!(clean_display_author(Some("Sin autor")), None);
         assert_eq!(
             clean_display_author(Some("  Miguel de Cervantes  ")),

@@ -26,10 +26,31 @@ impl WofficesApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if let crate::single_instance::InstanceCommand::Open(path) = command {
-                self.open_in_new_tab(path);
+            if let crate::single_instance::InstanceCommand::Open { path, page } = command {
+                self.open_in_new_tab_at(path, page);
             }
         }
+    }
+
+    /// Copia al portapapeles un enlace profundo `woffices-docs://open?path=...&page=N`.
+    pub(super) fn copy_page_link(&mut self, ctx: &egui::Context, page: usize) {
+        let Some(path) = self.current_path.as_deref() else {
+            return;
+        };
+        let Some(uri) = crate::platform::build_deep_link_uri(path, page) else {
+            self.show_toast(woffices_ui::tr(
+                "La ruta es demasiado larga para crear un enlace",
+                "Path is too long to build a link",
+            ));
+            return;
+        };
+        ctx.copy_text(uri);
+        let one_based = page.saturating_add(1);
+        self.show_toast(if woffices_ui::is_english() {
+            format!("Link copied (p. {one_based})")
+        } else {
+            format!("Enlace copiado (pág. {one_based})")
+        });
     }
 
     /// Aplica el zoom inicial cuando el lienzo ya conoce su viewport real.

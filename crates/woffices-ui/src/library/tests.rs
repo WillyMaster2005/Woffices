@@ -1347,3 +1347,49 @@ fn fit_cover_rect_keeps_portrait_and_handles_zero_sizes() {
     assert_eq!(fit_cover_rect(slot, [0, 135], true), slot);
     assert_eq!(fit_cover_rect(slot, [240, 0], false), slot);
 }
+
+#[test]
+fn empty_favorites_shows_contextual_copy_instead_of_import() {
+    crate::i18n::set_locale(crate::i18n::Locale::Es);
+    let ctx = egui::Context::default();
+    Theme::apply(&ctx);
+    let mut view = LibraryView {
+        filter: DocumentScope::Favorites,
+        ..LibraryView::default()
+    };
+    let mut action = None;
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(900.0, 600.0),
+            )),
+            ..egui::RawInput::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_empty_library(ui, &mut view, false, false, &mut action);
+            });
+        },
+    );
+    let texts: Vec<String> = output
+        .shapes
+        .into_iter()
+        .filter_map(|c| match c.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("Aún no tienes favoritos")),
+        "texts: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("Ver todos los documentos")),
+        "texts: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("Importar carpeta")),
+        "texts: {texts:?}"
+    );
+}

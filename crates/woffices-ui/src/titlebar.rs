@@ -56,21 +56,17 @@ pub struct TitlebarTabOptions {
 /// Dibuja la barra de título estilo navegador con las pestañas integradas en la misma fila
 /// que los controles de ventana (`—`, `□/❐`, `×`).
 ///
-/// Cuando `tabs` está vacío se muestra la franja compacta clásica de [`TITLEBAR_HEIGHT`].
+/// Cuando `tabs` está vacío conserva la pestaña fija `Woffices` (y su menú
+/// contextual con sesiones de estudio y reapertura) junto al botón `+`.
 #[must_use]
 pub fn render_titlebar_with_tabs(
     ctx: &egui::Context,
-    title: &str,
+    _title: &str,
     tabs: &[TabView<'_>],
     active: usize,
     recents: &[RecentTabItem<'_>],
     options: TitlebarTabOptions,
 ) -> Option<TabAction> {
-    if tabs.is_empty() {
-        render_titlebar(ctx, title);
-        return None;
-    }
-
     let (is_maximized, is_focused) = ctx.input(|input| {
         let vp = input.viewport();
         (vp.maximized.unwrap_or(false), vp.focused.unwrap_or(true))
@@ -88,6 +84,7 @@ pub fn render_titlebar_with_tabs(
                 egui::pos2((full.right() - controls_width).max(full.left()), full.top()),
                 full.max,
             );
+            let has_tabs = !tabs.is_empty();
             let list_rect = Rect::from_center_size(
                 egui::pos2(
                     controls_rect.left() - 6.0 - LIST_BTN_WIDTH * 0.5,
@@ -95,6 +92,11 @@ pub fn render_titlebar_with_tabs(
                 ),
                 Vec2::new(LIST_BTN_WIDTH, 28.0),
             );
+            let drag_right_edge = if has_tabs {
+                list_rect.left()
+            } else {
+                controls_rect.left() - 6.0
+            };
             let home_compact = full.width() < 740.0;
             let home_w = if home_compact {
                 HOME_TAB_COMPACT_WIDTH
@@ -105,17 +107,12 @@ pub fn render_titlebar_with_tabs(
                 egui::pos2(full.left() + 6.0 + home_w * 0.5, full.center().y),
                 Vec2::new(home_w, 28.0),
             );
-            if let Some(home_action) = pinned_home_tab(
-                ui,
-                home_rect,
-                home_compact,
-                is_focused,
-                options,
-                !tabs.is_empty(),
-            ) {
+            if let Some(home_action) =
+                pinned_home_tab(ui, home_rect, home_compact, is_focused, options, has_tabs)
+            {
                 action = Some(home_action);
             }
-            if options.active_emphasized && active != 0 {
+            if has_tabs && options.active_emphasized && active != 0 {
                 ui.painter().vline(
                     home_rect.right() + 2.5,
                     (full.center().y - 7.0)..=(full.center().y + 7.0),
@@ -125,7 +122,7 @@ pub fn render_titlebar_with_tabs(
 
             // Tira horizontal de pestañas + `+` abrazando la pestaña fija sin hueco muerto.
             let tabs_left = home_rect.right() + 5.0;
-            let tabs_right = (list_rect.left() - MIN_DRAG_GAP).max(tabs_left + 40.0);
+            let tabs_right = (drag_right_edge - MIN_DRAG_GAP).max(tabs_left + 40.0);
             let tabs_rect = Rect::from_min_max(
                 egui::pos2(tabs_left, full.center().y - 14.0),
                 egui::pos2(tabs_right, full.center().y + 14.0),
@@ -143,13 +140,13 @@ pub fn render_titlebar_with_tabs(
                 if tab_action.is_some() {
                     action = tab_action;
                 }
-                tabs_end_x = end_x.clamp(tabs_left, list_rect.left());
+                tabs_end_x = end_x.clamp(tabs_left, drag_right_edge);
             });
 
-            // Todo el hueco libre entre `+` y `n ⌄` sirve para arrastrar la ventana.
+            // Todo el hueco libre entre `+` y `n ⌄` (o los controles) sirve para arrastrar.
             let drag_rect = Rect::from_min_max(
                 egui::pos2(tabs_end_x, full.top()),
-                egui::pos2(list_rect.left().max(tabs_end_x), full.bottom()),
+                egui::pos2(drag_right_edge.max(tabs_end_x), full.bottom()),
             );
             if drag_rect.width() > 2.0 {
                 let drag_resp = ui.interact(
@@ -164,12 +161,14 @@ pub fn render_titlebar_with_tabs(
                 }
             }
 
-            // Botón contador `n ⌄` alineado justo antes de los controles de ventana.
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-                if let Some(next) = tabs_list_button(ui, tabs, active) {
-                    action = Some(next);
-                }
-            });
+            // Botón contador `n ⌄` alineado justo antes de los controles cuando hay pestañas.
+            if has_tabs {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+                    if let Some(next) = tabs_list_button(ui, tabs, active) {
+                        action = Some(next);
+                    }
+                });
+            }
 
             paint_window_controls(
                 ui,
@@ -348,6 +347,17 @@ fn pinned_home_tab(
             true,
         ) {
             action = Some(TabAction::ShowShortcuts);
+            ui.close_menu();
+        }
+        crate::theme::hairline_divider_spaced(ui, 4.0);
+        if crate::theme::context_menu_item(
+            ui,
+            icons::STACK,
+            tr("Sesiones de estudio…", "Study sessions…"),
+            None,
+            true,
+        ) {
+            action = Some(TabAction::OpenStudySessions);
             ui.close_menu();
         }
         crate::theme::hairline_divider_spaced(ui, 4.0);
@@ -787,10 +797,12 @@ mod tests {
             TabView {
                 title: "Omslag.indd",
                 path: r"C:\docs\Omslag.indd.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Auditoría",
                 path: r"C:\docs\Auditoria.pdf",
+                pinned: false,
             },
         ];
         let out = ctx.run(
@@ -839,22 +851,27 @@ mod tests {
             TabView {
                 title: "Omslag.indd",
                 path: r"C:\d\1.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Auditoría. Un enfoque integral",
                 path: r"C:\d\2.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Dialnet-AuditoriaEnLasEmpresas",
                 path: r"C:\d\3.pdf",
+                pinned: false,
             },
             TabView {
                 title: "La nave de los locos",
                 path: r"C:\d\4.pdf",
+                pinned: false,
             },
             TabView {
                 title: "KeyLab mkII FL Studio User Guide",
                 path: r"C:\d\5.pdf",
+                pinned: false,
             },
         ];
         let out = ctx.run(
@@ -905,6 +922,7 @@ mod tests {
             .map(|_| TabView {
                 title: "Documento de prueba largo",
                 path: r"C:\docs\doc.pdf",
+                pinned: false,
             })
             .collect();
         let out = ctx.run(
@@ -956,6 +974,7 @@ mod tests {
         let tabs = [TabView {
             title: "Manual",
             path: r"C:\docs\Manual.pdf",
+            pinned: false,
         }];
         let home_center = egui::pos2(58.0, TITLEBAR_TABS_HEIGHT * 0.5);
         let input = |events: Vec<egui::Event>| egui::RawInput {
@@ -1043,5 +1062,42 @@ mod tests {
             assert_eq!(emitted, Some(TabAction::OpenSettings));
         }
         crate::i18n::set_locale(crate::i18n::Locale::Es);
+    }
+
+    #[test]
+    fn empty_tabs_keep_home_tab_and_hide_counter() {
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 640.0));
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                let _ = render_titlebar_with_tabs(
+                    ctx,
+                    "Woffices Docs",
+                    &[],
+                    0,
+                    &[],
+                    TitlebarTabOptions::default(),
+                );
+            },
+        );
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Woffices"), "texts: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t.starts_with("0 ")),
+            "texts: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == crate::icons::PLUS));
     }
 }

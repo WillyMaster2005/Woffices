@@ -9,7 +9,7 @@ pub(crate) enum LibraryShortcut {
     Grid,
     List,
     OpenSelected,
-    ShowDetails,
+    QuickLook,
     CloseDetails,
     SelectAll,
 }
@@ -38,7 +38,7 @@ pub(crate) fn library_shortcut(
     }
     match key {
         egui::Key::Enter => Some(LibraryShortcut::OpenSelected),
-        egui::Key::Space => Some(LibraryShortcut::ShowDetails),
+        egui::Key::Space => Some(LibraryShortcut::QuickLook),
         egui::Key::Escape => Some(LibraryShortcut::CloseDetails),
         _ => None,
     }

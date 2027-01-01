@@ -41,17 +41,17 @@ pub(super) enum SplitFocus {
 
 /// Proceso hijo `--pdf-worker` secundario, creado de forma perezosa solo en modo 2 PDFs.
 pub(super) struct SplitWorker {
-    requests: Sender<RenderRequest>,
-    responses: Receiver<RenderResponse>,
-    current_generation: Arc<AtomicU64>,
-    visible_range: Arc<AtomicI64>,
+    pub(super) requests: Sender<RenderRequest>,
+    pub(super) responses: Receiver<RenderResponse>,
+    pub(super) current_generation: Arc<AtomicU64>,
+    pub(super) visible_range: Arc<AtomicI64>,
     #[allow(dead_code)]
     search_generation: Arc<AtomicU64>,
-    repaint_ctx: Arc<OnceLock<egui::Context>>,
+    pub(super) repaint_ctx: Arc<OnceLock<egui::Context>>,
 }
 
 impl SplitWorker {
-    fn spawn() -> Result<Self, String> {
+    pub(super) fn spawn() -> Result<Self, String> {
         let worker_exe = std::env::current_exe()
             .map_err(|e| format!("no se pudo localizar el ejecutable para --pdf-worker: {e}"))?;
         let (requests, request_receiver) = channel();

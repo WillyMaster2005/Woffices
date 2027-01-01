@@ -28,6 +28,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 | [0022](0022-ocr-local-opcional.md) | OCR local opcional (`woffices-ocr`: `Windows.Media.Ocr` + Tesseract externo) | Aceptada |
 | [0023](0023-vista-dividida-lector.md) | Vista dividida del lector (mismo PDF o segundo `--pdf-worker` perezoso) | Aceptada |
 | [0024](0024-modo-libro-lector.md) | Modo libro (*Hojear*) con pliegos centrados, portada suelta y lomo editorial | Aceptada |
+| [0025](0025-pestanas-fijadas-sesiones-estudio.md) | Pestañas fijadas compactas y sesiones de estudio locales (`study-sessions.json`) | Aceptada |
 
 ---
 

@@ -168,6 +168,9 @@ impl WofficesApp {
                                         });
                                     }
                                 }
+                                Some(OutlineAction::CopyPageLink { page }) => {
+                                    self.copy_page_link(ctx, page);
+                                }
                                 Some(OutlineAction::AddBookmark) => {
                                     self.add_bookmark_on_current_page();
                                 }
@@ -973,7 +976,9 @@ impl WofficesApp {
                 .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned())
         });
         let has_tabs = !self.tabs.is_empty();
-        self.library_view.show_brand = !has_tabs;
+        // La pestaña fija `Woffices` ahora es siempre visible fuera de Onboarding,
+        // así que la barra lateral no debe repetir el logo.
+        self.library_view.show_brand = false;
         let continue_reading = if has_tabs {
             None
         } else {
@@ -994,6 +999,7 @@ impl WofficesApp {
         }
         match library_action {
             Some(LibraryAction::Open(id)) => self.open_document_by_id(&id),
+            Some(LibraryAction::QuickLook(id)) => self.open_quick_look(&id),
             Some(LibraryAction::Import) => self.import_folder(),
             Some(LibraryAction::ToggleFavorite(id)) => self.toggle_favorite(&id),
             Some(LibraryAction::ToggleRead(id)) => self.toggle_read(&id, false),
@@ -1086,6 +1092,7 @@ impl WofficesApp {
         }
         self.render_clear_missing_confirm(ctx);
         self.render_print_dialog(ctx);
+        self.tick_quick_look(ctx);
 
         self.render_library_notice(ctx);
     }
@@ -1553,7 +1560,7 @@ impl WofficesApp {
 
     /// Atajos globales: no pisan la paleta ni el diálogo de atajos.
     pub(super) fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.overlays.any_open() {
+        if self.overlays.any_open() || self.quick_look.is_some() {
             return;
         }
 
@@ -1706,22 +1713,43 @@ impl WofficesApp {
             self.leave_screen();
         }
     }
+}
 
-    pub(super) fn open_tab_entries(&self) -> Vec<(String, String)> {
-        self.tabs
-            .items()
-            .iter()
-            .map(|tab| {
-                let path_str = tab.path.display().to_string();
-                let title = self
-                    .all_documents
-                    .iter()
-                    .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
-                    .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
-                    .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
-                (title, path_str)
-            })
-            .collect()
+/// Rellena `out` con `(título_limpio, ruta)` resolviendo cada pestaña en `O(1)`
+/// mediante `doc_index_by_path` y reutilizando el buffer existente.
+pub(super) fn fill_open_tab_entries(
+    out: &mut Vec<(String, String)>,
+    tabs: &crate::tabs::Tabs,
+    docs: &[LibraryDocument],
+    doc_index_by_path: &FxHashMap<String, usize>,
+) {
+    out.clear();
+    out.reserve(tabs.len());
+    for tab in tabs.items() {
+        let path_str = tab.path.display().to_string();
+        let key = path_str.to_ascii_lowercase();
+        let title = doc_index_by_path
+            .get(&key)
+            .and_then(|&idx| docs.get(idx))
+            .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+            .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
+        out.push((title, path_str));
+    }
+}
+
+impl WofficesApp {
+    pub(super) fn sync_open_tab_entries_cache(&mut self) {
+        let key = (self.catalog_version, self.tabs.version());
+        if self.tab_entries_cache_key == Some(key) {
+            return;
+        }
+        fill_open_tab_entries(
+            &mut self.tab_entries_cache,
+            &self.tabs,
+            &self.all_documents,
+            &self.doc_index_by_path,
+        );
+        self.tab_entries_cache_key = Some(key);
     }
 
     pub(super) fn render_layers(&mut self, ctx: &egui::Context) {
@@ -1744,9 +1772,10 @@ impl WofficesApp {
             ingest_paused: self.config.ingest.paused,
         };
         if self.overlays.palette.open {
-            let tab_entries = self.open_tab_entries();
+            self.sync_open_tab_entries_cache();
             let active_tab = self.tabs.active_index();
-            let open_tabs: Vec<woffices_ui::PaletteTabItem<'_>> = tab_entries
+            let open_tabs: Vec<woffices_ui::PaletteTabItem<'_>> = self
+                .tab_entries_cache
                 .iter()
                 .enumerate()
                 .map(|(index, (title, path))| woffices_ui::PaletteTabItem {
@@ -1756,16 +1785,19 @@ impl WofficesApp {
                     active: index == active_tab,
                 })
                 .collect();
-            if let Some(action) = render_palette(
+            let session_items = sessions::session_items(&self.study_sessions);
+            if let Some(action) = woffices_ui::render_palette_with_sessions(
                 ctx,
                 &mut self.overlays.palette,
                 &self.all_documents,
                 palette_ctx,
                 &open_tabs,
+                &session_items,
             ) {
                 self.handle_palette_action(ctx, action);
             }
         }
+        self.render_study_sessions_overlay(ctx);
         self.render_shortcuts_dialog_and_overlays(ctx);
 
         let hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());

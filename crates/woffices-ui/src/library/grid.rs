@@ -1,6 +1,7 @@
 //! Vista en cuadrícula, tarjetas de documento y pintado de portadas/facsímiles.
 
 use egui::{Align, Color32, Layout, Rect, RichText, Rounding, Stroke, Vec2};
+use rustc_hash::{FxHashMap, FxHashSet};
 use woffices_core::{DocumentStatus, OcrJobStatus, TextSource};
 
 use super::list::{document_context_menu, handle_document_response};
@@ -12,10 +13,36 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::theme::Theme;
 
+/// Devuelve los `id` de documentos que comparten título limpio (sin distinguir mayúsculas).
+///
+/// Se calcula una sola vez al refrescar `visible` para que `render_grid` consulte
+/// en `O(1)` sin asignaciones por frame.
+#[must_use]
+pub fn compute_duplicate_title_ids(documents: &[LibraryDocument]) -> FxHashSet<String> {
+    let mut seen: FxHashMap<String, Option<usize>> =
+        FxHashMap::with_capacity_and_hasher(documents.len(), Default::default());
+    let mut duplicates = FxHashSet::default();
+    for (idx, doc) in documents.iter().enumerate() {
+        let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+        match seen.get_mut(&key) {
+            None => {
+                seen.insert(key, Some(idx));
+            }
+            Some(slot) => {
+                if let Some(first_idx) = slot.take() {
+                    duplicates.insert(documents[first_idx].id.clone());
+                }
+                duplicates.insert(doc.id.clone());
+            }
+        }
+    }
+    duplicates
+}
+
 /// Métricas de la retícula según la densidad elegida (sin cambiar tipografía).
 pub(super) const fn grid_metrics(compact: bool) -> (f32, f32, f32, f32) {
     if compact {
-        (6.0, 12.0, 152.0, 56.0)
+        (6.0, 12.0, 152.0, 64.0)
     } else {
         (CARD_PAD, GRID_GAP, MIN_CELL, CARD_TEXT_HEIGHT)
     }
@@ -41,11 +68,6 @@ pub(super) fn render_grid(
     let rows = documents.len().div_ceil(columns);
 
     view.visible_doc_range = 0..0;
-    let mut title_counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
-    for doc in documents {
-        let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
-        *title_counts.entry(key).or_default() += 1;
-    }
     let scroll_id = ui.make_persistent_id("library_grid_scroll");
     if std::mem::take(&mut view.reset_scroll) {
         crate::scroll::reset_smooth_scroll(ui.ctx(), scroll_id);
@@ -93,9 +115,9 @@ pub(super) fn render_grid(
                             .unwrap_or(false);
                         let thumb = thumbnails.get(&doc.id).copied();
                         let mat_colors = thumb.and_then(|id| view.thumbnail_mats.get(&id).copied());
-                        let title_key =
-                            crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
-                        let disambiguate = (title_counts.get(&title_key).copied().unwrap_or(0) > 1)
+                        let disambiguate = view
+                            .duplicate_title_ids
+                            .contains(&doc.id)
                             .then(|| filename_stem(&doc.path));
                         let response = document_card(
                             ui,
@@ -389,13 +411,17 @@ fn document_card(
                 .max_rect(text_rect)
                 .layout(Layout::top_down(Align::Min)),
         );
+        text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
         text_ui.spacing_mut().item_spacing.y = 2.0;
 
-        // Título de hasta 2 líneas limpias antes de truncar.
-        let title_text = ellipsize_two_lines(crate::display::clean_display_title(&doc.title), 44);
-        text_ui.add(
-            egui::Label::new(Theme::semibold(title_text, 12.5).color(Theme::text_primary())).wrap(),
+        // Título acotado estrictamente a 2 líneas reales (por ancho en px) para
+        // que nombres largos sin espacios no empujen «Leído» fuera del borde.
+        let title_job = two_line_title_job(
+            crate::display::clean_display_title(&doc.title),
+            text_rect.width(),
+            Theme::text_primary(),
         );
+        text_ui.add(egui::Label::new(title_job).selectable(false));
 
         let author = crate::display::clean_display_author(doc.author.as_deref())
             .unwrap_or_else(|| tr("Sin autor", "Unknown author"));
@@ -495,13 +521,24 @@ fn document_card(
     response
 }
 
-fn ellipsize_two_lines(title: &str, max_chars: usize) -> String {
-    if title.chars().count() <= max_chars {
-        return title.to_owned();
-    }
-    let mut out: String = title.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
+fn two_line_title_job(title: &str, max_width: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        title,
+        0.0,
+        egui::TextFormat {
+            font_id: Theme::semibold_font(12.5),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(8.0),
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    job
 }
 
 pub(super) fn ocr_job_compact_label(job: &OcrJobStatus) -> (&'static str, String, Color32) {
@@ -870,5 +907,144 @@ mod tests {
             "presentation (1)"
         );
         assert_eq!(filename_stem("simple.pdf"), "simple");
+    }
+
+    #[test]
+    fn two_line_title_caps_hyphenated_names_and_fits_inside_card() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::apply(&ctx);
+        let title = "Dialnet-AuditoriaEnLasEmpresas-9041737";
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.fonts(|fonts| {
+                for (compact, card_width) in [(false, 186.0_f32), (true, 152.0_f32)] {
+                    let (pad, _, _, text_height) = super::grid_metrics(compact);
+                    let max_width = card_width - pad * 2.0;
+                    let job = super::two_line_title_job(
+                        title,
+                        max_width,
+                        crate::theme::Theme::text_primary(),
+                    );
+                    let galley = fonts.layout_job(job);
+                    assert!(
+                        galley.rows.len() <= 2,
+                        "compact={compact} rows={}",
+                        galley.rows.len()
+                    );
+                    assert!(
+                        galley.rect.width() <= max_width + 1.0,
+                        "compact={compact} width={} max={max_width}",
+                        galley.rect.width()
+                    );
+                    let available_text_h = text_height + pad - 5.0;
+                    // Dos líneas de título + separación (2 px) + meta (~14 px) +
+                    // separación (2 px) + estado «Leído» (~14 px).
+                    let needed_h = galley.rect.height() + 2.0 + 14.0 + 2.0 + 14.0;
+                    assert!(
+                        needed_h <= available_text_h + 0.5,
+                        "compact={compact} needed={needed_h} available={available_text_h}"
+                    );
+                }
+            });
+        });
+    }
+
+    fn synth_doc(idx: usize, title: &str) -> super::LibraryDocument {
+        super::LibraryDocument {
+            id: format!("doc-{idx}"),
+            title: title.to_owned(),
+            author: Some("Autor".to_owned()),
+            path: format!(r"C:\docs\file_{idx}.pdf"),
+            page_count: 10,
+            size_bytes: 1024,
+            status: woffices_core::DocumentStatus::Ready,
+            favorite: false,
+            last_opened_at: None,
+            added_at: "2026-12-31T00:00:00Z".to_owned(),
+            tags: Vec::new(),
+            reading_page: None,
+            scanned: false,
+            failure: None,
+            read: false,
+            content_hash: String::new(),
+            text_source: woffices_core::TextSource::Native,
+            ocr_engine: None,
+            ocr_lang: None,
+            text_chars: 0,
+        }
+    }
+
+    #[test]
+    fn compute_duplicate_title_ids_handles_case_and_pdf_suffix() {
+        assert!(super::compute_duplicate_title_ids(&[]).is_empty());
+        let docs = [
+            synth_doc(0, "Manual.pdf"),
+            synth_doc(1, "manual"),
+            synth_doc(2, "Único.pdf"),
+            synth_doc(3, "  MANUAL.PDF "),
+        ];
+        let dups = super::compute_duplicate_title_ids(&docs);
+        assert_eq!(dups.len(), 3);
+        assert!(dups.contains("doc-0"));
+        assert!(dups.contains("doc-1"));
+        assert!(dups.contains("doc-3"));
+        assert!(!dups.contains("doc-2"));
+    }
+
+    #[test]
+    fn duplicate_title_lookup_outperforms_per_frame_rebuild_on_5k_docs() {
+        let docs: Vec<super::LibraryDocument> = (0..5_000)
+            .map(|i| {
+                let title = if i % 250 == 0 {
+                    "Documento Repetido.pdf".to_owned()
+                } else {
+                    format!("Documento único número {i}.pdf")
+                };
+                synth_doc(i, &title)
+            })
+            .collect();
+
+        // Ruta antigua: reconstruir mapa + lowercasing por cada documento y tarjeta en cada frame.
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_hits = 0_usize;
+        for _ in 0..30 {
+            let mut counts: super::FxHashMap<String, usize> = super::FxHashMap::default();
+            for doc in &docs {
+                let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+                *counts.entry(key).or_default() += 1;
+            }
+            for doc in docs.iter().take(24) {
+                let key = crate::display::clean_display_title(&doc.title).to_ascii_lowercase();
+                if counts.get(&key).copied().unwrap_or(0) > 1 {
+                    legacy_hits += 1;
+                }
+            }
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        // Ruta nueva: 1 pasada al refrescar + consultas O(1) sin asignaciones por frame.
+        let t_cached = std::time::Instant::now();
+        let dup_ids = super::compute_duplicate_title_ids(&docs);
+        let mut cached_hits = 0_usize;
+        for _ in 0..30 {
+            for doc in docs.iter().take(24) {
+                if dup_ids.contains(&doc.id) {
+                    cached_hits += 1;
+                }
+            }
+        }
+        let cached_us = t_cached.elapsed().as_micros();
+
+        assert_eq!(cached_hits, legacy_hits);
+        assert_eq!(dup_ids.len(), 20);
+        println!(
+            "[perf] duplicate_titles (5k docs × 30 frames): legacy={} µs, cached={} µs (speedup {:.1}x)",
+            legacy_us,
+            cached_us,
+            legacy_us as f64 / cached_us.max(1) as f64
+        );
+        assert!(
+            cached_us * 5 < legacy_us,
+            "se esperaba >=5x mejora: legacy={legacy_us} µs, cached={cached_us} µs"
+        );
     }
 }

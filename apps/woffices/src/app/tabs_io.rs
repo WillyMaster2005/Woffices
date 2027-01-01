@@ -14,7 +14,20 @@ use crate::tabs::{Tab, TabPosition, Tabs};
 
 impl WofficesApp {
     pub fn open_file<P: AsRef<Path>>(&mut self, path: P) {
+        self.open_file_at(path, None);
+    }
+
+    /// Abre un documento y, si se indica `page` (base 0), salta a esa página al cargarse.
+    pub fn open_file_at<P: AsRef<Path>>(&mut self, path: P, page: Option<usize>) {
         let path = path.as_ref().to_path_buf();
+        if self
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.pinned && tab.path != path)
+        {
+            self.open_in_new_tab_at(path, page);
+            return;
+        }
         if self.screen == Screen::Reader {
             self.save_reading_state();
         }
@@ -25,6 +38,7 @@ impl WofficesApp {
         self.tabs.replace_active(Tab::new(path.clone()));
         self.persist_tabs();
         self.load_active(&path, None);
+        self.pending_link_page = page;
     }
 
     /// Limpia el documento anterior y pide abrir el de la pestaña activa.
@@ -130,6 +144,7 @@ impl WofficesApp {
         } else {
             None
         };
+        self.pending_link_page = None;
         self.find.close();
         self.find_requested = None;
         self.find_hits.clear();
@@ -164,9 +179,10 @@ impl WofficesApp {
         }
     }
 
-    /// Guarda la lista de pestañas en `config.toml`.
+    /// Guarda la lista de pestañas (y cuáles están fijadas) en `config.toml`.
     pub(super) fn persist_tabs(&mut self) {
         self.config.reader.open_tabs = self.tabs.paths();
+        self.config.reader.pinned_tabs = self.tabs.pinned_paths();
         self.config.reader.active_tab = self.tabs.active_index();
         self.save_config_or_notify();
     }
@@ -187,8 +203,24 @@ impl WofficesApp {
         if paths.is_empty() {
             return;
         }
-        self.tabs = Tabs::from_paths(paths);
-        let active = self.config.reader.active_tab.min(self.tabs.len() - 1);
+        let desired_active = self
+            .config
+            .reader
+            .open_tabs
+            .get(self.config.reader.active_tab)
+            .cloned();
+        let pins: Vec<PathBuf> = self
+            .config
+            .reader
+            .pinned_tabs
+            .iter()
+            .filter(|path| path.is_file())
+            .cloned()
+            .collect();
+        self.tabs = Tabs::from_paths_with_pins(paths, &pins);
+        let active = desired_active
+            .and_then(|path| self.tabs.paths().iter().position(|open| *open == path))
+            .unwrap_or_else(|| self.config.reader.active_tab.min(self.tabs.len() - 1));
         self.tabs.set_active(active);
     }
 
@@ -238,9 +270,17 @@ impl WofficesApp {
         self.load_active(&path, restore);
     }
 
-    /// Cierra la pestaña activa; si tiene cambios sin guardar, pide confirmación.
+    /// Cierra la pestaña activa (`Ctrl+W`); protege las pestañas fijadas y pide
+    /// confirmación si hay cambios sin guardar.
     pub(super) fn close_active_tab(&mut self) {
-        if self.tabs.is_empty() {
+        let Some(active) = self.tabs.active() else {
+            return;
+        };
+        if active.pinned {
+            self.show_toast(woffices_ui::tr(
+                "Pestaña fijada: desfíjala desde el menú contextual para cerrarla.",
+                "Pinned tab: unpin it from the context menu to close it.",
+            ));
             return;
         }
         if self.edit_draft.is_dirty() {
@@ -248,6 +288,20 @@ impl WofficesApp {
             return;
         }
         self.force_close_tab(self.tabs.active_index());
+    }
+
+    /// Fija o desfija la pestaña indicada y guarda el cambio en `config.toml`.
+    pub(super) fn toggle_pin_tab(&mut self, index: usize) {
+        if self.tabs.toggle_pin(index).is_some() {
+            self.persist_tabs();
+        }
+    }
+
+    /// Fija o desfija la pestaña activa.
+    pub(super) fn toggle_pin_active_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.toggle_pin_tab(self.tabs.active_index());
+        }
     }
 
     pub(super) fn force_close_tab(&mut self, index: usize) {
@@ -350,6 +404,12 @@ impl WofficesApp {
     /// Devuelve `false` si se alcanzó el máximo de pestañas y avisa en la
     /// pantalla activa (`library_error` en Biblioteca/Búsqueda, toast en las demás).
     pub fn open_in_new_tab<P: AsRef<Path>>(&mut self, path: P) -> bool {
+        self.open_in_new_tab_at(path, None)
+    }
+
+    /// Abre un documento en una pestaña nueva (o activa su pestaña si ya está abierta)
+    /// y, cuando se indica `page` (base 0), salta a esa página exacta.
+    pub fn open_in_new_tab_at<P: AsRef<Path>>(&mut self, path: P, page: Option<usize>) -> bool {
         let path = path.as_ref().to_path_buf();
         if let Some(index) = self.tabs.paths().iter().position(|open| *open == path) {
             if index == self.tabs.active_index()
@@ -360,9 +420,21 @@ impl WofficesApp {
                     .active()
                     .and_then(|tab| tab.position.map(|pos| (pos.page, pos.zoom, pos.scroll)));
                 self.load_active(&path, restore);
+                self.pending_link_page = page;
+                return true;
+            }
+            if index == self.tabs.active_index() && self.total_pages > 0 {
+                self.screen = Screen::Reader;
+                if let Some(target_page) = page {
+                    let target = target_page.min(self.total_pages - 1);
+                    self.goto_page_recorded(target);
+                }
                 return true;
             }
             self.switch_to_tab(index);
+            if page.is_some() {
+                self.pending_link_page = page;
+            }
             return true;
         }
         if self.tabs.len() >= crate::tabs::MAX_TABS {
@@ -383,6 +455,7 @@ impl WofficesApp {
         self.clear_stale_max_tabs_error();
         self.persist_tabs();
         self.load_active(&path, None);
+        self.pending_link_page = page;
         true
     }
 
@@ -444,28 +517,38 @@ impl WofficesApp {
         }
     }
 
-    /// Cierra todas las pestañas abiertas, salvo si la activa tiene cambios sin guardar.
+    /// Cierra todas las pestañas no fijadas, salvo si la activa tiene cambios sin guardar.
     pub(super) fn close_all_tabs(&mut self) {
         if self.tabs.is_empty() {
             return;
         }
-        if self.edit_draft.is_dirty() {
+        let has_unpinned = self.tabs.items().iter().any(|tab| !tab.pinned);
+        if !has_unpinned {
             self.show_toast(woffices_ui::tr(
-                "Guarda o descarta los cambios de la pestaña activa antes de cerrar todas.",
-                "Save or discard changes in the active tab before closing all.",
+                "Todas las pestañas abiertas están fijadas.",
+                "All open tabs are pinned.",
             ));
             return;
         }
-        for tab in self.tabs.items() {
-            self.edit_drafts.remove(&tab.path);
-            self.jump_histories.remove(&tab.path);
+        let active_is_unpinned = self.tabs.active().is_some_and(|tab| !tab.pinned);
+        if active_is_unpinned && self.edit_draft.is_dirty() {
+            self.show_toast(woffices_ui::tr(
+                "Guarda o descarta los cambios de la pestaña activa antes de cerrar.",
+                "Save or discard changes in the active tab before closing.",
+            ));
+            return;
         }
-        while self.tabs.len() > 1 {
-            let active = self.tabs.active_index();
-            let victim = if active == 0 { 1 } else { 0 };
-            let _ = self.tabs.close(victim);
+        let mut idx = self.tabs.len();
+        while idx > 0 {
+            idx -= 1;
+            if self.tabs.items().get(idx).is_some_and(|tab| !tab.pinned) {
+                if let Some(path) = self.tabs.items().get(idx).map(|tab| tab.path.clone()) {
+                    self.edit_drafts.remove(&path);
+                    self.jump_histories.remove(&path);
+                }
+                self.force_close_tab(idx);
+            }
         }
-        self.force_close_tab(0);
     }
 
     /// Pide un PDF y lo abre en una pestaña nueva.
@@ -479,27 +562,35 @@ impl WofficesApp {
         }
     }
 
-    /// Cierra una pestaña concreta de la barra.
+    /// Cierra explícitamente una pestaña concreta de la barra (incluye fijadas).
     pub(super) fn close_tab_at(&mut self, index: usize) {
-        if index == self.tabs.active_index() {
-            self.close_active_tab();
+        if index == self.tabs.active_index() && self.edit_draft.is_dirty() {
+            self.pending_close_tab = Some(index);
             return;
         }
         self.force_close_tab(index);
     }
 
-    /// Cierra todas las pestañas abiertas salvo la indicada.
+    /// Cierra todas las pestañas no fijadas salvo la indicada.
     pub(super) fn close_other_tabs(&mut self, keep_index: usize) {
         if keep_index >= self.tabs.len() || self.tabs.len() <= 1 {
             return;
         }
+        let keep_path = self.tabs.items().get(keep_index).map(|t| t.path.clone());
         if keep_index != self.tabs.active_index() {
             self.switch_to_tab(keep_index);
         }
-        while self.tabs.len() > 1 {
-            let active = self.tabs.active_index();
-            let victim = if active == 0 { 1 } else { 0 };
-            self.force_close_tab(victim);
+        let mut idx = self.tabs.len();
+        while idx > 0 {
+            idx -= 1;
+            let should_close = self
+                .tabs
+                .items()
+                .get(idx)
+                .is_some_and(|tab| !tab.pinned && Some(&tab.path) != keep_path.as_ref());
+            if should_close {
+                self.force_close_tab(idx);
+            }
         }
     }
 
@@ -543,6 +634,9 @@ impl WofficesApp {
             TabAction::Close(index) => self.close_tab_at(index),
             TabAction::CloseOthers(index) => self.close_other_tabs(index),
             TabAction::CloseAll => self.close_all_tabs(),
+            TabAction::TogglePin(index) => self.toggle_pin_tab(index),
+            TabAction::SaveStudySession => self.overlays.study_sessions.open_for_save(),
+            TabAction::OpenStudySessions => self.overlays.study_sessions.open_manager(),
             TabAction::Reorder { from, to } => self.reorder_tab(from, to),
             TabAction::ReopenClosedTab => self.reopen_closed_tab(),
             TabAction::Reveal(index) => self.reveal_tab_at(index),

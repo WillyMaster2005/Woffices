@@ -985,7 +985,7 @@ fn render_results(
                         }
                         if show_all_btn {
                             let scope_btn = egui::Button::new(
-                                RichText::new("Buscar en «Todo»")
+                                RichText::new(tr("Buscar en «Todo»", "Search in “All”"))
                                     .size(11.5)
                                     .color(Theme::accent_text()),
                             )
@@ -1477,6 +1477,36 @@ mod tests {
                     "quedó cabecera en mayúsculas «{legacy}» ({locale:?})"
                 );
             }
+        }
+
+        for (locale, expected_btn) in [
+            (crate::i18n::Locale::Es, "Buscar en «Todo»"),
+            (crate::i18n::Locale::En, "Search in “All”"),
+        ] {
+            crate::i18n::set_locale(locale);
+            let mut view = SearchView {
+                query: "zzznomatch".to_owned(),
+                scope: SearchScope::Title,
+                ..SearchView::default()
+            };
+            let _ = ctx.run(input(), |ctx| {
+                let _ = render_search(ctx, &mut view, &[], 0, &thumbs, &[]);
+            });
+            let out = ctx.run(input(), |ctx| {
+                let _ = render_search(ctx, &mut view, &[], 0, &thumbs, &[]);
+            });
+            let texts: Vec<&str> = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains(expected_btn)),
+                "faltó «{expected_btn}» ({locale:?}): {texts:?}"
+            );
         }
         crate::i18n::set_locale(crate::i18n::Locale::Es);
     }

@@ -15,6 +15,7 @@ pub mod overlays;
 pub mod reader;
 pub mod scroll;
 pub mod search;
+pub mod sessions;
 pub mod settings;
 pub mod theme;
 pub mod titlebar;
@@ -23,7 +24,9 @@ pub use display::{clean_display_author, clean_display_title};
 pub use i18n::{Locale, current_locale, is_english, set_locale, tr};
 pub use library::{
     FolderNode, LIBRARY_SEARCH_INPUT_ID, LibraryAction, LibraryCounts, LibraryDocument,
-    LibraryMode, LibraryView, ReadingListSummary, render_library,
+    LibraryMode, LibraryView, QuickLookAction, QuickLookView, ReadingListSummary,
+    compute_duplicate_title_ids, quick_look_modal_size, quick_look_page_rect, render_library,
+    render_quick_look,
 };
 pub use onboarding::{
     OnboardingAction, OnboardingFolder, OnboardingState, OnboardingStats, OnboardingStep,
@@ -31,7 +34,7 @@ pub use onboarding::{
 };
 pub use overlays::{
     PALETTE_INPUT_ID, PaletteAction, PaletteContext, PaletteState, PaletteTabItem, SHORTCUT_GROUPS,
-    render_licenses_dialog, render_palette, render_shortcuts_dialog,
+    render_licenses_dialog, render_palette, render_palette_with_sessions, render_shortcuts_dialog,
 };
 pub use reader::{
     BOOK_TURN_DURATION_MS, BookAction, BookFit, BookOutput, BookSpread, BookTurnState,
@@ -58,6 +61,10 @@ pub use scroll::{
 pub use search::{
     MAX_SEARCH_HISTORY, SEARCH_INPUT_ID, SearchAction, SearchResultItem, SearchScope, SearchView,
     record_search_history, render_search,
+};
+pub use sessions::{
+    SESSION_NAME_INPUT_ID, StudySessionAction, StudySessionItem, StudySessionsState,
+    render_study_sessions_dialog,
 };
 pub use settings::{
     DensityPreference, FileAssociationStatus, LanguagePreference, OcrEngineUiPreference,

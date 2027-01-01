@@ -322,6 +322,12 @@ impl WofficesApp {
         if let Some(saved) = self.pending_restore.take() {
             self.restore_position(saved);
         }
+        if let Some(link_page) = self.pending_link_page.take()
+            && self.total_pages > 0
+        {
+            let target = link_page.min(self.total_pages - 1);
+            self.goto_page(target);
+        }
     }
 
     fn handle_rendered_response(

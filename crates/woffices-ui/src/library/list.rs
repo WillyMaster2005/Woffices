@@ -190,9 +190,19 @@ pub(super) fn document_context_menu(
     }
     if crate::theme::context_menu_item(
         ui,
+        icons::EYE,
+        tr("Vista rápida", "Quick Look"),
+        Some(tr("Espacio", "Space")),
+        true,
+    ) {
+        *action = Some(LibraryAction::QuickLook(doc.id.clone()));
+        close = true;
+    }
+    if crate::theme::context_menu_item(
+        ui,
         icons::INFO,
         tr("Ver detalles", "View details"),
-        Some("Espacio"),
+        None,
         true,
     ) {
         view.selection = vec![doc.id.clone()];

@@ -83,6 +83,8 @@ pub enum OutlineAction {
     DeleteAnnotation { page: usize, annot_index: usize },
     /// Salta a un marcador personal conservando su desplazamiento vertical.
     JumpBookmark { page: usize, scroll_y: f32 },
+    /// Copia un enlace profundo `woffices-docs://` a la página de una nota o marcador.
+    CopyPageLink { page: usize },
     /// Crea un marcador personal en la página y desplazamiento actuales.
     AddBookmark,
     /// Actualiza la etiqueta de un marcador personal existente.
@@ -1135,6 +1137,29 @@ fn render_annotations_list(
                                         annot_index: annot.annot_index,
                                     });
                                 }
+                                let link_label =
+                                    tr("Copiar enlace a esta nota", "Copy link to this note");
+                                let link_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::LINK_SIMPLE)
+                                                .size(11.5)
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(link_label);
+                                link_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        link_label,
+                                    )
+                                });
+                                if link_resp.clicked() {
+                                    action = Some(OutlineAction::CopyPageLink { page: annot.page });
+                                }
                                 ui.label(
                                     RichText::new(page_label)
                                         .size(10.0)
@@ -1330,6 +1355,34 @@ fn render_bookmarks_list(
                                     state.editing_bookmark_id = Some(bm.id.clone());
                                     state.editing_bookmark_draft.clone_from(&bm.label);
                                     state.focus_bookmark_input = true;
+                                }
+
+                                let link_label = tr(
+                                    "Copiar enlace a este marcador",
+                                    "Copy link to this bookmark",
+                                );
+                                let link_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icons::LINK_SIMPLE)
+                                                .size(11.5)
+                                                .color(Theme::text_secondary()),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(link_label);
+                                link_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        link_label,
+                                    )
+                                });
+                                if link_resp.clicked() {
+                                    action = Some(OutlineAction::CopyPageLink {
+                                        page: bm.page as usize,
+                                    });
                                 }
                             });
                         });

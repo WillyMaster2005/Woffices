@@ -580,6 +580,8 @@ pub(crate) const PROTOCOL_SCHEME: &str = "woffices-docs";
 const PROTOCOL_LIBRARY_URI: &str = "woffices-docs://library";
 /// Límite prudente para la URI de activación embebida en el XML del toast.
 const MAX_PROTOCOL_URI_LEN: usize = 1024;
+/// Límite prudente para enlaces profundos copiados al portapapeles (p. ej. Obsidian/Notion).
+const MAX_DEEP_LINK_URI_LEN: usize = 4096;
 /// `AppId` de respaldo cuando no hay `AUMID` instalado (ejecución portátil/debug).
 #[cfg(target_os = "windows")]
 const POWERSHELL_APP_ID: &str =
@@ -590,8 +592,11 @@ const POWERSHELL_APP_ID: &str =
 pub(crate) enum ProtocolTarget {
     /// Abre o trae al frente la biblioteca.
     Library,
-    /// Abre un archivo `.pdf` local existente.
-    OpenPdf(std::path::PathBuf),
+    /// Abre un archivo `.pdf` local existente, opcionalmente en una página (base 0).
+    OpenPdf {
+        path: std::path::PathBuf,
+        page: Option<usize>,
+    },
 }
 
 /// Acción interactiva de un toast nativo de Windows.
@@ -646,8 +651,27 @@ pub(crate) fn parse_protocol_arg(raw: &str) -> Option<Result<ProtocolTarget, Pla
             "falta el parámetro path en woffices-docs://open".to_owned(),
         )));
     };
+    let page = match query.split('&').find_map(|pair| pair.strip_prefix("page=")) {
+        Some(raw_page) => match parse_protocol_page(raw_page) {
+            Ok(page) => Some(page),
+            Err(error) => return Some(Err(error)),
+        },
+        None => None,
+    };
 
-    Some(validate_protocol_pdf_path(raw_path).map(ProtocolTarget::OpenPdf))
+    Some(validate_protocol_pdf_path(raw_path).map(|path| ProtocolTarget::OpenPdf { path, page }))
+}
+
+fn parse_protocol_page(raw_page: &str) -> Result<usize, PlatformError> {
+    let one_based = raw_page.parse::<usize>().map_err(|_| {
+        PlatformError::InvalidProtocol(format!("número de página inválido: {raw_page}"))
+    })?;
+    if one_based == 0 {
+        return Err(PlatformError::InvalidProtocol(
+            "el parámetro page debe ser mayor o igual que 1".to_owned(),
+        ));
+    }
+    Ok(one_based - 1)
 }
 
 fn validate_protocol_pdf_path(encoded: &str) -> Result<std::path::PathBuf, PlatformError> {
@@ -721,6 +745,22 @@ fn build_open_file_uri(path: &Path) -> String {
         return PROTOCOL_LIBRARY_URI.to_owned();
     }
     out
+}
+
+/// Construye un enlace profundo `woffices-docs://open?path=...&page=N` (base 1).
+pub(crate) fn build_deep_link_uri(path: &Path, page_zero_based: usize) -> Option<String> {
+    let raw = path.to_string_lossy();
+    if raw.is_empty() {
+        return None;
+    }
+    let one_based = page_zero_based.saturating_add(1);
+    let mut out = String::with_capacity(PROTOCOL_SCHEME.len() + 24 + raw.len() * 2);
+    out.push_str(PROTOCOL_SCHEME);
+    out.push_str("://open?path=");
+    percent_encode_utf8(&raw, &mut out);
+    out.push_str("&page=");
+    out.push_str(&one_based.to_string());
+    (out.len() <= MAX_DEEP_LINK_URI_LEN).then_some(out)
 }
 
 fn percent_encode_utf8(input: &str, out: &mut String) {
@@ -1077,7 +1117,10 @@ mod tests {
         assert_eq!(action.label, "Abrir archivo");
         assert_eq!(
             parse_protocol_arg(&action.protocol_uri).and_then(Result::ok),
-            Some(ProtocolTarget::OpenPdf(single[0].clone()))
+            Some(ProtocolTarget::OpenPdf {
+                path: single[0].clone(),
+                page: None,
+            })
         );
 
         let (native_title, _, native_action) = build_pdf_notification_payload(&single, false, true);
@@ -1110,7 +1153,27 @@ mod tests {
         assert!(uri.starts_with("woffices-docs://open?path="));
         assert_eq!(
             parse_protocol_arg(&uri).and_then(Result::ok),
-            Some(ProtocolTarget::OpenPdf(pdf))
+            Some(ProtocolTarget::OpenPdf {
+                path: pdf.clone(),
+                page: None,
+            })
+        );
+        let deep = build_deep_link_uri(&pdf, 41).expect("deep link válido");
+        assert!(deep.ends_with("&page=42"));
+        assert_eq!(
+            parse_protocol_arg(&deep).and_then(Result::ok),
+            Some(ProtocolTarget::OpenPdf {
+                path: pdf.clone(),
+                page: Some(41),
+            })
+        );
+        assert_eq!(
+            parse_protocol_arg("woffices-docs://open?page=7&path=C%3A%5Cdocs%5Cuno.pdf")
+                .and_then(Result::ok),
+            Some(ProtocolTarget::OpenPdf {
+                path: std::path::PathBuf::from(r"C:\docs\uno.pdf"),
+                page: Some(6),
+            })
         );
 
         assert_eq!(
@@ -1134,6 +1197,9 @@ mod tests {
             "woffices-docs://open?path=relative%5Cdoc.pdf",
             "woffices-docs://open?path=C%3A%5Cdoc.pdf%00",
             "woffices-docs://open?path=C%3A%5C%ZZ.pdf",
+            "woffices-docs://open?path=C%3A%5Cdoc.pdf&page=0",
+            "woffices-docs://open?path=C%3A%5Cdoc.pdf&page=abc",
+            "woffices-docs://open?path=C%3A%5Cdoc.pdf&page=-2",
         ] {
             assert!(
                 matches!(parse_protocol_arg(invalid), Some(Err(_))),

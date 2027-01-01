@@ -14,8 +14,8 @@ use crate::editor::EditorTool;
 
 impl WofficesApp {
     pub(super) fn handle_library_shortcuts(&mut self, ctx: &egui::Context) {
-        // La paleta y el diálogo consumen sus propias teclas.
-        if self.overlays.any_open() {
+        // La paleta, el diálogo y Quick Look consumen sus propias teclas.
+        if self.overlays.any_open() || self.quick_look.is_some() {
             return;
         }
         // Con el foco en un campo de texto, «Enter» y «Esc» son de ese campo.
@@ -26,11 +26,15 @@ impl WofficesApp {
                 if let egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat,
                     modifiers,
                     ..
                 } = event
                     && let Some(action) = library_shortcut(*key, *modifiers, editing)
                 {
+                    if *repeat && action == LibraryShortcut::QuickLook {
+                        continue;
+                    }
                     actions.push(action);
                 }
             }
@@ -52,11 +56,15 @@ impl WofficesApp {
                         self.open_document_by_id(&id);
                     }
                 }
-                LibraryShortcut::ShowDetails => {
-                    if self.library_view.selection.is_empty()
-                        && let Some(id) = self.library_view.hovered.clone()
-                    {
-                        self.library_view.selection.push(id);
+                LibraryShortcut::QuickLook => {
+                    let id = self
+                        .library_view
+                        .selection
+                        .first()
+                        .cloned()
+                        .or_else(|| self.library_view.hovered.clone());
+                    if let Some(id) = id {
+                        self.open_quick_look(&id);
                     }
                 }
                 // «Esc» cierra los detalles; sin panel abierto no hace nada.
@@ -1164,6 +1172,7 @@ impl WofficesApp {
             ToolbarAction::ToggleBookCover => self.toggle_book_cover(),
             ToolbarAction::ToggleBookFit => self.toggle_book_fit(),
             ToolbarAction::ExportPage => self.export_page_as_image(self.current_page),
+            ToolbarAction::CopyPageLink => self.copy_page_link(ctx, self.current_page),
             ToolbarAction::Print => self.open_print_dialog(),
             ToolbarAction::ToggleEditMode => {
                 self.edit_mode = !self.edit_mode;

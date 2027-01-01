@@ -25,8 +25,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub enum InstanceCommand {
     /// Trae la ventana existente al frente.
     Focus,
-    /// Trae la ventana al frente y abre el PDF indicado en una pestaña nueva.
-    Open(PathBuf),
+    /// Trae la ventana al frente y abre el PDF indicado en una pestaña nueva (y página opcional base 0).
+    Open { path: PathBuf, page: Option<usize> },
 }
 
 /// Resultado de intentar tomar el bloqueo de instancia única.
@@ -84,7 +84,11 @@ impl InstanceGuard {
 
 /// Intenta tomar el rol de instancia principal; si ya existe una, le reenvía
 /// `Focus` o `Open(path)` de forma atómica.
-pub fn acquire(data_dir: &Path, open: Option<&Path>) -> io::Result<AcquireOutcome> {
+pub fn acquire(
+    data_dir: &Path,
+    open: Option<&Path>,
+    page: Option<usize>,
+) -> io::Result<AcquireOutcome> {
     fs::create_dir_all(data_dir)?;
     let lock_path = data_dir.join(LOCK_FILE_NAME);
     let inbox_dir = data_dir.join(INBOX_DIR_NAME);
@@ -109,7 +113,10 @@ pub fn acquire(data_dir: &Path, open: Option<&Path>) -> io::Result<AcquireOutcom
         }
         Err(TryLockError::WouldBlock) => {
             let command = match open {
-                Some(path) => InstanceCommand::Open(resolve_path(path)),
+                Some(path) => InstanceCommand::Open {
+                    path: resolve_path(path),
+                    page,
+                },
                 None => InstanceCommand::Focus,
             };
             send_command(&inbox_dir, &command)?;
@@ -135,7 +142,11 @@ fn send_command(inbox_dir: &Path, command: &InstanceCommand) -> io::Result<()> {
 
     let payload = match command {
         InstanceCommand::Focus => "FOCUS\n".to_owned(),
-        InstanceCommand::Open(path) => format!("OPEN\n{}", path.display()),
+        InstanceCommand::Open { path, page: None } => format!("OPEN\n{}", path.display()),
+        InstanceCommand::Open {
+            path,
+            page: Some(page),
+        } => format!("OPEN_PAGE\n{}\n{}", page.saturating_add(1), path.display()),
     };
     fs::write(&tmp_path, payload.as_bytes())?;
     fs::rename(&tmp_path, &cmd_path)?;
@@ -171,9 +182,24 @@ fn parse_command(content: &str) -> Option<InstanceCommand> {
     if trimmed == "FOCUS" {
         return Some(InstanceCommand::Focus);
     }
+    if let Some(rest) = trimmed.strip_prefix("OPEN_PAGE\n") {
+        let (raw_page, raw_path) = rest.split_once('\n')?;
+        let one_based = raw_page.trim().parse::<usize>().ok()?;
+        let path = raw_path.trim();
+        if one_based == 0 || path.is_empty() {
+            return None;
+        }
+        return Some(InstanceCommand::Open {
+            path: PathBuf::from(path),
+            page: Some(one_based - 1),
+        });
+    }
     let rest = trimmed.strip_prefix("OPEN\n")?;
     let path = rest.trim();
-    (!path.is_empty()).then(|| InstanceCommand::Open(PathBuf::from(path)))
+    (!path.is_empty()).then(|| InstanceCommand::Open {
+        path: PathBuf::from(path),
+        page: None,
+    })
 }
 
 #[cfg(test)]
@@ -204,31 +230,46 @@ mod tests {
     #[test]
     fn second_acquire_forwards_focus_and_open_to_primary() {
         let temp = TempDir::new("woffices-single-instance");
-        let AcquireOutcome::Primary(guard) = acquire(&temp.0, None).expect("primera instancia")
+        let AcquireOutcome::Primary(guard) =
+            acquire(&temp.0, None, None).expect("primera instancia")
         else {
             panic!("se esperaba la instancia principal");
         };
 
         assert!(matches!(
-            acquire(&temp.0, None).expect("reenvío de foco"),
+            acquire(&temp.0, None, None).expect("reenvío de foco"),
             AcquireOutcome::Forwarded
         ));
         let pdf = temp.0.join("guía.pdf");
         assert!(matches!(
-            acquire(&temp.0, Some(&pdf)).expect("reenvío de apertura"),
+            acquire(&temp.0, Some(&pdf), None).expect("reenvío de apertura"),
+            AcquireOutcome::Forwarded
+        ));
+        assert!(matches!(
+            acquire(&temp.0, Some(&pdf), Some(14)).expect("reenvío con página"),
             AcquireOutcome::Forwarded
         ));
 
         let commands = drain_inbox(&guard.inbox_dir);
         assert_eq!(
             commands,
-            vec![InstanceCommand::Focus, InstanceCommand::Open(pdf)]
+            vec![
+                InstanceCommand::Focus,
+                InstanceCommand::Open {
+                    path: pdf.clone(),
+                    page: None,
+                },
+                InstanceCommand::Open {
+                    path: pdf,
+                    page: Some(14),
+                },
+            ]
         );
         assert!(drain_inbox(&guard.inbox_dir).is_empty());
 
         drop(guard);
         assert!(matches!(
-            acquire(&temp.0, None).expect("reapertura tras liberar"),
+            acquire(&temp.0, None, None).expect("reapertura tras liberar"),
             AcquireOutcome::Primary(_)
         ));
     }
@@ -236,11 +277,14 @@ mod tests {
     #[test]
     fn malformed_command_file_is_discarded_safely() {
         let temp = TempDir::new("woffices-single-instance-bad");
-        let AcquireOutcome::Primary(guard) = acquire(&temp.0, None).expect("primera instancia")
+        let AcquireOutcome::Primary(guard) =
+            acquire(&temp.0, None, None).expect("primera instancia")
         else {
             panic!("se esperaba la instancia principal");
         };
         fs::write(guard.inbox_dir.join("cmd-0.cmd"), "BASURA\n").expect("escribe comando inválido");
+        fs::write(guard.inbox_dir.join("cmd-1.cmd"), "OPEN_PAGE\n0\nC:\\a.pdf")
+            .expect("escribe página inválida");
         assert!(drain_inbox(&guard.inbox_dir).is_empty());
         assert!(
             !guard.inbox_dir.join("cmd-0.cmd").exists(),

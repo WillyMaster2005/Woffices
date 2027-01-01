@@ -50,6 +50,14 @@ pub(super) fn render_details(
                     ) {
                         close = true;
                     }
+                    let ql_tip = tr("Vista rápida (Espacio)", "Quick Look (Space)");
+                    let ql_btn = crate::theme::ghost_button(ui, icons::EYE, false);
+                    ql_btn.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ql_tip)
+                    });
+                    if crate::theme::non_interactive_hover_text(ql_btn, ql_tip).clicked() {
+                        *action = Some(LibraryAction::QuickLook(selected.id.clone()));
+                    }
                 });
             });
         });

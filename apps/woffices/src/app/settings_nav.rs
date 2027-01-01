@@ -354,7 +354,12 @@ impl WofficesApp {
             PaletteAction::SwitchTab(index) => self.switch_to_tab(index),
             PaletteAction::CloseTabAt(index) => self.close_tab_at(index),
             PaletteAction::CloseAllTabs => self.close_all_tabs(),
+            PaletteAction::TogglePinActiveTab => self.toggle_pin_active_tab(),
+            PaletteAction::SaveStudySession => self.overlays.study_sessions.open_for_save(),
+            PaletteAction::OpenStudySessions => self.overlays.study_sessions.open_manager(),
+            PaletteAction::RestoreStudySession(id) => self.restore_study_session(&id, true),
             PaletteAction::ExportPage => self.export_page_as_image(self.current_page),
+            PaletteAction::CopyPageLink => self.copy_page_link(ctx, self.current_page),
             PaletteAction::ExportTextMarkdown => {
                 let id = self.current_document_id.clone();
                 let stem = self

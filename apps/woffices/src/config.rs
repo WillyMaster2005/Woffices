@@ -401,6 +401,8 @@ pub struct Reader {
     /// Pestañas abiertas al cerrar la app. Las rutas ausentes se descartan y
     /// una lista larga se recorta.
     pub open_tabs: Vec<std::path::PathBuf>,
+    /// Subconjunto de `open_tabs` fijado al inicio de la barra en formato compacto.
+    pub pinned_tabs: Vec<std::path::PathBuf>,
     /// Índice de la pestaña activa dentro de `open_tabs`.
     pub active_tab: usize,
 }
@@ -411,6 +413,7 @@ impl Default for Reader {
             default_zoom: ZoomMode::FitWidth,
             restore_position: true,
             open_tabs: Vec::new(),
+            pinned_tabs: Vec::new(),
             active_tab: 0,
         }
     }
@@ -648,6 +651,20 @@ impl Config {
             ));
             self.reader.open_tabs.truncate(crate::tabs::MAX_TABS);
         }
+        let mut deduped_pins = Vec::with_capacity(self.reader.pinned_tabs.len());
+        for pin in self.reader.pinned_tabs.drain(..) {
+            if deduped_pins.len() >= crate::tabs::MAX_TABS {
+                warnings.push(format!(
+                    "«reader.pinned_tabs» supera el máximo de {}; se recorta.",
+                    crate::tabs::MAX_TABS
+                ));
+                break;
+            }
+            if !deduped_pins.contains(&pin) && self.reader.open_tabs.contains(&pin) {
+                deduped_pins.push(pin);
+            }
+        }
+        self.reader.pinned_tabs = deduped_pins;
         if !self.reader.open_tabs.is_empty()
             && self.reader.active_tab >= self.reader.open_tabs.len()
         {
@@ -844,10 +861,11 @@ const INGEST_KEYS: [&str; 7] = [
     "paused",
     "notify_new_pdfs",
 ];
-const READER_KEYS: [&str; 4] = [
+const READER_KEYS: [&str; 5] = [
     "default_zoom",
     "restore_position",
     "open_tabs",
+    "pinned_tabs",
     "active_tab",
 ];
 const PRIVACY_KEYS: [&str; 2] = ["telemetry", "update_check"];
@@ -1025,6 +1043,22 @@ pdfium_path = ""
         assert_eq!(config.reader.open_tabs.len(), crate::tabs::MAX_TABS);
         assert_eq!(config.reader.active_tab, 0);
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn pinned_tabs_are_deduped_and_restricted_to_open_tabs() {
+        let mut config = Config::default();
+        let a = std::path::PathBuf::from("C:/docs/a.pdf");
+        let b = std::path::PathBuf::from("C:/docs/b.pdf");
+        let gone = std::path::PathBuf::from("C:/docs/gone.pdf");
+        config.reader.open_tabs = vec![a.clone(), b.clone()];
+        config.reader.pinned_tabs = vec![a.clone(), gone, a.clone()];
+
+        let mut warnings = Vec::new();
+        config.normalize(&mut warnings);
+
+        assert_eq!(config.reader.pinned_tabs, vec![a]);
+        assert!(warnings.is_empty());
     }
 
     #[test]

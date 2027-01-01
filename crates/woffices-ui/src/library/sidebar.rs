@@ -66,19 +66,18 @@ pub(super) fn render_sidebar(
                                             .color(Theme::text_muted()),
                                     );
                                 });
-                            } else if crate::theme::ghost_button(ui, icons::FOLDER_PLUS, false)
-                                .on_hover_text(tr("Importar carpeta", "Import folder"))
-                                .clicked()
-                            {
-                                *action = Some(LibraryAction::Import);
+                            } else {
+                                ui.add_space(6.0);
+                                ui.label(sidebar_section_label(tr("Biblioteca", "Library")));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false)
-                                    .on_hover_text(tr(
-                                        "Plegar a raíl de iconos",
-                                        "Collapse to icon rail",
-                                    ))
-                                    .clicked()
+                                let collapse_btn =
+                                    crate::theme::ghost_button(ui, icons::SIDEBAR_SIMPLE, false);
+                                if crate::theme::non_interactive_hover_text(
+                                    collapse_btn,
+                                    tr("Plegar a raíl de iconos", "Collapse to icon rail"),
+                                )
+                                .clicked()
                                 {
                                     view.sidebar_collapsed = true;
                                 }
@@ -171,8 +170,8 @@ pub(super) fn render_sidebar(
                                     apply_scanned_filter(view);
                                 }
 
-                                if counts.duplicate_groups > 0
-                                    && sidebar_row(
+                                if counts.duplicate_groups > 0 {
+                                    let dup_resp = sidebar_row(
                                         ui,
                                         icons::COPY,
                                         tr("Duplicados", "Duplicates"),
@@ -180,14 +179,18 @@ pub(super) fn render_sidebar(
                                         false,
                                         Theme::warning(),
                                         true,
+                                    );
+                                    if crate::theme::non_interactive_hover_text(
+                                        dup_resp,
+                                        tr(
+                                            "Comparar y resolver copias con idéntico hash BLAKE3",
+                                            "Compare and resolve copies with identical BLAKE3 hash",
+                                        ),
                                     )
-                                    .on_hover_text(tr(
-                                        "Comparar y resolver copias con idéntico hash BLAKE3",
-                                        "Compare and resolve copies with identical BLAKE3 hash",
-                                    ))
                                     .clicked()
-                                {
-                                    *action = Some(LibraryAction::OpenDuplicates);
+                                    {
+                                        *action = Some(LibraryAction::OpenDuplicates);
+                                    }
                                 }
 
                                 if !counts.folders.is_empty() {
@@ -214,13 +217,15 @@ pub(super) fn render_sidebar(
                                             Vec2::new(width, 28.0),
                                             egui::Sense::click(),
                                         );
-                                        let resp = resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(if crate::i18n::is_english() {
-                                                format!("Search “{query}”")
-                                            } else {
-                                                format!("Buscar «{query}»")
-                                            });
+                                        let search_tip = if crate::i18n::is_english() {
+                                            format!("Search “{query}”")
+                                        } else {
+                                            format!("Buscar «{query}»")
+                                        };
+                                        let resp = crate::theme::non_interactive_hover_text(
+                                            resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+                                            &search_tip,
+                                        );
                                         let remove_rect = Rect::from_center_size(
                                             egui::pos2(rect.right() - 14.0, rect.center().y),
                                             Vec2::splat(18.0),
@@ -231,11 +236,11 @@ pub(super) fn render_sidebar(
                                                 ui.id().with(("remove_saved_search", query)),
                                                 egui::Sense::click(),
                                             )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(tr(
-                                                "Quitar búsqueda guardada",
-                                                "Remove saved search",
-                                            ));
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        let remove_resp = crate::theme::non_interactive_hover_text(
+                                            remove_resp,
+                                            tr("Quitar búsqueda guardada", "Remove saved search"),
+                                        );
                                         if ui.is_rect_visible(rect) {
                                             let painter = ui.painter();
                                             let hovered = resp.hovered() || remove_resp.hovered();
@@ -372,7 +377,7 @@ pub(super) fn render_sidebar(
         });
 }
 
-fn apply_scope_filter(view: &mut LibraryView, scope: DocumentScope) {
+pub(super) fn apply_scope_filter(view: &mut LibraryView, scope: DocumentScope) {
     view.filter = scope;
     view.status = None;
     view.only_scanned = false;
@@ -560,8 +565,8 @@ fn render_reading_lists_section(
             selected,
             Theme::text_secondary(),
             list.total == 0,
-        )
-        .on_hover_text(tip);
+        );
+        let resp = crate::theme::non_interactive_hover_text(resp, &tip);
         if resp.clicked() {
             apply_reading_list_filter(view, &list.id, selected);
         }
@@ -845,9 +850,10 @@ fn sidebar_section_label(text: &str) -> RichText {
 /// Botón cuadrado discreto para acciones secundarias del sidebar (`+`).
 fn sidebar_icon_action(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip);
+    let resp = crate::theme::non_interactive_hover_text(
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+        tooltip,
+    );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let rounding = Rounding::same(crate::theme::RADIUS_SM);
@@ -888,18 +894,22 @@ fn render_rail(
             ui.add_space(6.0);
         }
     }
-    if !narrow_window
-        && sidebar_rail_item(
+    if !narrow_window {
+        let expand_resp = sidebar_rail_item(
             ui,
             icons::SIDEBAR_SIMPLE,
             false,
             Theme::text_secondary(),
             None,
+        );
+        if crate::theme::non_interactive_hover_text(
+            expand_resp,
+            tr("Expandir barra lateral", "Expand sidebar"),
         )
-        .on_hover_text(tr("Expandir barra lateral", "Expand sidebar"))
         .clicked()
-    {
-        view.sidebar_collapsed = false;
+        {
+            view.sidebar_collapsed = false;
+        }
     }
     ui.add_space(12.0);
     for scope in SCOPES {
@@ -909,16 +919,14 @@ fn render_rail(
             && view.folder.is_none()
             && view.tag.is_none();
         let tip = format!("{} ({})", scope_label(scope), counts.for_scope(scope));
-        if sidebar_rail_item(
+        let scope_resp = sidebar_rail_item(
             ui,
             scope_icon(scope),
             selected,
             Theme::text_secondary(),
             None,
-        )
-        .on_hover_text(tip)
-        .clicked()
-        {
+        );
+        if crate::theme::non_interactive_hover_text(scope_resp, &tip).clicked() {
             apply_scope_filter(view, scope);
         }
     }
@@ -944,10 +952,9 @@ fn render_rail(
             Theme::text_muted()
         };
         let badge = (count > 0).then_some((count, Theme::danger()));
-        if sidebar_rail_item(ui, icon, selected, color, badge)
-            .on_hover_text(format!("{label} ({count})"))
-            .clicked()
-        {
+        let status_tip = format!("{label} ({count})");
+        let status_resp = sidebar_rail_item(ui, icon, selected, color, badge);
+        if crate::theme::non_interactive_hover_text(status_resp, &status_tip).clicked() {
             apply_status_filter(view, status, selected);
         }
     }
@@ -957,40 +964,35 @@ fn render_rail(
         Theme::text_muted()
     };
     let scanned_badge = (counts.scanned > 0).then_some((counts.scanned, Theme::warning()));
-    if sidebar_rail_item(
+    let scanned_tip = format!("{} ({})", tr("Sin texto", "No text"), counts.scanned);
+    let scanned_resp = sidebar_rail_item(
         ui,
         icons::FILE_TEXT,
         view.only_scanned,
         scanned_color,
         scanned_badge,
-    )
-    .on_hover_text(format!(
-        "{} ({})",
-        tr("Sin texto", "No text"),
-        counts.scanned
-    ))
-    .clicked()
-    {
+    );
+    if crate::theme::non_interactive_hover_text(scanned_resp, &scanned_tip).clicked() {
         apply_scanned_filter(view);
     }
 
-    if counts.duplicate_groups > 0
-        && sidebar_rail_item(
+    if counts.duplicate_groups > 0 {
+        let dup_tip = format!(
+            "{} ({})",
+            tr("Duplicados", "Duplicates"),
+            counts.duplicate_groups
+        );
+        let dup_resp = sidebar_rail_item(
             ui,
             icons::COPY,
             false,
             Theme::warning(),
             Some((counts.duplicate_groups, Theme::warning())),
-        )
-        .on_hover_text(format!(
-            "{} ({})",
-            tr("Duplicados", "Duplicates"),
-            counts.duplicate_groups
-        ))
-        .clicked()
-        && !narrow_window
-    {
-        view.sidebar_collapsed = false;
+        );
+        if crate::theme::non_interactive_hover_text(dup_resp, &dup_tip).clicked() && !narrow_window
+        {
+            view.sidebar_collapsed = false;
+        }
     }
 
     let has_folder = !counts.folders.is_empty() || view.folder.is_some();
@@ -1014,9 +1016,9 @@ fn render_rail(
                     "Folders (click to expand)",
                 )),
             };
-            if sidebar_rail_item(ui, icons::FOLDER, active, Theme::text_secondary(), None)
-                .on_hover_text(tip)
-                .clicked()
+            let folder_resp =
+                sidebar_rail_item(ui, icons::FOLDER, active, Theme::text_secondary(), None);
+            if crate::theme::non_interactive_hover_text(folder_resp, tip.as_ref()).clicked()
                 && !narrow_window
             {
                 view.sidebar_collapsed = false;
@@ -1039,9 +1041,8 @@ fn render_rail(
                     "Tags (click to expand)",
                 )),
             };
-            if sidebar_rail_item(ui, icons::TAG, active, Theme::text_secondary(), None)
-                .on_hover_text(tip)
-                .clicked()
+            let tag_resp = sidebar_rail_item(ui, icons::TAG, active, Theme::text_secondary(), None);
+            if crate::theme::non_interactive_hover_text(tag_resp, tip.as_ref()).clicked()
                 && !narrow_window
             {
                 view.sidebar_collapsed = false;
@@ -1067,7 +1068,7 @@ fn render_rail(
                     counts.indexing_done, counts.indexing_total
                 )
             };
-            let _ = bar_resp.on_hover_text(tip);
+            crate::theme::non_interactive_hover_text(bar_resp, &tip);
             if ui.is_rect_visible(bar_rect) {
                 let painter = ui.painter();
                 painter.rect_filled(
@@ -1172,18 +1173,7 @@ fn render_folders_section(
 ) {
     const INDENT_STEP: f32 = 14.0;
     crate::theme::hairline_divider_spaced(ui, 8.0);
-    ui.horizontal(|ui| {
-        ui.label(sidebar_section_label(tr("Carpetas", "Folders")));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if sidebar_icon_action(
-                ui,
-                icons::FOLDER_PLUS,
-                tr("Importar carpeta", "Import folder"),
-            ) {
-                *action = Some(LibraryAction::Import);
-            }
-        });
-    });
+    ui.label(sidebar_section_label(tr("Carpetas", "Folders")));
     ui.add_space(4.0);
 
     let active_key = view
@@ -1206,9 +1196,10 @@ fn render_folders_section(
 
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
-        let resp = resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(&node.path);
+        let resp = crate::theme::non_interactive_hover_text(
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+            &node.path,
+        );
 
         let x0 = rect.left() + 4.0;
         let indent = node.depth as f32 * INDENT_STEP;

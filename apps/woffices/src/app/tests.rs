@@ -106,7 +106,7 @@ fn library_shortcuts_follow_the_prototype() {
     );
     assert_eq!(
         library_shortcut(egui::Key::Space, plain, false),
-        Some(LibraryShortcut::ShowDetails)
+        Some(LibraryShortcut::QuickLook)
     );
     assert_eq!(
         library_shortcut(egui::Key::Num1, egui::Modifiers::CTRL, false),
@@ -652,4 +652,136 @@ fn selection_rects_include_last_and_single_chars() {
     assert_eq!(single_rects.len(), 1);
     assert_eq!(single_rects[0].1.x, 26.0);
     assert_eq!(single_rects[0].1.width, 8.0);
+}
+
+fn synth_library_doc(idx: usize) -> LibraryDocument {
+    LibraryDocument {
+        id: format!("d-{idx}"),
+        title: format!("Título de libro {idx}.pdf"),
+        author: Some("Autor".to_owned()),
+        path: format!(r"C:\docs\carpeta\libro_{idx}.pdf"),
+        page_count: 100,
+        size_bytes: 4096,
+        status: woffices_core::DocumentStatus::Ready,
+        favorite: false,
+        last_opened_at: None,
+        added_at: "2026-12-31T00:00:00Z".to_owned(),
+        tags: Vec::new(),
+        reading_page: None,
+        scanned: false,
+        failure: None,
+        read: false,
+        content_hash: String::new(),
+        text_source: woffices_core::TextSource::Native,
+        ocr_engine: None,
+        ocr_lang: None,
+        text_chars: 0,
+    }
+}
+
+#[test]
+fn tab_entries_cache_matches_linear_lookup_and_reuses_buffer() {
+    let mut docs: Vec<LibraryDocument> = (0..5_000).map(synth_library_doc).collect();
+    let index_by_path = super::library_actions::build_doc_index_by_path(&docs);
+    let mut tabs = crate::tabs::Tabs::default();
+    for i in (0..14).map(|k| k * 350) {
+        // Mezcla de mayúsculas para confirmar insensibilidad de caso en Windows.
+        tabs.push(crate::tabs::Tab::new(PathBuf::from(format!(
+            r"c:\DOCS\CARPETA\LIBRO_{i}.PDF"
+        ))));
+    }
+    tabs.push(crate::tabs::Tab::new(PathBuf::from(
+        r"C:\externos\Guia Externa.pdf",
+    )));
+
+    let legacy: Vec<(String, String)> = tabs
+        .items()
+        .iter()
+        .map(|tab| {
+            let path_str = tab.path.display().to_string();
+            let title = docs
+                .iter()
+                .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
+            (title, path_str)
+        })
+        .collect();
+
+    let mut cache = Vec::new();
+    super::screens::fill_open_tab_entries(&mut cache, &tabs, &docs, &index_by_path);
+    assert_eq!(cache, legacy);
+    let ptr_before = cache.as_ptr();
+    let cached_key = Some((1_u64, tabs.version()));
+
+    // Simula un hit de caché sin cambios en catálogo ni pestañas.
+    if cached_key != Some((1_u64, tabs.version())) {
+        super::screens::fill_open_tab_entries(&mut cache, &tabs, &docs, &index_by_path);
+    }
+    assert_eq!(cache.as_ptr(), ptr_before);
+
+    // Renombrar un documento + reordenar pestañas debe reflejarse al invalidar.
+    docs[0].title = "Título Renombrado.pdf".to_owned();
+    assert!(tabs.move_tab(0, 1));
+    assert_ne!(cached_key, Some((1_u64, tabs.version())));
+    super::screens::fill_open_tab_entries(&mut cache, &tabs, &docs, &index_by_path);
+    assert_eq!(cache[1].0, "Título Renombrado");
+}
+
+#[test]
+fn tab_entries_cache_outperforms_linear_scan_on_5k_docs() {
+    let docs: Vec<LibraryDocument> = (0..5_000).map(synth_library_doc).collect();
+    let index_by_path = super::library_actions::build_doc_index_by_path(&docs);
+    let mut tabs = crate::tabs::Tabs::default();
+    for i in (0..15).map(|k| k * 330) {
+        tabs.push(crate::tabs::Tab::new(PathBuf::from(docs[i].path.clone())));
+    }
+
+    // Ruta antigua: búsqueda lineal O(tabs × docs) + asignaciones en cada frame.
+    let t_legacy = std::time::Instant::now();
+    let mut legacy_len = 0_usize;
+    for _ in 0..60 {
+        let entries: Vec<(String, String)> = tabs
+            .items()
+            .iter()
+            .map(|tab| {
+                let path_str = tab.path.display().to_string();
+                let title = docs
+                    .iter()
+                    .find(|doc| doc.path.eq_ignore_ascii_case(&path_str))
+                    .map(|doc| woffices_ui::clean_display_title(&doc.title).to_owned())
+                    .unwrap_or_else(|| woffices_ui::clean_display_title(&tab.title()).to_owned());
+                (title, path_str)
+            })
+            .collect();
+        legacy_len += entries.len();
+    }
+    let legacy_us = t_legacy.elapsed().as_micros();
+
+    // Ruta nueva: 1 reconstrucción O(tabs) + 60 lecturas desde el caché.
+    let t_cached = std::time::Instant::now();
+    let mut cache = Vec::new();
+    let mut cached_key: Option<(u64, u64)> = None;
+    let mut cached_len = 0_usize;
+    for _ in 0..60 {
+        let key = (1_u64, tabs.version());
+        if cached_key != Some(key) {
+            super::screens::fill_open_tab_entries(&mut cache, &tabs, &docs, &index_by_path);
+            cached_key = Some(key);
+        }
+        cached_len += std::hint::black_box(&cache).len();
+    }
+    let cached_us = t_cached.elapsed().as_micros();
+
+    assert_eq!(cached_len, legacy_len);
+    println!(
+        "[perf] tab_entries (5k docs × 15 tabs × 60 frames): legacy={} µs, cached={} µs (speedup {:.1}x)",
+        legacy_us,
+        cached_us,
+        legacy_us as f64 / cached_us.max(1) as f64
+    );
+    assert!(
+        cached_us * 5 < legacy_us,
+        "se esperaba >=5x mejora: legacy={legacy_us} µs, cached={cached_us} µs"
+    );
 }

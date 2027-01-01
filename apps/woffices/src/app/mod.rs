@@ -8,6 +8,7 @@ mod library_actions;
 mod library_helpers;
 mod ocr_ui;
 mod print_ui;
+mod quick_look;
 mod reader_find;
 mod reader_layout;
 mod reader_overlays;
@@ -17,6 +18,7 @@ mod reading_lists;
 mod reading_state;
 mod responses;
 mod screens;
+mod sessions;
 mod settings_nav;
 mod shortcuts;
 mod split;
@@ -86,8 +88,8 @@ use woffices_ui::{
     PALETTE_INPUT_ID, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction,
     SearchResultItem, SearchView, SettingsAction, SettingsModel, SettingsSection, SettingsState,
     StartViewPreference, Theme, UiThemePreference, ZoomPreference, record_search_history,
-    render_library, render_licenses_dialog, render_onboarding, render_palette, render_search,
-    render_settings, render_shortcuts_dialog,
+    render_library, render_licenses_dialog, render_onboarding, render_search, render_settings,
+    render_shortcuts_dialog,
 };
 
 /// Presupuesto mínimo de píxeles en caché (~128 MB en RGBA8).
@@ -341,11 +343,12 @@ struct OverlaysState {
     palette: PaletteState,
     show_shortcuts: bool,
     show_licenses: bool,
+    study_sessions: woffices_ui::StudySessionsState,
 }
 
 impl OverlaysState {
     const fn any_open(&self) -> bool {
-        self.palette.open || self.show_shortcuts || self.show_licenses
+        self.palette.open || self.show_shortcuts || self.show_licenses || self.study_sessions.open
     }
 
     fn open_palette(&mut self) {
@@ -691,6 +694,14 @@ pub struct WofficesApp {
     data_dir: PathBuf,
     /// Biblioteca completa, sin filtrar: la usa la paleta de comandos.
     all_documents: Vec<LibraryDocument>,
+    /// Versión del catálogo que se incrementa en cada `refresh_library()`.
+    catalog_version: u64,
+    /// Mapa `ruta_en_minúsculas -> índice` en `all_documents` para búsquedas `O(1)`.
+    doc_index_by_path: FxHashMap<String, usize>,
+    /// Caché `(título, ruta)` reutilizado por la barra superior y la paleta.
+    tab_entries_cache: Vec<(String, String)>,
+    /// Clave `(catalog_version, tabs.version())` con la que se construyó `tab_entries_cache`.
+    tab_entries_cache_key: Option<(u64, u64)>,
     /// Índices en `all_documents` de las 4 sugerencias mostradas en Búsqueda.
     search_suggestions: Vec<usize>,
     search_view: SearchView,
@@ -715,6 +726,9 @@ pub struct WofficesApp {
     /// Posición guardada (página, zoom, desplazamiento) que se aplica cuando
     /// llega `Opened`, porque antes no se conoce el total de páginas.
     pending_restore: Option<(usize, f32, f32)>,
+    /// Página solicitada explícitamente por un enlace `woffices-docs://` (base 0).
+    /// Prevalece sobre `restore_position` al llegar `Opened`.
+    pending_link_page: Option<usize>,
     /// La ventana se está cerrando: no se lanzan tareas nuevas.
     shutting_down: bool,
     /// Barra de búsqueda dentro del documento.
@@ -723,6 +737,10 @@ pub struct WofficesApp {
     find_requested: Option<String>,
     /// Coincidencias del documento abierto, en orden de página.
     find_hits: Vec<TextHit>,
+    /// Vista rápida flotante (*Quick Look*) abierta sobre la biblioteca (`Espacio`).
+    quick_look: Option<quick_look::QuickLookState>,
+    /// Sesiones de estudio persistidas en `<data_dir>/study-sessions.json`.
+    study_sessions: Vec<sessions::StudySession>,
     /// Guardia de instancia única y cola de comandos de procesos secundarios.
     instance_guard: Option<crate::single_instance::InstanceGuard>,
     instance_commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
@@ -1059,6 +1077,10 @@ impl WofficesApp {
             config_file: paths.config_file.clone(),
             data_dir: paths.data_dir.clone(),
             all_documents: Vec::new(),
+            catalog_version: 0,
+            doc_index_by_path: FxHashMap::default(),
+            tab_entries_cache: Vec::new(),
+            tab_entries_cache_key: None,
             search_suggestions: Vec::new(),
             search_view: SearchView {
                 history: load_search_history(&paths.data_dir),
@@ -1078,6 +1100,9 @@ impl WofficesApp {
             focus_search: false,
             default_zoom_pending: false,
             pending_restore: None,
+            pending_link_page: None,
+            quick_look: None,
+            study_sessions: sessions::load_sessions(&paths.data_dir),
             shutting_down: false,
             find: FindState::default(),
             find_requested: None,
@@ -1277,7 +1302,9 @@ impl eframe::App for WofficesApp {
         // En el resto de la interfaz (Biblioteca, Búsqueda, Ajustes, Onboarding,
         // índice, paleta, diálogos y popups del editor), la rueda vertical pasa
         // al motor unificado `ScrollSpring`.
-        if (!self.presentation_mode && !self.book_mode) || self.overlays.any_open() {
+        if (!self.presentation_mode && !self.book_mode && self.quick_look.is_none())
+            || self.overlays.any_open()
+        {
             woffices_ui::route_smooth_wheel(ctx, raw_input);
         }
     }
@@ -1358,18 +1385,24 @@ impl eframe::App for WofficesApp {
         if self.book_mode && (self.screen != Screen::Reader || self.total_pages == 0) {
             self.exit_book_mode();
         }
+        if self.quick_look.is_some() && self.screen != Screen::Library {
+            self.close_quick_look();
+        }
         self.handle_dropped_files(ctx);
 
         let show_chrome = !self.fullscreen && !self.presentation_mode;
         if show_chrome {
-            let show_tabs = !self.tabs.is_empty() && self.screen != Screen::Onboarding;
+            let show_tabs = self.screen != Screen::Onboarding;
             if show_tabs {
-                let entries = self.open_tab_entries();
-                let views: Vec<TabView<'_>> = entries
+                self.sync_open_tab_entries_cache();
+                let views: Vec<TabView<'_>> = self
+                    .tab_entries_cache
                     .iter()
-                    .map(|(title, path)| TabView {
+                    .enumerate()
+                    .map(|(index, (title, path))| TabView {
                         title: title.as_str(),
                         path: path.as_str(),
+                        pinned: self.tabs.items().get(index).is_some_and(|tab| tab.pinned),
                     })
                     .collect();
                 let recents_open =

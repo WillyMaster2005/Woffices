@@ -40,10 +40,12 @@ Variables de entorno:
 /// Orden pedida en la línea de comandos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Abre la interfaz, opcionalmente con un documento.
+    /// Abre la interfaz, opcionalmente con un documento y página (base 0).
     OpenGui {
         /// Documento a abrir al arrancar.
         path: Option<PathBuf>,
+        /// Página inicial opcional (base 0) desde enlaces `woffices-docs://`.
+        page: Option<usize>,
     },
     /// Importa una carpeta sin abrir la interfaz.
     Import(PathBuf),
@@ -128,15 +130,20 @@ where
                 return Err(CliError::Usage(format!("opción desconocida: {other}")));
             }
             other => match crate::platform::parse_protocol_arg(other) {
-                Some(Ok(crate::platform::ProtocolTarget::Library)) => {
-                    Command::OpenGui { path: None }
-                }
-                Some(Ok(crate::platform::ProtocolTarget::OpenPdf(path))) => {
-                    Command::OpenGui { path: Some(path) }
+                Some(Ok(crate::platform::ProtocolTarget::Library)) => Command::OpenGui {
+                    path: None,
+                    page: None,
+                },
+                Some(Ok(crate::platform::ProtocolTarget::OpenPdf { path, page })) => {
+                    Command::OpenGui {
+                        path: Some(path),
+                        page,
+                    }
                 }
                 Some(Err(error)) => return Err(CliError::Usage(error.to_string())),
                 None => Command::OpenGui {
                     path: Some(PathBuf::from(other)),
+                    page: None,
                 },
             },
         };
@@ -152,7 +159,10 @@ where
     match (command, diagnose_out) {
         (Some(Command::Diagnose { .. }), out) => Ok(Command::Diagnose { out }),
         (Some(other), None) => Ok(other),
-        (None, None) => Ok(Command::OpenGui { path: None }),
+        (None, None) => Ok(Command::OpenGui {
+            path: None,
+            page: None,
+        }),
         (_, Some(_)) => Err(CliError::Usage(
             "la opción --out solo se puede usar junto a --diagnose".to_owned(),
         )),
@@ -528,7 +538,13 @@ mod tests {
 
     #[test]
     fn no_arguments_open_the_library() {
-        assert_eq!(parsed(&[]), Some(Command::OpenGui { path: None }));
+        assert_eq!(
+            parsed(&[]),
+            Some(Command::OpenGui {
+                path: None,
+                page: None,
+            })
+        );
     }
 
     #[test]
@@ -536,20 +552,33 @@ mod tests {
         assert_eq!(
             parsed(&["C:/docs/uno.pdf"]),
             Some(Command::OpenGui {
-                path: Some(PathBuf::from("C:/docs/uno.pdf"))
+                path: Some(PathBuf::from("C:/docs/uno.pdf")),
+                page: None,
             })
         );
         assert_eq!(
             parsed(&["woffices-docs://library"]),
-            Some(Command::OpenGui { path: None })
+            Some(Command::OpenGui {
+                path: None,
+                page: None,
+            })
         );
         assert_eq!(
             parsed(&["woffices-docs://open?path=C%3A%5Cdocs%5Cuno.pdf"]),
             Some(Command::OpenGui {
-                path: Some(PathBuf::from(r"C:\docs\uno.pdf"))
+                path: Some(PathBuf::from(r"C:\docs\uno.pdf")),
+                page: None,
+            })
+        );
+        assert_eq!(
+            parsed(&["woffices-docs://open?path=C%3A%5Cdocs%5Cuno.pdf&page=12"]),
+            Some(Command::OpenGui {
+                path: Some(PathBuf::from(r"C:\docs\uno.pdf")),
+                page: Some(11),
             })
         );
         assert!(parse_args(&["woffices-docs://open?path=C%3A%5Cmal.exe"]).is_err());
+        assert!(parse_args(&["woffices-docs://open?path=C%3A%5Cuno.pdf&page=0"]).is_err());
     }
 
     #[test]

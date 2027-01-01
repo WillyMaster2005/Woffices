@@ -14,6 +14,8 @@ use crate::theme::{RADIUS_CONTROL, RADIUS_SM, RADIUS_XS, Theme, paint_focus_ring
 const TITLE_MAX_CHARS: usize = 26;
 /// Margen interior horizontal de cada pestaña.
 const TAB_PADDING: f32 = 10.0;
+/// Ancho compacto de cada pestaña fijada (solo inicial + icono de chincheta).
+const PINNED_TAB_WIDTH: f32 = 34.0;
 /// Área interactiva del botón de cerrar.
 const CLOSE_SIZE: f32 = 18.0;
 /// ID persistente del menú `+` de la barra de pestañas (permite preparar recientes bajo demanda).
@@ -31,8 +33,14 @@ pub enum TabAction {
     Close(usize),
     /// Cierra todas las pestañas excepto la de esa posición.
     CloseOthers(usize),
-    /// Cierra todas las pestañas abiertas.
+    /// Cierra todas las pestañas no fijadas.
     CloseAll,
+    /// Fija o desfija la pestaña indicada al inicio de la barra.
+    TogglePin(usize),
+    /// Abre el diálogo de sesiones listo para guardar las pestañas actuales.
+    SaveStudySession,
+    /// Abre el gestor de sesiones de estudio guardadas.
+    OpenStudySessions,
     /// Reordena una pestaña moviéndola de `from` a `to`.
     Reorder { from: usize, to: usize },
     /// Reabre la última pestaña cerrada en esta sesión (`Ctrl+Shift+T`).
@@ -69,6 +77,8 @@ pub struct TabView<'a> {
     pub title: &'a str,
     /// Texto del tooltip: la ruta completa.
     pub path: &'a str,
+    /// `true` si la pestaña está fijada al inicio en formato compacto.
+    pub pinned: bool,
 }
 
 /// Entrada de reciente para el menú del botón `+`.
@@ -327,22 +337,27 @@ fn tab_button(
     let can_split = style.can_split;
     let max_width = style.max_width;
     let mut action = None;
+    let clean_title = crate::display::clean_display_title(tab.title);
     let font = FontId::proportional(12.0);
-    let title = shorten(
-        crate::display::clean_display_title(tab.title),
-        TITLE_MAX_CHARS,
-    );
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(title.clone(), font.clone(), Theme::text_primary())
-        .size()
-        .x;
-    let close_reserve = if active { CLOSE_SIZE + 4.0 } else { 0.0 };
-    let natural_width =
-        (text_width + TAB_PADDING * 2.0 + close_reserve).max(if active { 92.0 } else { 76.0 });
-    let width = match max_width {
-        Some(cap) => natural_width.min(cap).max(68.0),
-        None => natural_width.max(102.0),
+    let title = shorten(clean_title, TITLE_MAX_CHARS);
+    let text_width = if tab.pinned {
+        0.0
+    } else {
+        ui.painter()
+            .layout_no_wrap(title.clone(), font.clone(), Theme::text_primary())
+            .size()
+            .x
+    };
+    let width = if tab.pinned {
+        PINNED_TAB_WIDTH
+    } else {
+        let close_reserve = if active { CLOSE_SIZE + 4.0 } else { 0.0 };
+        let natural_width =
+            (text_width + TAB_PADDING * 2.0 + close_reserve).max(if active { 92.0 } else { 76.0 });
+        match max_width {
+            Some(cap) => natural_width.min(cap).max(68.0),
+            None => natural_width.max(102.0),
+        }
     };
 
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click_and_drag());
@@ -358,15 +373,20 @@ fn tab_button(
         ),
         egui::vec2(CLOSE_SIZE, CLOSE_SIZE),
     );
-    let close = ui
-        .interact(
-            close_rect,
-            ui.id().with(("reader_tab_close", index)),
-            Sense::click(),
+    let close = if tab.pinned {
+        None
+    } else {
+        Some(
+            ui.interact(
+                close_rect,
+                ui.id().with(("reader_tab_close", index)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    };
 
-    let hovered = response.hovered() || close.hovered();
+    let hovered = response.hovered() || close.as_ref().is_some_and(egui::Response::hovered);
     let hover_t = crate::theme::animate_bool_smooth(
         ui.ctx(),
         ui.id().with(("reader_tab_hover", index)),
@@ -404,51 +424,76 @@ fn tab_button(
             Theme::text_muted()
         }
         .gamma_multiply(alpha);
-        let show_close = (active || hover_t > 0.05) && !style.dimmed;
-        let text_right = if show_close {
-            close_rect.left() - 4.0
-        } else {
-            rect.right() - TAB_PADDING
-        };
-        let clip = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + TAB_PADDING, rect.top()),
-            egui::pos2(text_right.max(rect.left() + TAB_PADDING), rect.bottom()),
-        );
-        let avail_text_w = clip.width();
-        let display_title = if text_width > avail_text_w && avail_text_w > 12.0 {
-            fit_text_with_ellipsis(ui, &title, &font, avail_text_w)
-        } else {
-            title
-        };
-        painter.with_clip_rect(clip).text(
-            egui::pos2(rect.left() + TAB_PADDING, rect.center().y),
-            Align2::LEFT_CENTER,
-            display_title,
-            font,
-            text_color,
-        );
 
-        if show_close {
-            if close.hovered() {
-                painter.rect_filled(close_rect, Rounding::same(RADIUS_SM), Theme::bg_hover());
-            }
+        if tab.pinned {
+            let initial = pinned_tab_initial(clean_title);
             painter.text(
-                close_rect.center(),
+                rect.center() + egui::vec2(-1.0, 0.5),
                 Align2::CENTER_CENTER,
-                icons::X,
-                FontId::proportional(11.0),
-                if close.hovered() {
-                    Theme::text_primary()
+                initial,
+                Theme::semibold_font(12.0),
+                text_color,
+            );
+            painter.text(
+                egui::pos2(rect.right() - 6.0, rect.top() + 6.5),
+                Align2::CENTER_CENTER,
+                icons::PUSH_PIN,
+                FontId::proportional(7.5),
+                if active {
+                    Theme::accent_text()
                 } else {
                     Theme::text_muted()
-                },
+                }
+                .gamma_multiply(alpha),
             );
+        } else {
+            let show_close = (active || hover_t > 0.05) && !style.dimmed;
+            let text_right = if show_close {
+                close_rect.left() - 4.0
+            } else {
+                rect.right() - TAB_PADDING
+            };
+            let clip = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + TAB_PADDING, rect.top()),
+                egui::pos2(text_right.max(rect.left() + TAB_PADDING), rect.bottom()),
+            );
+            let avail_text_w = clip.width();
+            let display_title = if text_width > avail_text_w && avail_text_w > 12.0 {
+                fit_text_with_ellipsis(ui, &title, &font, avail_text_w)
+            } else {
+                title
+            };
+            painter.with_clip_rect(clip).text(
+                egui::pos2(rect.left() + TAB_PADDING, rect.center().y),
+                Align2::LEFT_CENTER,
+                display_title,
+                font,
+                text_color,
+            );
+
+            if show_close && let Some(close_resp) = close.as_ref() {
+                if close_resp.hovered() {
+                    painter.rect_filled(close_rect, Rounding::same(RADIUS_SM), Theme::bg_hover());
+                }
+                painter.text(
+                    close_rect.center(),
+                    Align2::CENTER_CENTER,
+                    icons::X,
+                    FontId::proportional(11.0),
+                    if close_resp.hovered() {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_muted()
+                    },
+                );
+            }
         }
 
         if active {
+            let inset = if tab.pinned { 6.0 } else { 10.0 };
             let line = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 10.0, rect.bottom() - 2.0),
-                egui::pos2(rect.right() - 10.0, rect.bottom()),
+                egui::pos2(rect.left() + inset, rect.bottom() - 2.0),
+                egui::pos2(rect.right() - inset, rect.bottom()),
             );
             painter.rect_filled(
                 line,
@@ -460,7 +505,9 @@ fn tab_button(
 
     let drag_started = response.drag_started_by(egui::PointerButton::Primary);
     if !style.dimmed {
-        if close.clicked() || response.middle_clicked() {
+        if close.as_ref().is_some_and(egui::Response::clicked)
+            || (!tab.pinned && response.middle_clicked())
+        {
             action = Some(TabAction::Close(index));
         } else if response.clicked() {
             action = Some(TabAction::Select(index));
@@ -472,11 +519,21 @@ fn tab_button(
         ui.set_min_width(TAB_MENU_WIDTH);
         ui.set_max_width(TAB_MENU_WIDTH);
         ui.spacing_mut().item_spacing.y = 2.0;
+        let (pin_icon, pin_label) = if tab.pinned {
+            (icons::PUSH_PIN_SLASH, tr("Desfijar pestaña", "Unpin tab"))
+        } else {
+            (icons::PUSH_PIN, tr("Fijar pestaña", "Pin tab"))
+        };
+        if crate::theme::context_menu_item(ui, pin_icon, pin_label, None, true) {
+            action = Some(TabAction::TogglePin(index));
+            ui.close_menu();
+        }
+        crate::theme::hairline_divider_spaced(ui, 4.0);
         if crate::theme::context_menu_item(
             ui,
             icons::X,
             tr("Cerrar", "Close"),
-            Some("Ctrl W"),
+            if tab.pinned { None } else { Some("Ctrl W") },
             true,
         ) {
             action = Some(TabAction::Close(index));
@@ -521,9 +578,20 @@ fn tab_button(
         }
     });
 
-    crate::theme::non_interactive_hover_text(response, tab.path);
-    if close.hovered() {
-        close.on_hover_text(tr(
+    if tab.pinned {
+        let tip = if crate::i18n::is_english() {
+            format!("{clean_title} · Pinned\n{}", tab.path)
+        } else {
+            format!("{clean_title} · Fijada\n{}", tab.path)
+        };
+        crate::theme::non_interactive_hover_text(response, &tip);
+    } else {
+        crate::theme::non_interactive_hover_text(response, tab.path);
+    }
+    if let Some(close_resp) = close
+        && close_resp.hovered()
+    {
+        close_resp.on_hover_text(tr(
             "Cerrar pestaña (Ctrl W / clic central)",
             "Close tab (Ctrl W / middle-click)",
         ));
@@ -534,6 +602,16 @@ fn tab_button(
         rect,
         drag_started,
     }
+}
+
+fn pinned_tab_initial(clean_title: &str) -> String {
+    clean_title
+        .chars()
+        .find(|ch| ch.is_alphanumeric())
+        .map_or_else(
+            || icons::FILE_PDF.to_owned(),
+            |ch| ch.to_uppercase().collect(),
+        )
 }
 
 /// Dibuja la barra compacta de pestañas inline (estilo navegador): las pestañas
@@ -557,16 +635,26 @@ pub(crate) fn render_tabstrip_inline(
         .data(|d| d.get_temp::<(f32, f32, f32)>(state_id))
         .unwrap_or((0.0, 0.0, 0.0));
     let open_btn_w = 32.0;
-    let sep_total_w = tabs.len().saturating_sub(1) as f32 * SEP_SPACING;
+    let pinned_count = tabs.iter().take_while(|t| t.pinned).count();
+    let regular_count = tabs.len().saturating_sub(pinned_count);
+    let pinned_w = pinned_count as f32 * (PINNED_TAB_WIDTH + 3.0)
+        + if pinned_count > 0 && regular_count > 0 {
+            8.0
+        } else {
+            0.0
+        };
+    let sep_total_w = regular_count.saturating_sub(1) as f32 * SEP_SPACING;
     let available_no_chevrons = (ui.available_width() - open_btn_w - 6.0).max(80.0);
-    let min_needed_w = tabs.len() as f32 * MIN_TAB_WIDTH + sep_total_w;
+    let min_needed_w = pinned_w + regular_count as f32 * MIN_TAB_WIDTH + sep_total_w;
     let has_overflow = min_needed_w > available_no_chevrons + 1.0;
     let chevrons_w = if has_overflow { 52.0 } else { 0.0 };
     let max_scroll_w = (ui.available_width() - open_btn_w - chevrons_w - 6.0).max(80.0);
     let per_tab_cap = if has_overflow {
         164.0
+    } else if regular_count == 0 {
+        MAX_TAB_WIDTH
     } else {
-        ((available_no_chevrons - sep_total_w) / tabs.len().max(1) as f32)
+        ((available_no_chevrons - pinned_w - sep_total_w) / regular_count as f32)
             .clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH)
     };
     let mut scroll_delta_x = 0.0_f32;
@@ -582,6 +670,13 @@ pub(crate) fn render_tabstrip_inline(
 
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing = egui::vec2(3.0, 0.0);
+        if tabs.is_empty() {
+            if let Some(next) = open_button(ui, recents) {
+                action = Some(next);
+            }
+            end_x = ui.min_rect().right();
+            return;
+        }
 
         let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt("reader_tabs_inline_scroll")
@@ -604,7 +699,15 @@ pub(crate) fn render_tabstrip_inline(
                 for (index, tab) in tabs.iter().enumerate() {
                     let is_active = active_emphasized && index == active;
                     let prev_active = active_emphasized && index == active + 1;
-                    if index > 0 && !is_active && !prev_active {
+                    let is_pin_boundary = pinned_count > 0 && index == pinned_count;
+                    if is_pin_boundary {
+                        let (_, sep) = ui.allocate_space(egui::vec2(7.0, 16.0));
+                        ui.painter().vline(
+                            sep.center().x,
+                            sep.y_range(),
+                            Stroke::new(1.0_f32, Theme::border_strong().gamma_multiply(0.75)),
+                        );
+                    } else if index > 0 && !tab.pinned && !is_active && !prev_active {
                         let (_, sep) = ui.allocate_space(egui::vec2(3.0, 14.0));
                         ui.painter().vline(
                             sep.center().x,
@@ -641,11 +744,17 @@ pub(crate) fn render_tabstrip_inline(
                 ui.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
             let pointer = pointer_pos.unwrap_or_else(|| output.inner_rect.center());
             let (insert_pos, target) = tab_drop_index(&tab_rects, from, pointer.x);
+            let same_group = tabs
+                .get(from)
+                .zip(tabs.get(target))
+                .is_some_and(|(a, b)| a.pinned == b.pinned);
             if primary_down {
-                paint_tab_drag_overlay(ui, tabs, &tab_rects, from, insert_pos, target, pointer);
+                if same_group {
+                    paint_tab_drag_overlay(ui, tabs, &tab_rects, from, insert_pos, target, pointer);
+                }
             } else {
                 ui.data_mut(|d| d.remove::<usize>(drag_id));
-                if target != from && from < tabs.len() && target < tabs.len() {
+                if same_group && target != from && from < tabs.len() && target < tabs.len() {
                     action = Some(TabAction::Reorder { from, to: target });
                 }
             }
@@ -810,14 +919,16 @@ pub(crate) fn tabs_list_button(
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(2.0);
+                            let has_pinned = tabs.iter().any(|t| t.pinned);
+                            let close_label = if has_pinned {
+                                tr("Cerrar no fijadas", "Close unpinned")
+                            } else {
+                                tr("Cerrar todas", "Close all")
+                            };
                             let close_all_btn = egui::Button::new(
-                                egui::RichText::new(format!(
-                                    "{} {}",
-                                    icons::X_CIRCLE,
-                                    tr("Cerrar todas", "Close all")
-                                ))
-                                .size(11.0)
-                                .color(Theme::text_secondary()),
+                                egui::RichText::new(format!("{} {close_label}", icons::X_CIRCLE))
+                                    .size(11.0)
+                                    .color(Theme::text_secondary()),
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::NONE)
@@ -916,6 +1027,56 @@ pub(crate) fn tabs_list_button(
                                 }
                             });
                     }
+
+                    crate::theme::hairline_divider_spaced(ui, 2.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let half_w = ((ui.available_width() - 4.0) * 0.5).max(80.0);
+                        let save_btn = ui.add_sized(
+                            [half_w, 28.0],
+                            egui::Button::new(
+                                egui::RichText::new(format!(
+                                    "{}  {}",
+                                    icons::STACK_PLUS,
+                                    tr("Guardar sesión…", "Save session…")
+                                ))
+                                .size(11.0)
+                                .color(Theme::text_secondary()),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_SM)),
+                        );
+                        if save_btn
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(TabAction::SaveStudySession);
+                            close_menu = true;
+                        }
+                        let manage_btn = ui.add_sized(
+                            [half_w, 28.0],
+                            egui::Button::new(
+                                egui::RichText::new(format!(
+                                    "{}  {}",
+                                    icons::STACK,
+                                    tr("Sesiones…", "Sessions…")
+                                ))
+                                .size(11.0)
+                                .color(Theme::text_secondary()),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_SM)),
+                        );
+                        if manage_btn
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(TabAction::OpenStudySessions);
+                            close_menu = true;
+                        }
+                    });
                 });
                 crate::theme::paint_top_highlight(
                     ui.painter(),
@@ -988,6 +1149,8 @@ fn tabs_list_row(
 
         let icon = if active {
             icons::BOOK_OPEN
+        } else if tab.pinned {
+            icons::PUSH_PIN
         } else {
             icons::FILE_PDF
         };
@@ -1036,7 +1199,7 @@ fn tabs_list_row(
         );
     }
 
-    if close.clicked() || response.middle_clicked() {
+    if close.clicked() || (!tab.pinned && response.middle_clicked()) {
         action = Some(TabAction::Close(index));
     } else if response.clicked() {
         action = Some(TabAction::Select(index));
@@ -1272,10 +1435,12 @@ mod tests {
             TabView {
                 title: "Manual.pdf",
                 path: r"C:\docs\Manual.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Quijote",
                 path: r"C:\docs\Quijote.pdf",
+                pinned: false,
             },
         ]
     }
@@ -1399,26 +1564,32 @@ mod tests {
             TabView {
                 title: "Doc Uno",
                 path: r"C:\d\1.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Doc Dos",
                 path: r"C:\d\2.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Doc Tres",
                 path: r"C:\d\3.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Doc Cuatro",
                 path: r"C:\d\4.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Doc Cinco",
                 path: r"C:\d\5.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Doc Seis",
                 path: r"C:\d\6.pdf",
+                pinned: false,
             },
         ];
         let (_, out0) = run_frame(&ctx, vec![], &tabs, 0);
@@ -1468,14 +1639,17 @@ mod tests {
             TabView {
                 title: "Uno",
                 path: r"C:\d\1.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Dos",
                 path: r"C:\d\2.pdf",
+                pinned: false,
             },
             TabView {
                 title: "Tres",
                 path: r"C:\d\3.pdf",
+                pinned: false,
             },
         ];
         let step = |events: Vec<egui::Event>| {
@@ -1522,5 +1696,57 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         assert_eq!(action, Some(TabAction::Reorder { from: 0, to: 2 }));
+    }
+
+    #[test]
+    fn pinned_tab_renders_compact_initial_and_popover_protects_pinned_tabs() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let tabs = [
+            TabView {
+                title: "Manual de Rust",
+                path: r"C:\d\manual.pdf",
+                pinned: true,
+            },
+            TabView {
+                title: "Apuntes",
+                path: r"C:\d\apuntes.pdf",
+                pinned: false,
+            },
+        ];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 480.0));
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::TopBottomPanel::top("pin_test")
+                        .exact_height(36.0)
+                        .show(ctx, |ui| {
+                            let _ = render_tabstrip_inline(ui, &tabs, 0, true, &[], false);
+                            let _ = tabs_list_button(ui, &tabs, 0);
+                        });
+                },
+            );
+            shapes = out.shapes;
+        }
+        let texts: Vec<String> = shapes
+            .into_iter()
+            .filter_map(|c| match c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "M"), "texts: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Apuntes")),
+            "texts: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Manual de Rust")));
+        assert_eq!(super::pinned_tab_initial("  —manual.pdf"), "M");
     }
 }
