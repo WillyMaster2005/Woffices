@@ -351,6 +351,7 @@ impl WofficesApp {
     }
 
     fn persist_study_sessions(&mut self) {
+        self.study_sessions_version = self.study_sessions_version.wrapping_add(1);
         if let Err(err) = save_sessions(&self.data_dir, &self.study_sessions) {
             self.show_toast(if woffices_ui::is_english() {
                 format!("Could not save sessions: {err}")

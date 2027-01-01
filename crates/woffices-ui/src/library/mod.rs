@@ -18,9 +18,72 @@ pub use quick_look::{
 #[cfg(test)]
 use details::render_bulk_details;
 use details::render_details;
-pub use grid::compute_duplicate_title_ids;
 #[cfg(test)]
 use grid::grid_metrics;
+pub use grid::{compute_duplicate_title_ids, compute_duplicate_title_ids_indexed};
+
+/// Vista prestada sobre documentos filtrados: slice directo o índices sobre `all_documents`.
+#[derive(Clone, Copy)]
+pub struct DocSlice<'a> {
+    docs: &'a [LibraryDocument],
+    indices: Option<&'a [usize]>,
+}
+
+impl<'a> DocSlice<'a> {
+    /// Envuelve un slice ya filtrado.
+    #[must_use]
+    pub const fn all(docs: &'a [LibraryDocument]) -> Self {
+        Self {
+            docs,
+            indices: None,
+        }
+    }
+
+    /// Envuelve un slice completo proyectado mediante `indices`.
+    #[must_use]
+    pub const fn indexed(docs: &'a [LibraryDocument], indices: &'a [usize]) -> Self {
+        Self {
+            docs,
+            indices: Some(indices),
+        }
+    }
+
+    /// Número de documentos visibles en la vista.
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.indices.map_or(self.docs.len(), <[usize]>::len)
+    }
+
+    /// `true` si la vista no contiene documentos.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Devuelve el documento en la posición visible `pos`.
+    #[must_use]
+    pub fn get(self, pos: usize) -> Option<&'a LibraryDocument> {
+        match self.indices {
+            Some(indices) => indices.get(pos).and_then(|&idx| self.docs.get(idx)),
+            None => self.docs.get(pos),
+        }
+    }
+
+    /// Itera sobre todos los documentos en orden visible.
+    pub fn iter(self) -> impl Iterator<Item = &'a LibraryDocument> {
+        (0..self.len()).filter_map(move |pos| self.get(pos))
+    }
+
+    /// Itera únicamente sobre el subrango `range` en orden visible.
+    pub fn slice_iter(
+        self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &'a LibraryDocument> {
+        let start = range.start.min(self.len());
+        let end = range.end.min(self.len());
+        (start..end).filter_map(move |pos| self.get(pos))
+    }
+}
 pub(crate) use grid::{
     fit_cover_rect, paint_cover_facsimile, paint_cover_or_thumbnail, texture_size,
 };
@@ -479,6 +542,48 @@ pub fn render_library(
     ctx: &egui::Context,
     view: &mut LibraryView,
     documents: &[LibraryDocument],
+    counts: &LibraryCounts,
+    importing: bool,
+    thumbnails: &FxHashMap<String, egui::TextureId>,
+    continue_reading: Option<&str>,
+) -> Option<LibraryAction> {
+    render_library_slice(
+        ctx,
+        view,
+        DocSlice::all(documents),
+        counts,
+        importing,
+        thumbnails,
+        continue_reading,
+    )
+}
+
+/// Renderiza la biblioteca a partir de una vista [`DocSlice`], evitando clonar
+/// una segunda copia `Vec<LibraryDocument>` en cada filtro.
+pub fn render_library_indexed(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: DocSlice<'_>,
+    counts: &LibraryCounts,
+    importing: bool,
+    thumbnails: &FxHashMap<String, egui::TextureId>,
+    continue_reading: Option<&str>,
+) -> Option<LibraryAction> {
+    render_library_slice(
+        ctx,
+        view,
+        documents,
+        counts,
+        importing,
+        thumbnails,
+        continue_reading,
+    )
+}
+
+fn render_library_slice(
+    ctx: &egui::Context,
+    view: &mut LibraryView,
+    documents: DocSlice<'_>,
     counts: &LibraryCounts,
     importing: bool,
     thumbnails: &FxHashMap<String, egui::TextureId>,

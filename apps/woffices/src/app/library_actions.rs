@@ -31,10 +31,41 @@ pub(super) fn build_doc_index_by_path(docs: &[LibraryDocument]) -> FxHashMap<Str
     index
 }
 
+/// Construye un índice `document_id -> posición` en `all_documents` para filtrar en `O(1)`.
+pub(super) fn build_doc_index_by_id(docs: &[LibraryDocument]) -> FxHashMap<String, usize> {
+    let mut index = FxHashMap::with_capacity_and_hasher(docs.len(), Default::default());
+    for (idx, doc) in docs.iter().enumerate() {
+        index.entry(doc.id.clone()).or_insert(idx);
+    }
+    index
+}
+
+/// Rellena `out` con los índices de `all_documents` que cumplen `query`, reutilizando el buffer.
+pub(super) fn filter_visible_indices(
+    all_records: &[DocumentRecord],
+    query: &DocumentFilter,
+    reading_list_ids: Option<&[String]>,
+    index_by_id: &FxHashMap<String, usize>,
+    out: &mut Vec<usize>,
+) {
+    let mut records = query.apply_refs(all_records);
+    if let Some(ordered_ids) = reading_list_ids {
+        reading_lists::order_record_refs_by_list(&mut records, ordered_ids);
+    }
+    out.clear();
+    out.reserve(records.len());
+    for record in records {
+        if let Some(&idx) = index_by_id.get(record.id.as_str()) {
+            out.push(idx);
+        }
+    }
+}
+
 impl WofficesApp {
     pub(super) fn refresh_library(&mut self) {
         let Some(catalog) = self.catalog.as_ref().map(Arc::clone) else {
-            self.visible.clear();
+            self.visible_indices.clear();
+            self.all_doc_index_by_id.clear();
             return;
         };
         // La página donde se quedó cada lectura se pide una vez por refresco.
@@ -72,6 +103,7 @@ impl WofficesApp {
                     .map(|record| to_library_document(record, self.page_for(&record.id)))
                     .collect();
                 self.doc_index_by_path = build_doc_index_by_path(&self.all_documents);
+                self.all_doc_index_by_id = build_doc_index_by_id(&self.all_documents);
                 self.catalog_version = self.catalog_version.wrapping_add(1);
                 self.search_suggestions = top_search_suggestion_indices(&self.all_documents, 4);
                 self.records = records;
@@ -89,24 +121,33 @@ impl WofficesApp {
     }
 
     /// Filtra y ordena los registros ya cargados en memoria (`self.records`),
-    /// evitando releer y deserializar todo `redb` en cada cambio de filtro.
+    /// guardando solo índices en `all_documents` sin clonar documentos.
     pub(super) fn refresh_visible(&mut self) {
         if self.catalog.is_none() {
             return;
         }
         let query = self.document_filter();
-        let mut records = query.apply_refs(&self.records);
-        if let Some(list_id) = self.library_view.reading_list.as_deref()
-            && let Some(list) = self.reading_lists.iter().find(|l| l.id == list_id)
-        {
-            reading_lists::order_record_refs_by_list(&mut records, &list.document_ids);
-        }
-        self.visible = records
-            .into_iter()
-            .map(|record| to_library_document(record, self.page_for(&record.id)))
-            .collect();
-        self.library_view.duplicate_title_ids =
-            woffices_ui::compute_duplicate_title_ids(&self.visible);
+        let list_ids = self
+            .library_view
+            .reading_list
+            .as_deref()
+            .and_then(|list_id| {
+                self.reading_lists
+                    .iter()
+                    .find(|l| l.id == list_id)
+                    .map(|l| l.document_ids.as_slice())
+            });
+        filter_visible_indices(
+            &self.records,
+            &query,
+            list_ids,
+            &self.all_doc_index_by_id,
+            &mut self.visible_indices,
+        );
+        self.library_view.duplicate_title_ids = woffices_ui::compute_duplicate_title_ids_indexed(
+            &self.all_documents,
+            &self.visible_indices,
+        );
         self.active_filter = query;
         self.active_reading_list = self.library_view.reading_list.clone();
     }

@@ -93,7 +93,14 @@ fn the_header_offers_both_view_modes() {
             .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
             .show(ctx, |ui| {
                 let mut action = None;
-                render_header(ui, &mut view, &documents, &[], None, &mut action);
+                render_header(
+                    ui,
+                    &mut view,
+                    DocSlice::all(&documents),
+                    &[],
+                    None,
+                    &mut action,
+                );
             });
     });
 
@@ -123,7 +130,14 @@ fn the_header_controls_keep_order_and_compact_width() {
             .frame(egui::Frame::none().inner_margin(egui::Margin::same(24.0)))
             .show(ctx, |ui| {
                 let mut action = None;
-                render_header(ui, &mut view, &documents, &[], None, &mut action);
+                render_header(
+                    ui,
+                    &mut view,
+                    DocSlice::all(&documents),
+                    &[],
+                    None,
+                    &mut action,
+                );
             });
     };
     let _ = ctx.run(input(), &mut draw);
@@ -608,7 +622,7 @@ fn closing_the_details_panel_clears_the_selection() {
         render_details(
             ctx,
             &mut view,
-            &[],
+            DocSlice::all(&[]),
             &[],
             &[],
             &rustc_hash::FxHashMap::default(),
@@ -703,7 +717,7 @@ fn details_panel_shows_read_pill_and_toggle_label() {
             render_details(
                 ctx,
                 &mut view,
-                &docs,
+                DocSlice::all(&docs),
                 &[],
                 &[],
                 &rustc_hash::FxHashMap::default(),
@@ -894,7 +908,14 @@ fn sidebar_renders_folder_tree_and_breadcrumbs() {
     let output = ctx.run(input, |ctx| {
         render_sidebar(ctx, &mut view, &counts, &mut action);
         egui::CentralPanel::default().show(ctx, |ui| {
-            render_header(ui, &mut view, &[], &folders, None, &mut action);
+            render_header(
+                ui,
+                &mut view,
+                DocSlice::all(&[]),
+                &folders,
+                None,
+                &mut action,
+            );
         });
     });
 
@@ -970,7 +991,14 @@ fn bulk_details_renders_batch_actions_and_tag_controls() {
     };
     let mut action = None;
     let output = ctx.run(input, |ctx| {
-        render_bulk_details(ctx, &mut view, &docs, &available_tags, &[], &mut action);
+        render_bulk_details(
+            ctx,
+            &mut view,
+            DocSlice::all(&docs),
+            &available_tags,
+            &[],
+            &mut action,
+        );
     });
     let texts: Vec<&str> = output
         .shapes
@@ -1024,7 +1052,7 @@ fn details_panel_shows_short_blake3_hash_and_copy_button() {
         render_details(
             ctx,
             &mut view,
-            &docs,
+            DocSlice::all(&docs),
             &[],
             &[],
             &rustc_hash::FxHashMap::default(),

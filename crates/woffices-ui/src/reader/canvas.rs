@@ -544,40 +544,7 @@ fn render_page_sheet(
                 );
                 paint_edit_overlays(ui, rect, page, zoom, edits, true, page_theme);
             } else if let Some(view) = views.get(&page) {
-                let scale_y = if view.display_size.y > 1.0 {
-                    size.y / view.display_size.y
-                } else {
-                    1.0
-                };
-                let ppp = ui.ctx().pixels_per_point().max(1.0);
-                let snap_y = |y: f32| (y * ppp).round() / ppp;
-                let mut cum_height = 0.0_f32;
-                let band_count = view.bands.len();
-                for (band_idx, band) in view.bands.iter().enumerate() {
-                    let y0 = if band_idx == 0 {
-                        rect.min.y
-                    } else {
-                        snap_y(rect.min.y + cum_height * scale_y)
-                    };
-                    cum_height += band.height;
-                    let y1 = if band_idx + 1 == band_count {
-                        rect.max.y
-                    } else {
-                        snap_y(rect.min.y + cum_height * scale_y)
-                    };
-                    let band_rect = egui::Rect::from_min_max(
-                        egui::pos2(rect.min.x, y0),
-                        egui::pos2(rect.max.x, y1.max(y0)),
-                    );
-                    // `painter.image` usa un `Mesh` directo sin *feathering* de bordes,
-                    // evitando líneas horizontales visibles entre franjas contiguas.
-                    ui.painter().image(
-                        band.texture.id(),
-                        band_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
+                paint_page_bands(ui.painter(), rect, view, Color32::WHITE);
                 if let Some(selected) = selection
                     && let Some(text) = texts.get(&page)
                     && let Some((from, to)) = selected.range_in(page, text.chars.len())
@@ -2215,6 +2182,71 @@ fn theme_pdf_color(color: PdfColor, theme: ReaderTheme) -> Color32 {
     Color32::from_rgba_unmultiplied(mapped[0], mapped[1], mapped[2], raw.a())
 }
 
+/// Pinta las franjas de una [`PageView`] respetando su altura proporcional real
+/// aunque la subida esté incompleta (`complete == false`).
+///
+/// Compartido por el lector continuo, el modo libro y presentación (`F5`) para
+/// evitar que una primera franja parcial se estire al 100 % de la página.
+pub(super) fn paint_page_bands(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &PageView,
+    tint: Color32,
+) {
+    let scale_y = if view.display_size.y > 1.0 {
+        rect.height() / view.display_size.y
+    } else {
+        1.0
+    };
+    let ppp = painter.ctx().pixels_per_point().max(1.0);
+    let snap_y = |y: f32| (y * ppp).round() / ppp;
+    let mut cum_height = 0.0_f32;
+    let band_count = view.bands.len();
+    for (band_idx, band) in view.bands.iter().enumerate() {
+        let y0 = if band_idx == 0 {
+            rect.min.y
+        } else {
+            snap_y(rect.min.y + cum_height * scale_y)
+        };
+        cum_height += band.height;
+        let y1 = band_bottom_y(
+            rect.min.y,
+            rect.max.y,
+            cum_height,
+            scale_y,
+            ppp,
+            view.complete && band_idx + 1 == band_count,
+        );
+        let band_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x, y0),
+            egui::pos2(rect.max.x, y1.max(y0)),
+        );
+        // `painter.image` usa un `Mesh` directo sin *feathering* de bordes,
+        // evitando líneas horizontales visibles entre franjas contiguas.
+        painter.image(
+            band.texture.id(),
+            band_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            tint,
+        );
+    }
+}
+
+fn band_bottom_y(
+    rect_min_y: f32,
+    rect_max_y: f32,
+    cum_height: f32,
+    scale_y: f32,
+    ppp: f32,
+    snap_to_page_bottom: bool,
+) -> f32 {
+    if snap_to_page_bottom {
+        rect_max_y
+    } else {
+        (((rect_min_y + cum_height * scale_y) * ppp).round() / ppp).min(rect_max_y)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AUTO_SCROLL_MAX_SPEED, auto_scroll_speed};
@@ -2581,5 +2613,19 @@ mod tests {
         let (_, rot_90) = edit_textbox_rotate_handle(rect, 90.0);
         assert_eq!(box_handle_at_rotated(rect, 90.0, rot_90), BoxHandle::Rotate);
         assert!(rot_90.x > rect.center().x);
+    }
+
+    #[test]
+    fn partial_band_keeps_proportional_height_instead_of_stretching() {
+        use super::band_bottom_y;
+        // Primera franja de 300 pt sobre una hoja de 900 pt con `complete = false`:
+        // debe terminar en y=350 (50 + 300), no estirarse hasta y=950.
+        assert_eq!(band_bottom_y(50.0, 950.0, 300.0, 1.0, 1.0, false), 350.0);
+        // Al completarse la última franja (`complete = true`), ajusta exacto a `rect.max.y`.
+        assert_eq!(band_bottom_y(50.0, 950.0, 899.6, 1.0, 1.0, true), 950.0);
+        // Nunca debe rebasar `rect.max.y` por redondeo.
+        assert_eq!(band_bottom_y(50.0, 950.0, 901.0, 1.0, 1.0, false), 950.0);
+        // Presentación/libro con escala distinta de 1.0 (hoja de 1200 pt escalada a 600 pt).
+        assert_eq!(band_bottom_y(20.0, 620.0, 400.0, 0.5, 1.0, false), 220.0);
     }
 }

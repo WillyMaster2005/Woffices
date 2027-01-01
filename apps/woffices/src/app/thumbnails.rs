@@ -78,19 +78,47 @@ impl WofficesApp {
         min_keep: usize,
     ) {
         self.thumb_tick = self.thumb_tick.wrapping_add(1);
+        let tick = self.thumb_tick;
         let tex_id = texture.id();
         if let Some(hash) = content_hash.filter(|h| !h.is_empty()) {
             let key = hash.to_ascii_lowercase();
             self.hash_thumbnails.insert(key.clone(), texture);
-            self.hash_thumbnail_last_used.insert(key, self.thumb_tick);
-            self.thumbnail_hashes.insert(document_id.clone(), hash);
+            self.record_hash_alias(document_id.clone(), hash, key, tick);
         } else {
             self.thumbnails.insert(document_id.clone(), texture);
-            self.thumbnail_last_used
-                .insert(document_id.clone(), self.thumb_tick);
+            self.thumbnail_lru
+                .touch(ThumbKey::Doc(document_id.clone()), tick);
         }
         self.thumbnail_ids.insert(document_id, tex_id);
         self.evict_excess_thumbnails(min_keep);
+    }
+
+    pub(super) fn record_hash_alias(
+        &mut self,
+        document_id: String,
+        raw_hash: String,
+        hash_key: String,
+        tick: u64,
+    ) {
+        if let Some(old_hash) = self.thumbnail_hashes.insert(document_id.clone(), raw_hash) {
+            let old_key = old_hash.to_ascii_lowercase();
+            if old_key != hash_key
+                && let Some(docs) = self.hash_thumbnail_docs.get_mut(&old_key)
+            {
+                docs.retain(|id| id != &document_id);
+                if docs.is_empty() {
+                    self.hash_thumbnail_docs.remove(&old_key);
+                }
+            }
+        }
+        let docs = self
+            .hash_thumbnail_docs
+            .entry(hash_key.clone())
+            .or_default();
+        if !docs.iter().any(|id| id == &document_id) {
+            docs.push(document_id);
+        }
+        self.thumbnail_lru.touch(ThumbKey::Hash(hash_key), tick);
     }
 
     pub(super) fn remove_thumbnail(&mut self, document_id: &str) {
@@ -98,8 +126,17 @@ impl WofficesApp {
         if let Some(tex_id) = self.thumbnail_ids.remove(document_id) {
             self.library_view.thumbnail_mats.remove(&tex_id);
         }
-        self.thumbnail_hashes.remove(document_id);
-        self.thumbnail_last_used.remove(document_id);
+        if let Some(old_hash) = self.thumbnail_hashes.remove(document_id) {
+            let key = old_hash.to_ascii_lowercase();
+            if let Some(docs) = self.hash_thumbnail_docs.get_mut(&key) {
+                docs.retain(|id| id != document_id);
+                if docs.is_empty() {
+                    self.hash_thumbnail_docs.remove(&key);
+                }
+            }
+        }
+        self.thumbnail_lru
+            .remove(&ThumbKey::Doc(document_id.to_owned()));
     }
 
     fn evict_excess_thumbnails(&mut self, min_keep: usize) {
@@ -111,25 +148,15 @@ impl WofficesApp {
             .and_then(|id| self.thumbnail_hashes.get(id))
             .map(|h| h.to_ascii_lowercase());
         while self.hash_thumbnails.len() + self.thumbnails.len() > cap {
-            let oldest_hash = self
-                .hash_thumbnail_last_used
-                .iter()
-                .filter(|(hash, _)| active_hash.as_deref() != Some(hash.as_str()))
-                .min_by_key(|(_, tick)| **tick)
-                .map(|(hash, tick)| (hash.clone(), *tick));
-            let oldest_doc = self
-                .thumbnail_last_used
-                .iter()
-                .filter(|(id, _)| self.current_document_id.as_deref() != Some(id.as_str()))
-                .min_by_key(|(_, tick)| **tick)
-                .map(|(id, tick)| (id.clone(), *tick));
-            match (oldest_hash, oldest_doc) {
-                (Some((hash, h_tick)), Some((_, d_tick))) if h_tick <= d_tick => {
-                    self.evict_hash_thumbnail(&hash);
-                }
-                (Some((hash, _)), None) => self.evict_hash_thumbnail(&hash),
-                (_, Some((doc_id, _))) => self.remove_thumbnail(&doc_id),
-                (None, None) => break,
+            let Some(victim) = self
+                .thumbnail_lru
+                .pop_oldest_except(active_hash.as_deref(), self.current_document_id.as_deref())
+            else {
+                break;
+            };
+            match victim {
+                ThumbKey::Hash(hash) => self.evict_hash_thumbnail(&hash),
+                ThumbKey::Doc(doc_id) => self.remove_thumbnail(&doc_id),
             }
         }
     }
@@ -138,17 +165,14 @@ impl WofficesApp {
         if let Some(tex) = self.hash_thumbnails.remove(hash_key) {
             self.library_view.thumbnail_mats.remove(&tex.id());
         }
-        self.hash_thumbnail_last_used.remove(hash_key);
-        let stale_ids: Vec<String> = self
-            .thumbnail_hashes
-            .iter()
-            .filter(|(_, h)| h.eq_ignore_ascii_case(hash_key))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale_ids {
-            self.thumbnail_hashes.remove(&id);
-            if let Some(tex_id) = self.thumbnail_ids.remove(&id) {
-                self.library_view.thumbnail_mats.remove(&tex_id);
+        self.thumbnail_lru
+            .remove(&ThumbKey::Hash(hash_key.to_owned()));
+        if let Some(stale_ids) = self.hash_thumbnail_docs.remove(hash_key) {
+            for id in stale_ids {
+                self.thumbnail_hashes.remove(&id);
+                if let Some(tex_id) = self.thumbnail_ids.remove(&id) {
+                    self.library_view.thumbnail_mats.remove(&tex_id);
+                }
             }
         }
     }
@@ -161,7 +185,7 @@ impl WofficesApp {
         const INITIAL_WINDOW: usize = 48;
 
         let total = if from_library {
-            self.visible.len()
+            self.visible_indices.len()
         } else {
             self.search_results.len()
         };
@@ -197,7 +221,13 @@ impl WofficesApp {
 
         for idx in start..end {
             let doc = if from_library {
-                &self.visible[idx]
+                let Some(&doc_idx) = self.visible_indices.get(idx) else {
+                    continue;
+                };
+                let Some(doc) = self.all_documents.get(doc_idx) else {
+                    continue;
+                };
+                doc
             } else {
                 &self.search_results[idx].doc
             };
@@ -208,11 +238,11 @@ impl WofficesApp {
                 if self.thumbnail_hashes.get(&doc.id) == Some(&doc.content_hash) {
                     if !doc.content_hash.is_empty() {
                         let key = doc.content_hash.to_ascii_lowercase();
-                        if let Some(entry) = self.hash_thumbnail_last_used.get_mut(&key) {
-                            *entry = tick;
-                        }
-                    } else if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
-                        *entry = tick;
+                        self.thumbnail_lru
+                            .touch_if_present(ThumbKey::Hash(key), tick);
+                    } else {
+                        self.thumbnail_lru
+                            .touch_if_present(ThumbKey::Doc(doc.id.clone()), tick);
                     }
                     continue;
                 }
@@ -221,10 +251,9 @@ impl WofficesApp {
             if !doc.content_hash.is_empty() {
                 let key = doc.content_hash.to_ascii_lowercase();
                 if let Some(texture) = self.hash_thumbnails.get(&key) {
-                    self.thumbnail_ids.insert(doc.id.clone(), texture.id());
-                    self.thumbnail_hashes
-                        .insert(doc.id.clone(), doc.content_hash.clone());
-                    self.hash_thumbnail_last_used.insert(key, tick);
+                    let tex_id = texture.id();
+                    self.thumbnail_ids.insert(doc.id.clone(), tex_id);
+                    self.record_hash_alias(doc.id.clone(), doc.content_hash.clone(), key, tick);
                     continue;
                 }
                 if queued_hashes.contains(&key) {
@@ -265,7 +294,8 @@ impl WofficesApp {
 
         // Cuando la vista de búsqueda está vacía también muestra hasta 4 sugerencias.
         if !from_library && total == 0 {
-            for &idx in &self.search_suggestions {
+            for pos in 0..self.search_suggestions.len() {
+                let idx = self.search_suggestions[pos];
                 let Some(doc) = self.all_documents.get(idx) else {
                     continue;
                 };
@@ -276,11 +306,11 @@ impl WofficesApp {
                     if self.thumbnail_hashes.get(&doc.id) == Some(&doc.content_hash) {
                         if !doc.content_hash.is_empty() {
                             let key = doc.content_hash.to_ascii_lowercase();
-                            if let Some(entry) = self.hash_thumbnail_last_used.get_mut(&key) {
-                                *entry = tick;
-                            }
-                        } else if let Some(entry) = self.thumbnail_last_used.get_mut(&doc.id) {
-                            *entry = tick;
+                            self.thumbnail_lru
+                                .touch_if_present(ThumbKey::Hash(key), tick);
+                        } else {
+                            self.thumbnail_lru
+                                .touch_if_present(ThumbKey::Doc(doc.id.clone()), tick);
                         }
                         continue;
                     }
@@ -289,10 +319,11 @@ impl WofficesApp {
                 if !doc.content_hash.is_empty() {
                     let key = doc.content_hash.to_ascii_lowercase();
                     if let Some(texture) = self.hash_thumbnails.get(&key) {
-                        self.thumbnail_ids.insert(doc.id.clone(), texture.id());
-                        self.thumbnail_hashes
-                            .insert(doc.id.clone(), doc.content_hash.clone());
-                        self.hash_thumbnail_last_used.insert(key, tick);
+                        let tex_id = texture.id();
+                        let doc_id = doc.id.clone();
+                        let raw_hash = doc.content_hash.clone();
+                        self.thumbnail_ids.insert(doc_id.clone(), tex_id);
+                        self.record_hash_alias(doc_id, raw_hash, key, tick);
                         continue;
                     }
                     if queued_hashes.contains(&key) {
@@ -424,9 +455,187 @@ impl WofficesApp {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum ThumbKey {
+    Hash(String),
+    Doc(String),
+}
+
+/// Índice LRU estricto `O(log N)` sin entradas obsoletas ni barridos lineales.
+#[derive(Default)]
+pub(super) struct ThumbLru {
+    last_used: rustc_hash::FxHashMap<ThumbKey, u64>,
+    order: std::collections::BTreeMap<(u64, ThumbKey), ()>,
+}
+
+impl ThumbLru {
+    pub(super) fn touch(&mut self, key: ThumbKey, tick: u64) {
+        if let Some(old_tick) = self.last_used.get_mut(&key) {
+            if *old_tick == tick {
+                return;
+            }
+            let prev = *old_tick;
+            *old_tick = tick;
+            self.order.remove(&(prev, key.clone()));
+            self.order.insert((tick, key), ());
+            return;
+        }
+        self.last_used.insert(key.clone(), tick);
+        self.order.insert((tick, key), ());
+    }
+
+    pub(super) fn touch_if_present(&mut self, key: ThumbKey, tick: u64) {
+        let Some(old_tick) = self.last_used.get_mut(&key) else {
+            return;
+        };
+        if *old_tick == tick {
+            return;
+        }
+        let prev = *old_tick;
+        *old_tick = tick;
+        self.order.remove(&(prev, key.clone()));
+        self.order.insert((tick, key), ());
+    }
+
+    pub(super) fn remove(&mut self, key: &ThumbKey) {
+        if let Some(old_tick) = self.last_used.remove(key) {
+            self.order.remove(&(old_tick, key.clone()));
+        }
+    }
+
+    pub(super) fn pop_oldest_except(
+        &mut self,
+        skip_hash: Option<&str>,
+        skip_doc: Option<&str>,
+    ) -> Option<ThumbKey> {
+        let chosen = self
+            .order
+            .keys()
+            .find(|(_, key)| match key {
+                ThumbKey::Hash(h) => skip_hash != Some(h.as_str()),
+                ThumbKey::Doc(d) => skip_doc != Some(d.as_str()),
+            })
+            .cloned()?;
+        self.order.remove(&chosen);
+        self.last_used.remove(&chosen.1);
+        Some(chosen.1)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.last_used.clear();
+        self.order.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumb_lru_evicts_oldest_respecting_active_and_reverse_index() {
+        let mut lru = ThumbLru::default();
+        lru.touch(ThumbKey::Hash("h1".to_owned()), 1);
+        lru.touch(ThumbKey::Doc("d1".to_owned()), 2);
+        lru.touch(ThumbKey::Hash("h2".to_owned()), 3);
+        // Mismo tick: no-op.
+        lru.touch_if_present(ThumbKey::Hash("h1".to_owned()), 1);
+        // Re-tocar h1 la vuelve la más reciente.
+        lru.touch_if_present(ThumbKey::Hash("h1".to_owned()), 5);
+
+        // Con d1 protegida, debe salir h2 antes que h1.
+        assert_eq!(
+            lru.pop_oldest_except(None, Some("d1")),
+            Some(ThumbKey::Hash("h2".to_owned()))
+        );
+        assert_eq!(lru.pop_oldest_except(Some("h1"), Some("d1")), None);
+        assert_eq!(
+            lru.pop_oldest_except(None, None),
+            Some(ThumbKey::Doc("d1".to_owned()))
+        );
+        assert_eq!(
+            lru.pop_oldest_except(None, None),
+            Some(ThumbKey::Hash("h1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn thumb_lru_outperforms_linear_scan_on_evictions() {
+        const TOTAL: usize = 4_000;
+        const EVICT: usize = 1_000;
+
+        let mut legacy_hashes: rustc_hash::FxHashMap<String, u64> =
+            rustc_hash::FxHashMap::default();
+        let mut legacy_aliases: rustc_hash::FxHashMap<String, String> =
+            rustc_hash::FxHashMap::default();
+        for i in 0..TOTAL {
+            let h = format!("hash_{i:04}");
+            legacy_hashes.insert(h.clone(), i as u64);
+            legacy_aliases.insert(format!("doc_{i:04}"), h);
+        }
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_evicted = 0_usize;
+        for _ in 0..EVICT {
+            let oldest = legacy_hashes
+                .iter()
+                .filter(|(h, _)| h.as_str() != "hash_0000")
+                .min_by_key(|(_, tick)| **tick)
+                .map(|(h, _)| h.clone());
+            let Some(h) = oldest else {
+                break;
+            };
+            legacy_hashes.remove(&h);
+            let stale: Vec<String> = legacy_aliases
+                .iter()
+                .filter(|(_, v)| v.eq_ignore_ascii_case(&h))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in stale {
+                legacy_aliases.remove(&id);
+            }
+            legacy_evicted += 1;
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let mut lru = ThumbLru::default();
+        let mut rev: rustc_hash::FxHashMap<String, Vec<String>> = rustc_hash::FxHashMap::default();
+        let mut aliases: rustc_hash::FxHashMap<String, String> = rustc_hash::FxHashMap::default();
+        for i in 0..TOTAL {
+            let h = format!("hash_{i:04}");
+            let d = format!("doc_{i:04}");
+            lru.touch(ThumbKey::Hash(h.clone()), i as u64);
+            aliases.insert(d.clone(), h.clone());
+            rev.entry(h).or_default().push(d);
+        }
+
+        let t_opt = std::time::Instant::now();
+        let mut opt_evicted = 0_usize;
+        for _ in 0..EVICT {
+            let Some(ThumbKey::Hash(h)) = lru.pop_oldest_except(Some("hash_0000"), None) else {
+                break;
+            };
+            if let Some(docs) = rev.remove(&h) {
+                for id in docs {
+                    aliases.remove(&id);
+                }
+            }
+            opt_evicted += 1;
+        }
+        let opt_us = t_opt.elapsed().as_micros();
+
+        assert_eq!(opt_evicted, legacy_evicted);
+        assert_eq!(aliases.len(), legacy_aliases.len());
+        println!(
+            "[perf] thumb_lru ({TOTAL} entries, {EVICT} evictions): legacy={} µs, optimized={} µs (speedup {:.1}x)",
+            legacy_us,
+            opt_us,
+            legacy_us as f64 / opt_us.max(1) as f64
+        );
+        assert!(
+            opt_us * 5 < legacy_us,
+            "se esperaba >=5x mejora: legacy={legacy_us} µs, optimized={opt_us} µs"
+        );
+    }
 
     #[test]
     fn sample_edge_colors_skips_outer_antialias_border() {

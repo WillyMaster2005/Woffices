@@ -985,10 +985,10 @@ impl WofficesApp {
             continue_title.as_deref()
         };
 
-        let library_action = render_library(
+        let library_action = render_library_indexed(
             ctx,
             &mut self.library_view,
-            &self.visible,
+            woffices_ui::DocSlice::indexed(&self.all_documents, &self.visible_indices),
             &self.counts,
             self.worker == Worker::Importing,
             &self.thumbnail_ids,
@@ -1786,13 +1786,20 @@ impl WofficesApp {
                 })
                 .collect();
             let session_items = sessions::session_items(&self.study_sessions);
-            if let Some(action) = woffices_ui::render_palette_with_sessions(
+            let cache_epoch = (
+                self.catalog_version,
+                self.tabs.version(),
+                active_tab,
+                self.study_sessions_version,
+            );
+            if let Some(action) = woffices_ui::render_palette_cached(
                 ctx,
                 &mut self.overlays.palette,
                 &self.all_documents,
                 palette_ctx,
                 &open_tabs,
                 &session_items,
+                cache_epoch,
             ) {
                 self.handle_palette_action(ctx, action);
             }

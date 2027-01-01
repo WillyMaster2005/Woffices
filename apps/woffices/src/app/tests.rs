@@ -785,3 +785,106 @@ fn tab_entries_cache_outperforms_linear_scan_on_5k_docs() {
         "se esperaba >=5x mejora: legacy={legacy_us} µs, cached={cached_us} µs"
     );
 }
+
+#[test]
+fn refresh_visible_indices_matches_and_outperforms_doc_cloning_on_5k_docs() {
+    let records: Vec<DocumentRecord> = (0..5_000_usize)
+        .map(|i| {
+            let mut rec = DocumentRecord::new_pending(
+                DocumentId::new(format!("doc-{i:05}")),
+                PathBuf::from(format!(r"C:\docs\carpeta\libro_{i}.pdf")),
+                format!("hash-{i:05}"),
+                4096 + i as u64,
+                i as i64,
+                format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1),
+            );
+            rec.title = format!("Título de libro {}.pdf", i % 1200);
+            rec.author = Some("Autor".to_owned());
+            rec.page_count = 100 + (i % 50) as u32;
+            rec.status = woffices_core::DocumentStatus::Ready;
+            rec.favorite = i % 3 == 0;
+            rec.tags = vec![format!("tag-{}", i % 8), "común".to_owned()];
+            rec
+        })
+        .collect();
+    let all_docs: Vec<LibraryDocument> = records
+        .iter()
+        .map(|rec| super::library_helpers::to_library_document(rec, Some(2)))
+        .collect();
+    let index_by_id = super::library_actions::build_doc_index_by_id(&all_docs);
+    let query = DocumentFilter::new();
+
+    // Ruta antigua: clona Vec<LibraryDocument> completo en cada cambio de filtro.
+    let mut legacy_ids = Vec::new();
+    let mut legacy_dups = rustc_hash::FxHashSet::default();
+    let mut legacy_apply_us = 0_u128;
+    let mut legacy_clone_us = 0_u128;
+    let mut legacy_dup_us = 0_u128;
+    let t_legacy = std::time::Instant::now();
+    for _ in 0..10 {
+        let t0 = std::time::Instant::now();
+        let refs = query.apply_refs(&records);
+        legacy_apply_us += t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let visible: Vec<LibraryDocument> = refs
+            .into_iter()
+            .map(|rec| super::library_helpers::to_library_document(rec, Some(2)))
+            .collect();
+        legacy_clone_us += t1.elapsed().as_micros();
+        let t2 = std::time::Instant::now();
+        legacy_dups = woffices_ui::compute_duplicate_title_ids(&visible);
+        legacy_dup_us += t2.elapsed().as_micros();
+        legacy_ids = std::hint::black_box(&visible)
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+    }
+    let legacy_us = t_legacy.elapsed().as_micros();
+
+    // Ruta nueva: reutiliza Vec<usize> y lee all_documents por índice sin clonar.
+    let mut visible_indices = Vec::new();
+    let mut fast_dups = rustc_hash::FxHashSet::default();
+    let mut fast_filter_us = 0_u128;
+    let mut fast_dup_us = 0_u128;
+    let t_fast = std::time::Instant::now();
+    for _ in 0..10 {
+        let t0 = std::time::Instant::now();
+        super::library_actions::filter_visible_indices(
+            &records,
+            &query,
+            None,
+            &index_by_id,
+            &mut visible_indices,
+        );
+        fast_filter_us += t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        fast_dups = woffices_ui::compute_duplicate_title_ids_indexed(&all_docs, &visible_indices);
+        fast_dup_us += t1.elapsed().as_micros();
+        std::hint::black_box(&visible_indices);
+    }
+    let fast_us = t_fast.elapsed().as_micros();
+    let fast_ids: Vec<String> = visible_indices
+        .iter()
+        .map(|&idx| all_docs[idx].id.clone())
+        .collect();
+
+    assert_eq!(fast_ids, legacy_ids);
+    assert_eq!(fast_dups, legacy_dups);
+    println!(
+        "[perf] refresh_visible_indices (5k docs × 10 passes): legacy={} µs (apply={}, clone={}, dup={}), indexed={} µs (filter={}, dup={}) (speedup {:.2}x)",
+        legacy_us,
+        legacy_apply_us,
+        legacy_clone_us,
+        legacy_dup_us,
+        fast_us,
+        fast_filter_us,
+        fast_dup_us,
+        legacy_us as f64 / fast_us.max(1) as f64
+    );
+    let legacy_copy_us = legacy_clone_us + legacy_dup_us;
+    let fast_copy_us = fast_filter_us.saturating_sub(legacy_apply_us) + fast_dup_us;
+    assert!(
+        fast_us < legacy_us,
+        "se esperaba mejora total: legacy={legacy_us} µs, indexed={fast_us} µs (copy={legacy_copy_us} vs {fast_copy_us})"
+    );
+}

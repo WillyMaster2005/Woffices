@@ -327,13 +327,13 @@ pub(super) fn suggested_folders() -> Vec<OnboardingFolder> {
         .collect()
 }
 
-/// Recuentos de la biblioteca completa, en una sola pasada.
+/// Recuentos de la biblioteca completa en una sola pasada, agrupando primero
+/// por grafía exacta con `FxHashMap<&str, usize>` para evitar `to_lowercase()`
+/// en cada ocurrencia y conservar la primera grafía encontrada.
 pub(super) fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
     let mut counts = LibraryCounts::default();
-    // Una etiqueta se agrupa sin distinguir mayúsculas; se muestra la primera
-    // grafía encontrada para no reescribir lo que escribió el usuario.
-    let mut tags: std::collections::BTreeMap<String, (String, usize)> =
-        std::collections::BTreeMap::new();
+    let mut exact_index: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut exact_tags: Vec<(&str, usize)> = Vec::new();
     for record in records {
         counts.all += 1;
         if record.favorite {
@@ -356,11 +356,25 @@ pub(super) fn library_counts(records: &[DocumentRecord]) -> LibraryCounts {
         counts.pages += u64::from(record.page_count);
         counts.size += record.size_bytes;
         for tag in &record.tags {
-            let entry = tags
-                .entry(tag.to_lowercase())
-                .or_insert_with(|| (tag.clone(), 0));
-            entry.1 += 1;
+            let raw = tag.as_str();
+            if let Some(&idx) = exact_index.get(raw) {
+                exact_tags[idx].1 += 1;
+            } else {
+                let idx = exact_tags.len();
+                exact_index.insert(raw, idx);
+                exact_tags.push((raw, 1));
+            }
         }
+    }
+    // Solo las grafías únicas pasan por `to_lowercase()` y el `BTreeMap`,
+    // respetando el orden de primera aparición en el catálogo.
+    let mut tags: std::collections::BTreeMap<String, (String, usize)> =
+        std::collections::BTreeMap::new();
+    for (tag, count) in exact_tags {
+        let key = tag.to_lowercase();
+        tags.entry(key)
+            .and_modify(|entry| entry.1 += count)
+            .or_insert_with(|| (tag.to_owned(), count));
     }
     counts.tags = tags.into_values().collect();
     counts
@@ -1081,5 +1095,104 @@ mod tests {
             })
             .collect();
         assert_eq!(fast_keys, expected_keys);
+    }
+
+    #[test]
+    fn library_counts_exact_dedup_matches_and_outperforms_lowercase_on_10k_docs() {
+        let palette = [
+            "Auditoría",
+            "auditoría",
+            "Rust",
+            "rust",
+            "Finanzas",
+            "Sistemas",
+            "Normativa",
+            "Español",
+            "Lectura",
+            "Examen",
+        ];
+        let records: Vec<DocumentRecord> = (0..10_000_usize)
+            .map(|i| {
+                let mut rec = DocumentRecord::new_pending(
+                    DocumentId::new(format!("doc-{i:05}")),
+                    PathBuf::from(format!(r"C:\docs\doc-{i:05}.pdf")),
+                    format!("h-{i:05}"),
+                    1024,
+                    0,
+                    "2026-01-01T00:00:00Z".to_owned(),
+                );
+                rec.status = DocumentStatus::Ready;
+                rec.tags = (0..5)
+                    .map(|k| palette[(i + k * 3) % palette.len()].to_owned())
+                    .collect();
+                rec
+            })
+            .collect();
+
+        let legacy_counts = |recs: &[DocumentRecord]| {
+            let mut counts = LibraryCounts::default();
+            let mut tags: std::collections::BTreeMap<String, (String, usize)> =
+                std::collections::BTreeMap::new();
+            for rec in recs {
+                counts.all += 1;
+                if rec.favorite {
+                    counts.favorites += 1;
+                }
+                if rec.scanned {
+                    counts.scanned += 1;
+                }
+                if rec.last_opened_at.is_some() {
+                    counts.recent += 1;
+                }
+                if !rec.read {
+                    counts.unread += 1;
+                }
+                match rec.status {
+                    DocumentStatus::Failed => counts.failed += 1,
+                    DocumentStatus::Missing => counts.missing += 1,
+                    _ => {}
+                }
+                counts.pages += u64::from(rec.page_count);
+                counts.size += rec.size_bytes;
+                for tag in &rec.tags {
+                    let key = tag.to_lowercase();
+                    tags.entry(key)
+                        .and_modify(|entry| entry.1 += 1)
+                        .or_insert_with(|| (tag.clone(), 1));
+                }
+            }
+            counts.tags = tags.into_values().collect();
+            counts
+        };
+
+        let expected = legacy_counts(&records).tags;
+        let actual = library_counts(&records).tags;
+        assert_eq!(actual, expected);
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_sum = 0_usize;
+        for _ in 0..10 {
+            legacy_sum += std::hint::black_box(legacy_counts(&records).tags).len();
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let t_fast = std::time::Instant::now();
+        let mut fast_sum = 0_usize;
+        for _ in 0..10 {
+            fast_sum += std::hint::black_box(library_counts(&records).tags).len();
+        }
+        let fast_us = t_fast.elapsed().as_micros();
+
+        assert_eq!(fast_sum, legacy_sum);
+        println!(
+            "[perf] library_counts (10k docs × 5 tags × 10 passes): legacy={} µs, exact_dedup={} µs (speedup {:.2}x)",
+            legacy_us,
+            fast_us,
+            legacy_us as f64 / fast_us.max(1) as f64
+        );
+        assert!(
+            fast_us * 3 < legacy_us * 2,
+            "se esperaba >=1.5x mejora: legacy={legacy_us} µs, exact_dedup={fast_us} µs"
+        );
     }
 }

@@ -934,40 +934,27 @@ impl WofficesApp {
                     .send(RenderRequest::Text { page, generation });
             }
             let view_state = ext.page_views.get(&page);
-            let needs_fast = match view_state {
-                None => true,
-                Some(v) => v.generation != generation || !v.complete,
-            };
-            if needs_fast {
-                if ext.pending.get(&page) != Some(&RenderQuality::Fast) && !queued.contains(&page) {
-                    let _ = ext.worker.requests.send(RenderRequest::Render {
-                        page,
-                        zoom: self.split.zoom,
-                        pixels_per_point: self.pixels_per_point,
-                        theme: self.page_theme,
-                        preserve_images,
-                        quality: RenderQuality::Fast,
-                        rotation_quarter_turns: 0,
-                        generation,
-                    });
-                    ext.pending.insert(page, RenderQuality::Fast);
-                }
-            } else if view_state.is_some_and(|v| v.quality == RenderQuality::Fast)
-                && idle
-                && !ext.pending.contains_key(&page)
-                && !queued.contains(&page)
-            {
+            let has_fresh_complete =
+                view_state.is_some_and(|v| v.generation == generation && v.complete);
+            let is_fast = view_state.is_some_and(|v| v.quality == RenderQuality::Fast);
+            if let Some(quality) = super::reader_render::next_render_quality(
+                has_fresh_complete,
+                is_fast,
+                idle,
+                ext.pending.get(&page).copied(),
+                queued.contains(&page),
+            ) {
                 let _ = ext.worker.requests.send(RenderRequest::Render {
                     page,
                     zoom: self.split.zoom,
                     pixels_per_point: self.pixels_per_point,
                     theme: self.page_theme,
                     preserve_images,
-                    quality: RenderQuality::Sharp,
+                    quality,
                     rotation_quarter_turns: 0,
                     generation,
                 });
-                ext.pending.insert(page, RenderQuality::Sharp);
+                ext.pending.insert(page, quality);
             }
         }
     }

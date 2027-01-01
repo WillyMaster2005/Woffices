@@ -70,8 +70,11 @@ impl WofficesApp {
                 // «Esc» cierra los detalles; sin panel abierto no hace nada.
                 LibraryShortcut::CloseDetails => self.library_view.selection.clear(),
                 LibraryShortcut::SelectAll => {
-                    self.library_view.selection =
-                        self.visible.iter().map(|doc| doc.id.clone()).collect();
+                    self.library_view.selection = self
+                        .visible_indices
+                        .iter()
+                        .filter_map(|&idx| self.all_documents.get(idx).map(|doc| doc.id.clone()))
+                        .collect();
                 }
             }
         }

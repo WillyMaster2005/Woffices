@@ -357,31 +357,7 @@ fn paint_page_bands(
     let Some(view) = view else {
         return;
     };
-    let total_tex_h: f32 = view
-        .bands
-        .iter()
-        .map(|band| band.texture.size()[1] as f32)
-        .sum();
-    if total_tex_h <= 0.0 {
-        return;
-    }
-    let mut y = rect.min.y;
-    for (idx, band) in view.bands.iter().enumerate() {
-        let next_y = if idx + 1 == view.bands.len() && view.complete {
-            rect.max.y
-        } else {
-            y + rect.height() * (band.texture.size()[1] as f32 / total_tex_h)
-        };
-        let band_rect =
-            Rect::from_min_max(egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, next_y));
-        painter.image(
-            band.texture.id(),
-            band_rect,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            tint,
-        );
-        y = next_y;
-    }
+    super::canvas::paint_page_bands(painter, rect, view, tint);
 }
 
 /// Pinta la sombra sutil del pliegue central usando un único `Mesh` liviano.

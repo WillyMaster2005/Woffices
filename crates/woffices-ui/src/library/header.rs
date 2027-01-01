@@ -7,8 +7,8 @@ use woffices_core::{DocumentScope, DocumentStatus, SortKey};
 
 use super::topbar::count_label;
 use super::{
-    CONTROL_HEIGHT, FolderNode, LibraryAction, LibraryDocument, LibraryMode, LibraryView,
-    ReadingListSummary, SORT_DROPDOWN_WIDTH, scope_label, sort_label, status_label,
+    CONTROL_HEIGHT, FolderNode, LibraryAction, LibraryMode, LibraryView, ReadingListSummary,
+    SORT_DROPDOWN_WIDTH, scope_label, sort_label, status_label,
 };
 use crate::i18n::tr;
 use crate::icons;
@@ -17,7 +17,7 @@ use crate::theme::Theme;
 pub(super) fn render_header(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
-    documents: &[LibraryDocument],
+    documents: super::DocSlice<'_>,
     folders: &[FolderNode],
     active_list: Option<&ReadingListSummary>,
     action: &mut Option<LibraryAction>,

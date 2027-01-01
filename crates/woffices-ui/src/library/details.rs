@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn render_details(
     ctx: &egui::Context,
     view: &mut LibraryView,
-    documents: &[LibraryDocument],
+    documents: DocSlice<'_>,
     available_tags: &[(String, usize)],
     reading_lists: &[ReadingListSummary],
     thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
@@ -824,7 +824,7 @@ pub(super) fn render_details(
 pub(super) fn render_bulk_details(
     ctx: &egui::Context,
     view: &mut LibraryView,
-    documents: &[LibraryDocument],
+    documents: DocSlice<'_>,
     available_tags: &[(String, usize)],
     reading_lists: &[ReadingListSummary],
     action: &mut Option<LibraryAction>,

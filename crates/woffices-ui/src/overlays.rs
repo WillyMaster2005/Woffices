@@ -24,6 +24,14 @@ const PALETTE_WIDTH: f32 = 620.0;
 const PALETTE_ROW_HEIGHT: f32 = 46.0;
 const MAX_DOCUMENT_SUGGESTIONS: usize = 5;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaletteCacheKey {
+    query: String,
+    locale: crate::i18n::Locale,
+    context: PaletteContext,
+    epoch: (u64, u64, usize, u64),
+}
+
 /// Estado efímero de la paleta.
 #[derive(Clone, Debug, Default)]
 pub struct PaletteState {
@@ -33,10 +41,14 @@ pub struct PaletteState {
     pub query: String,
     /// Elemento bajo el cursor de teclado.
     pub active: usize,
+    cache_key: Option<PaletteCacheKey>,
+    cached_items: Vec<Item>,
+    #[cfg(test)]
+    cache_builds: u64,
 }
 
 /// Contexto actual de la aplicación para ofrecer comandos relevantes en la paleta.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaletteContext {
     pub in_reader: bool,
     pub total_pages: usize,
@@ -263,6 +275,7 @@ impl Command {
     }
 }
 
+#[derive(Clone, Debug)]
 struct Item {
     group: &'static str,
     action: PaletteAction,
@@ -1244,16 +1257,79 @@ pub fn render_palette_with_sessions(
     open_tabs: &[PaletteTabItem<'_>],
     sessions: &[crate::StudySessionItem<'_>],
 ) -> Option<PaletteAction> {
+    render_palette_inner(ctx, state, documents, context, open_tabs, sessions, None)
+}
+
+/// Dibuja la paleta reutilizando el resultado filtrado mientras no cambien
+/// `query`, idioma, contexto ni `cache_epoch` (`catalog`, `tabs`, `active`, `sessions`).
+pub fn render_palette_cached(
+    ctx: &egui::Context,
+    state: &mut PaletteState,
+    documents: &[LibraryDocument],
+    context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
+    sessions: &[crate::StudySessionItem<'_>],
+    cache_epoch: (u64, u64, usize, u64),
+) -> Option<PaletteAction> {
+    render_palette_inner(
+        ctx,
+        state,
+        documents,
+        context,
+        open_tabs,
+        sessions,
+        Some(cache_epoch),
+    )
+}
+
+fn render_palette_inner(
+    ctx: &egui::Context,
+    state: &mut PaletteState,
+    documents: &[LibraryDocument],
+    context: PaletteContext,
+    open_tabs: &[PaletteTabItem<'_>],
+    sessions: &[crate::StudySessionItem<'_>],
+    cache_epoch: Option<(u64, u64, usize, u64)>,
+) -> Option<PaletteAction> {
     if !state.open {
         return None;
     }
 
-    let entries =
-        items_with_tabs_and_sessions(&state.query, documents, context, open_tabs, sessions);
+    let uncached_entries;
+    let entries: &[Item] = if let Some(epoch) = cache_epoch {
+        let locale = crate::i18n::current_locale();
+        let is_hit = state.cache_key.as_ref().is_some_and(|key| {
+            key.query == state.query
+                && key.locale == locale
+                && key.context == context
+                && key.epoch == epoch
+        });
+        if !is_hit {
+            state.cached_items =
+                items_with_tabs_and_sessions(&state.query, documents, context, open_tabs, sessions);
+            state.cache_key = Some(PaletteCacheKey {
+                query: state.query.clone(),
+                locale,
+                context,
+                epoch,
+            });
+            #[cfg(test)]
+            {
+                state.cache_builds += 1;
+            }
+        }
+        &state.cached_items
+    } else {
+        uncached_entries =
+            items_with_tabs_and_sessions(&state.query, documents, context, open_tabs, sessions);
+        &uncached_entries
+    };
+    let active = &mut state.active;
+    let query = &mut state.query;
     if entries.is_empty() {
-        state.active = 0;
-    } else if state.active >= entries.len() {
-        state.active = entries.len() - 1;
+        *active = 0;
+    } else if *active >= entries.len() {
+        *active = entries.len() - 1;
     }
 
     let mut chosen = None;
@@ -1269,18 +1345,17 @@ pub fn render_palette_with_sessions(
         }
         if !entries.is_empty() {
             if input.key_pressed(Key::ArrowDown) {
-                state.active = (state.active + 1) % entries.len();
+                *active = (*active + 1) % entries.len();
                 arrow_moved = true;
             }
             if input.key_pressed(Key::ArrowUp) {
-                state.active = state
-                    .active
+                *active = active
                     .checked_sub(1)
                     .unwrap_or(entries.len().saturating_sub(1));
                 arrow_moved = true;
             }
             if input.key_pressed(Key::Enter) {
-                chosen = Some(entries[state.active].action.clone());
+                chosen = Some(entries[*active].action.clone());
                 close = true;
             }
         }
@@ -1318,7 +1393,7 @@ pub fn render_palette_with_sessions(
                                     .size(14.0)
                                     .color(Theme::accent_text()),
                             );
-                            let input = egui::TextEdit::singleline(&mut state.query)
+                            let input = egui::TextEdit::singleline(query)
                                 .id(Id::new(PALETTE_INPUT_ID))
                                 .hint_text(tr(
                                     "Escribe un comando o busca un documento…",
@@ -1333,7 +1408,7 @@ pub fn render_palette_with_sessions(
                             });
                         });
                         if query_changed {
-                            state.active = 0;
+                            *active = 0;
                             reset_scroll = true;
                         }
                         ui.add_space(9.0);
@@ -1374,7 +1449,7 @@ pub fn render_palette_with_sessions(
                                                 });
                                                 ui.add_space(2.0);
                                             }
-                                            let is_active = index == state.active;
+                                            let is_active = index == *active;
                                             let response = palette_row(ui, item, is_active);
                                             if arrow_moved && is_active {
                                                 let target_rect = if index == 0 {
@@ -1399,7 +1474,7 @@ pub fn render_palette_with_sessions(
                                                 );
                                             }
                                             if pointer_moved && !arrow_moved && response.hovered() {
-                                                state.active = index;
+                                                *active = index;
                                             }
                                             if response.clicked() {
                                                 chosen = Some(item.action.clone());
@@ -1413,12 +1488,12 @@ pub fn render_palette_with_sessions(
                                                     RichText::new(if crate::i18n::is_english() {
                                                         format!(
                                                             "No commands for “{}”",
-                                                            state.query.trim()
+                                                            query.trim()
                                                         )
                                                     } else {
                                                         format!(
                                                             "Sin comandos para «{}»",
-                                                            state.query.trim()
+                                                            query.trim()
                                                         )
                                                     })
                                                     .size(11.5)
@@ -1483,6 +1558,8 @@ pub fn render_palette_with_sessions(
         state.open = false;
         state.query.clear();
         state.active = 0;
+        state.cache_key = None;
+        state.cached_items.clear();
     }
 
     chosen
@@ -2121,6 +2198,7 @@ mod tests {
             open: true,
             query: String::new(),
             active: 0,
+            ..PaletteState::default()
         };
         let pctx = PaletteContext::default();
         let mut time = 0.0_f64;
@@ -2278,6 +2356,7 @@ mod tests {
             open: true,
             query: "zzzz-no-match".to_owned(),
             active: 0,
+            ..PaletteState::default()
         };
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -2431,6 +2510,140 @@ mod tests {
             es_sessions
                 .iter()
                 .any(|item| item.action == PaletteAction::RestoreStudySession("s1".to_owned()))
+        );
+    }
+
+    fn synth_palette_docs(n: usize) -> Vec<LibraryDocument> {
+        (0..n)
+            .map(|i| LibraryDocument {
+                id: format!("p-{i}"),
+                title: format!("Documento de estudio {i}.pdf"),
+                author: Some("Autor".to_owned()),
+                path: format!(r"C:\docs\p_{i}.pdf"),
+                page_count: 20,
+                size_bytes: 1024,
+                status: woffices_core::DocumentStatus::Ready,
+                favorite: false,
+                last_opened_at: None,
+                added_at: "2026-12-31T00:00:00Z".to_owned(),
+                tags: Vec::new(),
+                reading_page: None,
+                scanned: false,
+                failure: None,
+                read: false,
+                content_hash: String::new(),
+                text_source: woffices_core::TextSource::Native,
+                ocr_engine: None,
+                ocr_lang: None,
+                text_chars: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn palette_cache_hits_on_unchanged_key_and_invalidates_on_change() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let ctx = egui::Context::default();
+        Theme::apply(&ctx);
+        let docs = synth_palette_docs(100);
+        let base_ctx = PaletteContext::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1024.0, 720.0));
+        let mut state = PaletteState {
+            open: true,
+            query: "estudio".to_owned(),
+            ..PaletteState::default()
+        };
+
+        let run = |st: &mut PaletteState, pctx: PaletteContext, epoch: (u64, u64, usize, u64)| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let _ = render_palette_cached(ctx, st, &docs, pctx, &[], &[], epoch);
+                },
+            );
+        };
+
+        run(&mut state, base_ctx, (1, 1, 0, 0));
+        assert_eq!(state.cache_builds, 1);
+        run(&mut state, base_ctx, (1, 1, 0, 0));
+        assert_eq!(state.cache_builds, 1);
+
+        state.query.push('1');
+        run(&mut state, base_ctx, (1, 1, 0, 0));
+        assert_eq!(state.cache_builds, 2);
+
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        run(&mut state, base_ctx, (1, 1, 0, 0));
+        assert_eq!(state.cache_builds, 3);
+
+        let mut reader_ctx = base_ctx;
+        reader_ctx.in_reader = true;
+        run(&mut state, reader_ctx, (1, 1, 0, 0));
+        assert_eq!(state.cache_builds, 4);
+
+        run(&mut state, reader_ctx, (2, 1, 0, 0));
+        assert_eq!(state.cache_builds, 5);
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+    }
+
+    #[test]
+    fn palette_cache_outperforms_per_frame_rebuild_on_5k_docs() {
+        crate::i18n::set_locale(crate::i18n::Locale::Es);
+        let docs = synth_palette_docs(5_000);
+        let pctx = PaletteContext::default();
+        let query = "4999";
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_total = 0_usize;
+        for _ in 0..60 {
+            let items = items_with_tabs_and_sessions(query, &docs, pctx, &[], &[]);
+            legacy_total += items.len();
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let t_cached = std::time::Instant::now();
+        let mut state = PaletteState {
+            open: true,
+            query: query.to_owned(),
+            ..PaletteState::default()
+        };
+        let locale = crate::i18n::current_locale();
+        let epoch = (1_u64, 1_u64, 0_usize, 0_u64);
+        let mut cached_total = 0_usize;
+        for _ in 0..60 {
+            let is_hit = state.cache_key.as_ref().is_some_and(|key| {
+                key.query == state.query
+                    && key.locale == locale
+                    && key.context == pctx
+                    && key.epoch == epoch
+            });
+            if !is_hit {
+                state.cached_items =
+                    items_with_tabs_and_sessions(&state.query, &docs, pctx, &[], &[]);
+                state.cache_key = Some(PaletteCacheKey {
+                    query: state.query.clone(),
+                    locale,
+                    context: pctx,
+                    epoch,
+                });
+            }
+            cached_total += std::hint::black_box(&state.cached_items).len();
+        }
+        let cached_us = t_cached.elapsed().as_micros();
+
+        assert_eq!(cached_total, legacy_total);
+        println!(
+            "[perf] palette_cache (5k docs × 60 frames): legacy={} µs, cached={} µs (speedup {:.1}x)",
+            legacy_us,
+            cached_us,
+            legacy_us as f64 / cached_us.max(1) as f64
+        );
+        assert!(
+            cached_us * 5 < legacy_us,
+            "se esperaba >=5x mejora: legacy={legacy_us} µs, cached={cached_us} µs"
         );
     }
 }

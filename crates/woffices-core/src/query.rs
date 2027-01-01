@@ -4,6 +4,7 @@
 //! [`DocumentFilter`] y el catálogo lo aplica en una sola pasada. El criterio
 //! —ámbito, búsqueda y orden— vive en el dominio, no en el dibujado.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 
 use crate::DocumentStatus;
@@ -275,14 +276,19 @@ impl DocumentFilter {
     #[must_use]
     pub fn apply_refs<'a, D: QueryDocument>(&self, documents: &'a [D]) -> Vec<&'a D> {
         let needle = self.search.trim().to_lowercase();
-        let mut matched: Vec<&'a D> = documents
+        let mut keyed: Vec<(&'a D, OnceCell<String>)> = documents
             .iter()
             .filter(|document| {
                 self.in_scope(*document) && matches_search(*document, &needle, self.search_field)
             })
+            .map(|document| (document, OnceCell::new()))
             .collect();
-        matched.sort_by(|left, right| compare(self.sort, *left, *right));
-        matched
+        if keyed.len() > 1 {
+            keyed.sort_by(|(left, left_key), (right, right_key)| {
+                compare_cached(self.sort, *left, left_key, *right, right_key)
+            });
+        }
+        keyed.into_iter().map(|(document, _)| document).collect()
     }
 }
 
@@ -335,6 +341,36 @@ fn compare<D: QueryDocument + ?Sized>(sort: SortKey, left: &D, right: &D) -> Ord
             .added_at()
             .cmp(left.added_at())
             .then_with(|| title_order(left, right)),
+    }
+}
+
+fn compare_cached<D: QueryDocument + ?Sized>(
+    sort: SortKey,
+    left: &D,
+    left_key: &OnceCell<String>,
+    right: &D,
+    right_key: &OnceCell<String>,
+) -> Ordering {
+    let cmp_title = || {
+        let lk = left_key.get_or_init(|| left.title().to_lowercase());
+        let rk = right_key.get_or_init(|| right.title().to_lowercase());
+        lk.cmp(rk)
+    };
+    match sort {
+        SortKey::RecentActivity => right
+            .updated_at()
+            .cmp(left.updated_at())
+            .then_with(cmp_title),
+        SortKey::Title => cmp_title().then_with(|| right.updated_at().cmp(left.updated_at())),
+        SortKey::PageCount => right
+            .page_count()
+            .cmp(&left.page_count())
+            .then_with(cmp_title),
+        SortKey::Size => right
+            .size_bytes()
+            .cmp(&left.size_bytes())
+            .then_with(cmp_title),
+        SortKey::AddedAt => right.added_at().cmp(left.added_at()).then_with(cmp_title),
     }
 }
 
@@ -626,5 +662,93 @@ mod tests {
             .map(|d| d.title)
             .collect();
         assert_eq!(borrowed, owned);
+    }
+
+    #[test]
+    fn apply_refs_cached_title_key_matches_and_outperforms_title_order_on_5k_docs() {
+        struct OwnedRow {
+            title: String,
+            updated_at: String,
+        }
+        impl QueryDocument for OwnedRow {
+            fn title(&self) -> &str {
+                &self.title
+            }
+            fn author(&self) -> Option<&str> {
+                None
+            }
+            fn favorite(&self) -> bool {
+                false
+            }
+            fn last_opened_at(&self) -> Option<&str> {
+                None
+            }
+            fn updated_at(&self) -> &str {
+                &self.updated_at
+            }
+            fn added_at(&self) -> &str {
+                &self.updated_at
+            }
+            fn page_count(&self) -> u32 {
+                10
+            }
+            fn size_bytes(&self) -> u64 {
+                1024
+            }
+            fn tags(&self) -> &[String] {
+                &[]
+            }
+            fn status(&self) -> DocumentStatus {
+                DocumentStatus::Ready
+            }
+        }
+
+        let docs: Vec<OwnedRow> = (0..5_000_usize)
+            .map(|i| OwnedRow {
+                title: format!("Título de libro {}.pdf", (i * 37) % 1200),
+                updated_at: format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1),
+            })
+            .collect();
+        let filter = DocumentFilter::new().with_sort(SortKey::RecentActivity);
+
+        let mut legacy_refs: Vec<&OwnedRow> = docs.iter().collect();
+        legacy_refs.sort_by(|left, right| compare(filter.sort, *left, *right));
+        let fast_refs = filter.apply_refs(&docs);
+        assert_eq!(
+            fast_refs
+                .iter()
+                .map(|d| d.title.as_str())
+                .collect::<Vec<_>>(),
+            legacy_refs
+                .iter()
+                .map(|d| d.title.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let t_legacy = std::time::Instant::now();
+        for _ in 0..10 {
+            let mut refs: Vec<&OwnedRow> = docs.iter().collect();
+            refs.sort_by(|left, right| compare(filter.sort, *left, *right));
+            std::hint::black_box(&refs);
+        }
+        let legacy_us = t_legacy.elapsed().as_micros();
+
+        let t_fast = std::time::Instant::now();
+        for _ in 0..10 {
+            let refs = filter.apply_refs(&docs);
+            std::hint::black_box(&refs);
+        }
+        let fast_us = t_fast.elapsed().as_micros();
+
+        println!(
+            "[perf] apply_refs_title_cache (5k docs × 10 passes): legacy={} µs, cached={} µs (speedup {:.2}x)",
+            legacy_us,
+            fast_us,
+            legacy_us as f64 / fast_us.max(1) as f64
+        );
+        assert!(
+            fast_us * 3 < legacy_us,
+            "se esperaba >=3x mejora: legacy={legacy_us} µs, cached={fast_us} µs"
+        );
     }
 }

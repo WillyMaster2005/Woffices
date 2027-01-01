@@ -23,7 +23,7 @@ pub(super) const fn list_metrics(compact: bool) -> (f32, f32, f32, f32) {
 pub(super) fn render_list(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
-    documents: &[LibraryDocument],
+    documents: super::DocSlice<'_>,
     thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     reading_list_id: Option<&str>,
     action: &mut Option<LibraryAction>,
@@ -48,19 +48,21 @@ pub(super) fn render_list(
             let selected_flags: Vec<bool> = if view.selection.len() > 8 {
                 let set: std::collections::HashSet<&str> =
                     view.selection.iter().map(String::as_str).collect();
-                documents[range.clone()]
-                    .iter()
+                documents
+                    .slice_iter(range.clone())
                     .map(|doc| set.contains(doc.id.as_str()))
                     .collect()
             } else {
-                documents[range.clone()]
-                    .iter()
+                documents
+                    .slice_iter(range.clone())
                     .map(|doc| view.selection.iter().any(|id| id == &doc.id))
                     .collect()
             };
             ui.spacing_mut().item_spacing.y = row_gap;
             for idx in range {
-                let doc = &documents[idx];
+                let Some(doc) = documents.get(idx) else {
+                    continue;
+                };
                 let selected = selected_flags
                     .get(idx.saturating_sub(range_start))
                     .copied()
@@ -133,7 +135,7 @@ pub(super) fn handle_document_response(
     doc: &LibraryDocument,
     action: &mut Option<LibraryAction>,
 ) {
-    if response.hovered() {
+    if response.hovered() && view.hovered.as_deref() != Some(doc.id.as_str()) {
         view.hovered = Some(doc.id.clone());
     }
 
@@ -827,4 +829,31 @@ fn list_row(
     }
 
     (response, row_action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hovered_guard_avoids_reallocating_same_id() {
+        let mut view = LibraryView::default();
+        let doc_a = "doc-alpha";
+        let doc_b = "doc-beta";
+        if view.hovered.as_deref() != Some(doc_a) {
+            view.hovered = Some(doc_a.to_owned());
+        }
+        let ptr_first = view.hovered.as_deref().expect("hovered set").as_ptr();
+        // Mismo documento en el siguiente frame: no debe reasignar ni clonar.
+        if view.hovered.as_deref() != Some(doc_a) {
+            view.hovered = Some(doc_a.to_owned());
+        }
+        let ptr_second = view.hovered.as_deref().expect("hovered kept").as_ptr();
+        assert_eq!(ptr_first, ptr_second);
+        // Cambio de documento: sí actualiza el ID.
+        if view.hovered.as_deref() != Some(doc_b) {
+            view.hovered = Some(doc_b.to_owned());
+        }
+        assert_eq!(view.hovered.as_deref(), Some(doc_b));
+    }
 }

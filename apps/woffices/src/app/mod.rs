@@ -88,8 +88,8 @@ use woffices_ui::{
     PALETTE_INPUT_ID, PaletteContext, PaletteState, SEARCH_INPUT_ID, SearchAction,
     SearchResultItem, SearchView, SettingsAction, SettingsModel, SettingsSection, SettingsState,
     StartViewPreference, Theme, UiThemePreference, ZoomPreference, record_search_history,
-    render_library, render_licenses_dialog, render_onboarding, render_search, render_settings,
-    render_shortcuts_dialog,
+    render_library_indexed, render_licenses_dialog, render_onboarding, render_search,
+    render_settings, render_shortcuts_dialog,
 };
 
 /// Presupuesto mínimo de píxeles en caché (~128 MB en RGBA8).
@@ -633,8 +633,8 @@ pub struct WofficesApp {
     reading_pages: FxHashMap<String, u32>,
     /// Marca si el catálogo cambió mientras el lector estaba abierto y requiere refresco al volver.
     library_dirty: bool,
-    /// Lo que muestra la biblioteca: ya filtrado y ordenado por el catálogo.
-    visible: Vec<LibraryDocument>,
+    /// Índices en `all_documents` que muestra la biblioteca, filtrados y ordenados.
+    visible_indices: Vec<usize>,
     counts: LibraryCounts,
     /// Consulta con la que se calculó `visible`; si cambia, se vuelve a pedir.
     active_filter: DocumentFilter,
@@ -664,14 +664,14 @@ pub struct WofficesApp {
     thumbnails: FxHashMap<String, egui::TextureHandle>,
     /// Miniaturas compartidas en GPU indexadas por `content_hash` en minúsculas.
     hash_thumbnails: FxHashMap<String, egui::TextureHandle>,
-    /// Marca lógica del último uso de cada textura compartida por `content_hash`.
-    hash_thumbnail_last_used: FxHashMap<String, u64>,
+    /// Índice inverso `hash_key -> document_ids` para evicción `O(copias)`.
+    hash_thumbnail_docs: FxHashMap<String, Vec<String>>,
     /// Mapa cacheado `document_id -> TextureId` para evitar clones por fotograma.
     thumbnail_ids: FxHashMap<String, egui::TextureId>,
     /// Hash `BLAKE3` correspondiente a cada miniatura cargada en GPU.
     thumbnail_hashes: FxHashMap<String, String>,
-    /// Marca lógica del último uso de cada textura de portada (evicción LRU).
-    thumbnail_last_used: FxHashMap<String, u64>,
+    /// Índice LRU `O(log N)` compartido entre miniaturas por hash y por documento.
+    thumbnail_lru: thumbnails::ThumbLru,
     /// Contador monótono para ordenar la evicción LRU de miniaturas en GPU.
     thumb_tick: u64,
     /// Miniaturas actualmente buscándose en la caché de disco.
@@ -698,6 +698,8 @@ pub struct WofficesApp {
     catalog_version: u64,
     /// Mapa `ruta_en_minúsculas -> índice` en `all_documents` para búsquedas `O(1)`.
     doc_index_by_path: FxHashMap<String, usize>,
+    /// Mapa `id -> índice` en `all_documents` para construir `visible_indices` sin clonar.
+    all_doc_index_by_id: FxHashMap<String, usize>,
     /// Caché `(título, ruta)` reutilizado por la barra superior y la paleta.
     tab_entries_cache: Vec<(String, String)>,
     /// Clave `(catalog_version, tabs.version())` con la que se construyó `tab_entries_cache`.
@@ -741,6 +743,8 @@ pub struct WofficesApp {
     quick_look: Option<quick_look::QuickLookState>,
     /// Sesiones de estudio persistidas en `<data_dir>/study-sessions.json`.
     study_sessions: Vec<sessions::StudySession>,
+    /// Versión incrementada en cada escritura de `study_sessions` para invalidar la paleta.
+    study_sessions_version: u64,
     /// Guardia de instancia única y cola de comandos de procesos secundarios.
     instance_guard: Option<crate::single_instance::InstanceGuard>,
     instance_commands: Option<Receiver<crate::single_instance::InstanceCommand>>,
@@ -1034,7 +1038,7 @@ impl WofficesApp {
             records: Vec::new(),
             reading_pages: FxHashMap::default(),
             library_dirty: false,
-            visible: Vec::new(),
+            visible_indices: Vec::new(),
             counts: LibraryCounts::default(),
             active_filter: DocumentFilter::new(),
             active_reading_list: None,
@@ -1059,10 +1063,10 @@ impl WofficesApp {
             probing: HashSet::new(),
             thumbnails: FxHashMap::default(),
             hash_thumbnails: FxHashMap::default(),
-            hash_thumbnail_last_used: FxHashMap::default(),
+            hash_thumbnail_docs: FxHashMap::default(),
             thumbnail_ids: FxHashMap::default(),
             thumbnail_hashes: FxHashMap::default(),
-            thumbnail_last_used: FxHashMap::default(),
+            thumbnail_lru: thumbnails::ThumbLru::default(),
             thumb_tick: 0,
             pending_disk_thumbnails: HashSet::new(),
             missed_disk_thumbnails: HashSet::new(),
@@ -1079,6 +1083,7 @@ impl WofficesApp {
             all_documents: Vec::new(),
             catalog_version: 0,
             doc_index_by_path: FxHashMap::default(),
+            all_doc_index_by_id: FxHashMap::default(),
             tab_entries_cache: Vec::new(),
             tab_entries_cache_key: None,
             search_suggestions: Vec::new(),
@@ -1103,6 +1108,7 @@ impl WofficesApp {
             pending_link_page: None,
             quick_look: None,
             study_sessions: sessions::load_sessions(&paths.data_dir),
+            study_sessions_version: 0,
             shutting_down: false,
             find: FindState::default(),
             find_requested: None,

@@ -19,6 +19,19 @@ use crate::theme::Theme;
 /// en `O(1)` sin asignaciones por frame.
 #[must_use]
 pub fn compute_duplicate_title_ids(documents: &[LibraryDocument]) -> FxHashSet<String> {
+    compute_duplicate_title_ids_slice(super::DocSlice::all(documents))
+}
+
+/// Variante indexada que evita duplicar `LibraryDocument` al refrescar `visible_indices`.
+#[must_use]
+pub fn compute_duplicate_title_ids_indexed(
+    all_documents: &[LibraryDocument],
+    visible_indices: &[usize],
+) -> FxHashSet<String> {
+    compute_duplicate_title_ids_slice(super::DocSlice::indexed(all_documents, visible_indices))
+}
+
+fn compute_duplicate_title_ids_slice(documents: super::DocSlice<'_>) -> FxHashSet<String> {
     let mut seen: FxHashMap<String, Option<usize>> =
         FxHashMap::with_capacity_and_hasher(documents.len(), Default::default());
     let mut duplicates = FxHashSet::default();
@@ -29,8 +42,10 @@ pub fn compute_duplicate_title_ids(documents: &[LibraryDocument]) -> FxHashSet<S
                 seen.insert(key, Some(idx));
             }
             Some(slot) => {
-                if let Some(first_idx) = slot.take() {
-                    duplicates.insert(documents[first_idx].id.clone());
+                if let Some(first_idx) = slot.take()
+                    && let Some(first) = documents.get(first_idx)
+                {
+                    duplicates.insert(first.id.clone());
                 }
                 duplicates.insert(doc.id.clone());
             }
@@ -51,7 +66,7 @@ pub(super) const fn grid_metrics(compact: bool) -> (f32, f32, f32, f32) {
 pub(super) fn render_grid(
     ui: &mut egui::Ui,
     view: &mut LibraryView,
-    documents: &[LibraryDocument],
+    documents: super::DocSlice<'_>,
     thumbnails: &rustc_hash::FxHashMap<String, egui::TextureId>,
     reading_list_id: Option<&str>,
     action: &mut Option<LibraryAction>,
@@ -85,13 +100,13 @@ pub(super) fn render_grid(
             let selected_flags: Vec<bool> = if view.selection.len() > 8 {
                 let set: std::collections::HashSet<&str> =
                     view.selection.iter().map(String::as_str).collect();
-                documents[doc_start..doc_end]
-                    .iter()
+                documents
+                    .slice_iter(doc_start..doc_end)
                     .map(|doc| set.contains(doc.id.as_str()))
                     .collect()
             } else {
-                documents[doc_start..doc_end]
-                    .iter()
+                documents
+                    .slice_iter(doc_start..doc_end)
                     .map(|doc| view.selection.iter().any(|id| id == &doc.id))
                     .collect()
             };
@@ -107,7 +122,7 @@ pub(super) fn render_grid(
                     let row_width = cell_width * count + grid_gap * (count - 1.0).max(0.0);
                     ui.add_space(((ui.available_width() - row_width) / 2.0).max(0.0));
 
-                    for (offset, doc) in documents[start..end].iter().enumerate() {
+                    for (offset, doc) in documents.slice_iter(start..end).enumerate() {
                         let order_pos = reading_list_id.map(|_| start + offset);
                         let selected = selected_flags
                             .get((start + offset).saturating_sub(doc_start))

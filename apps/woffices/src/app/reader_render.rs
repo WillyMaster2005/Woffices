@@ -296,27 +296,18 @@ impl WofficesApp {
                 return;
             }
             let view_state = self.page_views.get(&page);
-            let needs_fast = match view_state {
-                None => true,
-                Some(view) => view.generation != generation || !view.complete,
-            };
-            if needs_fast {
-                if self.pending.get(&page) != Some(&RenderQuality::Fast)
-                    && !queued.contains(&page)
-                    && !wanted.iter().any(|(_, p, _)| *p == page)
-                {
-                    wanted.push((page.abs_diff(anchor), page, RenderQuality::Fast));
-                }
-                return;
-            }
+            let has_fresh_complete =
+                view_state.is_some_and(|view| view.generation == generation && view.complete);
             let is_fast = view_state.is_some_and(|view| view.quality == RenderQuality::Fast);
-            if is_fast
-                && idle
-                && !self.pending.contains_key(&page)
-                && !queued.contains(&page)
-                && !wanted.iter().any(|(_, p, _)| *p == page)
+            if let Some(quality) = next_render_quality(
+                has_fresh_complete,
+                is_fast,
+                idle,
+                self.pending.get(&page).copied(),
+                queued.contains(&page),
+            ) && !wanted.iter().any(|(_, p, _)| *p == page)
             {
-                wanted.push((page.abs_diff(anchor), page, RenderQuality::Sharp));
+                wanted.push((page.abs_diff(anchor), page, quality));
             }
         };
 
@@ -529,6 +520,38 @@ pub(super) fn prune_and_prioritize_window(
     }
 }
 
+/// Decide la calidad que conviene solicitar para una página.
+///
+/// Cuando el usuario ya está quieto (`idle = true`), pide [`RenderQuality::Sharp`]
+/// directamente en vez de pasar primero por [`RenderQuality::Fast`] y mostrar un
+/// destello borroso de 160 ms.
+pub(super) fn next_render_quality(
+    has_fresh_complete: bool,
+    is_fast: bool,
+    idle: bool,
+    pending: Option<RenderQuality>,
+    queued: bool,
+) -> Option<RenderQuality> {
+    if queued {
+        return None;
+    }
+    if !has_fresh_complete {
+        let desired = if idle {
+            RenderQuality::Sharp
+        } else {
+            RenderQuality::Fast
+        };
+        if pending == Some(desired) || pending == Some(RenderQuality::Sharp) {
+            return None;
+        }
+        return Some(desired);
+    }
+    if is_fast && idle && pending.is_none() {
+        return Some(RenderQuality::Sharp);
+    }
+    None
+}
+
 /// Descarta subidas obsoletas (otra generación o fuera de la ventana de
 /// presentación) y prioriza la página actual si el frente aún no ha subido franjas.
 pub(super) fn prune_and_prioritize_uploads(
@@ -543,4 +566,39 @@ pub(super) fn prune_and_prioritize_uploads(
         generation,
         presentation_current.map(|c| (c.saturating_sub(1), c.saturating_add(1), c)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_render_quality;
+    use woffices_core::RenderQuality;
+
+    #[test]
+    fn idle_missing_page_requests_sharp_directly_while_scrolling_uses_fast() {
+        assert_eq!(
+            next_render_quality(false, false, true, None, false),
+            Some(RenderQuality::Sharp)
+        );
+        assert_eq!(
+            next_render_quality(false, false, false, None, false),
+            Some(RenderQuality::Fast)
+        );
+        // No degrada una pasada Sharp en vuelo al volver a desplazarse.
+        assert_eq!(
+            next_render_quality(false, false, false, Some(RenderQuality::Sharp), false),
+            None
+        );
+        // Si estaba en vuelo una Fast y el usuario se detuvo, pide Sharp.
+        assert_eq!(
+            next_render_quality(false, false, true, Some(RenderQuality::Fast), false),
+            Some(RenderQuality::Sharp)
+        );
+        // Si ya está lista y nítida, o en cola de subida, no repite peticiones.
+        assert_eq!(next_render_quality(true, false, true, None, false), None);
+        assert_eq!(
+            next_render_quality(true, true, true, None, false),
+            Some(RenderQuality::Sharp)
+        );
+        assert_eq!(next_render_quality(false, false, true, None, true), None);
+    }
 }

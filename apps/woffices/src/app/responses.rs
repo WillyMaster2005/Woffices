@@ -701,12 +701,11 @@ impl WofficesApp {
                     self.missed_disk_thumbnails.remove(&document_id);
                     let hash_key = content_hash.to_ascii_lowercase();
                     if let Some(existing) = self.hash_thumbnails.get(&hash_key) {
+                        let existing_id = existing.id();
                         self.thumb_tick = self.thumb_tick.wrapping_add(1);
-                        self.thumbnail_ids
-                            .insert(document_id.clone(), existing.id());
-                        self.thumbnail_hashes.insert(document_id, content_hash);
-                        self.hash_thumbnail_last_used
-                            .insert(hash_key, self.thumb_tick);
+                        let tick = self.thumb_tick;
+                        self.thumbnail_ids.insert(document_id.clone(), existing_id);
+                        self.record_hash_alias(document_id, content_hash, hash_key, tick);
                         continue;
                     }
                     let edge_colors = super::thumbnails::sample_edge_colors(&image);
@@ -743,11 +742,11 @@ impl WofficesApp {
                     self.settings.thumb_cache_stats = Some((stats.files, stats.bytes));
                     self.thumbnails.clear();
                     self.hash_thumbnails.clear();
-                    self.hash_thumbnail_last_used.clear();
+                    self.hash_thumbnail_docs.clear();
                     self.thumbnail_ids.clear();
                     self.library_view.thumbnail_mats.clear();
                     self.thumbnail_hashes.clear();
-                    self.thumbnail_last_used.clear();
+                    self.thumbnail_lru.clear();
                     self.pending_disk_thumbnails.clear();
                     self.missed_disk_thumbnails.clear();
                     self.failed_thumbnails.clear();
@@ -791,12 +790,11 @@ impl WofficesApp {
         if let Some(hash) = content_hash.filter(|h| !h.is_empty()) {
             let hash_key = hash.to_ascii_lowercase();
             if let Some(existing) = self.hash_thumbnails.get(&hash_key) {
+                let existing_id = existing.id();
                 self.thumb_tick = self.thumb_tick.wrapping_add(1);
-                self.thumbnail_ids
-                    .insert(document_id.clone(), existing.id());
-                self.thumbnail_hashes.insert(document_id, hash);
-                self.hash_thumbnail_last_used
-                    .insert(hash_key, self.thumb_tick);
+                let tick = self.thumb_tick;
+                self.thumbnail_ids.insert(document_id.clone(), existing_id);
+                self.record_hash_alias(document_id, hash, hash_key, tick);
             } else {
                 let edge_colors = super::thumbnails::sample_edge_colors(&image);
                 let color_image = egui::ColorImage::from_rgba_premultiplied(
