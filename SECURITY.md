@@ -29,7 +29,7 @@ Because Woffices Docs is strictly **local-first** (no accounts, no cloud, no tel
 - **Integrity verification today:** Download only from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/releases) and verify the matching `.sha256` file:
 
   ```powershell
-  Get-FileHash .\WofficesDocs-0.17.0-x64.zip -Algorithm SHA256
+  Get-FileHash .\WofficesDocs-0.18.0-x64.zip -Algorithm SHA256
   ```
 
 - **Isolation & safety:** PDFium runs inside an isolated child process so malformed PDFs cannot bring down the main application or corrupt the catalog. All `unsafe` code is confined to `crates/woffices-pdf` and audited with `// SAFETY:` invariants.

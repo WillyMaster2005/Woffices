@@ -5,6 +5,31 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 versionado sigue [SemVer](https://semver.org/lang/es/). La fuente única de
 verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.toml`.
 
+## [0.18.0] - 2027-01-01
+
+> **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
+>
+> **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
+
+### Añadido
+- **modo libro (hojear)**: visualización en pliego de dos páginas con opción de portada independiente, paso animado de hoja, HUD compacto y atajo `B` (`5755a50`)
+- **enlaces profundos `woffices-docs://`**: copia de enlace exacto a documento y página (y desde notas/citas) para abrir directamente esa ubicación (`7fbf996`)
+- **vista rápida (*Quick Look* con `Espacio`)**: previsualización instantánea desde **Biblioteca** con precarga de `página + 1`, navegación por teclado y salto discreto `Pág. N` (`7fbf996`, `746e1cf`)
+- **pestañas fijadas y sesiones de estudio**: fijar documentos de consulta al inicio de la barra superior y guardar/restaurar conjuntos de pestañas abiertas (`7fbf996`)
+- **render por *tiles* en zoom alto (`200%–400%`)**: teselas `512×512` a escala física 1:1 con caché LRU (`12 Mpx`, ~48 MB) y capa base acotada (`1ec7139`)
+
+### Cambiado y mejorado
+- **optimización de biblioteca y lector (rondas 1–4)**: `duplicate_titles` y `tab_entries` cacheados, `hovered` guard, `render_palette_cached`, `ThumbLru` `O(log N)`, dedup exacto en `library_counts` y `duplicate_title_ids_slice`, `DocSlice<'a>` + `visible_indices`, caché `OnceCell` en `DocumentFilter::apply_refs` y `folder_contains_normalized` sin asignaciones (`7fbf996`, `746e1cf`, `1ec7139`)
+- **pipeline de renderizado PDF**: `SHARP_SCALE = 1.0` (`-75 %` píxeles/RAM/IPC frente a `2.0x`), ClearType calibrado solo en tema claro y rotaciones pares, rotación nativa en PDFium, *pixel snapping* 1:1 y render directo `Sharp` en reposo (`746e1cf`, `912a21a`)
+- **pulido de edición e interfaz**: bordes de bloques activos al entrar en edición, cabecera equilibrada, pestaña inicio persistente al cerrar documentos, copia contextual en **Favoritos** vacío y paridad `es`/`en` en búsqueda y tooltips no interactivos del lateral (`5755a50`, `7fbf996`)
+
+### Corregido
+- **franjas parciales, `F5` y zoom global de `egui`**: pintado unificado `paint_page_bands`, conservación del fotograma previo en `F5` hasta completar la diapositiva y `zoom_with_keyboard = false` para no escalar toda la interfaz con `Ctrl + +/-/0` (`746e1cf`, `9abb15c`)
+- **estabilidad y ancla exacta al hacer zoom**: `CanvasDocument::zooming` pausa *pixel snapping* y teselas durante el zoom progresivo; `RowLayout::anchor_scroll_y` con acumulación `f64` e `item_spacing.y = 0.0` eliminan el salto vertical proporcional al número de página; `RowLayout::anchor_scroll_x` y el recorte previo en `render_canvas` eliminan la sacudida horizontal con touchpad (`1ec7139`, `87f6cf7`)
+
+### Pruebas
+- suite del workspace verificada: **502 passed, 0 failed, 1 ignored** (`scripts/check-boundaries.ps1` OK sobre 10 crates, `cargo fmt --all --check` OK y `cargo clippy --workspace --all-targets -- -D warnings` OK; SHA-256 de `pdfium.dll` verificado)
+
 ## [0.17.0] - 2026-12-31
 
 > **Aviso importante (WIP):** La edición de PDF sigue **en desarrollo** y el resultado puede variar o fallar en algunos documentos complejos (especialmente fuentes `Type3`/`Type0` sin mapa, imágenes inline `BI..EI` o subconjuntos con glifos faltantes). Por defecto usa **Guardar copia…** y revisa el archivo resultante antes de sustituir el original.
