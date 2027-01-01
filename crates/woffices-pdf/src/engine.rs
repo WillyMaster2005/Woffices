@@ -21,10 +21,12 @@ use crate::filters::{ImageOverlay, ImagePixelRect, ImageRegion, apply_page_theme
 pub const RENDER_SCALE: f32 = 1.0;
 /// Factor de calidad de la pasada nítida.
 ///
-/// Se multiplica por `zoom * pixels_per_point`. A 1.0 la textura sale a
-/// resolución nativa de pantalla (1:1); valores mayores sobreamuestrean.
-/// El presupuesto de píxeles recorta el detalle en zooms extremos.
-pub const SHARP_SCALE: f32 = 2.0;
+/// Se multiplica por `zoom * pixels_per_point`. A `1.0` la textura sale a
+/// resolución física exacta (1:1), permitiendo que ClearType/LCD se alinee con
+/// los subpíxeles reales sin mezcla bilineal y reduciendo ~75 % los píxeles,
+/// tráfico IPC y RAM frente a `2.0`. El presupuesto (`MAX_PIXELS_SHARP`) recorta
+/// en zooms extremos.
+pub const SHARP_SCALE: f32 = 1.0;
 /// Evita texturas gigantes que puedan agotar la VRAM en zooms altos.
 const MAX_TEXTURE_DIM: f32 = 8192.0;
 /// Presupuesto de píxeles por pasada: limita el coste de PDFium en zooms altos
@@ -673,7 +675,7 @@ impl PdfEngine {
             .lock()
             .ok()
             .and_then(|mut c| c.get(page_index));
-        let (mut rendered, updated_cache) = render_pdf_page(
+        let (rendered, updated_cache) = render_pdf_page(
             doc,
             &mut page,
             page_index,
@@ -682,23 +684,9 @@ impl PdfEngine {
             theme,
             preserve_images,
             quality,
+            rotation_quarter_turns,
             cached,
         )?;
-        let steps = rotation_quarter_turns % 4;
-        if steps != 0 {
-            let (rw, rh, r_rgba) = rotate_rgba_clockwise(
-                rendered.image.width,
-                rendered.image.height,
-                rendered.image.rgba,
-                steps,
-            );
-            rendered.image.width = rw;
-            rendered.image.height = rh;
-            rendered.image.rgba = r_rgba;
-            if steps % 2 == 1 {
-                std::mem::swap(&mut rendered.display_width, &mut rendered.display_height);
-            }
-        }
         if let Some(entry) = updated_cache
             && let Ok(mut c) = self.image_region_cache.lock()
         {
@@ -757,6 +745,7 @@ impl PdfEngine {
             theme,
             preserve_images,
             quality,
+            0,
             None,
         )?;
         Ok(rendered)
@@ -1598,7 +1587,50 @@ fn collect_image_regions(
     (regions, next_cache)
 }
 
-/// Renderiza una página ya abierta con el ajuste de calidad/HiDPI y el tema.
+/// ClearType/LCD solo produce subpíxeles correctos sobre fondo claro y sin
+/// rotación impar; invertir/tintar canales RGB o rotar 90°/270° genera halos.
+const fn should_use_lcd_text(theme: ReaderTheme, rotation_quarter_turns: u8) -> bool {
+    matches!(theme, ReaderTheme::Light) && rotation_quarter_turns.is_multiple_of(2)
+}
+
+const fn pdfium_rotation(rotation_quarter_turns: u8) -> PdfPageRenderRotation {
+    match rotation_quarter_turns % 4 {
+        1 => PdfPageRenderRotation::Degrees90,
+        2 => PdfPageRenderRotation::Degrees180,
+        3 => PdfPageRenderRotation::Degrees270,
+        _ => PdfPageRenderRotation::None,
+    }
+}
+
+/// `collect_image_regions` opera en coordenadas sin rotar; solo cuando se
+/// preservan imágenes en tema oscuro/sepia usamos el respaldo en CPU tras
+/// aplicar el tema. En el resto de casos PDFium rota nativamente sin copia extra.
+const fn should_rotate_in_pdfium(steps: u8, theme: ReaderTheme, preserve_images: bool) -> bool {
+    steps != 0 && !(preserve_images && !matches!(theme, ReaderTheme::Light))
+}
+
+fn target_pixel_width(
+    base_width: f32,
+    base_height: f32,
+    zoom: f32,
+    pixels_per_point: f32,
+    quality: RenderQuality,
+) -> i32 {
+    let clamped_zoom = zoom.clamp(0.25, 4.0);
+    let ppp = pixels_per_point.clamp(0.5, 4.0);
+    let (quality_scale, pixel_budget) = match quality {
+        RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
+        RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
+    };
+    let effective_zoom = clamped_zoom * ppp;
+    let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
+    let scale = (quality_scale * effective_zoom)
+        .min(MAX_TEXTURE_DIM / base_width)
+        .min(budget_scale);
+    (base_width * scale).round().max(1.0) as i32
+}
+
+/// Renderiza una página ya abierta con el ajuste de calidad/HiDPI, rotación y tema.
 #[expect(
     clippy::too_many_arguments,
     reason = "recibe documento para extraer máscaras alfa reales (`SMask`), página, caché y opciones de render"
@@ -1612,26 +1644,22 @@ fn render_pdf_page(
     theme: ReaderTheme,
     preserve_images: bool,
     quality: RenderQuality,
+    rotation_quarter_turns: u8,
     cached_images: Option<CachedPageImages>,
 ) -> Result<(RenderedPage, Option<CachedPageImages>), PdfError> {
     let base_width = page.width().value.max(1.0);
     let base_height = page.height().value.max(1.0);
     let clamped_zoom = zoom.clamp(0.25, 4.0);
-    let ppp = pixels_per_point.clamp(0.5, 4.0);
+    let steps = rotation_quarter_turns % 4;
+    let native_rotate = should_rotate_in_pdfium(steps, theme, preserve_images);
+    let target_width = target_pixel_width(base_width, base_height, zoom, pixels_per_point, quality);
 
-    let (quality_scale, pixel_budget) = match quality {
-        RenderQuality::Fast => (RENDER_SCALE, MAX_PIXELS_FAST),
-        RenderQuality::Sharp => (SHARP_SCALE, MAX_PIXELS_SHARP),
-    };
-    let effective_zoom = clamped_zoom * ppp;
-    let budget_scale = (pixel_budget / (base_width * base_height)).sqrt();
-    let scale = (quality_scale * effective_zoom)
-        .min(MAX_TEXTURE_DIM / base_width)
-        .min(budget_scale);
-    let target_width = (base_width * scale).round().max(1.0) as i32;
-    let render_config = PdfRenderConfig::new()
+    let mut render_config = PdfRenderConfig::new()
         .set_target_width(target_width)
-        .use_lcd_text_rendering(true);
+        .use_lcd_text_rendering(should_use_lcd_text(theme, steps));
+    if native_rotate {
+        render_config = render_config.rotate(pdfium_rotation(steps), true);
+    }
     let bitmap = page
         .render_with_config(&render_config)
         .map_err(|error| PdfError::Render {
@@ -1639,7 +1667,7 @@ fn render_pdf_page(
             detail: error.to_string(),
         })?;
 
-    let (width, height, mut rgba) = bitmap_to_rgba(&bitmap);
+    let (mut width, mut height, mut rgba) = bitmap_to_rgba(&bitmap);
     drop(bitmap);
     let (image_regions, updated_cache) = if preserve_images && !matches!(theme, ReaderTheme::Light)
     {
@@ -1657,6 +1685,19 @@ fn render_pdf_page(
         &image_regions,
     );
 
+    if steps != 0 && !native_rotate {
+        let (rw, rh, r_rgba) = rotate_rgba_clockwise(width, height, rgba, steps);
+        width = rw;
+        height = rh;
+        rgba = r_rgba;
+    }
+
+    let (display_width, display_height) = if steps % 2 == 1 {
+        (base_height * clamped_zoom, base_width * clamped_zoom)
+    } else {
+        (base_width * clamped_zoom, base_height * clamped_zoom)
+    };
+
     Ok((
         RenderedPage {
             image: RasterImage {
@@ -1664,8 +1705,8 @@ fn render_pdf_page(
                 height,
                 rgba,
             },
-            display_width: base_width * clamped_zoom,
-            display_height: base_height * clamped_zoom,
+            display_width,
+            display_height,
         },
         updated_cache,
     ))
@@ -1734,7 +1775,7 @@ fn render_page_miniature(
 
     let render_config = PdfRenderConfig::new()
         .set_target_width(target_width)
-        .use_lcd_text_rendering(true);
+        .use_lcd_text_rendering(should_use_lcd_text(theme, 0));
     let bitmap = page
         .render_with_config(&render_config)
         .map_err(|error| PdfError::Render {
@@ -3020,6 +3061,194 @@ mod tests {
             .expect("document_annotations should succeed");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].kind, AnnotationKind::Highlight);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lcd_text_is_enabled_only_for_light_theme_and_even_rotations() {
+        for theme in [
+            ReaderTheme::Light,
+            ReaderTheme::DarkSoft,
+            ReaderTheme::DarkInverted,
+            ReaderTheme::Sepia,
+        ] {
+            for steps in 0..=3_u8 {
+                let expected = matches!(theme, ReaderTheme::Light) && steps.is_multiple_of(2);
+                assert_eq!(
+                    should_use_lcd_text(theme, steps),
+                    expected,
+                    "theme={theme:?}, steps={steps}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_pdfium_rotation_skips_only_dark_preserve_images() {
+        assert!(!should_rotate_in_pdfium(0, ReaderTheme::Light, false));
+        assert!(should_rotate_in_pdfium(1, ReaderTheme::Light, false));
+        assert!(should_rotate_in_pdfium(1, ReaderTheme::Light, true));
+        assert!(should_rotate_in_pdfium(2, ReaderTheme::DarkSoft, false));
+        assert!(should_rotate_in_pdfium(3, ReaderTheme::Sepia, false));
+        assert!(!should_rotate_in_pdfium(1, ReaderTheme::DarkSoft, true));
+        assert!(!should_rotate_in_pdfium(2, ReaderTheme::DarkInverted, true));
+        assert!(!should_rotate_in_pdfium(3, ReaderTheme::Sepia, true));
+    }
+
+    #[test]
+    fn sharp_target_pixel_width_drops_pixel_count_vs_2x() {
+        let base_w = 595.0_f32;
+        let base_h = 842.0_f32;
+        let w_new = target_pixel_width(base_w, base_h, 1.0, 1.0, RenderQuality::Sharp) as f64;
+        let h_new = (base_h * (w_new as f32 / base_w)).round() as f64;
+        let px_new = w_new * h_new;
+
+        let w_old = (base_w * 2.0).round() as f64;
+        let h_old = (base_h * 2.0).round() as f64;
+        let px_old = w_old * h_old;
+
+        let reduction = 1.0 - (px_new / px_old);
+        println!(
+            "[render] A4 Sharp (zoom=1.0, ppp=1.0): {:.0}×{:.0} ({:.2} MB RGBA) vs 2.0x {:.0}×{:.0} ({:.2} MB RGBA) — reducción {:.1}%",
+            w_new,
+            h_new,
+            (px_new * 4.0) / (1024.0 * 1024.0),
+            w_old,
+            h_old,
+            (px_old * 4.0) / (1024.0 * 1024.0),
+            reduction * 100.0
+        );
+        assert!(reduction >= 0.55, "reducción esperada >=55%: {reduction}");
+    }
+
+    fn build_asymmetric_corner_pdf() -> Vec<u8> {
+        let mut pdf = Vec::from(b"%PDF-1.4\n".as_slice());
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &str| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body.as_bytes());
+        };
+        // Página 200×100 pt con rectángulo rojo en la esquina superior izquierda (x:0..60, y:60..100).
+        let stream = "q 1 0 0 rg 0 60 60 40 re f Q";
+        push_obj("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        push_obj("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        push_obj(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>\nendobj\n",
+        );
+        push_obj(&format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
+            stream.len()
+        ));
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", offsets.len()).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn render_page_native_rotation_matches_dimensions_and_orientation() {
+        let _guard = PDFIUM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("woffices_native_rotate_{}.pdf", std::process::id()));
+        std::fs::write(&path, build_asymmetric_corner_pdf()).expect("write temp PDF");
+
+        let mut engine = PdfEngine::init().expect("PDFium should initialize");
+        engine.open_file(&path).expect("open temp PDF");
+
+        let is_red = |img: &RasterImage, x: usize, y: usize| {
+            let i = (y * img.width + x) * 4;
+            img.rgba[i] > 200 && img.rgba[i + 1] < 60 && img.rgba[i + 2] < 60
+        };
+        let base = engine
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::Light,
+                false,
+                RenderQuality::Fast,
+                0,
+            )
+            .expect("render 0 deg");
+        assert!(base.image.width > base.image.height);
+        assert!(is_red(&base.image, 10, 10));
+
+        let r90 = engine
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::Light,
+                false,
+                RenderQuality::Fast,
+                1,
+            )
+            .expect("render 90 deg");
+        assert!(r90.image.height > r90.image.width);
+        assert!(r90.display_height > r90.display_width);
+        assert!(is_red(&r90.image, r90.image.width - 11, 10));
+
+        let r180 = engine
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::Light,
+                false,
+                RenderQuality::Fast,
+                2,
+            )
+            .expect("render 180 deg");
+        assert!(r180.image.width > r180.image.height);
+        assert!(is_red(
+            &r180.image,
+            r180.image.width - 11,
+            r180.image.height - 11
+        ));
+
+        let r270 = engine
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::Light,
+                false,
+                RenderQuality::Fast,
+                3,
+            )
+            .expect("render 270 deg");
+        assert!(r270.image.height > r270.image.width);
+        assert!(is_red(&r270.image, 10, r270.image.height - 11));
+
+        let fallback = engine
+            .render_page(
+                0,
+                1.0,
+                1.0,
+                ReaderTheme::DarkSoft,
+                true,
+                RenderQuality::Fast,
+                1,
+            )
+            .expect("render 90 deg fallback");
+        assert!(fallback.image.height > fallback.image.width);
+        assert_eq!(
+            (fallback.image.width, fallback.image.height),
+            (r90.image.width, r90.image.height)
+        );
 
         let _ = std::fs::remove_file(&path);
     }

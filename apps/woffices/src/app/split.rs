@@ -792,6 +792,15 @@ impl WofficesApp {
                     height: band_height,
                 });
                 job.next += 1;
+                let render_zoom = ext.page_sizes.get(job.page).map_or(self.split.zoom, |s| {
+                    let base_area = s.x * s.y;
+                    let render_area = job.display_width * job.display_height;
+                    if base_area > 0.0 && render_area > 0.0 {
+                        (render_area / base_area).sqrt()
+                    } else {
+                        self.split.zoom
+                    }
+                });
                 if job.next >= job.bands {
                     finished = true;
                     let bands = std::mem::take(&mut job.uploaded);
@@ -801,6 +810,7 @@ impl WofficesApp {
                             bands,
                             display_size,
                             quality: job.quality,
+                            render_zoom,
                             generation: job.generation,
                             complete: true,
                         },
@@ -812,6 +822,7 @@ impl WofficesApp {
                             bands: job.uploaded.clone(),
                             display_size,
                             quality: job.quality,
+                            render_zoom,
                             generation: job.generation,
                             complete: false,
                         },

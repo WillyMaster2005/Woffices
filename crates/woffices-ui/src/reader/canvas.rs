@@ -36,6 +36,8 @@ pub struct PageView {
     /// Calidad de la última textura subida. `Fast` se sustituye por `Sharp`
     /// cuando el usuario deja de interactuar.
     pub quality: RenderQuality,
+    /// Zoom lógico efectivo con el que se renderizó esta hoja (invariante a rotación).
+    pub render_zoom: f32,
     /// Generación con la que se renderizó; si no coincide con la actual,
     /// la textura es solo un marcador de posición.
     pub generation: u64,
@@ -2193,33 +2195,39 @@ pub(super) fn paint_page_bands(
     view: &PageView,
     tint: Color32,
 ) {
+    let ppp = painter.ctx().pixels_per_point().max(1.0);
+    let total_tex_w = view.bands.first().map_or(0, |b| b.texture.size()[0]);
+    let total_tex_h = if view.complete {
+        view.bands.iter().map(|b| b.texture.size()[1]).sum()
+    } else {
+        0
+    };
+    let page_rect = align_page_rect_to_pixels(rect, total_tex_w, total_tex_h, ppp);
     let scale_y = if view.display_size.y > 1.0 {
-        rect.height() / view.display_size.y
+        page_rect.height() / view.display_size.y
     } else {
         1.0
     };
-    let ppp = painter.ctx().pixels_per_point().max(1.0);
-    let snap_y = |y: f32| (y * ppp).round() / ppp;
     let mut cum_height = 0.0_f32;
     let band_count = view.bands.len();
     for (band_idx, band) in view.bands.iter().enumerate() {
         let y0 = if band_idx == 0 {
-            rect.min.y
+            page_rect.min.y
         } else {
-            snap_y(rect.min.y + cum_height * scale_y)
+            snap_to_pixel(page_rect.min.y + cum_height * scale_y, ppp)
         };
         cum_height += band.height;
         let y1 = band_bottom_y(
-            rect.min.y,
-            rect.max.y,
+            page_rect.min.y,
+            page_rect.max.y,
             cum_height,
             scale_y,
             ppp,
             view.complete && band_idx + 1 == band_count,
         );
         let band_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x, y0),
-            egui::pos2(rect.max.x, y1.max(y0)),
+            egui::pos2(page_rect.min.x, y0),
+            egui::pos2(page_rect.max.x, y1.max(y0)),
         );
         // `painter.image` usa un `Mesh` directo sin *feathering* de bordes,
         // evitando líneas horizontales visibles entre franjas contiguas.
@@ -2229,6 +2237,39 @@ pub(super) fn paint_page_bands(
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             tint,
         );
+    }
+}
+
+fn snap_to_pixel(v: f32, ppp: f32) -> f32 {
+    (v * ppp).round() / ppp
+}
+
+/// Alinea el origen de la hoja a la rejilla física (`ppp`) y, cuando la textura
+/// está cerca de escala 1:1 (±1.5 px físicos), conserva su tamaño exacto en
+/// texels para evitar mezcla bilineal en trazos finos y subpíxeles ClearType.
+fn align_page_rect_to_pixels(
+    rect: egui::Rect,
+    total_tex_w: usize,
+    total_tex_h: usize,
+    ppp: f32,
+) -> egui::Rect {
+    let x0 = snap_to_pixel(rect.min.x, ppp);
+    let y0 = snap_to_pixel(rect.min.y, ppp);
+    let target_w_px = rect.width() * ppp;
+    let target_h_px = rect.height() * ppp;
+    let near_one_to_one = total_tex_w > 0
+        && total_tex_h > 0
+        && (total_tex_w as f32 - target_w_px).abs() <= 1.5
+        && (total_tex_h as f32 - target_h_px).abs() <= 1.5;
+    if near_one_to_one {
+        egui::Rect::from_min_size(
+            egui::pos2(x0, y0),
+            egui::vec2(total_tex_w as f32 / ppp, total_tex_h as f32 / ppp),
+        )
+    } else {
+        let x1 = snap_to_pixel(rect.max.x, ppp).max(x0);
+        let y1 = snap_to_pixel(rect.max.y, ppp).max(y0);
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
     }
 }
 
@@ -2243,7 +2284,7 @@ fn band_bottom_y(
     if snap_to_page_bottom {
         rect_max_y
     } else {
-        (((rect_min_y + cum_height * scale_y) * ppp).round() / ppp).min(rect_max_y)
+        snap_to_pixel(rect_min_y + cum_height * scale_y, ppp).min(rect_max_y)
     }
 }
 
@@ -2627,5 +2668,29 @@ mod tests {
         assert_eq!(band_bottom_y(50.0, 950.0, 901.0, 1.0, 1.0, false), 950.0);
         // Presentación/libro con escala distinta de 1.0 (hoja de 1200 pt escalada a 600 pt).
         assert_eq!(band_bottom_y(20.0, 620.0, 400.0, 0.5, 1.0, false), 220.0);
+    }
+
+    #[test]
+    fn align_page_rect_snaps_origin_and_locks_one_to_one_texel_size() {
+        use super::align_page_rect_to_pixels;
+        // Origen fraccional y tamaño a ±0.4 px de la textura (ppp = 1.0): fija 1:1 exacto.
+        let rect = egui::Rect::from_min_size(egui::pos2(123.37, 45.62), egui::vec2(595.4, 841.7));
+        let snapped = align_page_rect_to_pixels(rect, 595, 842, 1.0);
+        assert_eq!(snapped.min, egui::pos2(123.0, 46.0));
+        assert_eq!(snapped.size(), egui::vec2(595.0, 842.0));
+
+        // HiDPI 1.25x: alinea a múltiplos de 0.8 pt (1 px físico).
+        let hidpi = egui::Rect::from_min_size(egui::pos2(10.2, 20.5), egui::vec2(400.0, 600.0));
+        let snapped_hidpi = align_page_rect_to_pixels(hidpi, 500, 750, 1.25);
+        assert!((snapped_hidpi.min.x - 10.4).abs() < 1e-4);
+        assert!((snapped_hidpi.min.y - 20.8).abs() < 1e-4);
+        assert!((snapped_hidpi.width() - 400.0).abs() < 1e-4);
+        assert!((snapped_hidpi.height() - 600.0).abs() < 1e-4);
+
+        // Escala distinta (p. ej. presentación o Fast): no encoge la hoja al tamaño de textura.
+        let scaled = egui::Rect::from_min_size(egui::pos2(10.3, 20.7), egui::vec2(800.3, 1131.6));
+        let snapped_scaled = align_page_rect_to_pixels(scaled, 595, 842, 1.0);
+        assert_eq!(snapped_scaled.min, egui::pos2(10.0, 21.0));
+        assert_eq!(snapped_scaled.max, egui::pos2(811.0, 1152.0));
     }
 }

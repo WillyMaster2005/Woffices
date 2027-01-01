@@ -107,6 +107,15 @@ impl WofficesApp {
                     || Vec2::new(job.display_width, job.display_height),
                     |s| *s * self.zoom,
                 );
+                let render_zoom = self.page_sizes.get(job.page).map_or(self.zoom, |s| {
+                    let base_area = s.x * s.y;
+                    let render_area = job.display_width * job.display_height;
+                    if base_area > 0.0 && render_area > 0.0 {
+                        (render_area / base_area).sqrt()
+                    } else {
+                        self.zoom
+                    }
+                });
                 let rows = total_rows.div_ceil(job.bands).max(1);
                 let start = job.next * rows;
                 let end = (start + rows).min(total_rows);
@@ -137,6 +146,7 @@ impl WofficesApp {
                             bands,
                             display_size,
                             quality: job.quality,
+                            render_zoom,
                             generation: job.generation,
                             complete: true,
                         },
@@ -150,6 +160,7 @@ impl WofficesApp {
                             bands: job.uploaded.clone(),
                             display_size,
                             quality: job.quality,
+                            render_zoom,
                             generation: job.generation,
                             complete: false,
                         },
@@ -369,6 +380,7 @@ impl WofficesApp {
                 view.generation == generation
                     && view.complete
                     && view.quality == RenderQuality::Sharp
+                    && (view.render_zoom - presentation_zoom).abs() < 0.02
             });
             if ready_sharp
                 || self.pending.get(&page) == Some(&RenderQuality::Sharp)
@@ -469,6 +481,7 @@ impl WofficesApp {
                 view.generation == generation
                     && view.complete
                     && view.quality == RenderQuality::Sharp
+                    && (view.render_zoom - book_zoom).abs() < 0.02
             });
             if ready_sharp
                 || self.pending.get(&page) == Some(&RenderQuality::Sharp)
