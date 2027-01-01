@@ -104,6 +104,24 @@ Paleta obsidiana cercana al negro, sincronizada con `crates/woffices-ui/src/them
 
 El tema claro se elige con fondo marfil y texto casi negro; no es una inversión mecánica del oscuro. Las sombras cambian de negro a marrón translúcido para no ensuciar el papel.
 
+### 4.2.1 Tema oscuro cálido («Noche cálida», `WARM_DARK_TOKENS`)
+
+Carbón espresso calibrado para sesiones prolongadas de lectura nocturna sin frialdad azulada (`crates/woffices-ui/src/theme.rs`):
+
+| Token | Valor | Uso |
+| :--- | :--- | :--- |
+| `bg.reader` | `#0d0b09` | Mesa de lectura profunda |
+| `bg.canvas` | `#12100d` | Lienzo de biblioteca y paneles planos |
+| `bg.surface` | `#181511` | Barras y modales |
+| `bg.card` | `#201c16` | Tarjetas de documento |
+| `bg.subtle` | `#28221b` | Inputs, chips y atajos |
+| `bg.hover` | `#312a21` | Hover de controles |
+| `bg.active` | `#3a3127` | Estado activo/pulsado |
+| `border.subtle` / `card` / `strong` | `#332b22` / `#42382c` / `#584a3b` | Divisores y bordes |
+| `text.primary` / `secondary` / `muted` | `#f2ece1` / `#c2b7a6` / `#9a8e7e` | Jerarquía textual |
+| `accent` / `fill` / `text` | `#d48a2a` / `#9a5a13` / `#f0b86e` | Acento ámbar calibrado |
+| `success` / `warning` / `danger` | `#4ad49c` / `#f2be54` / `#f48278` | Estados semánticos |
+
 ### 4.3 Acento: dos tonos con trabajos distintos
 
 El sistema separa **acento de interfaz** y **relleno de acción**:
@@ -140,7 +158,7 @@ El lector tiene su propia tríada de papel, independiente del tema de la interfa
 | Texto secundario | `#6b6458` | `#6d5b42` | `#a6a29a` |
 | Regla | `rgba(35,38,44,.16)` | `rgba(58,47,34,.18)` | `rgba(232,228,218,.14)` |
 
-La interfaz y la hoja se eligen por separado: se puede leer en sepia con la aplicación en oscuro. Los tres temas de hoja se ofrecen en el lector y en Ajustes.
+La interfaz y la hoja se eligen por separado: se puede leer en sepia con la aplicación en oscuro. Los **4 temas de hoja** (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*) se ofrecen en el lector y en Ajustes.
 
 ### 4.5 Tintes de portada
 
@@ -327,10 +345,10 @@ El prototipo es HTML/CSS por velocidad de iteración, pero los valores están pe
 | Concepto web | Equivalente egui |
 | :--- | :--- |
 | Variables CSS | Struct `Theme` con campos `Color32` |
-| `font-family` | `FontDefinitions` con Georgia/Segoe UI/Cascadia Mono |
+| `font-family` | `FontDefinitions` con **`Moderna`** (`Inter` + `JetBrains Mono`, predeterminada), `Editorial` (`Lora` + `Open Sans` + `JetBrains Mono`) o `Sistema` (`Georgia` / `Segoe UI` / `Cascadia Mono`) |
 | `box-shadow` | `epaint::Shadow` en `Frame` |
 | `border-radius` | `Rounding` |
-| `--t-*` | `ctx.animate_bool_with_time` |
+| `--t-*` | `theme::animate_bool_smooth` (evita bucles `ControlFlow::Poll` con `animate_bool_with_time`) |
 | Grid responsive | `egui::Grid` + cálculo de columnas por ancho |
 | Foco `:focus-visible` | `Response::has_focus()` + trazo de 2 px |
 | `prefers-reduced-motion` | Ajuste de configuración > 0 |

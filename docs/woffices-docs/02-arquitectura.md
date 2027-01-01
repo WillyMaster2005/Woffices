@@ -55,43 +55,46 @@ flowchart TB
     PDF -->|raster + texto| UI
 ```
 
-**Contenedor opcional post-MVP:** `woffices-pdf-worker.exe`, un proceso hijo por lote de extracción, para aislar fallos de PDFium y permitir paralelismo real. El puerto `PdfService` está diseñado para intercambiar implementación sin tocar el dominio ([ADR-0007](adr/README.md#adr-0007--worker-pdfium-único-en-proceso)).
+**Aislamiento implementado:** desde `v0.14.0`, PDFium se ejecuta en el proceso hijo `--pdf-worker` (del mismo binario `woffices.exe`), aislando fallos nativos de la UI y del catálogo ([ADR-0021](adr/0021-aislamiento-pdfium-proceso-hijo.md), sustituye [ADR-0007](adr/README.md#adr-0007--worker-pdfium-único-en-proceso)).
 
-## 4. Componentes (C4 nivel 3): workspace de crates
+## 4. Componentes (C4 nivel 3): workspace de crates (10 crates)
 
 ```text
 woffices/
 ├── Cargo.toml                 # [workspace]
 ├── crates/
 │   ├── woffices-core/         # dominio, puertos, comandos, errores
-│   ├── woffices-pdf/          # PDFium: render, texto, metadatos (unsafe)
+│   ├── woffices-pdf/          # PDFium: render, tiles, texto, metadatos, GDI (único unsafe)
 │   ├── woffices-pdf-edit/     # edición/anotaciones/páginas PDF (lopdf, Rust puro)
-│   ├── woffices-store/        # redb: catálogo y textos LZ4 (ADR-0011/0014)
+│   ├── woffices-ocr/          # OCR local opcional (Windows.Media.Ocr / Tesseract aislado)
+│   ├── woffices-store/        # redb: catálogo v5 y textos LZ4 (ADR-0011/0014)
 │   ├── woffices-search/       # Tantivy: esquema, indexado, consultas
-│   ├── woffices-import/       # descubrimiento, hash, dedup, reconciliación
-│   ├── woffices-ui/           # egui: tema, componentes, vistas biblioteca/lector
-│   └── woffices-testkit/      # fixtures, PDFs sintéticos, helpers
+│   ├── woffices-import/       # descubrimiento, hash BLAKE3, dedup, reconciliación
+│   ├── woffices-ui/           # egui: tema, i18n, AccessKit, vistas biblioteca/lector
+│   └── woffices-testkit/      # fixtures, PDFs sintéticos, benchmarks
 ├── apps/
-│   └── woffices/              # binario, configuración, wiring, CLI
-├── docs/woffices-docs/        # esta etapa de diseño
-└── assets/                    # iconos, fuentes, licencias de terceros
+│   └── woffices/              # binario, configuración, wiring, CLI, --pdf-worker
+├── docs/woffices-docs/        # documentación técnica y de diseño
+└── assets/                    # iconos, 8 familias OFL, logo y capturas
 ```
 
 | Crate | Responsabilidad | Depende de |
 | :--- | :--- | :--- |
-| `woffices-core` | Entidades, value objects, puertos, comandos/eventos, errores de dominio | `serde`, `uuid`, `time`, `thiserror` |
-| `woffices-pdf` | Envolver PDFium, rasterizar, extraer texto/metadatos, filtros de color | `woffices-core`, `pdfium-render`, `image` |
-| `woffices-store` | Catálogo y textos locales con `redb` + `LZ4`, migraciones (ADR-0011/0014) | `woffices-core`, `redb`, `lz4_flex` |
+| `woffices-core` | Entidades, value objects, puertos, comandos/eventos, errores de dominio | `serde`, `time`, `thiserror` |
+| `woffices-pdf` | Envolver PDFium (`--pdf-worker`), raster/tiles `512×512`, texto/metadatos, filtros de color e impresión GDI | `woffices-core`, `pdfium-render`, `image` |
+| `woffices-pdf-edit` | Edición overlay, bloques, anotaciones, páginas, utilidades y redacción acotada (`lopdf`, Rust puro) | `woffices-core`, `lopdf`, `image` |
+| `woffices-ocr` | OCR local opcional (`Windows.Media.Ocr` nativo y Tesseract en proceso hijo aislado, ADR-0022) | `woffices-core`, `windows` (WinRT) |
+| `woffices-store` | Catálogo v5 y textos locales con `redb` + `LZ4`, migraciones (ADR-0011/0014) | `woffices-core`, `redb`, `lz4_flex` |
 | `woffices-search` | Esquema Tantivy, indexado, parser de consultas, snippets | `woffices-core`, `tantivy` |
-| `woffices-import` | Walk, hash BLAKE3, dedup, cola de ingesta, reconciliación | `woffices-core`, `blake3`, `walkdir`, `notify`, `globset` |
-| `woffices-ui` | Vistas, widgets, tema, lector, virtualización | `woffices-core`, `egui`, `eframe` |
-| `woffices-testkit` | Fixtures deterministas y utilidades de test | `woffices-core` |
-| `woffices` (app) | Composición, config, logging, CLI, ciclo de vida | todos |
+| `woffices-import` | Walk, hash BLAKE3, dedup, cola de ingesta, reconciliación | `woffices-core`, `blake3`, `notify` |
+| `woffices-ui` | Vistas, widgets, tema, i18n, AccessKit, lector, modo libro y virtualización | `woffices-core`, `egui`, `egui-phosphor`, `image`, `rustc-hash` |
+| `woffices-testkit` | Fixtures deterministas, integración y benchmarks | `woffices-core` |
+| `woffices` (app) | Composición, config, logging, CLI, `thumb_cache`, `sessions`, `crash` y plataforma | todos |
 
-**Reglas de dependencia (verificadas en CI con un script sobre `cargo metadata`):**
+**Reglas de dependencia (verificadas en CI con `scripts/check-boundaries.ps1`):**
 
 - `core` no depende de ningún otro crate interno.
-- `store`, `search`, `pdf`, `import` no dependen entre sí; solo de `core`.
+- `store`, `search`, `pdf`, `pdf-edit`, `ocr` e `import` no dependen entre sí; solo de `core`.
 - `ui` no depende de adaptadores ni de `std::fs`; recibe datos y envía comandos.
 - Solo `app` conoce todas las implementaciones y las inyecta.
 - `unsafe` solo permitido en `woffices-pdf`.
@@ -102,15 +105,15 @@ woffices/
 | :--- | :--- | :--- | :--- | :--- |
 | **UI (main)** | Estado de egui, texturas | `Event` (poll) | `Command` | Nunca espera I/O ni FFI |
 | **ImportCoordinator** | Cola de ingesta, walker | `ImportRequest` | Progreso, altas | Hash y metadatos en streaming |
-| **PdfWorker** | Instancia PDFium, documento abierto | `PdfRequest` | `PdfResponse` | Prioridad: render > miniatura > texto |
-| **StoreWriter** | Conexiones de escritura de `catalog.db` y `texts.db` | `StoreMutation` | Confirmación | Una transacción por lote |
-| **StoreReader** | Pool de 2 conexiones de lectura | `StoreQuery` | Filas | Solo consultas indexadas; < 10 ms |
+| **PdfWorker (`--pdf-worker`)** | Proceso hijo PDFium propietario de la instancia y documento abierto (ADR-0021) | `RenderRequest` (IPC) | `RenderResponse` (IPC) | Prioridad: render/tiles > miniatura > texto |
+| **StoreWriter** | Escritor transaccional de `catalog.redb` y `texts.redb` (`redb` + `LZ4`) | `StoreMutation` | Confirmación | Una transacción por lote |
+| **StoreReader** | Lecturas MVCC concurrentes de `redb` | `StoreQuery` | Filas | Solo lecturas indexadas; < 10 ms |
 | **SearchWorker** | `IndexReader`/`Searcher` | `SearchRequest` | `SearchPage` | Nunca escribe el índice |
 | **IndexWriter** | `IndexWriter` | `IndexMutation` | Commit | Commit cada 500 docs o 2 s |
 | **Watcher** | `notify::RecommendedWatcher` | Eventos del SO | `FsEvent` | Debounce de 2 s |
 | **Logger** | `tracing-appender` | Eventos de log | Archivo rotado | No bloquea |
 
-**Canales:** `crossbeam-channel` por su select y rendimiento. Comandos UI→servicios sin límite (el usuario no puede inundar más que su propia interacción); eventos servicio→UI con buffer acotado y política de descarte para progreso (se conserva el último estado) y sin descarte para errores.
+**Canales:** `std::sync::mpsc` explícitos entre hilos (sin dependencias extra de runtime). Comandos UI→servicios sin límite; eventos servicio→UI con política de descarte para progreso obsoleto y sin descarte para errores.
 
 **Sin runtime async.** No hay Tokio: la concurrencia es explícita con hilos y canales, lo que simplifica el ciclo de vida, el apagado y el perfilado ([ADR-0006](adr/README.md#adr-0006--hilos-dedicados-sin-runtime-async)).
 
@@ -219,7 +222,7 @@ Al cambiar de documento, zoom o tema se incrementa `generation`; el worker desca
 | Capa | Tipo | Ejemplo | Consumidor |
 | :--- | :--- | :--- | :--- |
 | Dominio | `CoreError` (`thiserror`) | `DocumentNotFound`, `InvalidQuery` | UI y servicios |
-| Adaptador | `PdfError`, `StoreError`, `SearchError` | `CorruptPdf`, `Sqlite`, `IndexLocked` | Import/app |
+| Adaptador | `PdfError`, `StoreError`, `SearchError` | `CorruptPdf`, `Store`, `IndexLocked` | Import/app |
 | Aplicación | `anyhow::Error` con contexto | `import folder failed` | Log + mensaje al usuario |
 
 Reglas:
@@ -235,7 +238,7 @@ Reglas:
 - `tracing` con spans: `import.document`, `pdf.extract`, `pdf.render`, `search.query`, `store.tx`.
 - Niveles: `info` para ciclo de vida, `debug` para lotes, `trace` para FFI (solo builds de diagnóstico).
 - Métricas locales en memoria (ring buffer): latencias p50/p95, docs indexados, bytes de caché.
-- `--diagnose` genera un ZIP con versión, configuración redactada, últimos logs y volcado de métricas. Sin contenido de documentos ni rutas completas.
+- `--diagnose` genera un informe `.txt` redactado con versión, configuración redactada, últimos logs y volcado de métricas. Sin contenido de documentos ni rutas completas (`<home>`).
 - Cero envío de red salvo consentimiento explícito.
 
 ## 10. Migración desde VisorPDF
@@ -264,12 +267,12 @@ Pasos:
 
 Criterio de migración completada: el binario `woffices` abre un PDF por CLI con la misma calidad y rendimiento que `VisorPDF`, y las pruebas de render/filtros se ejecutan en el nuevo workspace.
 
-## 11. Decisiones abiertas
+## 11. Decisiones de evolución
 
-| Tema | Estado | Disparador para decidir |
+| Tema | Estado | Referencia |
 | :--- | :--- | :--- |
-| Aislamiento de PDFium en proceso hijo | Implementado ([ADR-0021](adr/0021-aislamiento-pdfium-proceso-hijo.md)) | Supervisores interactivo y en segundo plano con `--pdf-worker` |
-| Pool de lectura SQLite | 2 conexiones | Contención medida en `store.query` > 2 ms p95 |
-| Almacenar texto también en SQLite | No (ADR-0010) | Reconstrucción de índice demasiado lenta o necesidad de exportar texto |
-| Crates de i18n | `fluent-bundle` | Si el coste de integración supera el beneficio, `rust-i18n` |
-| Empaquetado MSI | `cargo-wix` | Si falla en CI, WiX directo o MSIX |
+| Aislamiento de PDFium en proceso hijo | Implementado (`--pdf-worker`) | [ADR-0021](adr/0021-aislamiento-pdfium-proceso-hijo.md) |
+| Lecturas de catálogo `redb` | Implementado (MVCC sin pool SQLite) | [ADR-0011](adr/0011-catalogo-redb-m1.md) |
+| Texto extraído en `texts.redb` (LZ4) | Implementado | [ADR-0014](adr/0014-busqueda-tantivy-texts-redb-m2.md) |
+| i18n `es`/`en` en vivo | Implementado (`crates/woffices-ui/src/i18n.rs`, sin `fluent-bundle`) | `woffices-ui` |
+| Empaquetado MSI | Implementado con WiX v5 (`build-msi.ps1`) | `installer/` |

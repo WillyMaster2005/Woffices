@@ -15,7 +15,7 @@ desde Woffices Docs. En Windows existen dos riesgos importantes:
    600 DPI), colas de impresión muy pesadas y menor nitidez en texto pequeño o
    vectores.
 
-Además, [AGENTS.md](../../AGENTS.md) exige mantener `unsafe_code = "deny"` en
+Además, [AGENTS.md](../../../AGENTS.md) exige mantener `unsafe_code = "deny"` en
 todo el workspace salvo en `woffices-pdf`, único crate autorizado a tocar FFI,
 y sin añadir red, telemetría ni runtimes asíncronos.
 

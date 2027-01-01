@@ -2,8 +2,10 @@
 
 **Versión:** 0.2
 **Fecha:** 2026-12-06
-**Estado:** especificación de las vistas implementadas en el prototipo
+**Estado:** especificación de las vistas implementadas en el prototipo v0.2
 **Referencias:** [Estudio de apariencia](estudio-apariencia.md) · [Prototipo](prototipo/index.html) · [UI/UX](../04-ui-ux.md)
+
+> **Nota (`v0.18.0`):** Este archivo documenta el contrato visual del prototipo v0.2 (`2026-12-06`). Para la barra de título sin marco, paneles planos Opción B, tema *Noche cálida*, modo libro, *Quick Look*, vista dividida y atajos vigentes, consulta [04 — UI/UX](../04-ui-ux.md) y la [Guía de usuario](../guia-usuario.md).
 
 ## 1. Mapa de rutas
 

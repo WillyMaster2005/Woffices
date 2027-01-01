@@ -47,7 +47,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 > **Estado (`0.18.0`):** Beta funcional con hitos **M1–M4 completados**, base de **M5** verificada (MSI, ZIP portable, `cargo-deny`, fronteras en CI, benchmarks hasta `100 000` documentos, impresión nativa GDI, diagnóstico redactado y `AccessKit`).
 >
-> **Aviso WIP:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
+> **Aviso WIP y firma:** La **edición de PDF** sigue en desarrollo; usa **Guardar copia…** por defecto antes de sustituir un archivo original. Los binarios de release aún **no están firmados** (firma Authenticode pendiente para `1.0`). La **impresión nativa GDI** se validó de extremo a extremo contra `Microsoft Print to PDF` y sigue pendiente de prueba en impresora física.
 
 ## Capturas
 
@@ -76,12 +76,15 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 - **Recuperación segura de faltantes:** **Reubicar archivo…** (conservando etiquetas y progreso), borrado individual y **Quitar faltantes (N)** sin tocar archivos en disco.
 - **Búsqueda full-text instantánea** con **Tantivy** (`texts.redb` comprimido con **LZ4**) y fragmentos resaltados en el resultado.
 - **OCR local opcional:** reconoce PDFs escaneados con `Windows.Media.Ocr` nativo o Tesseract externo aislado, integra coordenadas de palabras en lectura/edición/`Ctrl + F` y exporta copias PDF buscables (`3 Tr`).
-- **Respaldo portable JSON** de metadatos y progreso.
+- **Vista rápida (*Quick Look* con `Espacio`):** previsualiza cualquier PDF desde **Biblioteca** al instante con precarga de `página + 1`, navegación por teclado y salto directo `Pág. N`.
+- **Respaldo portable JSON** de metadatos, etiquetas, progreso de lectura, marcadores personales y listas de lectura.
 - **Notificaciones nativas de Windows** para PDFs nuevos (`AUMID` `Woffices.Docs` y protocolo `woffices-docs://` en el MSI; respaldo PowerShell en modo portable).
 
 ### Lector, impresión y anotaciones
-- **Lectura fluida:** PDFium aislado en proceso hijo, barra de título sin marco con pestañas estilo navegador (reordenar por arrastre, `Ctrl + Shift + T` para reabrir pestañas cerradas, selector con filtro y menú contextual en **Woffices**), scroll unificado (`ScrollSpring`), historial de saltos (`Alt + ← / →`), marcadores personales (`Ctrl + B`), doble página y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*).
-- **Vista dividida, presentación y rotación:** compara dos PDFs o dos páginas del mismo documento lado a lado (`Ctrl + \`, scroll sincronizado opcional), presenta a pantalla completa sin HUD (`F5`, ajustar página/ancho con `F`) y rota escaneos temporalmente en pasos de 90° (`Ctrl + Shift + R`) sin tocar el archivo.
+- **Lectura fluida y pestañas:** PDFium aislado en proceso hijo (`--pdf-worker`), barra de título sin marco con pestañas estilo navegador (**pestañas fijadas** y **sesiones de estudio**, `ADR-0025`, reordenar por arrastre, `Ctrl + Shift + T` para reabrir pestañas cerradas, selector con filtro y menú contextual en **Woffices**), scroll unificado (`ScrollSpring`), historial de saltos (`Alt + ← / →`), marcadores personales (`Ctrl + B`), doble página (`D`) y 4 temas de hoja (*Original*, *Oscuro suave*, *Oscuro invertido* y *Sepia*) con preservación opcional de color en imágenes.
+- **Modo libro, vista dividida, presentación y rotación:** hojea pliegos con **modo libro (`B`, `ADR-0024`)** (portada suelta `C`, ajuste `F`), compara dos PDFs o dos páginas lado a lado (**vista dividida `Ctrl + \`**, scroll sincronizado opcional), presenta a pantalla completa sin HUD (**`F5`**, ajuste `F`) y rota escaneos temporalmente en pasos de 90° (`Ctrl + Shift + R`) con rotación nativa en PDFium sin modificar el archivo.
+- **Render nítido en todo zoom:** `SHARP_SCALE = 1.0` (`-75 %` píxeles/RAM/IPC frente a `2.0x`), ClearType calibrado en tema claro y rotaciones pares, *pixel snapping* 1:1, **render por *tiles* `512×512` en zoom alto (`200%–400%`)** con caché LRU de `12 Mpx`, ancla exacta de zoom (vertical y horizontal) y `zoom_with_keyboard = false` para no escalar la UI global.
+- **Enlaces profundos `woffices-docs://`:** copia un enlace exacto a documento y página (o desde notas/citas) para abrirlo directamente desde notas externas.
 - **Panel lateral (`I`)** con **Índ./Capítulos**, **Páginas** (miniaturas, acciones y reordenamiento con arrastrar y soltar), **Notas** (notas adhesivas `/Text`, resaltado, subrayado y tachado con citas, filtros y exportación MD/JSON) y **Marc.** (marcadores personales).
 - **Impresión nativa Windows GDI (`Ctrl + P` / `Imprimir…`, ADR-0020):** rango de páginas, orientación, escala, copias, doble cara, modo imagen 300 DPI, propiedades del controlador y ajustes persistidos en `config.toml`.
 - **Herramientas de página y utilidades offline:** exportar página actual o texto completo (MD/JSON), extraer rango de páginas, unir varios PDFs, PDF desde imágenes, marca de agua, numeración de páginas y compresión JPEG.
@@ -89,6 +92,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 ### Edición de PDF (WIP)
 - Cuadros de texto, imágenes PNG/JPEG, resaltado, notas adhesivas, operaciones de página y redacción acotada (incl. fuentes `Type0/CID` horizontales con `DescendantFonts`).
 - Vista previa en vivo de 1 página, **7 familias tipográficas SIL OFL 1.1 embebidas** (`Open Sans`, `Montserrat`, `Lora`, `Roboto`, `Poppins`, `Merriweather`, `JetBrains Mono`), ribbon y menú contextual compactos de 2 filas, estilos inline preservados, justificado real, listas simples, brocha de formato y atajos `Ctrl + B / I / U`.
+- **Firmas y composición avanzada:** firmas reutilizables (dibujo a mano alzada o PNG), rotación libre de cuadros/imágenes/objetos, **guías magnéticas inteligentes** (`Alt` las desactiva), inspector de precisión `X/Y/W/H/°` y orden Z, y multiselección por marquesina.
 - **Imágenes existentes (`TransformImage`):** mover, redimensionar, rotar 90°, voltear H/V y reemplazar en el sitio (`cm`) sin dañar texto solapado.
 - **Avisos de seguridad:** pastilla discreta en la cinta cuando una página o sus `Form XObjects` anidados usan fuentes `Type3`, imágenes inline (`BI`/`ID`/`EI`) o `Type0` sin `/ToUnicode`, además de confirmación al cerrar con cambios pendientes y bordes discontinuos adaptados al tema de hoja.
 
@@ -100,7 +104,7 @@ Interfaz nativa en **Rust + egui**, bilingüe **español / inglés** en vivo.
 
 ## Rendimiento verificado
 
-Mediciones obtenidas en **release** con `bench.exe` frente a los presupuestos de [06-calidad.md](docs/woffices-docs/06-calidad.md) (`10k` medido sobre `7b89f46`, sin cambios en esos crates en `0.15.1`; `50k`/`100k` corresponden a la medición histórica previa):
+Mediciones obtenidas en **release** con `bench.exe` frente a los presupuestos de [06-calidad.md](docs/woffices-docs/06-calidad.md) (medición `10k` ejecutada sobre `7b89f46`, `0.15.1`; pendiente re-medición tras cambios de `0.18.0`; `50k`/`100k` corresponden a la medición histórica previa):
 
 | Benchmark | Resultado | Objetivo | Estado |
 | :--- | ---: | ---: | :---: |
@@ -135,16 +139,27 @@ Descarga el artefacto que prefieras desde [GitHub Releases](https://github.com/W
 | Atajo | Acción |
 | :--- | :--- |
 | `Ctrl + K` | Paleta de comandos |
-| `F1` | Diálogo de atajos |
-| `I` | Panel lateral (*Capítulos / Páginas / Notas*) |
-| `Ctrl + P` | Imprimir documento (lector) |
-| `Ctrl + F` | Buscar dentro del documento |
-| `Esc` | Cerrar diálogo/panel o volver a la biblioteca |
-| `Ctrl + O` | Importar carpeta (biblioteca) / abrir PDF (lector) |
-| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Zoom / restablecer al 100 % |
+| `Ctrl + O` | Importar carpeta |
+| `Ctrl + ,` | Ajustes |
+| `Ctrl + F` | Buscar en la biblioteca / documento |
+| `Ctrl + Shift + T` | Reabrir pestaña cerrada |
+| `F5` | Reconciliar biblioteca / **Modo presentación** en el lector |
+| `F11` | Modo lectura inmersivo |
 | `D` | Vista a doble página |
-| `←` / `→`, `RePág` / `AvPág` | Página anterior / siguiente |
-| `Home` / `End` | Primera / última página |
+| `F1` | Diálogo de atajos |
+| `Enter` / `Espacio` *(Biblioteca)* | Abrir documento / **Vista rápida (Quick Look)** |
+| `Ctrl + 1` / `Ctrl + 2` *(Biblioteca)* | Cuadrícula / lista (`Ctrl + clic` selección múltiple) |
+| `→` / `←` *(Lector)* | Página siguiente / anterior |
+| `Alt + ←` / `Alt + →` *(Lector)* | Historial de saltos |
+| `Ctrl + B` *(Lector)* | Añadir / quitar marcador |
+| `Espacio` / `Mayús + Espacio` *(Lector)* | Desplazar |
+| `I` *(Lector)* | Panel lateral (**Índ./Capítulos / Páginas / Notas / Marc.**) |
+| `Ctrl + \` *(Lector)* | Vista dividida |
+| `Ctrl + Shift + R` *(Lector)* | Rotar vista 90° (temporal) |
+| `B` / `F` / `C` *(Lector)* | Modo libro (hojear) / ajustar página o ancho / portada suelta |
+| `Ctrl + P` *(Lector)* | Imprimir documento |
+| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` *(Lector)* | Zoom / restablecer al 100 % |
+| `Esc` | Cerrar capa o volver |
 
 </details>
 
@@ -202,7 +217,7 @@ scripts/                   # check-boundaries.ps1 y generate-third-party-license
 docs/woffices-docs/        # visión, arquitectura, guía, calidad, roadmap y ADRs
 ```
 
-**Requisitos:** Rust estable (MSRV `1.100`, edición `2024`), `pdfium.dll` x64 en la raíz del workspace, Windows 10/11 x64 y opcionalmente WiX `5.x` (`dotnet tool install --global wix`) para empaquetar el MSI.
+**Requisitos:** Rust estable (MSRV `1.100`, edición `2024`), `pdfium.dll` x64 en la raíz del workspace (incluida en el repositorio), Windows 10/11 x64 y opcionalmente WiX `5.x` (`dotnet tool install --global wix`) para empaquetar el MSI.
 
 ```powershell
 cargo run -p woffices -- sample.pdf
@@ -237,6 +252,6 @@ Parte del código, la refactorización, las pruebas y la documentación de Woffi
 
 ## Licencia
 
-El código propio de Woffices Docs se distribuye bajo la licencia **MIT** ([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías nativas en [licenses/](licenses/), fuentes SIL OFL 1.1 en `assets/fonts/*-OFL.txt` y crates de Rust); consulta [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de → Ver licencias de terceros** dentro de la aplicación.
+El código propio de Woffices Docs se distribuye bajo la licencia **MIT** ([LICENSE](LICENSE)). Los componentes de terceros y las fuentes tipográficas embebidas conservan sus respectivas licencias (PDFium BSD-3-Clause y librerías nativas en [licenses/](licenses/), **8 familias SIL OFL 1.1** en `assets/fonts/*-OFL.txt` —copiadas a `licenses/fonts/` al empaquetar el ZIP— y crates de Rust); consulta [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) o **Ajustes → Acerca de → Ver licencias de terceros** dentro de la aplicación.
 
 <div align="center"><sub>Hecho con Rust, egui y PDFium · Local-first, sin nube ni telemetría.</sub></div>

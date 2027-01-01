@@ -67,8 +67,8 @@ Tres promesas medibles:
 ### Fuera de alcance (explícito)
 
 - Sincronización en la nube o multiusuario.
-- Edición de PDF, firma digital y cumplimiento normativo.
-- OCR de documentos escaneados (previsto para después de 1.0).
+- Edición avanzada de PDF y firma digital con validez legal *(existe edición WIP opt-in vía [ADR-0016](adr/0016-edicion-overlay-pdf.md) con «Guardar copia…» por defecto)*.
+- OCR obligatorio en la nube *(existe **OCR local opcional** en `woffices-ocr` vía [ADR-0022](adr/0022-ocr-local-opcional.md) con `Windows.Media.Ocr` / Tesseract aislado)*.
 - Aplicaciones móviles o web.
 - Suite ofimática completa (editor de texto, hojas de cálculo).
 - Gestión de biblioteca copiando archivos a un almacén propio.
@@ -101,14 +101,14 @@ Tres promesas medibles:
 | Tipo | Supuesto / restricción |
 | :--- | :--- |
 | Plataforma | Windows 10/11 x64 en el MVP; el diseño no debe impedir macOS/Linux. |
-| Runtime | Rust estable, edición 2021, MSRV 1.80. |
+| Runtime | Rust estable, edición 2024, MSRV 1.100. |
 | PDF | PDFium x64; documentos hasta 2 GB y 10 000 páginas. |
 | Permisos | Instalación y ejecución sin privilegios de administrador. |
 | Red | No disponible por defecto; solo actualizaciones opt-in. |
 | Almacenamiento | SSD recomendado; la app debe funcionar en HDD sin bloquear. |
 | Pantalla | De 1280×720 a 4K; escalado de Windows 100–200 %. |
 | Equipo | 1–2 desarrolladores; sin equipo de QA dedicado. |
-| Legal | Código propio dual MIT/Apache-2.0; dependencias con licencias compatibles. |
+| Legal | Código propio bajo licencia MIT; dependencias con licencias compatibles. |
 | Modelo | Gratuito, sin cuenta, sin nube y sin telemetría; sin publicidad ni funciones de pago. |
 
 ## 9. Riesgos de producto que condicionan la visión

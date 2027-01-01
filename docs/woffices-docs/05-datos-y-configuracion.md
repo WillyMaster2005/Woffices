@@ -2,7 +2,7 @@
 
 ## 1. Directorios
 
-Se usa `directories::ProjectDirs` con organización `Woffices` y aplicación `Woffices Docs`.
+Se resuelven las rutas mediante variables de entorno nativas (`LOCALAPPDATA` / `APPDATA`, con soporte de *override* vía `WOFFICES_DATA_DIR` y `WOFFICES_CONFIG` en `apps/woffices/src/paths.rs`).
 
 | Tipo | Windows (por defecto) | Contenido |
 | :--- | :--- | :--- |
@@ -26,18 +26,24 @@ Se usa `directories::ProjectDirs` con organización `Woffices` y aplicación `Wo
 │       └── ...
 ├── logs\
 │   └── woffices.2026-12-06.log
-├── crash\
-│   └── woffices-2026-12-06T10-15-30.dmp
-└── instance.lock
+├── crashes\
+│   └── crash-2027-01-01T10-15-30.log # hasta 10 informes redactados (std::panic::set_hook)
+├── study-sessions.json # hasta 24 sesiones de estudio (ADR-0025)
+├── custom-tags.txt     # etiquetas personalizadas creadas por el usuario
+├── search-history.txt  # historial reciente de búsqueda
+├── saved-searches.txt  # búsquedas guardadas
+├── signatures\         # firmas PNG reutilizables del editor
+├── instance-inbox\     # buzón de comandos `.cmd` entre instancias
+└── instance.lock       # bloqueo File::try_lock de instancia única
 ```
 
-**Modo portable:** si existe un archivo `portable.flag` junto al ejecutable o se pasa `--portable`, todos los datos viven en `.\data\` y la configuración en `.\data\config.toml`. **Override:** `WOFFICES_DATA_DIR` y `WOFFICES_CONFIG` para diagnóstico y pruebas.
+**Override de rutas:** `WOFFICES_DATA_DIR` y `WOFFICES_CONFIG` permiten redirigir datos y configuración para diagnóstico, pruebas o ejecuciones aisladas (no existen actualmente `portable.flag` ni `--portable`).
 
-**Instancia única:** un mutex con nombre en Windows. Si ya hay una instancia, la nueva envía `OpenPath` por pipe local y termina. En macOS/Linux se usará un *lock file* con `flock` y un socket Unix.
+**Instancia única:** archivo `instance.lock` (`File::try_lock`) y buzón `instance-inbox/` de archivos `.cmd` (`apps/woffices/src/single_instance.rs`). Si ya hay una instancia activa, la nueva deposita `OpenPath`/foco en el buzón y termina.
 
 ## 2. Catálogo (`catalog.redb`, diseño original SQLite)
 
-> Nota: El esquema lógico de entidades se mantiene, pero el motor de persistencia pasó de SQLite (`catalog.db`) a **`redb` (`catalog.redb`)** y `texts.redb` con **LZ4** (ver [ADR-0011](adr/0011-redb-en-lugar-de-sqlite.md) y [ADR-0014](adr/0014-lz4-para-textos.md)). Los bloques SQL siguientes se conservan como referencia histórica del modelo relacional.
+> Nota: El esquema lógico de entidades se mantiene, pero el motor de persistencia pasó de SQLite (`catalog.db`) a **`redb` (`catalog.redb`, `SCHEMA_VERSION = 5`)** y **`texts.redb`** con **LZ4** (ver [ADR-0011](adr/0011-catalogo-redb-m1.md) y [ADR-0014](adr/0014-busqueda-tantivy-texts-redb-m2.md)). Los bloques SQL siguientes se conservan como referencia histórica del modelo relacional.
 
 ### 2.1 PRAGMAs de apertura
 
@@ -148,14 +154,7 @@ INSERT INTO app_meta(key, value) VALUES ('created_by', 'woffices');
 
 `display_path` conserva la ruta tal como la escribió el usuario (por ejemplo, con una unidad mapeada) para mostrarla; `path` canónica es la identidad operativa.
 
-**Esquema v4 (ADR-0015).** `reading_stats` guarda solo `document_id`,
-`seconds_read` y `pages_seen`. `pages_seen` es un mapa de bits con un bit por
-página (base 0): al releer una página el bit ya está marcado y no se duplica el
-recuento. No se guardan `first_opened_at`, `open_count` ni `last_read_at`; la
-última lectura ya está en `documents.last_opened_at`. El esquema real del
-catálogo está en `catalog.redb` (redb, ADR-0011) con `SCHEMA_VERSION = 4`; en
-redb no hay borrado en cascada, así que al borrar un documento el código borra
-también su fila de `reading_stats`.
+**Esquema v5 (`crates/woffices-store/src/schema.rs`).** Además de `documents`, `documents_by_path`, `reading_state`, `reading_stats` (ADR-0015) y `meta`, `catalog.redb` incluye hoy las tablas **`user_bookmarks`** (marcadores personales por página) y **`collections`** (listas de lectura ordenadas). En `redb` no hay borrado en cascada, así que al borrar un documento el código limpia explícitamente sus filas asociadas (`reading_stats`, marcadores y referencias).
 
 La ruta canónica se guarda sin el prefijo verbatim de Windows (`\\?\`):
 `std::fs::canonicalize` lo añade, pero no aporta nada al usuario y rompe la
@@ -193,7 +192,7 @@ CREATE TABLE page_texts (
     document_id TEXT    NOT NULL,
     page        INTEGER NOT NULL,
     char_count  INTEGER NOT NULL,
-    data        BLOB    NOT NULL,              -- UTF-8 comprimido con zstd
+    data        BLOB    NOT NULL,              -- UTF-8 comprimido con LZ4 en texts.redb (antes zstd en borrador)
     PRIMARY KEY (document_id, page)
 ) WITHOUT ROWID;
 
@@ -207,8 +206,8 @@ CREATE TABLE text_stats (
 ```
 
 - Tamaño estimado: 2–4 % del corpus original comprimido (25 GB de texto → ~10 GB para 500 GB de PDFs).
-- `texts.db` puede deshabilitarse con `ingest.store_text = false`; en ese caso la reconstrucción del índice vuelve a extraer de los PDFs y se avisa en la UI.
-- La escritura de páginas ocurre en el hilo del `StoreWriter` (misma cola que el catálogo, distinta conexión) para no competir con la extracción.
+- `texts.redb` puede deshabilitarse con `ingest.store_text = false`; en ese caso la reconstrucción del índice vuelve a extraer de los PDFs y se avisa en la UI.
+- La escritura de páginas ocurre en el hilo del `StoreWriter` (misma cola que el catálogo, archivo `texts.redb` separado) para no competir con la extracción.
 
 ## 4. Índice Tantivy (`index/`)
 
@@ -231,7 +230,7 @@ let schema = b.build();
 ```
 
 - `title` se indexa en todas las páginas para que una coincidencia de título sea encontrable; el grupo elige la página 0 en empate.
-- `body` **no** se almacena: el snippet se construye desde `texts.db`.
+- `body` **no** se almacena: el snippet se construye desde `texts.redb`.
 - Tokenizador por defecto para `title`/`body` (Unicode, minúsculas); `tags` con tokenizador `raw` además de texto.
 - `doc_id` con tokenizador `raw`; se usa para agrupar.
 
@@ -247,15 +246,15 @@ let schema = b.build();
 1. Tantivy devuelve hasta **1 000 aciertos de página** (`TopDocs`).
 2. `woffices-search` agrupa por `doc_id` conservando la puntuación máxima y la página del mejor acierto.
 3. La capa de aplicación hidrata metadatos, ordena por puntuación con desempate por `last_opened_at`/`added_at` y recorta a `search.page_size` (200).
-4. Devuelve `SearchHit { doc_id, page, score, matched_terms }`; después se construyen snippets leyendo `texts.db`.
+4. Devuelve `SearchHit { doc_id, page, score, matched_terms }`; después se construyen snippets leyendo `texts.redb`.
 
 ### 4.4 Reconstrucción
 
 ```text
 Rebuild:
   1. crear índice temporal index.rebuild.<timestamp>/
-  2. para cada documento ready en catalog.db:
-       leer páginas de texts.db (o re-extraer si no hay texto)
+  2. para cada documento ready en catalog.redb:
+       leer páginas de texts.redb (o re-extraer si no hay texto)
        indexar
   3. commit final + swap atómico de directorios
   4. si falla, borrar el temporal y conservar el índice anterior
@@ -279,11 +278,13 @@ rescan_interval_minutes = 360
 ignore_network_paths = true
 
 [ui]
-theme = "system"          # system | dark | light
+theme = "system"          # system | dark | warmdark | light
+accent = "ink"            # ink | cobalt | sage | amber
 density = "comfortable"   # comfortable | compact
 language = "es"           # es | en | system
 page_theme = "dark-soft"          # original | dark-soft | dark-invert | sepia
 font = "modern"                   # modern | editorial | system
+reduce_motion = false             # reduce animaciones de scroll/transición
 preserve_images_in_dark = true    # conserva colores de fotos/capturas en modos oscuros
 preserve_images_in_sepia = false  # conserva colores de fotos/capturas en modo sepia
 start_view = "recent"
@@ -300,11 +301,21 @@ max_pages = 10000
 store_text = true
 thumbnails = true
 watch = true
+paused = false
+notify_new_pdfs = true
+
+[ocr]
+engine = "windows"        # windows | tesseract | disabled
+language = "es"           # idioma OCR preferido
+tesseract_path = ""       # opcional si engine = "tesseract"
+dpi = 200
+auto_queue_scanned = false
 
 [reader]
 default_zoom = "fit-width"  # fit-width | fit-page | numeric
 restore_position = true
 open_tabs = []             # rutas de las pestañas abiertas, máximo 20
+pinned_tabs = []           # subconjunto fijado al inicio de la barra superior (ADR-0025)
 active_tab = 0             # índice de la pestaña activa
 
 [print]
@@ -336,8 +347,8 @@ pdfium_path = ""          # vacío = junto al ejecutable o extraído
 
 | Almacén | Mecanismo | Política |
 | :--- | :--- | :--- |
-| `catalog.db` (real: `catalog.redb`, ADR-0011) | `PRAGMA user_version` + scripts embebidos; en redb, `meta.schema_version` con pasos `Migration { version, apply }` (ADR-0012) | Solo hacia adelante; transacción por migración. Versión actual: **4** (v4 añade `reading_stats`, ADR-0015) |
-| `texts.db` | `PRAGMA user_version` | Igual; se puede borrar y regenerar |
+| `catalog.redb` (ADR-0011) | `meta.schema_version` con pasos `Migration { version, apply }` (ADR-0012) | Solo hacia adelante; transacción por migración. Versión actual: **5** (v4 añade `reading_stats`, v5 añade `user_bookmarks` y `collections`) |
+| `texts.redb` (ADR-0014) | Clave de versión en `redb` (`LZ4` + `OcrWord`) | Igual; se puede borrar y regenerar |
 | Tantivy | `schema_version` en `app_meta` | Si no coincide, reconstrucción automática |
 | `config.toml` | Campo `version` + `serde(default)` | Migración en memoria y reescritura |
 
@@ -351,7 +362,7 @@ pdfium_path = ""          # vacío = junto al ejecutable o extraído
 | :--- | :--- | :--- |
 | Exportar catálogo | Documentos, etiquetas, favoritos, progreso, raíces | JSON versionado (`woffices.catalog.v1.json`) |
 | Exportar texto | Texto por página de un documento | `.txt` por página o JSON |
-| Copia completa | `catalog.db`, `texts.db`, `config.toml` (app cerrada) | Carpeta o ZIP |
+| Copia completa | `catalog.redb`, `texts.redb`, `config.toml` (app cerrada) | Carpeta o ZIP |
 | Restaurar | Validar versión, remapear rutas, reconciliar | Igual que exportar |
 
 - La exportación **no** incluye los PDFs; el usuario conserva sus archivos.
@@ -372,35 +383,35 @@ pdfium_path = ""          # vacío = junto al ejecutable o extraído
 | Recurso | Retención |
 | :--- | :--- |
 | Logs | 7 días o 10 MB, lo que primero ocurra |
-| Crash dumps | 5 más recientes |
-| Miniaturas | LRU de 512 MB |
-| `catalog.db.pre-vN` | 1 copia |
+| Informes de fallo (`crashes/`) | 10 más recientes (`crash-*.log`) |
+| Miniaturas (`cache/thumbs/`) | LRU de 512 MB |
+| `catalog.redb.pre-vN` | 1 copia |
 | Índice temporal de reconstrucción | Se borra al cancelar o al arrancar |
 | Texto de documentos eliminados | Se borra con el documento (cascada manual) |
 
 Mantenimiento automático al arrancar (en segundo plano):
 
-1. `PRAGMA quick_check` en `catalog.db` y `texts.db`.
+1. Apertura ACID y verificación de versión de esquema en `catalog.redb` y `texts.redb`.
 2. Limpieza de huérfanos: `page_texts` sin documento, miniaturas sin hash, entradas de índice sin documento.
-3. `PRAGMA optimize` y checkpoint WAL si supera 64 MB.
-4. `PRAGMA integrity_check` completo una vez al mes.
+3. Poda de `cache/thumbs/` al presupuesto LRU de 512 MiB.
+4. Validación de integridad de sesiones/etiquetas sin tocar archivos en disco.
 
 ## 10. Bloqueo, concurrencia y recuperación
 
-- **WAL** permite lecturas concurrentes con una escritura; el pool de lectura usa dos conexiones de solo lectura.
-- **Instancia única:** si otra instancia tiene el mutex, la nueva se conecta por pipe y delega la apertura.
+- **`redb` MVCC** permite lecturas concurrentes sin bloquearse con el único escritor transaccional.
+- **Instancia única:** si otra instancia mantiene `instance.lock`, la nueva deposita su orden `.cmd` en `instance-inbox/` y termina.
 - **Cierre inesperado:** al arrancar se detecta `documents.status = 'extracting'` con `pages_done > 0`; se reencola la extracción desde la última página persistida.
-- **Bloqueo de SQLite:** `busy_timeout` de 5 s; si expira, la UI muestra "La biblioteca está ocupada" y reintenta con backoff.
-- **Índice corrupto:** Tantivy falla al abrir → se renombra a `index.broken.<timestamp>/`, se crea uno vacío y se lanza reconstrucción desde `texts.db`.
+- **Contención de escritura:** `redb` serializa transacciones cortas; ante error de bloqueo, la UI avisa y reintenta con backoff.
+- **Índice corrupto:** Tantivy falla al abrir → se renombra a `index.broken.<timestamp>/`, se crea uno vacío y se lanza reconstrucción desde `texts.redb`.
 
 ## 11. Estimaciones de tamaño
 
 | Elemento | 10 000 docs | 100 000 docs |
 | :--- | :--- | :--- |
-| `catalog.db` | ~15 MB | ~150 MB |
-| `texts.db` (comprimido) | ~1 GB | ~10 GB |
+| `catalog.redb` | ~15 MB | ~150 MB |
+| `texts.redb` (LZ4) | ~1 GB | ~10 GB |
 | `index/` | ~2 GB | ~20 GB |
-| Miniaturas | ~0,3 GB | ~3 GB (LRU 512 MB en disco) |
+| Miniaturas (JPEG q=85) | ~0,3 GB | ~3 GB (LRU 512 MB en disco) |
 | Arranque en frío | ≤ 500 ms | ≤ 800 ms |
 
 Los valores son objetivos de diseño y se validan en los spikes de M0.

@@ -81,14 +81,10 @@ Vistas principales:
   panel de detalles permite quitar una etiqueta con «×» y añadir otra con
   `Enter`. Las etiquetas se guardan en la ficha del catálogo y van después de las
   acciones para que «Abrir documento» no quede bajo el pliegue en ventanas bajas.
-- **Tipografía:** títulos de vista en Georgia (serif), interfaz en Segoe UI y
-  rutas en Consolas. Se leen del directorio de fuentes de Windows al arrancar
-  (`apps/woffices/src/fonts.rs`) y nunca se descargan; si falta alguna, egui usa
-  su fuente por defecto y los títulos vuelven a la sans.
-- **Filas de la barra lateral:** etiqueta a la izquierda y recuento a la derecha;
-  el elemento activo lleva fondo de acento suave y barra de acento de 2 px.
+- **Tipografía:** personalidad **`Moderna`** por defecto (`Inter` estática SIL OFL 1.1 + `JetBrains Mono` embebidas en el binario), **`Editorial`** (`Lora` + `Open Sans` + `JetBrains Mono`) y **`Sistema`** (`Georgia`, `Segoe UI Variable` / `Segoe UI`, `Cascadia Mono`).
+- **Paneles planos Opción B:** paneles laterales continuos sobre `Theme::bg_canvas()` con una única divisoria de `1 px` y `scroll_gutter`.
 - **Logotipo:** la marca de la esquina superior izquierda es
-  `assets/logo-woffices.webp`, embebida en el binario. Se dibuja a 36 px junto al
+  `assets/logo-woffices.png`, embebida en el binario. Se dibuja junto al
   nombre y es también el icono de la ventana y de la barra de tareas.
 - **Ajustes:** botón con engranaje en la barra superior, junto al tema. Abre la
   pantalla de ajustes con el mismo destino que `Ctrl ,` y la paleta.
@@ -121,7 +117,9 @@ Vistas principales:
 - Barra compacta de 52 px que se oculta al hacer scroll y reaparece al mover el ratón al borde superior.
 - La barra tiene cuatro bloques: acciones del documento, páginas, zoom y tema de hoja. Si no caben en una fila, los últimos pasan a la siguiente en vez de cortarse por el borde; el nombre del archivo se dibuja al final solo si sobra sitio.
 - Índice lateral opcional (280 px) que se abre con `I`; `Tab` sigue moviendo el foco entre controles.
-- **Pestañas:** debajo de la barra del lector hay una barra de pestañas, una por PDF abierto. La activa lleva fondo de tarjeta y subrayado de acento; las demás, texto atenuado. El título se recorta con puntos suspensivos y el tooltip muestra la ruta completa. A la derecha, el botón `+` abre un PDF en una pestaña nueva. La `X` de cada pestaña la cierra; al cerrar la última, se vuelve a la biblioteca. Con muchas pestañas, la barra se desplaza en horizontal y `+` no se mueve. `Ctrl+Tab` pasa a la siguiente y `Ctrl+W` cierra la activa.
+- **Barra de título sin marco (`TITLEBAR_HEIGHT = 30.0`, `with_decorations(false)`):** pestaña fija **`[W] Woffices`** (menú contextual rápido), pestañas integradas estilo navegador con pestañas **fijadas** (`34×28 px`), **sesiones de estudio** (`ADR-0025`), reordenamiento por arrastre, `Ctrl+Shift+T` para reabrir cerradas y selector contador `n ⌄` con filtro autoenfocado.
+- **Modos de lectura:** continuo (`ScrollSpring`, *tiles* `512×512` en zoom alto `200%–400%`), doble página (`D`), **modo libro / hojear (`B`, `ADR-0024`)**, **vista dividida (`Ctrl+\`, `ADR-0023`)**, **modo presentación (`F5`)** y **rotación temporal (`Ctrl+Shift+R`)**.
+- **Pestañas:** al cerrar la última pestaña de PDF se conserva la pestaña inicio `Woffices` y se vuelve a la biblioteca. `Ctrl+Tab` pasa a la siguiente y `Ctrl+W` cierra la activa.
 - **Seleccionar y copiar texto:** arrastrar con el botón izquierdo sobre una hoja selecciona sus caracteres y los marca con el color de acento; `Ctrl+C` copia la selección como texto normal, con espacios y saltos de línea reconstruidos. La selección puede cruzar a las hojas siguientes o anteriores: las hojas intermedias se copian enteras y cada hoja empieza en un renglón nuevo. Si el puntero llega al borde de arriba o de abajo mientras se arrastra, el documento se desplaza solo y la selección sigue creciendo; al soltar, se detiene. El doble clic elige la palabra y el triple clic el renglón. `Ctrl+A` selecciona todo el documento y su texto se pide por tandas, sin bloquear el lector. El clic derecho abre un menú pequeño con «Copiar» y «Seleccionar todo». Al copiar aparece un aviso breve abajo, «Texto copiado», que se va solo. Las hojas escaneadas sin OCR no tienen texto que copiar. La rueda sigue desplazando el documento; el arrastre sobre la hoja ya no lo desplaza.
 - **Buscar en el documento:** `Ctrl F` abre una barra bajo la barra del lector con lupa, campo, contador, anterior, siguiente y cerrar. La búsqueda no distingue mayúsculas y cuenta las coincidencias del documento abierto («3 de 17», «Sin resultados», «Buscando…»). `Intro` salta a la siguiente y `Mayús+Intro` a la anterior mientras el campo tiene el foco; al llegar al final, sigue por el principio. Cada salto lleva la página de la coincidencia a la vista y la marca sobre la hoja; todas las coincidencias de la página se resaltan y la activa lleva un borde. `Esc` cierra la barra antes de volver a la biblioteca.
 - La hoja conserva la sombra suave y el fondo que acompaña su tonalidad ([estudio de apariencia](diseno/estudio-apariencia.md#44-papel-del-lector)).
@@ -141,35 +139,28 @@ Vistas principales:
 
 ## 4. Design system
 
-### 4.1 Tokens semánticos — tema oscuro
+### 4.1 Tokens semánticos — tema oscuro (`Obsidiana` y `Noche cálida`)
 
-La paleta base proviene del [estudio de apariencia](diseno/estudio-apariencia.md#41-tema-oscuro-predeterminado); aquí se resumen los tokens que consume la UI.
+La paleta base proviene de `crates/woffices-ui/src/theme.rs` (y [estudio de apariencia](diseno/estudio-apariencia.md#41-tema-oscuro-predeterminado)):
 
-| Token | Hex | Uso |
-| :--- | :--- | :--- |
-| `bg.canvas` | `#0d0e12` | Fondo de la aplicación |
-| `bg.surface` | `#16181e` | Barras y paneles |
-| `bg.card` | `#1c1f27` | Tarjetas de documento |
-| `bg.subtle` | `#242833` | Inputs, chips, skeletons |
-| `bg.hover` | `#303645` | Hover de controles |
-| `bg.active` | `#343b4a` | Estado pulsado |
-| `border.subtle` | `#2a2f3c` | Separadores |
-| `border.card` | `#343a4a` | Bordes de tarjeta |
-| `border.strong` | `#465066` | Bordes enfocados o de énfasis |
-| `text.primary` | `#f3f4f6` | Títulos |
-| `text.secondary` | `#b4bac4` | Autor y metadatos |
-| `text.muted` | `#8c93a0` | Etiquetas y ayudas |
-| `accent` | `#3b82f6` | Foco, selección y enlaces; nunca con texto blanco encima |
-| `accent.fill` | `#2563eb` | Relleno de la acción primaria (blanco encima: 5,17:1) |
-| `accent.fillHover` | `#1d4ed8` | Hover de la acción primaria |
-| `accent.text` | `#60a5fa` | Texto de acento sobre fondo oscuro |
-| `focus` | `#93c5fd` | Anillo de foco (2 px) |
-| `success` | `#34d399` | Listo / indexado |
-| `warning` | `#fbbf24` | Sin texto / obsoleto |
-| `danger` | `#f87171` | Fallido / destructivo |
-| `danger.fill` | `#b91c1c` | Botón destructivo |
-
-La separación entre `accent` y `accent.fill` es deliberada: blanco sobre `#3b82f6` solo alcanza 3,68:1 y no cumple AA. Los botones primarios usan `accent.fill`; el acento puro queda para foco, selección y detalles.
+| Token | `Obsidiana` | `Noche cálida` | Uso |
+| :--- | :--- | :--- | :--- |
+| `bg.reader` | `#06070a` | `#0d0b09` | Mesa de lectura profunda |
+| `bg.canvas` | `#08090c` | `#12100d` | Fondo de la aplicación y paneles planos Opción B |
+| `bg.surface` | `#101318` | `#181511` | Barras y modales |
+| `bg.card` | `#171b22` | `#201c16` | Tarjetas de documento |
+| `bg.subtle` | `#1f242e` | `#28221b` | Inputs, chips, skeletons |
+| `bg.hover` | `#262c38` | `#312a21` | Hover de controles |
+| `bg.active` | `#2e3543` | `#3a3127` | Estado pulsado |
+| `border.subtle` | `#222630` | `#332b22` | Separadores |
+| `border.card` | `#2e3442` | `#42382c` | Bordes de tarjeta |
+| `border.strong` | `#404a5e` | `#584a3b` | Bordes enfocados o de énfasis |
+| `text.primary` | `#f2f4f7` | `#f2ece1` | Títulos |
+| `text.secondary` | `#b6bcc6` | `#c2b7a6` | Autor y metadatos |
+| `text.muted` | `#8a92a0` | `#9a8e7e` | Etiquetas y ayudas |
+| `accent` *(preset)* | `Tinta` por defecto (`Cobalto` `#3b82f6`, `Salvia` `#3f9e7a`, `Ámbar` `#d48a2a`) | `#d48a2a` | Foco, selección y enlaces; nunca con texto blanco encima |
+| `accent.fill` | `#475061` (`Tinta`) / `#2563eb` (`Cobalto`) | `#9a5a13` | Relleno de la acción primaria |
+| `success` / `warning` / `danger` | `#34d399` / `#fbbf24` / `#f87171` | `#4ad49c` / `#f2be54` / `#f48278` | Estados con color + texto + forma |
 
 ### 4.2 Tokens semánticos — tema claro
 
@@ -216,9 +207,10 @@ La serif **Georgia** se reserva para el contenido editorial (títulos, portadas,
 ### 4.4 Espaciado, radios y elevación
 
 - Escala base 4: `4, 6, 8, 12, 16, 20, 24, 32, 48`.
-- Radios: `3` detalles, `6` controles (igual en los dos temas), `7` tarjetas, `10` paneles, `999` píldoras.
+- Radios: `4` (`RADIUS_XS`), `8` (`RADIUS_SM`), `10` (`RADIUS_CONTROL`), `14` (`RADIUS_CARD`), `18` (`RADIUS_PANEL`), `999` (`RADIUS_PILL`).
 - Bordes: 1 px; nunca sombras duras. El énfasis se logra con contraste, no con grosor.
 - Sombras amplias y de baja opacidad: `shadow.cover` para portadas, `shadow.pop` para menús/paleta/detalles y `shadow.sheet` para la hoja del lector. Nunca halos de color.
+- **Personalidades tipográficas:** **`Moderna`** (`Inter` + `JetBrains Mono`, predeterminada), **`Editorial`** (`Lora` + `Open Sans` + `JetBrains Mono`) y **`Sistema`** (`Georgia`, `Segoe UI Variable`, `Cascadia Mono`).
 - **Sin fondo translúcido.** Se probó Mica de Windows 11 y se descartó: DWM entrega un color plano, no el escritorio desenfocado, y el resultado era un aclarado uniforme sin cristal ([ADR-0013](adr/0013-fondo-mica-opcional.md)).
 
 ### 4.5 Componentes
@@ -282,35 +274,40 @@ La serif **Georgia** se reserva para el contenido editorial (títulos, portadas,
 3. Panel de etiquetas: escribir para filtrar, `Enter` crea si no existe.
 4. Las etiquetas se aplican al instante (optimista) y se confirman con el evento del servicio.
 
-## 6. Atajos de teclado
+## 6. Atajos de teclado (`SHORTCUT_GROUPS` en `overlays.rs`)
 
-| Atajo | Acción |
-| :--- | :--- |
-| `Ctrl+K` | Paleta de comandos |
-| `Ctrl+O` | Importar documentos |
-| `Ctrl+,` | Ajustes |
-| `Ctrl+F` | Buscar en el documento o en la biblioteca |
-| `Ctrl+C` | Copiar el texto seleccionado (lector) |
-| `Ctrl+A` | Seleccionar todo el documento (lector) |
-| `Ctrl+Tab` | Pestaña siguiente (lector) |
-| `Ctrl+W` | Cerrar la pestaña activa (lector) |
-| `/` | Ir a la búsqueda |
-| `F1` | Ayuda de atajos |
-| `F5` | Reconciliar biblioteca |
-| `Ctrl+1` / `Ctrl+2` | Vista de cuadrícula / lista |
-| `Enter` | Abrir seleccionado o ejecutar comando |
-| `Espacio` | Ver detalles |
-| `↑` / `↓` | Navegar documentos, resultados o paleta |
-| `←` / `→` | Página anterior / siguiente (lector) |
-| `I` | Índice del documento (lector) |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom |
-| `Alt+←` | Volver |
-| `Esc` | Cerrar capa, panel o volver |
-| `F2` | Renombrar título |
-| `Ctrl+Shift+F` | Favorito |
-| `Supr` | Quitar del catálogo (confirmación; no borra el archivo) |
+| Grupo | Atajo | Acción |
+| :--- | :--- | :--- |
+| General | `Ctrl+K` | Paleta de comandos |
+| General | `Ctrl+O` | Importar carpeta |
+| General | `Ctrl+,` | Ajustes |
+| General | `Ctrl+F` | Buscar en la biblioteca / documento |
+| General | `Ctrl+Shift+T` | Reabrir pestaña cerrada |
+| General | `F5` | Reconciliar biblioteca (fuera del lector) |
+| General | `F11` | Modo lectura inmersivo |
+| General | `D` | Vista a doble página |
+| General | `F1` | Ayuda de atajos |
+| General | `Esc` | Cerrar capa o volver |
+| Biblioteca | `Enter` | Abrir documento |
+| Biblioteca | `Espacio` | Vista rápida (*Quick Look*) |
+| Biblioteca | `Ctrl+1` / `Ctrl+2` | Vista de cuadrícula / lista |
+| Biblioteca | `Ctrl+clic` | Selección múltiple |
+| Lector | `→` / `←` | Página siguiente / anterior |
+| Lector | `Alt+←` / `Alt+→` | Historial de saltos |
+| Lector | `Ctrl+B` | Añadir / quitar marcador |
+| Lector | `Espacio` / `Mayús+Espacio` | Desplazar |
+| Lector | `I` | Panel lateral (**Índ./Capítulos**, **Páginas**, **Notas**, **Marc.**) |
+| Lector | `Ctrl+\` | Vista dividida |
+| Lector | `Ctrl+Shift+R` | Rotar vista 90° (temporal) |
+| Lector | `F5` | Modo presentación |
+| Lector | `F` | Ajustar página / ancho (presentación y modo libro) |
+| Lector | `B` | Modo libro (hojear) |
+| Lector | `C` | Portada suelta (modo libro) |
+| Lector | `Ctrl+P` | Imprimir documento |
+| Lector | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom / restablecer al 100 % |
+| Lector | `Esc` | Volver a la biblioteca |
 
-El índice del lector usa `I`, no `Tab`: `Tab` debe seguir moviendo el foco entre controles. Esta decisión corrige la propuesta inicial y ya está implementada en el prototipo.
+El índice del lector usa `I`, no `Tab`: `Tab` debe seguir moviendo el foco entre controles. Además existen atajos de selección/edición (`Ctrl+C`, `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y`/`Ctrl+Shift+Z`, `Ctrl+Tab`, `Ctrl+W`).
 
 ## 7. Accesibilidad
 
@@ -325,7 +322,7 @@ El índice del lector usa `I`, no `Tab`: `Tab` debe seguir moviendo el foco entr
 
 ## 8. Internacionalización
 
-- Motor: `fluent-bundle` con recursos `es` y `en`; claves semánticas (`library.empty.title`), nunca texto concatenado.
+- Motor: módulo propio `crates/woffices-ui/src/i18n.rs` con cambio `es` / `en` en vivo (función `tr(es, en)`); sin dependencia `fluent-bundle`.
 - Fechas y números con `time`/`icu` según configuración regional de Windows.
 - Plurales y género en el recurso, no en el código.
 - Las rutas y nombres de archivo no se traducen ni se truncan sin elipsis.

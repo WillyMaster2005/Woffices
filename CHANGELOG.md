@@ -12,10 +12,10 @@ verdad de la versión vive en `[workspace.package].version` dentro de `Cargo.tom
 > **Nota de impresión:** La impresión nativa Windows GDI se validó de extremo a extremo contra `Microsoft Print to PDF` (vectorial e imagen 300 DPI); aún no se ha probado en una impresora física.
 
 ### Añadido
-- **modo libro (hojear)**: visualización en pliego de dos páginas con opción de portada independiente, paso animado de hoja, HUD compacto y atajo `B` (`5755a50`)
+- **modo libro (hojear)** (`ADR-0024`): visualización en pliego de dos páginas con opción de portada independiente, paso animado de hoja, HUD compacto y atajo `B` (`5755a50`)
 - **enlaces profundos `woffices-docs://`**: copia de enlace exacto a documento y página (y desde notas/citas) para abrir directamente esa ubicación (`7fbf996`)
 - **vista rápida (*Quick Look* con `Espacio`)**: previsualización instantánea desde **Biblioteca** con precarga de `página + 1`, navegación por teclado y salto discreto `Pág. N` (`7fbf996`, `746e1cf`)
-- **pestañas fijadas y sesiones de estudio**: fijar documentos de consulta al inicio de la barra superior y guardar/restaurar conjuntos de pestañas abiertas (`7fbf996`)
+- **pestañas fijadas y sesiones de estudio** (`ADR-0025`): fijar documentos de consulta al inicio de la barra superior y guardar/restaurar conjuntos de pestañas abiertas (`7fbf996`)
 - **render por *tiles* en zoom alto (`200%–400%`)**: teselas `512×512` a escala física 1:1 con caché LRU (`12 Mpx`, ~48 MB) y capa base acotada (`1ec7139`)
 
 ### Cambiado y mejorado

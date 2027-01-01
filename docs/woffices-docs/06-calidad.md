@@ -2,7 +2,7 @@
 
 ## 1. Objetivo y política
 
-La calidad se prioriza por **riesgo**: PDFium es código C++ que procesa entrada no confiable; SQLite y Tantivy son maduros pero pueden corromperse; la UI debe mantenerse fluida. Cada riesgo tiene una prueba o un mecanismo de contención asociado.
+La calidad se prioriza por **riesgo**: PDFium es código C++ que procesa entrada no confiable; `redb` y Tantivy son robustos pero deben validarse ante fallos; la UI debe mantenerse fluida. Cada riesgo tiene una prueba o un mecanismo de contención asociado.
 
 Reglas:
 
@@ -69,10 +69,10 @@ Se mide con `cargo-llvm-cov`; el umbral se aplica como *warning* bloqueante en P
 - CRUD de documentos, etiquetas, favoritos y progreso.
 - Restricciones: ruta única, etiqueta única sin distinguir mayúsculas, color válido.
 - Transacciones: rollback ante error; lote de 200 mutaciones.
-- Concurrencia: lector mientras escribe (WAL); `busy_timeout`.
-- `texts.db`: escritura/lectura zstd, página inexistente, documento borrado.
+- Concurrencia: lecturas MVCC concurrentes de `redb`.
+- `texts.redb`: escritura/lectura LZ4 (`lz4_flex`), `OcrWord`, página inexistente, documento borrado.
 - Recuperación tras cierre simulado (reabrir y verificar `pages_done`).
-- `quick_check`/`integrity_check` con base dañada (fixture truncado).
+- Verificación de esquema v5 y migraciones en `catalog.redb`.
 
 ### 4.3 `woffices-search`
 
@@ -177,27 +177,18 @@ Reglas:
 ## 8. CI
 
 ```yaml
-# .github/workflows/ci.yml (esquema)
+# .github/workflows/ci.yml (estado real en v0.18.0)
 jobs:
-  fmt:        cargo fmt --all --check
-  clippy:     cargo clippy --workspace --all-targets -- -D warnings
-  msrv:       cargo +1.80 check --workspace
-  test:
-    strategy: { matrix: { os: [windows-latest, ubuntu-latest, macos-latest] } }
-    steps:
-      - descargar y verificar PDFium (sha256) para el SO
-      - cargo nextest run --workspace --all-features
-      - cargo test --doc --workspace
-  coverage:   cargo llvm-cov --workspace --fail-under-lines 70
-  deny:       cargo deny check
-  audit:      cargo audit
-  ui:         cargo test -p woffices-ui --features kittest
-  bench:      if: github.ref == 'refs/heads/main'  → criterion + baseline
-  fuzz:       nightly cron  → 30 min por target
-  package:    windows-latest  → MSI + ZIP (artefacto)
+  check:   # windows-latest
+    - cargo fmt --all --check
+    - ./scripts/check-boundaries.ps1   # 10 crates
+    - cargo clippy --workspace --all-targets -- -D warnings
+    - cargo test --workspace
+  licenses: # ubuntu-latest
+    - cargo-deny check licenses
 ```
 
-- **PDFium:** versión fijada (por ejemplo, `chromium/xxxx`) con checksum en `assets/pdfium.lock`; se descarga de un release estable de `pdfium-binaries`. Nunca se usa "latest".
+- **PDFium:** versión fijada (`160.0.8165.0`, archivo `VERSION` en raíz) verificada por SHA-256 en `.github/workflows/release.yml:46` (`31d249b8535dd5f351ae7f4b714dc4bb1d76b6069b321a309bc99271dd65f566`). Nunca se usa "latest".
 - **Caché:** `~/.cargo`, `target`, PDFium y corpus de benchmarks.
 - **Tiempo objetivo:** PR < 12 min; `main` < 25 min.
 - **Ramas protegidas:** `fmt`, `clippy`, `test` y `deny` son obligatorios.
@@ -228,7 +219,7 @@ todo = "warn"
 undocumented_unsafe_blocks = "deny"
 ```
 
-- `rustfmt` por defecto, sin configuración personalizada salvo `edition = "2021"`.
+- `rustfmt` por defecto, con `edition = "2024"` y `rust-version = "1.100"` en `[workspace.package]`.
 - Nombres en inglés en el código; documentación de API en inglés; textos de usuario en español/inglés vía i18n.
 - Errores con `thiserror`; contexto con `anyhow` solo en `apps/woffices` y `woffices-import`.
 - Prohibido `println!`/`eprintln!` fuera de tests y del arranque temprano; se usa `tracing`.

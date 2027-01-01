@@ -19,7 +19,7 @@
 | R-05 | PDFs escaneados sin texto quedan invisibles para la búsqueda | M | M | **Mitigado (ADR-0022):** detección de «Sin texto», filtro y **OCR local opcional** (`woffices-ocr`: `Windows.Media.Ocr` + Tesseract aislado) con copia buscable `3 Tr` | > 10 % de documentos sin texto sin procesar en pruebas con usuarios | Producto |
 | R-06 | Deriva de alcance hacia suite ofimática o nube | A | A | No-objetivos explícitos, gate reviews por hito, backlog congelado | Nueva funcionalidad fuera de "encontrar, organizar, leer" | Producto |
 | R-07 | Soporte multiplataforma se intenta tarde y rompe la arquitectura | M | M | `cfg` y adaptadores desde M1, CI matrix desde el inicio, PDFium por plataforma | Código de Windows filtrado en `core`/UI | Ingeniería |
-| R-08 | Incumplimiento de licencias (PDFium, zstd, fuentes) | B | A | `cargo-deny`, `cargo-about`, revisión legal antes de 1.0 | Dependencia nueva con licencia dudosa | Ingeniería |
+| R-08 | Incumplimiento de licencias (PDFium, `lz4_flex`, fuentes) | B | A | `cargo-deny`, `THIRD_PARTY_LICENSES.md`, revisión legal antes de 1.0 | Dependencia nueva con licencia dudosa | Ingeniería |
 | R-09 | Watcher/reconciliación saturan I/O en unidades de red o OneDrive | M | M | Excluir rutas de red por defecto, debounce, reconciliación manual, límites de walk | CPU/disco al 100 % al arrancar | Ingeniería |
 | R-10 | Fuga de rutas o títulos en logs/diagnóstico | M | B | Redacción, `--diagnose` sin contenido, revisión de plantillas de log | Ruta de usuario visible en un log | Ingeniería |
 | R-11 | Dependencia de una sola persona (bus factor) | M | A | ADRs, docs de diseño, pruebas, CI reproducible, revisiones cruzadas | Una persona bloqueada > 1 semana | Gestión |
@@ -83,7 +83,7 @@ Cualquier funcionalidad nueva entra por el embudo:
 | Q-03 | ¿Anotaciones en 1.0? | **Implementadas en WIP** (resaltado, subrayado, tachado, notas adhesivas, firmas y exportación MD/JSON, ADR-0016). | 2026-12-29 |
 | Q-05 | ¿Modelo de negocio? | **Gratuito**: sin cuenta, sin nube, sin telemetría ni versión de pago. Se sostiene con coste operativo casi nulo (sin servidores) y licencia abierta. | 2026-12-06 |
 | Q-07 | ¿Multiventana o pestañas? | **Pestañas múltiples** en una ventana (instancia única). | 2026-12-28 |
-| Q-10 | ¿Modo portable como opción de primera clase? | **Sí:** ZIP portable + `portable.flag` / `--portable` (junto con instalador MSI por usuario). | 2026-12-29 |
+| Q-10 | ¿Modo portable como opción de primera clase? | **Sí:** ZIP portable (junto con instalador MSI por usuario) y *override* de rutas vía `WOFFICES_DATA_DIR` / `WOFFICES_CONFIG` (`portable.flag`/`--portable` no implementados). | 2026-12-29 |
 
 **Abiertas:**
 
@@ -102,7 +102,7 @@ Cualquier funcionalidad nueva entra por el embudo:
 | Tantivy cumple 80 ms p95 con 50k docs | Se replantea el índice (FTS5) o el tamaño de página |
 | PDFium extrae texto razonable en la mayoría de PDFs | Se adelanta OCR o se comunica la limitación |
 | egui virtualiza 50k tarjetas a 60 fps | Modo lista/paginación por defecto |
-| SQLite WAL soporta la concurrencia prevista | Se serializa la lectura o se usa un pool mayor |
+| `redb` soporta la concurrencia MVCC prevista | Se mantiene un escritor corto por lote o se revisa contención |
 | El usuario acepta referencia en sitio | Se diseña importación gestionada como opción |
 | 1–2 personas mantienen el ritmo | Se recorta alcance por hitos, no calidad |
 

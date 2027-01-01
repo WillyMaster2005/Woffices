@@ -1,10 +1,10 @@
-# Woffices Docs — Etapa de diseño
+# Woffices Docs — Documentación técnica y de diseño
 
-**Versión:** 0.2
-**Fecha:** 2026-12-06
-**Estado:** diseño técnico cerrado; apariencia, vistas y prototipo navegable validados
-**Lenguaje principal:** Rust (edición 2021, MSRV 1.80)
-**Plataforma objetivo:** Windows 10/11 x64 (única para el MVP)
+**Versión de la app:** `0.18.0` (ver `Cargo.toml`)
+**Última actualización documental:** 2027-01-01 (diseño inicial v0.2: 2026-12-06)
+**Estado:** Hitos M1–M4 completados, base M5 verificada; apariencia, vistas y prototipo navegable validados
+**Lenguaje principal:** Rust (edición 2024, MSRV 1.100)
+**Plataforma objetivo:** Windows 10/11 x64
 **Modelo:** gratuito, sin cuenta, sin nube y sin telemetría
 
 ## Resumen ejecutivo
@@ -25,15 +25,16 @@ Esta etapa define visión, requisitos, arquitectura, diseño detallado, UI/UX, d
 | D-01 | UI nativa con `egui`/`eframe`, no webview | [ADR-0001](adr/README.md#adr-0001--ui-nativa-con-eguieframe) |
 | D-02 | PDFium para render y extracción de texto | [ADR-0002](adr/README.md#adr-0002--pdfium-como-motor-pdf) |
 | D-03 | Tantivy para búsqueda full-text | [ADR-0003](adr/README.md#adr-0003--tantivy-para-búsqueda-full-text) |
-| D-04 | SQLite (`rusqlite`, bundled) para el catálogo | [ADR-0004](adr/README.md#adr-0004--sqlite-para-el-catálogo) |
+| D-04 | `redb` (`catalog.redb`) para el catálogo (sustituye SQLite) | [ADR-0011](adr/0011-catalogo-redb-m1.md) |
 | D-05 | Referenciar archivos en su ubicación, no copiarlos | [ADR-0005](adr/README.md#adr-0005--referencia-en-sitio) |
 | D-06 | Hilos dedicados y canales; sin runtime async | [ADR-0006](adr/README.md#adr-0006--hilos-dedicados-sin-runtime-async) |
-| D-07 | Un solo worker PDFium en proceso (MVP) | [ADR-0007](adr/README.md#adr-0007--worker-pdfium-único-en-proceso) |
+| D-07 | PDFium aislado en proceso hijo (`--pdf-worker`) | [ADR-0021](adr/0021-aislamiento-pdfium-proceso-hijo.md) |
 | D-08 | Local-first: sin red por defecto | [ADR-0008](adr/README.md#adr-0008--local-first-sin-red-por-defecto) |
-| D-09 | Workspace hexagonal con puertos y adaptadores | [ADR-0009](adr/README.md#adr-0009--workspace-hexagonal-de-crates) |
-| D-10 | Texto extraído en `texts.db`; Tantivy indexa sin almacenar | [ADR-0010](adr/README.md#adr-0010--texto-en-sqlite-índice-en-tantivy) |
+| D-09 | Workspace hexagonal con puertos y adaptadores (10 crates) | [ADR-0009](adr/README.md#adr-0009--workspace-hexagonal-de-crates) |
+| D-10 | Texto extraído en `texts.redb` (LZ4); Tantivy indexa sin almacenar | [ADR-0014](adr/0014-busqueda-tantivy-texts-redb-m2.md) |
 | D-11 | Producto gratuito: sin cuenta, nube, telemetría ni versión de pago | [Visión](00-vision.md#3-propuesta-de-valor) · [Riesgos](08-riesgos.md#5-preguntas-abiertas) |
 | D-12 | Apariencia editorial, vistas y prototipo navegable como contrato visual | [Estudio](diseno/estudio-apariencia.md) · [Vistas](diseno/vistas.md) · [Prototipo](diseno/prototipo/README.md) |
+| D-13 | OCR local opcional, vista dividida, modo libro y sesiones | [ADR-0022](adr/0022-ocr-local-opcional.md) · [ADR-0023](adr/0023-vista-dividida-lector.md) · [ADR-0024](adr/0024-modo-libro-lector.md) · [ADR-0025](adr/0025-pestanas-fijadas-sesiones-estudio.md) |
 
 ## Índice
 
@@ -44,12 +45,13 @@ Esta etapa define visión, requisitos, arquitectura, diseño detallado, UI/UX, d
 | [02 — Arquitectura](02-arquitectura.md) | C4, workspace, hilos, flujos, FFI y errores |
 | [03 — Diseño detallado](03-diseno-detallado.md) | Tipos, máquinas de estado, puertos, protocolos y algoritmos |
 | [04 — UI/UX](04-ui-ux.md) | Navegación, layout, design system, atajos y accesibilidad |
-| [05 — Datos y configuración](05-datos-y-configuracion.md) | Directorios, esquema SQLite, índice Tantivy, config y migraciones |
+| [05 — Datos y configuración](05-datos-y-configuracion.md) | Directorios, esquema `redb` v5, `texts.redb` (LZ4), índice Tantivy, config y migraciones |
 | [06 — Calidad](06-calidad.md) | Estrategia de pruebas, fuzzing, benchmarks, CI y política `unsafe` |
 | [07 — Distribución](07-distribucion.md) | Empaquetado, firma, actualizaciones, licencias y soporte |
 | [08 — Riesgos](08-riesgos.md) | Registro de riesgos, deuda aceptada y preguntas abiertas |
 | [09 — Roadmap](09-roadmap.md) | Hitos M0–M6, criterios de salida y backlog posterior |
-| [ADR](adr/README.md) | Registro de decisiones de arquitectura |
+| [Guía de usuario](guia-usuario.md) | Instalación, atajos, privacidad, impresión y solución de problemas |
+| [ADR](adr/README.md) | Registro de decisiones de arquitectura (`ADR-0001..0025`) |
 
 ### Diseño de interfaz
 
@@ -91,7 +93,7 @@ Duración total estimada: **4–5 semanas** con 1–2 personas.
 
 Si un spike falla, se revisa la decisión afectada (ADR) antes de continuar.
 
-## Criterios de salida de la etapa
+## Criterios de salida de la etapa inicial M0 *(histórico — superado en `v0.18.0`)*
 
 - [ ] Visión y no-objetivos aprobados por producto.
 - [ ] Requisitos Must con criterio de aceptación verificable.
@@ -112,9 +114,9 @@ Si un spike falla, se revisa la decisión afectada (ADR) antes de continuar.
 | **Documento** | PDF registrado en el catálogo, con identidad estable (`DocumentId`). |
 | **Raíz** | Carpeta configurada como parte de la biblioteca. |
 | **Ingesta** | Proceso de descubrir, validar, registrar y extraer texto de un PDF. |
-| **Catálogo** | Base SQLite con metadatos, etiquetas y estado de lectura. |
+| **Catálogo** | Base `redb` (`catalog.redb`, v5) con metadatos, progreso, marcadores y listas de lectura. |
 | **Índice** | Índice Tantivy con el texto extraído para búsqueda full-text. |
-| **Worker PDFium** | Hilo único propietario de la instancia PDFium y del documento abierto. |
+| **Worker PDFium** | Proceso hijo `--pdf-worker` propietario de la instancia PDFium y del documento abierto (`ADR-0021`). |
 | **Generación** | Contador que invalida peticiones de render obsoletas. |
 | **Reconciliación** | Comparación entre el catálogo y el sistema de archivos. |
 | **Local-first** | Los datos viven en el equipo del usuario y la app funciona sin red. |
@@ -125,3 +127,4 @@ Si un spike falla, se revisa la decisión afectada (ADR) antes de continuar.
 | :--- | :--- | :--- |
 | 0.1 | 2026-12-06 | Borrador inicial completo para revisión |
 | 0.2 | 2026-12-06 | Modelo gratuito y plataforma x64 única; estudio de apariencia, especificación de vistas y prototipo navegable validado; tokens y medidas alineados con la maqueta |
+| 0.18 | 2027-01-01 | Actualizado al estado real de `v0.18.0`: Rust `2024` / MSRV `1.100`, 10 crates, `redb` + `LZ4`, `--pdf-worker`, guía de usuario y `ADR-0011..0025` |

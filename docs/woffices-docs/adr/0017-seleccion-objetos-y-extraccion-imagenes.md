@@ -1,6 +1,8 @@
 ﻿# ADR-0017 — Selección de objetos e imágenes y extracción de imágenes
 
-**Estado:** Propuesta — **Fecha:** 2026-12-22
+**Estado:** Aceptada (parcial: objetos de solo lectura integrados en `woffices-pdf`) — **Fecha:** 2026-12-22 (actualizado: 2027-01-01)
+
+> **Estado real (`v0.18.0`):** `PageObjectKind`, `PageObject` y `PageObjects` ya están integrados y cableados desde `woffices-pdf/src/engine.rs` hacia el lienzo y selección de objetos.
 
 ## Contexto
 

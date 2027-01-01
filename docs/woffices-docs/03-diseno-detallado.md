@@ -265,7 +265,9 @@ El texto de cada hoja visible se extrae antes de que haga falta, con `page_text`
 
 Al abrir, el motor no carga ninguna hoja: pide a PDFium solo las medidas con `FPDF_GetPageSizeByIndexF`. Así puede reservar el alto de todas las hojas antes de pintar la primera. Cargar cada hoja solo para medirla costaba 4,3 s en un PDF de 2000 hojas; ahora cuesta 80 ms.
 
-Escalas de rasterizado, en píxeles por punto PDF: la pasada rápida usa 1,5 (el 150 % de Windows) y la nítida 2,0, con un tope de 6,5 y 12 millones de píxeles por página. Así una hoja A4 queda nítida hasta el 325 % de zoom; por encima, el tope recorta el detalle para no agotar la memoria de vídeo. La caché de hojas se mide en píxeles (32 millones, unos 128 MB) y no en número de páginas, porque una hoja con zoom alto ocupa mucho más que una vista previa.
+Escalas de rasterizado, en píxeles por punto PDF: tanto la pasada rápida (`RENDER_SCALE`) como la nítida (`SHARP_SCALE`) usan **`1,0`** (resolución física 1:1 para ClearType/LCD en tema claro y rotaciones pares, `-75 %` píxeles/RAM/IPC frente a `2,0`), con tope de `6,5` y `16` millones de píxeles por página (`MAX_PIXELS_FAST`, `MAX_PIXELS_SHARP`). Por encima de `4 Mpx` (`TILE_ACTIVATE_PIXELS`, zooms altos `200%–400%`), el lector superpone *tiles* **`512×512`** a escala física 1:1 con caché LRU de `12 Mpx` (`~48 MB`) y capa base acotada (`TILE_BASE_MAX_PIXELS = 4 Mpx`). La caché adaptativa de hojas escala entre **`32` y `64` millones de píxeles** según viewport HiDPI (mínimo `MIN_CACHED_PAGES = 4`).
+
+> **Evolución `0.16.0–0.18.0`:** el lector incorpora `ScrollSpring` (física de resorte), `zoom_with_keyboard = false` (evita escalar la UI global con `Ctrl +/-/0`), ancla exacta de zoom (`RowLayout::anchor_scroll_x` / `anchor_scroll_y` con acumulación `f64`, `item_spacing.y = 0.0` y recorte previo en `render_canvas`), vista dividida (`ADR-0023`), modo libro / hojear (`B`, `ADR-0024`), vista rápida (*Quick Look* con `Espacio` y precarga de `página + 1`), enlaces profundos `woffices-docs://`, pestañas fijadas y sesiones de estudio (`ADR-0025`).
 
 ### 5.3 Pestañas del lector
 
@@ -382,7 +384,7 @@ Reglas:
 
 | Caché | Ubicación | Límite | Invalidación |
 | :--- | :--- | :--- | :--- |
-| Miniaturas en disco | `cache/thumbs/{hash[0..2]}/{hash}_{w}.png` | 512 MB LRU | cambio de hash |
+| Miniaturas en disco | `cache/thumbs/{hash[0..2]}/{hash}_240x312.jpg` (JPEG q=85) | 512 MiB LRU | cambio de hash |
 | Miniaturas decodificadas | RAM (egui textures) | 128 MB / 512 entradas | cambio de tema |
 | Páginas del lector | RAM (texturas) | 6 páginas (±2) | zoom, tema, documento |
 | Documento PDFium | RAM | 1 documento | abrir otro |
@@ -443,8 +445,8 @@ límites actuales de la redacción (incluidos `Type3`, `Type0` `Identity-V` / si
 `apps/woffices` construye el grafo una sola vez:
 
 ```rust
-let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
-let (evt_tx, evt_rx) = crossbeam_channel::bounded(4096);
+let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+let (evt_tx, evt_rx) = std::sync::mpsc::channel();
 
 let store = StoreService::open(&paths.db)?;          // hilo escritor + pool lectura
 let search = SearchService::open(&paths.index)?;      // reader + writer
@@ -466,7 +468,7 @@ run_ui(evt_rx, cmd_tx);                               // hilo principal egui
 | :--- | :--- |
 | Unitario | Value objects, parser de consultas, normalización de texto, snippets, filtros de color |
 | Propiedades | Parser (round-trip de términos), normalización (idempotencia), rutas, snippet (nunca corta un carácter UTF-8) |
-| Integración | Importación con PDFs fixture + SQLite temporal + Tantivy temporal |
+| Integración | Importación con PDFs fixture + `redb` temporal + Tantivy temporal |
 | Contrato | `CatalogPort`/`SearchPort`/`PdfService` contra implementaciones reales y mocks |
 | UI | `egui_kittest` para flujos de biblioteca y lector |
 | Fuzzing | Wrapper de extracción, parser de consultas, normalizador |

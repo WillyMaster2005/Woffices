@@ -84,7 +84,7 @@
 | RF-SIS-04 | Paleta de comandos y atajos. | M | `Ctrl+K` abre la paleta con todas las acciones. |
 | RF-SIS-05 | Tema claro/oscuro de la interfaz. | S | Cambio inmediato y persistente. |
 | RF-SIS-06 | Idioma español e inglés. | S | Toda cadena visible está externalizada. |
-| RF-SIS-07 | Diagnóstico y logs locales. | M | `--diagnose` genera un ZIP sin datos sensibles. |
+| RF-SIS-07 | Diagnóstico y logs locales. | M | `--diagnose` genera un informe `.txt` redactado sin datos sensibles. |
 | RF-SIS-08 | Comprobar actualizaciones (opt-in). | C | Solo con consentimiento explícito. |
 | RF-SIS-09 | Funcionar sin red. | M | Con el adaptador de red deshabilitado, todo el MVP funciona. |
 
@@ -229,7 +229,7 @@
 - **Toolchain:** Rust estable, MSRV 1.100 (edición 2024); `windows-gnu` o `msvc`.
 - **PDFium:** binario x64 versionado y con checksum; no se compila en cada build.
 - **Almacén local:** `redb` (`catalog.redb` y `texts.redb` con compresión `LZ4`, ADR-0011/0014; Rust puro sin C/SQLite).
-- **Licencias:** código propio MIT; PDFium BSD-3; Tantivy MIT; `redb` MIT/Apache-2.0; `egui` MIT/Apache-2.0; 7 familias tipográficas SIL OFL 1.1. Ver [THIRD_PARTY_LICENSES.md](../../THIRD_PARTY_LICENSES.md).
+- **Licencias:** código propio MIT; PDFium BSD-3; Tantivy MIT; `redb` MIT/Apache-2.0; `egui` MIT/Apache-2.0; **8 familias tipográficas SIL OFL 1.1** (`Inter` + 7 del editor). Ver [THIRD_PARTY_LICENSES.md](../../THIRD_PARTY_LICENSES.md).
 - **Sin servicios externos** en el MVP.
 
 ## 6. Requisitos descartados y su motivo

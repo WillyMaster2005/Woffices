@@ -5,9 +5,10 @@
 ## Contexto
 
 El producto es una aplicación de escritorio local-first para Windows: no hay
-red, no hay cuentas y el render depende de PDFium en proceso
-([ADR-0008](#adr-0008--local-first-sin-red-por-defecto),
-[ADR-0006](#adr-0006--hilos-dedicados-sin-runtime-async)). Durante M1 el código
+red, no hay cuentas y el render usa PDFium aislado en el proceso hijo `--pdf-worker`
+([ADR-0021](0021-aislamiento-pdfium-proceso-hijo.md),
+[ADR-0008](README.md#adr-0008--local-first-sin-red-por-defecto),
+[ADR-0006](README.md#adr-0006--hilos-dedicados-sin-runtime-async)). Durante M1 el código
 resolvió a mano varios problemas que un framework con convenciones ya resuelve:
 el estado del documento se persiste como cadena y se revalida al leer, el
 esquema solo se crea (no evoluciona), las rutas de datos están en duro en

@@ -1,6 +1,6 @@
 # Design System: Impeccable Dark UI & Color Science
 
-Los valores de esta tabla son la fuente de verdad usada en `src/theme.rs`.
+Los valores de esta tabla son la fuente de verdad usada en `crates/woffices-ui/src/theme.rs`.
 
 ## 1. Paleta (dark obsidiana calibrado)
 
@@ -62,9 +62,10 @@ Solo hay un acento activo a la vez (`[ui].accent` en `config.toml`), con `accent
 - Rounding: escala armónica `4 / 8 / 10 / 14 / 18 / 999 px` (`RADIUS_XS`, `RADIUS_SM`, `RADIUS_CONTROL`, `RADIUS_CARD`, `RADIUS_PANEL`, `RADIUS_PILL`) compartida en ambos temas.
 - Barras de desplazamiento flotantes, finas y silenciosas (`3.5 px` en reposo, `6 px` al pasar el cursor, mínimo `44 px`, margen de `2 px`, sin pista opaca) con `scroll_gutter` en paneles laterales y contraste verificado en las tres superficies.
 - Barras del sistema con una regla de 1 px en el borde que toca el contenido, no un marco completo.
-- Relieve físico discreto: línea de luz superior de 1 px (`paint_top_highlight`) en modales flotantes (`Paleta`, `Atajos`, `Licencias`) y doble sombra ambiental con pliegue de lomo de 1 px en las portadas reales de la biblioteca.
+- Barra de título sin marco (`TITLEBAR_HEIGHT = 30.0`) con pestañas integradas, paneles laterales planos continuos (Opción B sobre `BG_CANVAS` con divisoria única de `1 px`) y modo libro (*Hojear*, `ADR-0024`) con lomo editorial sutil.
+- Relieve físico discreto: línea de luz superior de 1 px (`paint_top_highlight`) en los 16 diálogos modales unificados (`modal_dialog`) y tarjetas flotantes, más doble sombra ambiental con pliegue de lomo de 1 px en las portadas reales de la biblioteca.
 - Menús flotantes y popovers unificados con `context_menu_frame` / `styled_popup_below_widget` (superficie `BG_SURFACE`, borde `BORDER_CARD`, radio `RADIUS_CARD`, padding `6 px`).
-- Tarjetas de al menos 208 px: menos columnas y más grandes en ventanas anchas.
+- Tarjetas de al menos `186 px` (`MIN_CELL = 186.0`; `152.0 px` en densidad compacta): menos columnas y más grandes en ventanas anchas.
 - Las filas incompletas de la cuadrícula se centran.
-- Separación entre páginas en el flujo continuo: 32 px (8 px de aire + pastilla de página).
-- Sombra suave de 28 px de blur bajo cada hoja para dar profundidad física.
+- Separación entre páginas en el flujo continuo: `PAGE_GAP = 20.0 px` (`CANVAS_TOP_MARGIN = 24.0 px`; `SPREAD_GAP = 16.0 px` en doble página).
+- Sombra suave dinámica bajo cada hoja (`24.0 + motion.abs() * 10.0 px` de blur en el lector; `24.0 px` en modo libro; `28.0 px` en `visuals.window_shadow`) para dar profundidad física.

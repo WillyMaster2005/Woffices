@@ -23,7 +23,7 @@ El MVP se distribuye **solo para Windows 10/11 x64**. No hay edición de pago, l
 
 - **PDFium** viaja junto al ejecutable (`pdfium.dll`, ~7,8 MB). En modo un solo archivo (feature `embedded-pdfium`) se comprime dentro del `.exe` y se extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\pdfium-<versión>\` con escritura atómica y verificación de checksum; nunca se sobrescribe una DLL en uso.
 - **Tamaño objetivo:** MSI ≤ 30 MB, ZIP ≤ 28 MB, exe con PDFium embebido ≤ 35 MB.
-- **Recursos:** iconos Phosphor (MIT/Apache-2.0) mediante `egui-phosphor`; la fuente de iconos va dentro del binario. Además se embeben 7 familias tipográficas libres bajo **SIL OFL 1.1** (`JetBrains Mono`, `Lora`, `Merriweather`, `Montserrat`, `Open Sans`, `Poppins` y `Roboto`) cuyos archivos `*-OFL.txt` se instalan en `licenses/fonts/`.
+- **Recursos:** iconos Phosphor (MIT/Apache-2.0) mediante `egui-phosphor`; la fuente de iconos va dentro del binario. Además se embeben **8 familias tipográficas libres bajo SIL OFL 1.1** (`Inter` solo para UI, más `JetBrains Mono`, `Lora`, `Merriweather`, `Montserrat`, `Open Sans`, `Poppins` y `Roboto`) cuyos archivos `*-OFL.txt` viven en `assets/fonts/` y se copian a `licenses/fonts/` al empaquetar.
 
 ## 3. Instalación
 
@@ -58,7 +58,7 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 
 ## 6. Diagnóstico y fallos
 
-- **Crash handler** local (`crash-handler` + `minidump-writer`): guarda un `.dmp` en `crash/`, con metadatos de versión, SO y último span de `tracing`. No se envía nada automáticamente.
+- **Crash handler** local (`std::panic::set_hook` en `apps/woffices/src/crash.rs`): guarda informes redactados `crash-*.log` en `crashes/` (máximo 10), con versión, SO y backtrace/payload truncado. No se envía nada automáticamente.
 - En el siguiente arranque: "La aplicación se cerró inesperadamente" con opciones **Ver detalles**, **Abrir carpeta** y **Copiar diagnóstico**. No se envía nada automáticamente ni existe telemetría.
 - `woffices --diagnose --out <ruta.txt>` genera un informe `.txt` de texto plano (escritura atómica) con:
   - versión de app, Rust, PDFium y esquema de datos;
@@ -74,7 +74,7 @@ No hay actualización silenciosa en 1.0. La descarga en segundo plano sin instal
 | :--- | :--- | :--- |
 | Código propio | MIT | Incluir `LICENSE` |
 | PDFium y `pdfium-binaries` | BSD-3-Clause / MIT | Avisos en `licenses/` (incl. `pdfium.txt`, `pdfium-binaries.txt` y librerías nativas) |
-| Fuentes embebidas (7 familias) | SIL OFL 1.1 | Incluir `assets/fonts/*-OFL.txt` (`licenses/fonts/` en el MSI); respetar *Reserved Font Names* |
+| Fuentes embebidas (8 familias) | SIL OFL 1.1 | Incluir `assets/fonts/*-OFL.txt` (`licenses/fonts/` en el MSI/ZIP); respetar *Reserved Font Names* |
 | Tantivy, lopdf, lz4_flex, rfd | MIT | Aviso en `THIRD_PARTY_LICENSES.md` |
 | egui/eframe, egui-phosphor, redb, pdfium-render | MIT OR Apache-2.0 | Aviso en `THIRD_PARTY_LICENSES.md` |
 | notify, blake3 | CC0-1.0 (o Apache-2.0) | Aviso en `THIRD_PARTY_LICENSES.md` |
@@ -113,7 +113,7 @@ Sin registro, sin cuenta, sin correo. El onboarding se puede repetir desde Ayuda
 ## 10. Versionado
 
 - **SemVer** para la app; `0.x` hasta 1.0 (los cambios de datos pueden requerir migración).
-- **Esquema de datos** independiente (`catalog schema 1`, `texts schema 1`, `index schema 1`).
+- **Esquema de datos** independiente (`catalog schema 5` en `catalog.redb`, `texts.redb`, `index/`).
 - Una app más nueva migra datos hacia adelante; una app más vieja se niega a abrir datos más nuevos con mensaje claro.
 - `CHANGELOG.md` por release con secciones Añadido/Cambiado/Corregido/Seguridad.
 - Cada release incluye notas de migración si afecta a datos.
@@ -124,12 +124,12 @@ Sin registro, sin cuenta, sin correo. El onboarding se puede repetir desde Ayuda
 - [ ] `cargo clippy -D warnings`, `fmt`, `deny`, `audit` verdes.
 - [ ] Benchmarks sin regresión > 20 %.
 - [ ] PDFium fijado y checksum verificado.
-- [ ] Versión en `Cargo.toml`, `VERSION`, instalador y manifiesto de actualización.
-- [ ] `THIRD_PARTY_LICENSES.md` regenerado.
-- [ ] MSI y ZIP firmados y checksums publicados.
+- [ ] Versión en `Cargo.toml` (única fuente de verdad de la app; `VERSION` en raíz corresponde a PDFium `160.0.8165.0`), `Cargo.lock` y `CHANGELOG.md`.
+- [ ] `THIRD_PARTY_LICENSES.md` regenerado si cambiaron dependencias.
+- [ ] MSI y ZIP firmados (cuando se active Authenticode) y checksums `.sha256` publicados.
 - [ ] Instalación limpia, actualización desde la versión anterior y desinstalación probadas en una VM Windows limpia.
 - [ ] Onboarding y asociación de archivos probados.
-- [ ] `--diagnose` genera un ZIP sin datos sensibles.
+- [ ] `--diagnose` genera un informe `.txt` redactado sin datos sensibles.
 - [ ] Notas de release y changelog publicados.
 - [ ] Copia del instalador y símbolos (PDB) archivados.
 

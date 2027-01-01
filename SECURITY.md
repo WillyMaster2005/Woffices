@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `0.15.x` | Yes |
-| `< 0.15.0` | No |
+| `0.18.x` | Yes |
+| `< 0.18.0` | No |
 
 Woffices Docs is currently in **beta**. Only the latest minor release receives security and bug fixes.
 

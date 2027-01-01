@@ -1,6 +1,8 @@
 # ADR-0016 — Edición de PDF por capas (overlay) con guardado incremental y «Guardar como»
 
-**Estado:** Aceptada (Fases 0–5 implementadas en WIP) — **Fecha:** 2026-12-19 (actualizado: 2026-12-25)
+**Estado:** Aceptada (Fases 0–5 implementadas en WIP) — **Fecha:** 2026-12-19 (actualizado: 2027-01-01)
+
+> **Evolución `v0.13–v0.18`:** Se incorporaron `TransformImage`/`ImageLayer` (`cm`/`Do`), rotación libre, guías magnéticas inteligentes, inspector `X/Y/W/H/°`/Z, multiselección por marquesina, firmas reutilizables (`signatures/`), `flatten_annotations`, utilidades offline (PDF desde imágenes, marca de agua, numeración y compresión JPEG) y endurecimiento adicional de fuentes `Type3`/`Type0`. La edición mantiene aviso **WIP** y **Guardar copia…** por defecto.
 
 ## Contexto
 

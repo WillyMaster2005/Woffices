@@ -144,7 +144,7 @@ Una ADR por decisión estructural. Formato: contexto, decisión, consecuencias y
 
 ## ADR-0007 — Worker PDFium único en proceso
 
-**Estado:** Aceptada · **Fecha:** 2026-12-06
+**Estado:** Reemplazada por [ADR-0021](0021-aislamiento-pdfium-proceso-hijo.md) · **Fecha:** 2026-12-06
 
 **Contexto:** PDFium no es thread-safe y `pdfium-render` con `sync` serializa el acceso global. Render y extracción compiten por el mismo recurso, pero la UI debe mantenerse fluida.
 

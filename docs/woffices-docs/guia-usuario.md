@@ -20,7 +20,19 @@ internet.
    o arrastrando carpetas/PDFs a la ventana. Woffices **no mueve ni copia** tus
    PDFs: los referencia en su ruta original.
 3. **Buscar y organizar:** usa la barra de búsqueda (por título, autor o
-   contenido indexado) o pulsa `Ctrl + K` para abrir la paleta de comandos.
+   contenido indexado), **Listas de lectura**, etiquetas con `+`, resolución de
+   duplicados `BLAKE3` o pulsa `Ctrl + K` para abrir la paleta de comandos.
+4. **Vista rápida y sesiones:** en **Biblioteca**, pulsa `Espacio` sobre un
+   PDF para abrir **Quick Look** (precarga `página + 1` y salto `Pág. N`). En la
+   barra superior puedes **fijar pestañas**, guardar **sesiones de estudio**,
+   reordenarlas por arrastre o reabrir cerradas con `Ctrl + Shift + T`.
+5. **Lectura avanzada y enlaces:** usa **Modo libro (`B`)** (portada suelta `C`,
+   ajuste `F`), **Vista dividida (`Ctrl + \`)**, **Modo presentación (`F5`)**,
+   **Rotación temporal (`Ctrl + Shift + R`)** y el botón para copiar enlaces
+   profundos `woffices-docs://` a documento y página (o desde notas/citas).
+6. **OCR local opcional:** desde **Detalles → Reconocer texto (OCR)** o
+   **Ajustes → Índice** puedes procesar PDFs escaneados localmente con
+   `Windows.Media.Ocr` o Tesseract aislado.
 
 ---
 
@@ -29,15 +41,27 @@ internet.
 | Atajo | Acción |
 | :--- | :--- |
 | `Ctrl + K` | Paleta de comandos |
-| `F1` | Ver todos los atajos |
-| `I` | Abrir/cerrar panel lateral (**Índ./Capítulos**, **Páginas**, **Notas**) |
-| `Ctrl + F` | Buscar dentro del documento |
-| `Ctrl + P` | Imprimir documento (desde el lector) |
-| `Ctrl + O` | Importar carpeta (biblioteca) / abrir PDF (lector) |
-| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Zoom / restablecer al 100 % |
+| `Ctrl + O` | Importar carpeta |
+| `Ctrl + ,` | Ajustes |
+| `Ctrl + F` | Buscar en la biblioteca / documento |
+| `Ctrl + Shift + T` | Reabrir pestaña cerrada |
+| `F5` | Reconciliar biblioteca / **Modo presentación** (lector) |
+| `F11` | Modo lectura inmersivo |
 | `D` | Vista a doble página |
-| `←` / `→`, `RePág` / `AvPág` | Página anterior / siguiente |
-| `Esc` | Cerrar diálogo o volver a la biblioteca |
+| `F1` | Ver todos los atajos |
+| `Enter` / `Espacio` *(Biblioteca)* | Abrir documento / **Vista rápida (Quick Look)** |
+| `Ctrl + 1` / `Ctrl + 2` *(Biblioteca)* | Cuadrícula / lista (`Ctrl + clic` selección múltiple) |
+| `→` / `←` *(Lector)* | Página siguiente / anterior |
+| `Alt + ←` / `Alt + →` *(Lector)* | Historial de saltos |
+| `Ctrl + B` *(Lector)* | Añadir / quitar marcador |
+| `Espacio` / `Mayús + Espacio` *(Lector)* | Desplazar |
+| `I` *(Lector)* | Panel lateral (**Índ./Capítulos**, **Páginas**, **Notas**, **Marc.**) |
+| `Ctrl + \` *(Lector)* | Vista dividida |
+| `Ctrl + Shift + R` *(Lector)* | Rotar vista 90° (temporal) |
+| `B` / `F` / `C` *(Lector)* | Modo libro (hojear) / ajustar página o ancho / portada suelta |
+| `Ctrl + P` *(Lector)* | Imprimir documento |
+| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` *(Lector)* | Zoom / restablecer al 100 % |
+| `Esc` | Cerrar diálogo/panel o volver a la biblioteca |
 
 ---
 

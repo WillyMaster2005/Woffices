@@ -2,8 +2,10 @@
 
 **Versión:** 0.2
 **Fecha:** 2026-12-06
-**Naturaleza:** artefacto de diseño, no código de producción
+**Naturaleza:** artefacto de diseño (contrato visual v0.2), no código de producción
 **Documentos relacionados:** [Estudio de apariencia](../estudio-apariencia.md) · [Vistas](../vistas.md) · [UI/UX](../../04-ui-ux.md)
+
+> **Nota (`v0.18.0`):** La maqueta refleja el estado inicial v0.2 (`2026-12-06`). Para las funcionalidades y atajos añadidos hasta `v0.18.0`, consulta [04 — UI/UX](../../04-ui-ux.md) y la [Guía de usuario](../../guia-usuario.md).
 
 ## 1. Qué es y qué no es
 
@@ -162,7 +164,7 @@ El resto del estado (filtro, selección, consulta, página, zoom) vive en memori
 | Portada facsímil | Miniatura real de la página 1 cacheada; facsímil como fallback |
 | Hoja HTML | Render de PDFium con caché acotada y generaciones |
 | `location.hash` | Router de vista en memoria con historial propio |
-| `localStorage` | `config.toml` + SQLite |
+| `localStorage` | `config.toml` + `redb` (`catalog.redb`, ADR-0011) |
 | Búsqueda simulada | Tantivy sobre texto extraído |
 | Avisos simulados | Eventos del servicio y trabajos reales |
 | Iconos SVG | Iconos vectoriales propios embebidos en egui |

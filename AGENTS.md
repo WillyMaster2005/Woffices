@@ -60,8 +60,7 @@ diseño del producto exija lo contrario; en ese caso, documenta el motivo.
 
 ### 3.1 Skills locales del proyecto (`.agents/skills/`)
 
-Además de `rust-skills`, el repositorio incluye skills específicas que se activan
-según el tipo de tarea:
+Además de `rust-skills`, el entorno local incluye skills específicas (ignoradas en `.gitignore:14`, no versionadas en el repositorio) que se activan según el tipo de tarea:
 
 | Skill | Cuándo usarla |
 | :--- | :--- |
@@ -76,26 +75,28 @@ según el tipo de tarea:
 ```text
 Cargo.toml                 # [workspace]
 crates/
-  woffices-core/           # dominio puro: tipos y errores. Sin egui/SQLite/PDFium
-  woffices-pdf/            # PDFium: render, filtros y worker. Único con FFI
-  woffices-ui/             # tema y componentes egui. Sin adaptadores ni std::fs
-  woffices-store/          # catálogo local con redb (SQLite, ver ADR-0011)
-  woffices-search/         # (M2) Tantivy
-  woffices-import/         # recorrido, hash BLAKE3 y plan de importación
+  woffices-core/           # dominio puro: tipos y errores. Sin egui/redb/PDFium
+  woffices-pdf/            # PDFium: render, filtros, worker e impresión GDI. Único con FFI
+  woffices-ui/             # tema, i18n, AccessKit y componentes egui. Sin adaptadores ni std::fs
+  woffices-store/          # catálogo y textos locales con redb + LZ4 (ADR-0011/0014)
+  woffices-search/         # índice full-text por página con Tantivy
+  woffices-import/         # recorrido, hash BLAKE3, watcher y plan de importación
   woffices-pdf-edit/       # edición/anotaciones/páginas PDF (lopdf, Rust puro)
+  woffices-ocr/            # OCR local opcional (Windows.Media.Ocr / Tesseract aislado, ADR-0022)
   woffices-testkit/        # fixtures deterministas, integración y benchmarks
 apps/
   woffices/                # binario: composición, estado y wiring
-assets/                    # fuentes y licencias de terceros (cuando existan)
+assets/                    # fuentes SIL OFL 1.1, logo, capturas e iconos
 ```
 
 Reglas de dependencia:
 
 - `woffices-core` no depende de ningún otro crate interno.
-- `woffices-pdf`, `woffices-pdf-edit`, `woffices-store`, `woffices-search` y
-  `woffices-import` dependen solo de `woffices-core`; no dependen entre sí.
-- `woffices-ui` depende de `woffices-core` y `egui`; no lee archivos ni conoce
-  adaptadores.
+- `woffices-pdf`, `woffices-pdf-edit`, `woffices-ocr`, `woffices-store`,
+  `woffices-search` y `woffices-import` dependen solo de `woffices-core`; no
+  dependen entre sí.
+- `woffices-ui` depende de `woffices-core`, `egui`, `egui-phosphor`, `image` y
+  `rustc-hash`; no lee archivos ni conoce adaptadores.
 - Solo `apps/woffices` conoce todas las implementaciones.
 - `unsafe` solo puede aparecer en `woffices-pdf`, con un comentario `// SAFETY:`
   que justifique cada invariante. El lint `unsafe_code` está en `deny` en el
@@ -177,10 +178,11 @@ que extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\` con respaldo en `%TEMP%`).
 - [x] Respaldo portable JSON, i18n español/inglés en vivo, árbol de carpetas
   importadas y acciones masivas de etiquetas.
 - [x] Edición de PDF WIP (Fases 0–5, ADR-0016): `woffices-pdf-edit` (`lopdf`),
-  editor por bloques, vista previa PDFium de 1 página, resaltado, notas
-  adhesivas con panel lateral **Notas** (lectura, edición y borrado seguro),
-  operaciones/extracción/unión de páginas y endurecimiento de `Type0/CID` +
-  `/ToUnicode` + redacción acotada.
+  editor por bloques, vista previa PDFium de 1 página, resaltado/subrayado/tachado,
+  notas adhesivas con panel lateral **Notas** (lectura, edición y borrado seguro),
+  firmas reutilizables, rotación libre, guías magnéticas, `TransformImage`/`ImageLayer`,
+  utilidades offline, operaciones/extracción/unión de páginas, aplanado de
+  anotaciones y endurecimiento de `Type0/CID` + `/ToUnicode` + redacción acotada.
 - [x] Notificaciones nativas de Windows para PDFs nuevos (ADR-0019): toggle y
   botón **Probar** en **Ajustes → Biblioteca**, `AUMID` `Woffices.Docs` y
   protocolo `woffices-docs://` registrados en el instalador MSI (`HKCU`), con
@@ -193,11 +195,21 @@ que extrae a `%LOCALAPPDATA%\Woffices\Docs\runtime\` con respaldo en `%TEMP%`).
   buscable (`3 Tr`).
 - [x] Diálogos modales unificados en `crates/woffices-ui/src/theme.rs`
   (`modal_dialog`, `modal_body`, `modal_footer`, `modal_callout` y botones
-  semánticos) aplicados a las 15 ventanas `egui::Window::new`.
+  semánticos) aplicados a los **16** diálogos modales (0 `egui::Window::new`).
 - [x] Caché persistente en disco de portadas (`apps/woffices/src/thumb_cache.rs`,
   `<data_dir>/cache/thumbs/<xx>/<hash>_240x312.jpg`, JPEG q=85, LRU 512 MiB) +
   rango visible `O(visibles)`, `thumbnail_ids` cacheado, tope LRU de 400
   texturas en GPU, sugerencias top-4 en `O(N)` y conteo de duplicados en memoria.
+- [x] `v0.16.0–v0.18.0`: modo presentación (`F5`) y paspartú adaptativo para
+  portadas apaisadas; barra de título sin marco (`30 px`) con pestañas estilo
+  navegador (`Ctrl+Shift+T`, reordenar por arrastre, selector `n ⌄`), unificación
+  visual Opción B y `ScrollSpring`; vista dividida (`ADR-0023`); rotación nativa
+  en PDFium (`Ctrl+Shift+R`); modo libro / hojear (`B`, `ADR-0024`); vista rápida
+  (*Quick Look* con `Espacio`); enlaces profundos `woffices-docs://`; pestañas
+  fijadas y sesiones de estudio (`ADR-0025`); render por *tiles* `512×512` en
+  zoom alto (`200%–400%`), `SHARP_SCALE = 1.0`, *pixel snapping* 1:1,
+  `zoom_with_keyboard = false`, ancla exacta de zoom (vertical y horizontal) y
+  rondas 1–4 de rendimiento en biblioteca y lector.
 
 ## 9. Definición de terminado
 

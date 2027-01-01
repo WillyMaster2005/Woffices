@@ -77,18 +77,22 @@ A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit,
 - **Safe missing-file recovery:** **Relocate file…** (preserving tags and progress) and catalog-only removal without deleting files on disk.
 - **Instant full-text search** powered by **Tantivy** (`texts.redb` compressed with **LZ4**) with highlighted snippets.
 - **Optional local OCR:** recognizes scanned PDFs via native `Windows.Media.Ocr` or isolated external Tesseract, integrates word coordinates into reading/editing/`Ctrl + F`, and exports searchable PDF copies (`3 Tr`).
+- **Quick Look (`Space`):** instant preview from the **Library** with `page + 1` preload, keyboard navigation, and a quick `Page N` jump pill.
 - **Portable JSON backup** of metadata, tags, reading progress, personal bookmarks, and reading lists.
+- **Native Windows notifications** for newly discovered PDFs (`AUMID` `Woffices.Docs` and `woffices-docs://` protocol in the MSI; PowerShell fallback in portable mode).
 
 ### Reader, Printing & Annotations
-- **Fluid reading:** PDFium isolated in a child process, frameless browser-style window with unified tabs (drag-to-reorder, `Ctrl + Shift + T` to reopen closed tabs, searchable tab list, and pinned **Woffices** quick menu), unified spring-physics scrolling (`ScrollSpring`), jump history (`Alt + ← / →`), personal bookmarks (`Ctrl + B`), two-page spread, and 4 sheet themes (*Original*, *Soft dark*, *Inverted dark*, *Sepia*) with optional image color preservation.
-- **Split view, Presentation & View rotation:** compare two PDFs or two pages of the same document side by side (`Ctrl + \`, optional synchronized scroll), present fullscreen without HUD (`F5`, fit page/width with `F`), and temporarily rotate skewed scans in 90° steps (`Ctrl + Shift + R`) without modifying the file.
+- **Fluid reading & tabs:** PDFium isolated in a child process (`--pdf-worker`), frameless browser-style window with unified tabs (**pinned tabs** and **study sessions**, `ADR-0025`, drag-to-reorder, `Ctrl + Shift + T` to reopen closed tabs, searchable tab list, and pinned **Woffices** quick menu), unified spring-physics scrolling (`ScrollSpring`), jump history (`Alt + ← / →`), personal bookmarks (`Ctrl + B`), two-page spread (`D`), and 4 sheet themes (*Original*, *Soft dark*, *Inverted dark*, *Sepia*) with optional image color preservation.
+- **Book mode, Split view, Presentation & View rotation:** flip spreads in **Book mode (`B`, `ADR-0024`)** (standalone cover `C`, fit `F`), compare two PDFs or two pages side by side (**Split view `Ctrl + \`**, optional synchronized scroll), present fullscreen without HUD (**`F5`**, fit `F`), and temporarily rotate skewed scans in 90° steps (`Ctrl + Shift + R`) natively in PDFium without modifying the file.
+- **Crisp rendering across zoom levels:** `SHARP_SCALE = 1.0` (`-75%` pixels/RAM/IPC vs `2.0x`), calibrated ClearType on light theme and even rotations, 1:1 pixel snapping, **512×512 viewport tiling at high zoom (`200%–400%`)** (`12 Mpx` LRU cache), exact zoom anchoring (vertical & horizontal), and `zoom_with_keyboard = false` so global UI never scales.
+- **Deep links (`woffices-docs://`):** copy exact document + page links (including from notes/quotes) to jump straight back from external notes.
 - **Sidebar (`I`):** **Outline**, **Pages** (thumbnails + drag-and-drop reordering), **Notes** (sticky notes, highlight, underline, strikeout, quoted snippets, Markdown/JSON export), and **Bookmarks**.
 - **Native Windows GDI printing (`Ctrl + P`):** page ranges, orientation, scaling, copies, duplex, 300 DPI image fallback, and saved defaults.
 - **Offline PDF utilities:** export current page as PNG, export full extracted text (Markdown/JSON), extract page ranges, merge PDFs, PDF from images (PNG/JPEG), text watermark, page numbers, and JPEG image compression.
 
 ### PDF Editor (WIP)
 - Text boxes, PNG/JPEG images, highlight/underline/strikeout, sticky notes, page operations, reusable **signatures** (freehand drawing or PNG), and bounded redaction.
-- Free rotation for text boxes/images/objects, **smart snap guides** (`Alt` disables), precision `X/Y/W/H/°` & Z-order inspector, marquee multi-selection, live single-page preview, and **7 embedded SIL OFL 1.1 fonts**.
+- Free rotation for text boxes/images/objects, **smart snap guides** (`Alt` disables), precision `X/Y/W/H/°` & Z-order inspector, marquee multi-selection, live single-page preview, 2-row compact ribbon/context bar, preserved inline styles, true justification, simple lists, format painter, `Ctrl + B / I / U`, **existing images (`TransformImage`)** (`cm`), and **7 embedded SIL OFL 1.1 editor fonts** (`Open Sans`, `Montserrat`, `Lora`, `Roboto`, `Poppins`, `Merriweather`, `JetBrains Mono`).
 - Safety badge on pages containing risky constructs (`Type3`, inline images, or `Type0` without `/ToUnicode`) and confirmation before closing with unsaved edits.
 
 ### Accessibility, Themes & Compliance
@@ -99,7 +103,7 @@ A fast, offline Rust alternative to **Adobe Acrobat, SumatraPDF, PDFgear, Foxit,
 
 ## Verified Performance
 
-Measured in **release** using `bench.exe` on Windows x64 (`10k` measured on `7b89f46`, with those crates unchanged in `0.15.1`; `50k`/`100k` rows are from the previous measurement):
+Measured in **release** using `bench.exe` on Windows x64 (`10k` run on `7b89f46`, `0.15.1`; pending re-measurement after `0.18.0` changes; `50k`/`100k` rows are from the previous measurement):
 
 | Benchmark | Result | Target | Status |
 | :--- | ---: | ---: | :---: |
@@ -119,8 +123,8 @@ Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/rele
 
 | Artifact | Recommended use |
 | :--- | :--- |
-| `WofficesDocs-0.18.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
 | `WofficesDocs-0.18.0-x64.msi` | Per-user installer (no admin required), Start Menu shortcuts, native toast `AUMID`, and opt-in `.pdf` association. |
+| `WofficesDocs-0.18.0-x64.zip` | **Portable** bundle (`woffices.exe` + `pdfium.dll` + all licenses). Recommended for portable/package-manager installs. |
 | `woffices.exe` | Standalone executable with embedded PDFium (extracts to `%LOCALAPPDATA%\Woffices\Docs\runtime\` when `pdfium.dll` is not next to the binary). |
 
 <details>
@@ -129,15 +133,26 @@ Download from [GitHub Releases](https://github.com/WillyMaster2005/Woffices/rele
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl + K` | Command palette |
-| `F1` | Keyboard shortcuts dialog |
-| `I` | Sidebar (*Outline / Pages / Notes / Bookmarks*) |
-| `Ctrl + B` | Toggle bookmark on current page |
-| `Alt + ←` / `Alt + →` | Jump history back / forward |
-| `Ctrl + P` | Print document |
-| `Ctrl + F` | Search inside document |
-| `Ctrl + O` | Import folder (library) / open PDF (reader) |
-| `D` | Two-page spread |
+| `Ctrl + O` | Import folder |
+| `Ctrl + ,` | Settings |
+| `Ctrl + F` | Search library / inside document |
+| `Ctrl + Shift + T` | Reopen closed tab |
+| `F5` | Reconcile library / **Presentation mode** in reader |
 | `F11` | Immersive fullscreen reading |
+| `D` | Two-page spread |
+| `F1` | Keyboard shortcuts dialog |
+| `Enter` / `Space` *(Library)* | Open document / **Quick Look** |
+| `Ctrl + 1` / `Ctrl + 2` *(Library)* | Grid / list view (`Ctrl + click` multi-select) |
+| `→` / `←` *(Reader)* | Next / previous page |
+| `Alt + ←` / `Alt + →` *(Reader)* | Jump history back / forward |
+| `Ctrl + B` *(Reader)* | Toggle bookmark on current page |
+| `Space` / `Shift + Space` *(Reader)* | Scroll |
+| `I` *(Reader)* | Sidebar (*Outline / Pages / Notes / Bookmarks*) |
+| `Ctrl + \` *(Reader)* | Split view |
+| `Ctrl + Shift + R` *(Reader)* | Rotate view 90° (temporary) |
+| `B` / `F` / `C` *(Reader)* | Book mode / fit page or width / standalone cover |
+| `Ctrl + P` *(Reader)* | Print document |
+| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` *(Reader)* | Zoom / reset to 100% |
 | `Esc` | Close overlay/panel or return to library |
 
 </details>
@@ -182,9 +197,20 @@ Requires Rust stable (`1.100+`, edition 2024) on Windows x64 and `pdfium.dll` in
 cargo fmt --all --check
 .\scripts\check-boundaries.ps1
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace -- --test-threads=1
 cargo run -p woffices
+cargo run -p woffices-testkit --example bench --release -- --full
+.\build-release.ps1
+.\build-msi.ps1 -BuildRelease
+.\build-zip.ps1
 ```
+
+## Documentation
+
+- [User Guide (ES)](docs/woffices-docs/guia-usuario.md) — onboarding, privacy, printing, and troubleshooting.
+- [Vision](docs/woffices-docs/00-vision.md) · [Requirements](docs/woffices-docs/01-requisitos.md) · [Architecture](docs/woffices-docs/02-arquitectura.md) · [Detailed Design](docs/woffices-docs/03-diseno-detallado.md)
+- [UI/UX](docs/woffices-docs/04-ui-ux.md) · [Data & Config](docs/woffices-docs/05-datos-y-configuracion.md) · [Quality](docs/woffices-docs/06-calidad.md) · [Distribution](docs/woffices-docs/07-distribucion.md)
+- [Roadmap](docs/woffices-docs/09-roadmap.md) · [ADRs](docs/woffices-docs/adr/README.md) · [Repo rules](AGENTS.md)
 
 ## AI-Assisted Development
 
@@ -195,4 +221,4 @@ Parts of Woffices Docs (implementation, refactoring, tests, and documentation) a
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Third-party notices and embedded SIL OFL 1.1 font licenses live in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and `licenses/`.
+Licensed under the [MIT License](LICENSE). Third-party notices live in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [licenses/](licenses/); the **8 embedded SIL OFL 1.1 font licenses** live in `assets/fonts/*-OFL.txt` (copied into `licenses/fonts/` when packaging the ZIP).
