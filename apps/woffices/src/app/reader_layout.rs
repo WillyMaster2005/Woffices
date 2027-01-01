@@ -31,16 +31,21 @@ impl WofficesApp {
         };
         self.ensure_row_layout();
         let base_scroll = self.desired_scroll_offset.unwrap_or(self.scroll_offset);
-        let doc_x = (base_scroll.x + local_x) / old_zoom.max(0.001);
+        let next_scroll_x = self.row_layout.anchor_scroll_x(
+            base_scroll.x,
+            local_x,
+            self.viewport_width,
+            old_zoom,
+            next_zoom,
+        );
         let next_scroll_y =
             self.row_layout
                 .anchor_scroll_y(base_scroll.y, local_y, old_zoom, next_zoom);
-        self.desired_scroll_offset = Some(egui::vec2(
-            (doc_x * next_zoom - local_x).max(0.0),
-            next_scroll_y,
-        ));
 
         self.zoom = next_zoom;
+        self.ensure_row_layout();
+        self.desired_scroll_offset =
+            Some(self.clamp_scroll_offset(egui::vec2(next_scroll_x, next_scroll_y)));
         // Actualizamos el tamaño lógico ya para que el layout no salte; la
         // textura antigua se estira unos milisegundos hasta la pasada rápida.
         for (&page, view) in &mut self.page_views {

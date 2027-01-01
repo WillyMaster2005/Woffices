@@ -252,7 +252,24 @@ pub fn render_canvas(
             .drag_to_scroll(false);
 
         if let Some(offset) = scroll_to_offset {
-            scroll = scroll.scroll_offset(egui::vec2(offset.x.max(0.0), offset.y.max(0.0)));
+            let vw = if viewport.x > 1.0 {
+                viewport.x
+            } else {
+                ui.available_width()
+            };
+            let vh = if viewport.y > 1.0 {
+                viewport.y
+            } else {
+                ui.available_height()
+            };
+            // `ScrollArea::show` dibuja el contenido con `state.offset` antes de
+            // recortarlo al final: recortamos aquí para evitar sacudidas de un fotograma.
+            let max_x = (layout.max_width() + 36.0 - vw).max(0.0);
+            let max_y = (layout.total_height() - vh).max(0.0);
+            scroll = scroll.scroll_offset(egui::vec2(
+                offset.x.clamp(0.0, max_x),
+                offset.y.clamp(0.0, max_y),
+            ));
         }
 
         let output = scroll.show(ui, |ui| {

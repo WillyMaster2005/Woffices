@@ -581,16 +581,33 @@ impl WofficesApp {
             .split
             .desired_scroll_offset
             .unwrap_or(self.split.scroll_offset);
-        let doc_x = (base_scroll.x + local_x) / old_zoom.max(0.001);
+        let next_scroll_x = self.split.row_layout.anchor_scroll_x(
+            base_scroll.x,
+            local_x,
+            self.split.viewport_width,
+            old_zoom,
+            next_zoom,
+        );
         let next_scroll_y =
             self.split
                 .row_layout
                 .anchor_scroll_y(base_scroll.y, local_y, old_zoom, next_zoom);
-        self.split.desired_scroll_offset = Some(egui::vec2(
-            (doc_x * next_zoom - local_x).max(0.0),
-            next_scroll_y,
-        ));
         self.split.zoom = next_zoom;
+        if let Some(ext) = &self.split.external {
+            self.split
+                .row_layout
+                .ensure(&ext.page_sizes, ext.total_pages, next_zoom, false);
+        } else {
+            self.split
+                .row_layout
+                .ensure(&self.page_sizes, self.total_pages, next_zoom, false);
+        }
+        let max_x = (self.split.row_layout.max_width() + 36.0 - self.split.viewport_width).max(0.0);
+        let max_y = (self.split.row_layout.total_height() - self.split.viewport_height).max(0.0);
+        self.split.desired_scroll_offset = Some(egui::vec2(
+            next_scroll_x.clamp(0.0, max_x),
+            next_scroll_y.clamp(0.0, max_y),
+        ));
         if let Some(ext) = self.split.external.as_mut() {
             for (&page, view) in &mut ext.page_views {
                 if let Some(size) = ext.page_sizes.get(page) {

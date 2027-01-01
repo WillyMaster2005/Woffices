@@ -146,6 +146,40 @@ impl RowLayout {
         }
     }
 
+    /// Calcula el nuevo `scroll_offset.x` al cambiar de `old_zoom` a `next_zoom`
+    /// manteniendo inmóvil el punto situado en `local_x` dentro del visor,
+    /// descontando el margen izquierdo de centrado o el margen fijo de `18 px`
+    /// y recortando al rango válido del nuevo zoom para que `ScrollArea` no
+    /// dibuje ningún fotograma fuera de límites.
+    #[must_use]
+    pub fn anchor_scroll_x(
+        &self,
+        old_scroll_x: f32,
+        local_x: f32,
+        viewport_w: f32,
+        old_zoom: f32,
+        next_zoom: f32,
+    ) -> f32 {
+        let safe_old = old_zoom.max(0.001);
+        let ratio = f64::from(next_zoom) / f64::from(safe_old);
+        let old_max_w = f64::from(self.max_width);
+        let new_max_w = old_max_w * ratio;
+        let vw = f64::from(viewport_w.max(1.0));
+        let new_max_x = (new_max_w + 36.0 - vw).max(0.0);
+        if new_max_x <= 0.0 {
+            return 0.0;
+        }
+
+        let old_avail_w = vw.max(old_max_w + 36.0);
+        let old_margin = ((old_avail_w - old_max_w) * 0.5).max(18.0);
+        let new_avail_w = vw.max(new_max_w + 36.0);
+        let new_margin = ((new_avail_w - new_max_w) * 0.5).max(18.0);
+
+        let local_x = f64::from(local_x);
+        let doc_x = (f64::from(old_scroll_x) + local_x - old_margin) / f64::from(safe_old);
+        (doc_x * f64::from(next_zoom) + new_margin - local_x).clamp(0.0, new_max_x) as f32
+    }
+
     /// Calcula el nuevo `scroll_offset.y` al cambiar de `old_zoom` a `next_zoom`
     /// manteniendo inmóvil el punto situado en `local_y` dentro del visor, sin
     /// escalar [`CANVAS_TOP_MARGIN`] ni los [`PAGE_GAP`] fijos entre filas.
@@ -365,6 +399,51 @@ mod tests {
         assert!(
             (next_below_dist - 18.0).abs() < 0.5,
             "expected 18.0 px below last row, got {next_below_dist}"
+        );
+    }
+
+    #[test]
+    fn anchor_scroll_x_prevents_overshoot_and_pins_column_across_zoom() {
+        let pages = vec![Vec2::new(600.0, 800.0); 5];
+        let viewport_w = 1200.0_f32;
+        let mut layout = RowLayout::default();
+
+        // Hoja más estrecha que el visor: nunca genera desplazamiento horizontal fantasma.
+        layout.ensure(&pages, pages.len(), 1.0, false);
+        assert_eq!(
+            layout.anchor_scroll_x(0.0, 1050.0, viewport_w, 1.0, 1.05),
+            0.0
+        );
+
+        // Cruce del umbral de barra horizontal: se recorta exactamente al nuevo máximo (`36 px`).
+        let crossed = layout.anchor_scroll_x(0.0, 950.0, viewport_w, 1.0, 2.0);
+        assert!(
+            (crossed - 36.0).abs() < 0.01,
+            "expected clamped 36.0, got {crossed}"
+        );
+
+        // Zoom con barra horizontal ya activa: mantiene fija la columna bajo `local_x`.
+        let old_zoom = 2.5_f32;
+        let next_zoom = 3.0_f32;
+        layout.ensure(&pages, pages.len(), old_zoom, false);
+        let old_scroll_x = 120.0_f32;
+        let local_x = 500.0_f32;
+        let next_scroll_x =
+            layout.anchor_scroll_x(old_scroll_x, local_x, viewport_w, old_zoom, next_zoom);
+        let old_doc_x = (old_scroll_x + local_x - 18.0) / old_zoom;
+        let new_doc_x = (next_scroll_x + local_x - 18.0) / next_zoom;
+        assert!(
+            (new_doc_x - old_doc_x).abs() < 0.1,
+            "expected doc_x {old_doc_x}, got {new_doc_x}"
+        );
+
+        // Al borde derecho: nunca sobrepasa el máximo del nuevo zoom.
+        let max_old = (layout.max_width() + 36.0 - viewport_w).max(0.0);
+        let right_next = layout.anchor_scroll_x(max_old, 1150.0, viewport_w, old_zoom, next_zoom);
+        let max_new = (600.0 * next_zoom + 36.0 - viewport_w).max(0.0);
+        assert!(
+            right_next <= max_new + 0.01 && right_next >= 0.0,
+            "expected within [0, {max_new}], got {right_next}"
         );
     }
 }
